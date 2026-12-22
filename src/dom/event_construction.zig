@@ -18,6 +18,7 @@ const std = @import("std");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
 const event_listener_list = @import("event_listener_list.zig");
+const event_dispatch = @import("event_dispatch.zig");
 
 /// EventInit's members.
 pub const EventInit = struct {
@@ -72,11 +73,50 @@ pub fn ownedType(allocator: std.mem.Allocator, event_type: runtime.DOMString) er
     return event_type.clone(allocator);
 }
 
+/// `ownedType`, with a type of at most `event_dispatch.inline_type_capacity`
+/// bytes that is not a listed type kept in `storage` - the event's own
+/// `EventState.type_storage` - instead of a copy of its own (node650, GitHub
+/// #650): the value is an interned DOMString over `storage`, valid while the
+/// event lives and until its type is set again, which writes `storage`
+/// again - so the caller replaces the event's type attribute value with the
+/// value this returns, and the old value is not read after. A type longer
+/// than that is copied as `ownedType` copies it. OWNED as `ownedType`'s:
+/// `DOMString.deinit` frees only a copy.
+pub fn ownedTypeIn(allocator: std.mem.Allocator, event_type: runtime.DOMString, storage: *[event_dispatch.inline_type_capacity]u8) error{OutOfMemory}!runtime.DOMString {
+    const bytes = event_type.asSlice();
+    if (bytes.len == 0 or bytes.len > storage.len or event_listener_list.Key.of(bytes).static_bits != 0)
+        return ownedType(allocator, event_type);
+    // `bytes` may be `storage` itself (initEvent(event.type)): copy forwards.
+    if (@intFromPtr(bytes.ptr) != @intFromPtr(storage)) std.mem.copyForwards(u8, storage[0..bytes.len], bytes);
+    return runtime.DOMString.initInterned(storage[0..bytes.len]);
+}
+
+/// Make the Event part's internal state of `event`, a new object of an
+/// interface that inherits from Event, and set its initialized flag - the
+/// state Event's own constructor makes.
+///
+/// https://dom.spec.whatwg.org/#concept-event-constructor: every Event
+/// subclass constructor runs Event's constructing steps, which set the
+/// initialized flag, and dispatchEvent's step 1 throws InvalidStateError
+/// while it is unset. Nine subclass constructors once filled in the
+/// inherited attributes by hand and never made Event's state, so those
+/// events could be made but never dispatched; one shared step keeps them
+/// alike (it was webidl.utils' initEventBase). The state is kept in the
+/// event's State (runtime.OwnState, node650), so only Event's impl makes it:
+/// this hook.
+pub fn initializeEventState(event: *runtime.Instance) !void {
+    const steps = event_steps.get() orelse return error.NotSupported;
+    return steps.initialize_state(event);
+}
+
 /// What the Event impl supplies.
 pub const EventSteps = struct {
     /// DOM "inner event creation steps" for `event`, then "initialize
     /// event's type attribute to type". `event_type` is copied.
     inner_event_creation_steps: *const fn (event: *runtime.Instance, event_type: runtime.DOMString, init: EventInit) anyerror!void,
+    /// Make `event`'s Event internal state, its initialized flag set
+    /// (`initializeEventState`).
+    initialize_state: *const fn (event: *runtime.Instance) anyerror!void,
     /// Whether `event`'s dispatch flag is set.
     dispatch_flag: *const fn (event: *runtime.Instance) bool,
     /// Set the canceled flag directly (HTML "abort the ongoing navigation"

@@ -110,11 +110,14 @@ test "R1: an eviction past the bug-finding cap recycles into the window cache to
     defer engine.endTask();
     // 2 KiB blocks past the 8 MiB cap: the quarantine evicts at random, and
     // each victim goes to the cache's stack (spilling half to its span when
-    // the stack is full), as production's does.
+    // the stack is full), as production's does. They leave a pass at a time
+    // (`Engine.pass`), so the loop ends with the free that made one: later
+    // allocations would take the stack's blocks again.
     const over = heap.Config.bug_finding_quarantine_cap / 2048 + 64;
     for (0..over) |_| {
         const blk = try allocator.alloc(usize, 256);
         allocator.free(blk);
+        if (engine.stats().quarantine_total_evicted > 0) break;
     }
     const stats = engine.stats();
     try testing.expect(stats.quarantine_bytes <= heap.Config.bug_finding_quarantine_cap);
@@ -127,7 +130,7 @@ test "R1: an eviction past the bug-finding cap recycles into the window cache to
     try testing.expect(cache.counts[0][class] > 0);
 }
 
-test "R2: in the bug-finding heap a released State block goes to its bucket's magazine, as in production" {
+test "R2: in the bug-finding heap, as in production, a State block released outside a task goes to its bucket's magazine and one a task held to its span, and the reissue of both is checked" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try bugFindingEngine(&scope);
@@ -138,27 +141,28 @@ test "R2: in the bug-finding heap a released State block goes to its bucket's ma
     scope.arena.destroy(EventState, low);
     try testing.expect(engine.inMagazine(low));
 
-    // Inside a task: held, then the purge releases it into the magazine.
+    // Inside a task: held, then the purge releases it to its span, with the
+    // rest of the span's held blocks (lane parse2, GitHub #679).
     engine.beginTask();
     scope.arena.destroy(EventState, high);
     try testing.expect(engine.isQuarantined(high));
     try testing.expect(!engine.inMagazine(high));
     engine.endTask();
-    try testing.expect(engine.inMagazine(high));
+    try testing.expect(!engine.isQuarantined(high) and !engine.inMagazine(high));
 
-    // The magazine's reissue checks the poison: last in is first out, and a
-    // write after its free is caught.
-    const stale: [*]u8 = @ptrCast(high);
-    stale[3] = 0x55;
+    // The reissue checks the poison, from the magazine first and then from
+    // the span: a write after its free is caught in either.
     engine.checks = .report;
-    const again = try scope.arena.create(EventState);
-    try testing.expectEqual(@intFromPtr(high), @intFromPtr(again));
-    try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+    for ([2]*EventState{ low, high }) |freed| {
+        const stale: [*]u8 = @ptrCast(freed);
+        stale[3] = 0x55;
+        const again = try scope.arena.create(EventState);
+        try testing.expectEqual(@intFromPtr(freed), @intFromPtr(again));
+        try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+    }
     engine.checks = .panic;
-    const other = try scope.arena.create(EventState);
-    try testing.expectEqual(@intFromPtr(low), @intFromPtr(other));
-    scope.arena.destroy(EventState, other);
-    scope.arena.destroy(EventState, again);
+    scope.arena.destroy(EventState, low);
+    scope.arena.destroy(EventState, high);
 }
 
 test "R3: with the magazine live, a State span that empties above its bucket's current span is still made inaccessible" {

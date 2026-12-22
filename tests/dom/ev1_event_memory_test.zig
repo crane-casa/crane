@@ -35,13 +35,16 @@ test "an Event's state holds a pointer to its path, never the path's items" {
     try std.testing.expectEqual(@as(usize, 8), @sizeOf(dom.event_dispatch.TouchTargetList));
 }
 
-test "an Event's state is 88 bytes" {
+test "an Event's state is 112 bytes: 88 and its inline type" {
     if (@sizeOf(usize) != 8) return error.SkipZigTest;
     // 1,024 bytes before lane ev1; 176 with the path at dispatch; 160
     // without the allocator copy; 112 with the relatedTarget's keep in a
     // block of its own; 96 with the currentTarget in the dispatch; 88 with
-    // the phase in one byte.
-    try std.testing.expectEqual(@as(usize, 88), @sizeOf(EventState));
+    // the phase in one byte; 112 with a short type's bytes in it (node650:
+    // the state is in the event's State block, and a type of up to 23 bytes
+    // that is not a listed type takes no block of its own).
+    try std.testing.expectEqual(@as(usize, 112), @sizeOf(EventState));
+    try std.testing.expectEqual(@as(usize, 23), @sizeOf(@FieldType(EventState, "type_storage")));
     try std.testing.expect(!@hasField(EventState, "allocator"));
     try std.testing.expect(!@hasField(EventState, "current_target"));
     try std.testing.expect(!@hasField(EventState, "current_target_generation"));
@@ -59,11 +62,14 @@ test "an Event's state is 88 bytes" {
     try std.testing.expect(@FieldType(dom.event_dispatch.DispatchPath, "current_target_generation") == u64);
 }
 
-test "an Event's state block and a CustomEvent's are 48 bytes: a CustomEvent keeps nothing of its own" {
+test "an Event is one State block with its dispatch state in it, and a CustomEvent's is the same size" {
     if (@sizeOf(usize) != 8) return error.SkipZigTest;
-    // The generated State: the type (24), six booleans, the time stamp and
-    // the pointer to the dispatch state.
-    try std.testing.expectEqual(@as(usize, 48), @sizeOf(interfaces.Event.State));
+    // The generated State: the type (24), six booleans, the time stamp, and
+    // since node650 the dispatch state itself (runtime.OwnState) and the
+    // chain's live bits, where it held a pointer to a block of the state's
+    // own: 40 + 112 + the live byte, aligned.
+    try std.testing.expectEqual(@as(usize, 160), @sizeOf(interfaces.Event.State));
+    try std.testing.expect(interfaces.Event.State.internal_kind == .embedded);
     // Its detail is its wrapper's; it had an 8-byte pointer here, to a
     // 16-byte block that held one flag nothing read.
     try std.testing.expectEqual(@sizeOf(interfaces.Event.State), @sizeOf(interfaces.CustomEvent.State));

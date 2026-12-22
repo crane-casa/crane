@@ -79,23 +79,42 @@ fn ownInternalOffset(comptime S: type) ?usize {
     return @offsetOf(S, "own") + @offsetOf(@FieldType(S, "own"), "_internal");
 }
 
+/// Where an unchecked cast to `S` reads whether `S`'s state is there: its
+/// state pointer, or - for a root level that keeps its state by value
+/// (runtime.OwnState; an Event's since node650) - its chain's live word.
+fn stateWordOffset(comptime S: type) ?usize {
+    if (ownInternalOffset(S)) |offset| return offset;
+    if (@hasField(S, "_live") and @FieldType(S, "_live") != void) return @offsetOf(S, "_live");
+    return null;
+}
+
 /// Run `body` with the 8 bytes at `S`'s state offset in the div's State set
 /// to 0xaa - what a safe build leaves in undefined memory - and put them
 /// back after. Only an unchecked read of `S`'s state looks at them.
 fn withPoisonFor(comptime S: type, div: *runtime.Instance, context: anytype, comptime body: fn (@TypeOf(context), *runtime.Instance) anyerror!void) !void {
-    const offset = comptime ownInternalOffset(S) orelse @compileError(@typeName(S) ++ " keeps no state pointer to read");
-    comptime {
-        if (offset + 8 > @sizeOf(DivState)) @compileError("the state offset of " ++ @typeName(S) ++ " lies past a div's State");
-        if (ownInternalOffset(DivState)) |own| {
-            if (offset < own + 8 and own < offset + 8) @compileError("the state offset of " ++ @typeName(S) ++ " overlaps a div's own state pointer");
+    const offset = comptime stateWordOffset(S) orelse @compileError(@typeName(S) ++ " keeps no state pointer or live word to read");
+    if (comptime ownInternalOffset(S) == null and offset + 8 > @sizeOf(DivState)) {
+        // A level kept by value whose live word lies past a div's State (an
+        // Event's since node650: its State is larger than a div's): an
+        // unchecked cast would read the next heap block there, which the test
+        // cannot own and poison. The brand check (OwnState.get's `stateAs`)
+        // answers before any byte of the State is read; the hook must still
+        // answer "not mine".
+        return body(context, div);
+    } else {
+        comptime {
+            if (offset + 8 > @sizeOf(DivState)) @compileError("the state offset of " ++ @typeName(S) ++ " lies past a div's State");
+            if (ownInternalOffset(DivState)) |own| {
+                if (offset < own + 8 and own < offset + 8) @compileError("the state offset of " ++ @typeName(S) ++ " overlaps a div's own state pointer");
+            }
         }
+        const state = div.stateAs(DivState) orelse return error.WrongState;
+        const bytes: [*]u8 = @ptrCast(state);
+        const saved: [8]u8 = bytes[offset..][0..8].*;
+        @memset(bytes[offset..][0..8], 0xaa);
+        defer @memcpy(bytes[offset..][0..8], &saved);
+        try body(context, div);
     }
-    const state = div.stateAs(DivState) orelse return error.WrongState;
-    const bytes: [*]u8 = @ptrCast(state);
-    const saved: [8]u8 = bytes[offset..][0..8].*;
-    @memset(bytes[offset..][0..8], 0xaa);
-    defer @memcpy(bytes[offset..][0..8], &saved);
-    try body(context, div);
 }
 
 test "dom.blob_bytes: a div is no Blob - no bytes and no data, its state unread" {
