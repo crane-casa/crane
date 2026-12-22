@@ -569,9 +569,13 @@ const Bucket = struct {
     /// A block is no longer live. The peak is read here, before the count
     /// drops: `live` rises only between two frees.
     inline fn blockFreed(b: *Bucket) void {
+        b.blocksFreed(1);
+    }
+
+    inline fn blocksFreed(b: *Bucket, n: u16) void {
         const now = b.live();
         if (now > b.live_peak) b.live_peak = @truncate(now);
-        b.freed +%= 1;
+        b.freed +%= n;
     }
 
     /// Its request's bytes. Never past those requested: a general block an
@@ -1431,6 +1435,8 @@ pub const Engine = struct {
     config: Config,
     checks: Checks = .panic,
     last_violation: ?Violation = null,
+    /// A test's count of the slot map words the agents' caches changed with a partition's lock held (`takeSlots`, `giveBack`).
+    cache_map_writes: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     page: usize,
     node: Partition,
     /// Node-linked satellites in the cage's upper half (batch B2): window
@@ -2466,6 +2472,9 @@ pub const Engine = struct {
         return ~(word | (word >> 1)) & pair_low;
     }
 
+    /// Both bits of a slot's pair.
+    const pair: u64 = 3;
+
     /// The low bits of the pairs of a word's first `n` slots.
     inline fn pairsBelow(n: usize) u64 {
         return if (n >= claim_slots) pair_low else pair_low & ((@as(u64, 1) << @intCast(2 * n)) - 1);
@@ -2532,15 +2541,22 @@ pub const Engine = struct {
     /// lowest committed one with a free slot, or the lowest released one, or a
     /// new one.
     fn spanWithRoom(self: *Engine, p: *Partition, b: *Bucket) Error!u32 {
-        if (b.current != no_span and self.entry(b.current).used != self.entry(b.current).slots) return b.current;
-        const index = self.lowest(p, b, .room) orelse released: {
-            const bi: u16 = @intCast((@intFromPtr(b) - @intFromPtr(self.buckets(p.id).ptr)) / @sizeOf(Bucket));
-            const released = self.lowest(p, b, .released) orelse break :released try self.openSpan(p, bi);
-            try self.reuseReleased(p, b, released);
-            break :released released;
+        if (self.committedWithRoom(p, b)) |index| return index;
+        const bi: u16 = @intCast((@intFromPtr(b) - @intFromPtr(self.buckets(p.id).ptr)) / @sizeOf(Bucket));
+        const index = self.lowest(p, b, .released) orelse {
+            b.current = try self.openSpan(p, bi);
+            return b.current;
         };
+        try self.reuseReleased(p, b, index);
         b.current = index;
         return index;
+    }
+
+    /// `spanWithRoom` among the committed spans alone: null when none has a free slot.
+    fn committedWithRoom(self: *Engine, p: *Partition, b: *Bucket) ?u32 {
+        if (b.current != no_span and self.entry(b.current).used != self.entry(b.current).slots) return b.current;
+        b.current = self.lowest(p, b, .room) orelse return null;
+        return b.current;
     }
 
     /// `n` free slots of the span are free no more: its counts and tiers.
@@ -2988,20 +3004,47 @@ pub const Engine = struct {
     }
 
     /// Blocks a cache held (`at`: offsets / 16, state `.cached`) back to
-    /// their spans. The partition's lock held.
+    /// their spans. The partition's lock held. A word of a slot map changes in
+    /// one step for the blocks beside each other in `at` that it has, and a
+    /// span's counts and tiers once (as `takeSlots`).
     fn giveBack(self: *Engine, p: *Partition, bi: u16, at: []const u32, empty_since: ?u32) void {
         const b = &self.buckets(p.id)[bi];
         const since = empty_since orelse self.now_ms.load(.monotonic);
         const class: usize = if (p.id == .bytes) bi else bi - general_objects_base;
         const magic = general_slot_div[class].magic;
-        for (at) |a| {
-            const offset = @as(usize, a) * 16;
-            const index = offset / span_bytes;
-            const within = offset & (span_bytes - 1);
-            const slot = ((within >> 4) * magic) >> 20;
-            b.blockFreed();
-            self.releaseSlot(p, b, index, slot, since);
+        const span_units = span_bytes / 16;
+        var i: usize = 0;
+        while (i < at.len) {
+            const index = at[i] / span_units;
+            const map = self.slotMap(index);
+            var n: u16 = 0;
+            var lowest_slot: usize = std.math.maxInt(usize);
+            while (i < at.len and at[i] / span_units == index) {
+                const w = slotOf(at[i], magic) / claim_slots;
+                var given: u64 = 0;
+                while (i < at.len and at[i] / span_units == index) : (i += 1) {
+                    const slot = slotOf(at[i], magic);
+                    if (slot / claim_slots != w) break;
+                    given |= @as(u64, pair) << @intCast(slot % claim_slots * 2);
+                    lowest_slot = @min(lowest_slot, slot);
+                    n += 1;
+                }
+                // 11 to 00.
+                const was = @atomicRmw(u64, &map[w], .And, ~given, .monotonic);
+                if (was & given != given) {
+                    @branchHint(.cold);
+                    @panic("heap: a cached block left its cache's state (allocator-hardening design 3.3)");
+                }
+                if (builtin.is_test) self.cache_map_writes += 1;
+            }
+            b.blocksFreed(n);
+            self.slotsFreed(p, b, index, lowest_slot, n, since);
         }
+    }
+
+    /// The slot of the block at `offset` / 16 in its span, whose class's divisor is `magic`.
+    inline fn slotOf(at: u32, magic: usize) usize {
+        return (at % (span_bytes / 16) * magic) >> 20;
     }
 
     /// A general class block from `cache`, on its agent's thread: comptime
@@ -3187,78 +3230,73 @@ pub const Engine = struct {
 
     /// Fill `cache`'s stack for `class` of `pid` with up to `want` blocks (a
     /// quarter of the class's limit, D3, and at most ~2 KiB), lowest address
-    /// first, under
-    /// the partition's lock. Past the first block, only already-committed spans
-    /// with room are drawn from (`takeSlotExisting`): refill never opens or
-    /// recommits an extra span just to top up a cache (M3/M7-4).
+    /// first, under the partition's lock. Past the first span, only committed
+    /// spans with room are drawn from: refill never opens or recommits an extra
+    /// span just to top up a cache (M3/M7-4).
     fn refill(self: *Engine, cache: *AgentCache, pid: PartitionId, class: usize) Error!void {
         const p = self.partition(pid);
         if (p.lo == p.hi) return error.OutOfMemory;
-        const bi = generalBucket(pid, class, 0);
-        const b = &self.buckets(pid)[bi];
+        const b = &self.buckets(pid)[generalBucket(pid, class, 0)];
         const pi = cacheIndex(pid);
         const arr = &cache.slots[pi][class];
-        const bb = general_slot_div[class].block_bytes;
-        const want: usize = @max(@as(usize, 1), @min(@as(usize, cache_limit[class]) / 4, 2048 / bb));
+        const want: usize = @max(@as(usize, 1), @min(@as(usize, cache_limit[class]) / 4, 2048 / general_slot_div[class].block_bytes));
         std.Io.Threaded.mutexLockUncancelable(&p.mutex);
         defer std.Io.Threaded.mutexUnlock(&p.mutex);
         var got: [cache_depth]u32 = undefined;
-        const first = try self.takeSlot(p, b, bi);
-        got[0] = @intCast(first / 16);
-        var n: usize = 1;
-        while (n < want) : (n += 1) {
-            const offset = self.takeSlotExisting(p, b) orelse break;
-            got[n] = @intCast(offset / 16);
-        }
+        var n = self.takeSlots(p, b, try self.spanWithRoom(p, b), got[0..want]);
+        while (n < want) n += self.takeSlots(p, b, self.committedWithRoom(p, b) orelse break, got[n..want]);
         // Lowest address on top: the stack pops from the end.
         for (0..n) |i| arr[i] = got[n - 1 - i];
         cache.setCount(pi, class, n);
         cache.seen_frontier[pi] = p.frontier;
     }
 
-    /// A block of general bucket `b` from an ALREADY-COMMITTED span with room,
-    /// without opening or recommitting a span. Null if none has room. The
-    /// partition's lock held.
-    fn takeSlotExisting(self: *Engine, p: *Partition, b: *Bucket) ?usize {
-        var index = b.current;
-        if (index == no_span or self.entry(index).used == self.entry(index).slots) {
-            index = self.lowest(p, b, .room) orelse return null;
-            b.current = index;
-        }
-        return self.takeSlotFromSpan(p, b, index);
-    }
-
-    /// A block of bucket `b` out of its spans into a cache, state `.cached`:
-    /// from an already-committed span first, else a released span or a new
-    /// span. The partition's lock held. Its offset.
-    fn takeSlot(self: *Engine, p: *Partition, b: *Bucket, bi: u16) Error!usize {
-        if (self.takeSlotExisting(p, b)) |offset| return offset;
-        const index = released: {
-            const released = self.lowest(p, b, .released) orelse break :released try self.openSpan(p, bi);
-            try self.reuseReleased(p, b, released);
-            break :released released;
-        };
-        b.current = index;
-        return self.takeSlotFromSpan(p, b, index);
-    }
-
-    fn takeSlotFromSpan(self: *Engine, p: *Partition, b: *Bucket, index: u32) usize {
+    /// Free slots of span `index` for an agent's cache (`.cached`), the lowest
+    /// first: as many as `out` takes or the span has, their offsets / 16 in
+    /// `out`. How many. The partition's lock held.
+    ///
+    /// Each word of the slot map is read once and changed in one step for all
+    /// its slots, and the span's counts and tiers change once (GitHub #651):
+    /// slot by slot, a refill cost 160 instructions a block, more than the
+    /// allocation it was for.
+    fn takeSlots(self: *Engine, p: *Partition, b: *Bucket, index: u32, out: []u32) usize {
         const e = self.entry(index);
         if (e.used == 0) self.leftEmpty(p, e);
+        if (builtin.mode == .debug) invariant.assert(self.fourthStateIs(index) == .cached and mapShared(p, b), @src());
         const map = self.slotMap(index);
-        const slot = findFree(map, e.hint, e.slots) orelse invariant.fail(@src(), "the span taken has a free slot (its used count is below its slots)");
-        if (builtin.mode == .debug) invariant.assert(self.fourthStateIs(index) == .cached, @src());
-        slotSet(map, slot, .cached, true);
-        e.hint = @intCast(slot + 1);
-        self.slotsTaken(p, b, e, 1);
-        const offset = @as(usize, index) * span_bytes + slot * b.block_bytes;
-        if (slot >= e.issued_hi) {
-            e.issued_hi = @intCast(slot + 1);
-            b.fresh += 1;
-            if (self.config.fill == .poison) @memset(@as([*]u8, @ptrFromInt(self.heap.window_base + offset))[0..b.fill_bytes], poison_byte);
+        const base = index * @as(u32, span_bytes / 16);
+        const step: u32 = @intCast(b.block_bytes / 16);
+        var n: usize = 0;
+        var end: usize = e.hint;
+        var first = end - end % claim_slots;
+        while (n < out.len and first < e.slots) : (first += claim_slots) {
+            var open = freePairs(map, first / claim_slots) & ~pairsBelow(@as(usize, e.hint) -| first) & pairsBelow(@as(usize, e.slots) - first);
+            var taken: u64 = 0;
+            while (open != 0 and n < out.len) : (open &= open - 1) {
+                const low: u6 = @intCast(@ctz(open));
+                taken |= @as(u64, pair) << low;
+                end = first + low / 2 + 1;
+                out[n] = base + @as(u32, @intCast(end - 1)) * step;
+                n += 1;
+            }
+            if (taken == 0) continue;
+            // 00 to 11. Another agent may move a slot of its own in this word.
+            const was = @atomicRmw(u64, &map[first / claim_slots], .Or, taken, .monotonic);
+            invariant.assert(was & taken == 0, @src());
+            if (builtin.is_test) self.cache_map_writes += 1;
         }
-        b.issued += 1;
-        return offset;
+        invariant.assert(n != 0, @src());
+        e.hint = @intCast(end);
+        if (end > e.issued_hi) {
+            // No slot at or above `issued_hi` was free no more: all from there to `end` are of these.
+            if (self.config.fill == .poison) for (e.issued_hi..end) |slot|
+                @memset(@as([*]u8, @ptrFromInt(self.spanAddress(index) + slot * b.block_bytes))[0..b.fill_bytes], poison_byte);
+            b.fresh += @intCast(end - e.issued_hi);
+            e.issued_hi = @intCast(end);
+        }
+        b.issued +%= @intCast(n);
+        self.slotsTaken(p, b, e, @intCast(n));
+        return n;
     }
 
     inline fn cacheIndex(pid: PartitionId) usize {
