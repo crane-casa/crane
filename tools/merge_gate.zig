@@ -1571,14 +1571,24 @@ fn isFailureLine(l: []const u8) bool {
     }
     return false;
 }
+/// The line a lint prints instead of "none above the baseline" when a count
+/// is BELOW it: it passed, and asks for the lower count to be recorded.
+fn paidDown(l: []const u8, comptime step: []const u8) bool {
+    return mem.indexOf(u8, l, " key(s) paid down") != null and mem.endsWith(u8, l, "; record it with `zig build " ++ step ++ " -- --update`.");
+}
+/// The global-state lint passed (tools/lint_global_state.zig prints one of
+/// these two lines, or exits 1).
 fn isGlobalStateLine(l: []const u8) bool {
-    return mem.startsWith(u8, l, "global state: ") and mem.indexOf(u8, l, " variables, none above the baseline (") != null;
+    if (!mem.startsWith(u8, l, "global state: ")) return false;
+    return mem.indexOf(u8, l, " variables, none above the baseline (") != null or paidDown(l, "lint-global-state");
 }
 fn isByRuleLine(l: []const u8) bool {
     return mem.startsWith(u8, mem.trimStart(u8, l, " "), "by rule: ");
 }
+/// The engine-boundary lint passed (tools/lint_engine_boundary.zig, as above).
 fn isEngineLine(l: []const u8) bool {
-    return mem.startsWith(u8, l, "engine boundary: ") and mem.endsWith(u8, l, ", none above the baseline.");
+    if (!mem.startsWith(u8, l, "engine boundary: ")) return false;
+    return mem.endsWith(u8, l, ", none above the baseline.") or paidDown(l, "lint-engine");
 }
 fn isVerifyFail(l: []const u8) bool {
     return mem.indexOf(u8, l, "VERIFY FAIL") != null;
@@ -2201,7 +2211,7 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                             const gs = findLine(sec.text, sec.first_line, isGlobalStateLine);
                             const br = findLine(sec.text, sec.first_line, isByRuleLine);
                             const eb = findLine(sec.text, sec.first_line, isEngineLine);
-                            if (gs == null) problem = "no `global state: N variables, none above the baseline (B).` line" else if (br == null) problem = "no global state `by rule:` line" else if (eb == null) problem = "no `engine boundary: ..., none above the baseline.` line" else {
+                            if (gs == null) problem = "no `global state: N variables, none above the baseline (B).` line (nor the one that says a count was paid down)" else if (br == null) problem = "no global state `by rule:` line" else if (eb == null) problem = "no `engine boundary: ..., none above the baseline.` line" else {
                                 try shown.append(arena, try shownLine(arena, file, gs.?));
                                 try shown.append(arena, try shownLine(arena, file, br.?));
                                 try shown.append(arena, try shownLine(arena, file, eb.?));
