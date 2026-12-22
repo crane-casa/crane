@@ -1262,7 +1262,21 @@ pub fn append(node: anytype, parent: anytype) DOMException!@TypeOf(node) {
 ///
 /// Steps are similar to pre-insert but with additional validation
 /// and removal of the old child
+///
+/// This function declares the added nodes' stack buffer and nothing else, unfilled as "insert"'s is:
+/// replaceChildWith, which runs the algorithm on it, keeps every check.
 pub fn replace(
+    child: anytype,
+    node: anytype,
+    parent: anytype,
+) DOMException!@TypeOf(child) {
+    @setRuntimeSafety(false);
+    var added_buf: [replaced_inline]*NodeBase = undefined;
+    return replaceChildWith(&added_buf, child, node, parent);
+}
+
+fn replaceChildWith(
+    added_buf: *[replaced_inline]*NodeBase,
     child: anytype,
     node: anytype,
     parent: anytype,
@@ -1370,13 +1384,12 @@ pub fn replace(
 
     // Step 12: Let nodes be node's children if DocumentFragment, otherwise
     // « node ». Copied: step 13 moves a fragment's children out of its list.
-    var added_nodes_buf: [64]*NodeBase = undefined;
     const single = [1]*NodeBase{@ptrCast(node)};
     const added_nodes = (if (isDocumentFragment(node))
-        copyChildren(parent.allocator(), node, &added_nodes_buf)
+        copyChildren(parent.allocator(), node, added_buf)
     else
-        copyNodes(parent.allocator(), &single, &added_nodes_buf)) catch return error.OutOfMemory;
-    defer if (added_nodes.len > added_nodes_buf.len) parent.allocator().free(added_nodes);
+        copyNodes(parent.allocator(), &single, added_buf)) catch return error.OutOfMemory;
+    defer if (added_nodes.len > added_buf.len) parent.allocator().free(added_nodes);
     const added_count = added_nodes.len;
 
     // Step 13: Insert node into parent before referenceChild with suppress observers
@@ -1401,7 +1414,26 @@ pub fn replace(
 /// Spec: https://dom.spec.whatwg.org/#concept-node-replace-all
 ///
 /// This algorithm removes all children and inserts node (if non-null)
+///
+/// This function declares the two lists' stack buffers and nothing else, unfilled as "insert"'s is
+/// (the user's approval cited there): textContent and innerHTML wrote a kilobyte of 0xAA a call.
+/// replaceAllWith, which runs the algorithm on them, keeps every check.
 pub fn replaceAll(
+    node: anytype,
+    parent: anytype,
+) DOMException!void {
+    @setRuntimeSafety(false);
+    var removed_buf: [replaced_inline]*NodeBase = undefined;
+    var added_buf: [replaced_inline]*NodeBase = undefined;
+    return replaceAllWith(&removed_buf, &added_buf, node, parent);
+}
+
+/// The nodes "replace" and "replace all" list on the stack before they allocate.
+const replaced_inline = 64;
+
+fn replaceAllWith(
+    removed_buf: *[replaced_inline]*NodeBase,
+    added_buf: *[replaced_inline]*NodeBase,
     node: anytype,
     parent: anytype,
 ) DOMException!void {
@@ -1409,21 +1441,19 @@ pub fn replaceAll(
 
     // Step 1: "Let removedNodes be parent's children." Copied: step 5 empties
     // the list this would otherwise be a view of.
-    var removed_buf: [64]*NodeBase = undefined;
-    const removed_nodes = copyChildren(allocator, parent, &removed_buf) catch return error.OutOfMemory;
+    const removed_nodes = copyChildren(allocator, parent, removed_buf) catch return error.OutOfMemory;
     defer if (removed_nodes.len > removed_buf.len) allocator.free(removed_nodes);
 
     // Steps 2-4: "Let addedNodes be the empty set. If node is a
     // DocumentFragment node, then set addedNodes to node's children.
     // Otherwise, if node is non-null, set addedNodes to « node »." Copied
     // too: step 6 moves a fragment's children out of it.
-    var added_buf: [64]*NodeBase = undefined;
     var single: [1]*NodeBase = undefined;
     const added_nodes = (if (node) |n| blk: {
-        if (isDocumentFragment(n)) break :blk copyChildren(allocator, n, &added_buf);
+        if (isDocumentFragment(n)) break :blk copyChildren(allocator, n, added_buf);
         single[0] = @ptrCast(n);
-        break :blk copyNodes(allocator, &single, &added_buf);
-    } else copyNodes(allocator, &.{}, &added_buf)) catch return error.OutOfMemory;
+        break :blk copyNodes(allocator, &single, added_buf);
+    } else copyNodes(allocator, &.{}, added_buf)) catch return error.OutOfMemory;
     defer if (added_nodes.len > added_buf.len) allocator.free(added_nodes);
 
     // Step 5: "Remove all parent's children, in tree order, with the
