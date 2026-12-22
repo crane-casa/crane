@@ -838,6 +838,13 @@ pub const Holder = struct {
         }
     }
 
+    /// The bytes of the holds' own storage, beside the state that keeps this
+    /// (the engine adapter's `outsideCounter` reads it for every state with a
+    /// field of this type, and tells the collector; GitHub #784).
+    pub fn outsideBytes(self: *const Holder) usize {
+        return self.holds.len * @sizeOf(Hold);
+    }
+
     /// The node of hold `index` (see `Hold.get`).
     pub fn get(self: *const Holder, index: usize) ?*runtime.Instance {
         if (index >= self.holds.len) return null;
