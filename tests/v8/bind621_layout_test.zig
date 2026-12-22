@@ -63,6 +63,55 @@ fn echoNode(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     }
 }
 
+/// What the wrapper of a platform object that is no node names: true for one whose cache's record says so.
+fn receiverIsObject(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    const link = layout.receiverPlatformLink(isolate, info);
+    const instance: ?*const runtime.Instance = @ptrCast(link.instance());
+    agree((instance != null) == (link.word != 0));
+    if (instance) |object| {
+        agree(@as(*const anyopaque, object) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info));
+        agree(link.isRecord(v8.wrapper_cache_mod.mainRecordOf(object) orelse return agree(false)));
+    }
+    layout.returnBool(isolate, info, instance != null);
+}
+
+/// What each moved constant's comparison said.
+// process-wide: a test's verdicts, set and read by one test at a time
+var noticed: [moved_constants.len]bool = @splat(false);
+
+/// The constants a reader can be given wrong and still read memory it owns. A wrong handle offset, or a wrong table,
+/// names memory nobody mapped: the read itself is the fault.
+const moved_constants = [_][]const u8{
+    "argc_index",              "isolate_index",                "return_value_index",           "receiver_index",
+    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset",         "map_instance_type_offset",
+    "node_anchor_slot_offset", "platform_anchor_link_offset",  "platform_anchor_owner_offset", "true_root_index",
+};
+
+/// Called as `movedReads.call(node, {}, 1)` and as `movedReads.call(object, {}, 1)`, `object` a [SameObject] child: each
+/// reader on a layout with one constant a word out of place.
+fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    const frame: [*]usize = @ptrCast(@alignCast(@constCast(info)));
+    inline for (moved_constants, 0..) |name, i| {
+        const Moved = layout.MovedReads(.{ .constant = name, .noticed = &noticed[i] });
+        _ = Moved.isolateOf(info);
+        _ = Moved.argumentCount(info);
+        inline for (0..4) |slot| _ = Moved.isolateData(isolate, slot);
+        _ = Moved.receiverNodeSlot(isolate, info);
+        _ = Moved.receiverPlatformLink(isolate, info);
+        _ = Moved.heapObjectArgument(info, 0);
+        // A result written a word out of place would be somebody else's word: put it back.
+        const kept = frame[0..11].*;
+        Moved.returnBool(isolate, info, true);
+        if (comptime !std.mem.eql(u8, name, "receiver_index")) {
+            const object = frame[9];
+            _ = Moved.returnLinkedChild(isolate, info, &@as(*const usize, &object), isolate);
+        }
+        frame[0..11].* = kept;
+    }
+}
+
 /// The integer at the first argument's index, returned as its own Zig type.
 fn integerAt(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     switch (layout.argumentCount(info)) {
@@ -84,7 +133,9 @@ const Install = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt } }) |native| {
+        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject } } ++
+            if (layout.compared) .{.{ "movedReads", movedReads }} else .{}) |native|
+        {
             install(native[0], native[1]) catch |err| {
                 self.failed = err;
             };
@@ -176,6 +227,35 @@ test "the receiver of a call is read as the C++ API reads it: a node's own wrapp
         \\for (const r of [undefined, null, 1, "s", true, Symbol("y"), 10n]) if (receiverIsNode.call(r) !== false) wrong.push(String(r));
         \\wrong.length === 0 ? "ok" : wrong.join()
     );
+}
+
+test "the receiver of a call is read as the C++ API reads it: any other platform object's own wrapper, or not" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk(objects ++
+        \\// One of Crane's proxies is looked through by the generic read alone.
+        \\const wrappers = ["url", "event", "target", "tokens"];
+        \\for (const k of wrappers) if (receiverIsObject.call(others[k]) !== true) wrong.push(k);
+        \\for (const k in others) if (!wrappers.includes(k) && k !== "collection" && k !== "style" && receiverIsObject.call(others[k]) !== false) wrong.push(k);
+        \\for (const k in nodes) if (receiverIsObject.call(nodes[k]) !== false) wrong.push(k);
+        \\wrong.length === 0 ? "ok" : wrong.join()
+    );
+}
+
+test "a constant a word out of place is noticed by the comparison with the C++ API, whichever read has it" {
+    if (!layout.compared) return error.SkipZigTest;
+    const page = try Page.open();
+    defer page.close();
+    noticed = @splat(false);
+    try page.expectOk(objects ++
+        \\movedReads.call(div, {}, 1);
+        \\movedReads.call(others.tokens, {}, 1);
+        \\"ok"
+    );
+    for (noticed, moved_constants) |was, name| {
+        errdefer std.debug.print("not noticed: {s}\n", .{name});
+        try testing.expect(was);
+    }
 }
 
 test "a Node? argument is read as a node, null, or something the conversion answers" {

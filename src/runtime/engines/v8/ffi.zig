@@ -135,6 +135,7 @@ pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCa
 pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIs(info: *const FunctionCallbackInfo, kind: v8_layout.ReturnKind, integer: i64) bool;
 pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
+pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
 
 /// string_caches.zig: the Strings an agent passes to DOM members and is given
 /// back (v8_wrapper.cpp, "string_caches.zig").

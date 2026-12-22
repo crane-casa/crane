@@ -3983,7 +3983,7 @@ class HolderAnchor final : public PlatformAnchor {
 static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor adds only its Trace");
 
 // ----------------------------------------------------------------------------
-// v8_layout.h: what v8_layout.zig reads and writes of a binding call without
+// v8_layout.h: what v8_layout_reads.zig reads and writes of a binding call without
 // calling here (lane bind621, GitHub #621). This block is that file's C++
 // half: every constant it uses checked against V8's headers, the build
 // configuration its reads assume, and - for builds whose Zig is Debug - the
@@ -4070,16 +4070,26 @@ bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* in
     }
 }
 
-/// The link of the non-node platform object's own wrapper `address` is - an
-/// object's tagged address - as Object::Unwrap reads its anchor; 0 for any
-/// other object. Debug comparisons only.
-uintptr_t v8_Debug_PlatformLink(Isolate* isolate, uintptr_t address) {
+/// The anchor of the non-node platform object whose own wrapper `address` is
+/// - an object's tagged address - as Object::Unwrap reads it; null for any
+/// other object.
+static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
     // A handle is the address of a slot that holds the object: this one, for as long as nothing collects.
     uintptr_t* slot = &address;
     Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
-    if (!object->IsApiWrapper()) return 0;
-    PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+    if (!object->IsApiWrapper()) return nullptr;
+    return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+}
+
+/// Its link, and its [SameObject] owner; 0 for any other object. Debug
+/// comparisons only.
+uintptr_t v8_Debug_PlatformLink(Isolate* isolate, uintptr_t address) {
+    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
     return anchor ? anchor->link_ : 0;
+}
+uintptr_t v8_Debug_PlatformOwner(Isolate* isolate, uintptr_t address) {
+    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
+    return anchor ? reinterpret_cast<uintptr_t>(anchor->same_object_owner_) : 0;
 }
 
 // string_caches.zig: the Strings an agent passes and is given back, kept for the next call.

@@ -311,7 +311,7 @@ pub fn direct_composed(state: *const State) bool {
 }
 
 fn directState(state: *const State) error{AskGeneric}!*const InternalState {
-    return state.own._internal orelse error.AskGeneric;
+    return Registry.ofState(state) orelse error.AskGeneric;
 }
 
 /// Setter for cancelBubble (legacy)
