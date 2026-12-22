@@ -92,7 +92,7 @@ pub const Constructors = struct {
     const reach = 4;
 
     inline fn placeOf(map: u32) usize {
-        return (map *% 0x9E3779B9) >> (32 - std.math.log2_int(u32, places));
+        return (map *% 0x9E3779B9) >> comptime (@as(u6, 32) - std.math.log2_int(u32, places));
     }
 
     inline fn has(self: *const Constructors, at: usize) bool {
@@ -148,14 +148,14 @@ pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallb
     const facts = known.facts;
     if (comptime builtin.mode == .debug) {
         audit(isolate, cache, instance, facts);
-        // A direct constructor keeps nothing for script before its object has a wrapper.
-        invariant.assert(!cache.wrapWaits(instance), @src());
+        invariant.assert(!cache.constructedWaits(instance), @src());
     }
     const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
     const record = try cache.allocCell(instance, dom_algorithm.freshStamp(isolate));
     ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
     cache.takePlain(record, facts.weak, held);
+    cache.tracedByWrapper(instance);
     runtime.instance_lifecycle.markWrapped(instance);
 }
 

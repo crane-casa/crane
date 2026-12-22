@@ -5389,7 +5389,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 break :blk false;
             },
             .html_constructor = is_html_constructor,
-            .direct = has_direct_constructor,
+            .vtable = &Interface.vtable,
+            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and
+                !std.mem.eql(u8, interface_name, "DOMException"),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .dom_exception = std.mem.eql(u8, interface_name, "DOMException"),
             .construct = construct,

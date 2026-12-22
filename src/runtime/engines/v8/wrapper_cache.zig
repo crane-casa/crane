@@ -2099,10 +2099,28 @@ pub const WrapperCache = struct {
     /// a keep, an edge, a value held for script - or it is to be tied to the wrapper the object has in another world.
     /// `setConstructed` does each.
     pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
-        if (self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance)) return true;
-        if (self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance)) return true;
         if (self.unwrapped_traced_owners.count() != 0 and self.unwrapped_traced_owners.contains(instance)) return true;
-        return protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+        return self.keepOrEdgeWaits(instance) or
+            protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    /// `wrapWaits` of an object a constructor just made, or whether that constructor's steps wrapped it already. Not asked:
+    /// whether it holds values for script, which its wrapper traces by being there (`tracedByWrapper`).
+    pub fn constructedWaits(self: *const Self, instance: *runtime.Instance) bool {
+        return mainRecordOf(instance) != null or self.keepOrEdgeWaits(instance) or
+            protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    fn keepOrEdgeWaits(self: *const Self, instance: *runtime.Instance) bool {
+        return self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance) or
+            self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance);
+    }
+
+    /// `instance` has a wrapper from here, whose anchor traces the values it holds for script: the realm's list of
+    /// unwrapped owners does no more (`noteUnwrappedTracedOwner`).
+    pub fn tracedByWrapper(self: *Self, instance: *runtime.Instance) void {
+        if (self.unwrapped_traced_owners.count() != 0 and self.unwrapped_traced_owners.remove(instance))
+            self.unwrapped_guard.noteRemoval(&self.unwrapped_traced_owners);
     }
 
     /// `entry` is its instance's record no more. It calls nothing and
