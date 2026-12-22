@@ -1,10 +1,12 @@
 //! An object that names one node for its life - the submitter of a
 //! SubmitEvent, the source of a CommandEvent and a ToggleEvent, the target of
-//! a Touch, the element of its ElementInternals and its custom states, the
-//! document of a Selection - holds it by a counted hold, and writes nothing on
-//! its wrapper for it (GitHub #785, after evt657_r7_held_nodes_test.zig). An
-//! Attr and a control's validity keep their element by an edge still: the
-//! element keeps them (tests/html/evt657_r7_untouched_owner_test.zig).
+//! a Touch and of a KeyframeEffect, the element of its ElementInternals and
+//! its custom states, the document of a Selection - holds it by a counted
+//! hold, and writes nothing on its wrapper for it (GitHub #785, after
+//! evt657_r7_held_nodes_test.zig; a NavigateEvent's source element:
+//! tests/html/refcount_event_holds_test.zig). An Attr and a control's validity
+//! keep their element by an edge still: the element keeps them
+//! (tests/html/evt657_r7_untouched_owner_test.zig).
 //!
 //! Where script can read the node back, the object names it to the collector
 //! too: it comes back with its own wrapper and the page's property on it.
@@ -65,6 +67,22 @@ test "evt657 r7: an event that names an element and a touch keep it, its wrapper
         collect(&page);
         try fixture.expect(page.realm, "String(weak.node.deref())", "undefined");
     }
+}
+
+test "evt657 r7: a keyframe effect keeps its target, lets a replaced one go, and draws no edge" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, setup);
+    try fixture.ok(page.realm, "globalThis.effect = new KeyframeEffect(made('first'), null); 'ok'");
+    try expectNoEdge(&page, "effect", .{ .name = "KeyframeEffect:target" });
+    collect(&page);
+    try fixture.expect(page.realm, "[effect.target.page, effect.target === weak.node.deref()].join(' ')", "first true");
+    try fixture.ok(page.realm, "globalThis.first = weak.node; effect.target = made('second'); 'ok'");
+    collect(&page);
+    try fixture.expect(page.realm, "[effect.target.page, String(first.deref())].join(' ')", "second undefined");
+    try fixture.ok(page.realm, "effect.target = null; 'ok'");
+    collect(&page);
+    try fixture.expect(page.realm, "[String(effect.target), String(weak.node.deref())].join(' ')", "null undefined");
 }
 
 test "evt657 r7: an Attr taken off its element lets it go, and a selection draws no edge to its document" {
