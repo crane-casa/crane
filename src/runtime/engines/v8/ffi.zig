@@ -3694,6 +3694,16 @@ pub extern fn v8_NodeWrapper_Wrappable(isolate: *Isolate, box: *Object) bool;
 /// nothing reaches; else a root there - the anchor registered. `box` stays
 /// the caller's: it holds the wrapper strongly until the caller disposes it.
 pub extern fn v8_NodeWrapper_Attach(isolate: *Isolate, box: *Object, slot: *anyopaque, droppable: bool) void;
+/// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
+/// wrapper of the node whose empty slot `slot` is: droppable, anchored, held
+/// by the slot alone when this returns - no Global is made. The isolate has
+/// wrapped a node before (its anchors' registry stands). It cannot fail.
+pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+/// The prepared object `context`'s realm keeps of the interface with
+/// registration index `interface_index`, by a WEAK handle: OWNED
+/// (v8_Object_Dispose), empty once the collector took the context. Null when
+/// the realm has made none.
+pub extern fn v8_Context_PreparedObject(context: *Context, interface_index: u16) ?*Object;
 /// The non-empty traced reference `slot` - a node's slot, or a wrapper cache
 /// record's word - is made again as a default TracedReference (`keep`): young-
 /// generation collections keep its wrapper from here

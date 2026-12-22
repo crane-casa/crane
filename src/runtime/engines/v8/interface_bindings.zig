@@ -1822,14 +1822,10 @@ pub fn wrapperIsBornChanged(interface_name: []const u8) bool {
     return wrapperFactsOf(interface_name).born_changed;
 }
 
-/// Create a template on-demand by interface name.
-///
-/// This is called when wrapInstanceAsV8Object() needs a template that doesn't
-/// exist in the template registry. Instead of failing, we create the template
-/// fresh with all accessors correctly installed.
-///
-/// Uses inline for to match interface name at runtime and create the appropriate template.
-pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void {
+/// Give `object`, a new wrapper of the interface named `interface_name`, the
+/// unforgeable members whose exposure the realm decides (they cannot be on
+/// the isolate's shared template). Whether the interface has any.
+pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) bool {
     @setEvalBranchQuota(10_000_000);
     inline for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
         const InterfaceType = @field(interfaces, decl_name);
@@ -1837,12 +1833,20 @@ pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, i
         if (comptime interface_mod.hasConditionalUnforgeables(InterfaceType)) {
             if (std.mem.eql(u8, decl_name, interface_name)) {
                 V8Interface(InterfaceType).installConditionalUnforgeables(isolate, context, object);
-                return;
+                return true;
             }
         }
     }
+    return false;
 }
 
+/// Create a template on-demand by interface name.
+///
+/// This is called when wrapInstanceAsV8Object() needs a template that doesn't
+/// exist in the template registry. Instead of failing, we create the template
+/// fresh with all accessors correctly installed.
+///
+/// Uses inline for to match interface name at runtime and create the appropriate template.
 pub fn createTemplateOnDemandByName(
     interface_name: []const u8,
     isolate: *v8.Isolate,

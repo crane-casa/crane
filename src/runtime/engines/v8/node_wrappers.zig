@@ -595,6 +595,28 @@ pub fn keepInYoungCollections(instance: *runtime.Instance) void {
     if (registry.worlds) |worlds| @import("protocol_worlds.zig").keepNodeWrappersInYoungCollections(worlds, isolate, instance);
 }
 
+/// `instance` is about to have something wait for its wrapper - a keep, an
+/// edge or a traced value taken before script saw it: a node says so itself,
+/// so that no wrap of it takes the short way past what waits
+/// (plain_node_wrap.zig). Every source calls it, before it records; for an
+/// instance that is no node there is nothing to say.
+pub fn noteWrapWaits(instance: *runtime.Instance) void {
+    const dom = @import("dom");
+    const node = targetOf(instance) orelse return;
+    dom.wrapper_tracing.noteWrapWaits(@ptrCast(@alignCast(node)));
+}
+
+/// What waits for the wrapper of `instance`, a node, or null: every source
+/// `noteWrapWaits` speaks for, asked itself (plain_node_wrap.zig `audit`).
+pub fn waitsForWrapper(cache: *@import("wrapper_cache.zig").WrapperCache, registry: *Registry, instance: *runtime.Instance) ?[]const u8 {
+    if (registry.liveKeep(instance) != null) return "a pending-activity keep";
+    if (cache.hasDeferredEdges(instance)) return "an edge";
+    if (cache.unwrapped_traced_owners.get(instance)) |generation| {
+        if (generation == runtime.SlabAllocator.generationOf(instance)) return "a traced value";
+    }
+    return null;
+}
+
 /// engine.keepPlatformObjectAliveChecked for a node: one more counted keep.
 /// The first holds the wrapper, if the node has one, and a wrap made while a
 /// keep remains (`arm`). `error.OutOfMemory` when the agent's keep table (or
@@ -609,6 +631,7 @@ pub fn keepChecked(instance: *runtime.Instance) error{OutOfMemory}!void {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoIsolateRecord => return,
     };
+    noteWrapWaits(instance);
     const generation = runtime.SlabAllocator.generationOf(instance);
     registry.keeps_guard.beforeInsert(&registry.keeps);
     const gop = try registry.keeps.getOrPut(registry.allocator, instance);

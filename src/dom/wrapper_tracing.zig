@@ -159,6 +159,15 @@ pub fn noteNodeHoldsValues(node: *runtime.Instance, base: *NodeBase) void {
     engine.keepWrapperInYoungCollections(node, true);
 }
 
+/// Something waits for the wrapper of the node whose NodeBase is `base`: the
+/// engine's wrap has more to do than make the object
+/// (`NodeBase.TracesHeld.waits`). THE one place the bit is set, whatever
+/// waits: a Debug build of an engine that wraps by the bit looks for a source
+/// with a clear one (engines/v8 plain_node_wrap.zig `audit`).
+pub fn noteWrapWaits(base: *NodeBase) void {
+    base.traces_held.waits = true;
+}
+
 /// Refcount step 8 (decision D7; the trace-time design of 2026-11-23): what
 /// a node keeps for script that can reach back to it - its listeners'
 /// callbacks and event handlers' functions (engine.TracedHold, `bits.traced`)

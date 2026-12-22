@@ -553,7 +553,14 @@ pub const NodeBase = extern struct {
         /// wrapper, now or whenever it gets one, stays through
         /// young-generation collections (runtime.lifetime's `keeps_values`).
         values: bool = false,
-        _: u6 = 0,
+        /// Something waits for this node's wrapper: a pending-activity keep
+        /// (engine.keepPlatformObjectAlive), an edge or a value traced from
+        /// the node before script saw it. The engine's wrap has it to find
+        /// then, and does not take its short way (`wrapsPlainly`). Set by
+        /// dom.wrapper_tracing.noteWrapWaits, for every source; never
+        /// cleared: such a node is wrapped the long way for its life.
+        waits: bool = false,
+        _: u5 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
@@ -911,6 +918,16 @@ pub const NodeBase = extern struct {
     pub inline fn stands(self: *const NodeBase) bool {
         self.checkBlockNotFreed();
         return self.live & node_level_live_bit != 0;
+    }
+
+    /// Whether an engine's wrap of this node is nothing but the object and
+    /// its link (the V8 adapter's plain_node_wrap.zig): it stands, its
+    /// teardown has not begun, it has no wrapper, no value it keeps asks for
+    /// one young collections leave alone, and nothing waits for one. False is
+    /// the safe answer: the long way finds out what there is to do.
+    pub inline fn wrapsPlainly(self: *const NodeBase) bool {
+        return self.stands() and !self.traces_held.values and !self.traces_held.waits and
+            !self.rc_flags.destroying and self.wrapper.isEmpty();
     }
 
     /// DOM 2.7: the node's event listener list, BY VALUE - the list is the

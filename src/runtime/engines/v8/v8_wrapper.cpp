@@ -8314,13 +8314,28 @@ extern "C" bool v8_NodeWrapper_Wrappable(Isolate* isolate, Global<Object>* box) 
     return box->Get(isolate)->IsApiWrapper();
 }
 
+/// A new node anchor in the agent's registry, for the node whose slot `slot`
+/// is: apart, since nearly every wrap takes a spare one (SpareAnchors).
+[[gnu::noinline]] static NodeAnchor* newNodeAnchor(Isolate* isolate, IsolateData* record, void* slot) {
+    std::vector<NodeAnchor*>& anchors = record->node_anchors->anchors;
+    // Room for it before it is made (the push_back must not allocate), grown
+    // geometrically: an exact reserve(size + 1) per wrap copied the whole
+    // vector at every node wrap - quadratic in the live anchors (the perf
+    // pair's dom.create-element ran 9.6x, gc_bench's wrapper-churn-nogc 4.7x,
+    // 83f1e0e187b).
+    if (anchors.size() == anchors.capacity()) anchors.reserve(std::max<size_t>(NodeWrapperRegistry::kShrinkFloor, anchors.capacity() * 2));
+    // A collection this allocation starts runs before the anchor exists.
+    NodeAnchor* anchor = cppgc::MakeGarbageCollected<NodeAnchor>(isolate->GetCppHeap()->GetAllocationHandle(), slot);
+    anchors.push_back(anchor);
+    record->node_anchors_made += 1;
+    return anchor;
+}
+
 /// The node wrap's steps 3-5 (design 4.2; step 1, the count, and step 2, the
-/// object - `box`, a fresh `new Global<Object>` the binding made from the
-/// interface's template, with no internal field - are the caller's): a spare
-/// anchor (SpareAnchors) or a new one takes the slot, `box`'s object is
-/// Wrapped with it, and the node's empty `slot` takes the object as a
-/// TracedReference. `box` stays the caller's, holding the wrapper strongly
-/// until it disposes it: no collection can take the wrapper meanwhile.
+/// object, made from the interface's template with no internal field, are the
+/// caller's): a spare anchor (SpareAnchors) or a new one takes the slot,
+/// `object` is Wrapped with it, and the node's empty `slot` takes the object
+/// as a TracedReference.
 ///
 /// No collection sees a half-made wrapper: the anchor's allocation is the
 /// only one that can collect, and it runs before the anchor exists - the
@@ -8330,34 +8345,14 @@ extern "C" bool v8_NodeWrapper_Wrappable(Isolate* isolate, Global<Object>* box) 
 /// TracedReference is made by assignment (Reset), whose store applies V8's
 /// marking barrier when a collection is marking (TracedReferenceStoreMode
 /// kAssigningStore: the slot's holder, the node, is no cppgc object).
-extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, void* slot, bool droppable) {
-    IsolateData* record = isolateData(isolate);
-    NodeWrapperRegistry* registry = record ? record->node_anchors.Get() : nullptr;
-    CppHeap* heap = isolate->GetCppHeap();
-    if (!registry || !heap) {
-        fprintf(stderr, "v8_wrapper: a node wrap on an isolate with no node anchor registry\n");
-        abort();
-    }
-    HandleScope scope(isolate);
-    Local<Object> object = box->Get(isolate);
+V8_INLINE static void linkNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot, bool droppable) {
     // 3. The anchor: one a dropped wrapper left, in the registry already, or
     //    a new one.
     NodeAnchor* anchor = record->spare_anchors.takeNode(slot);
-    if (anchor) {
+    if (anchor) [[likely]] {
         record->node_anchors_reused += 1;
     } else {
-        // Room for it before it is made (the push_back must not allocate),
-        // grown geometrically: an exact reserve(size + 1) per wrap copied the
-        // whole vector at every node wrap - quadratic in the live anchors
-        // (the perf pair's dom.create-element ran 9.6x, gc_bench's
-        // wrapper-churn-nogc 4.7x, 83f1e0e187b).
-        if (registry->anchors.size() == registry->anchors.capacity()) {
-            registry->anchors.reserve(std::max<size_t>(NodeWrapperRegistry::kShrinkFloor, registry->anchors.capacity() * 2));
-        }
-        // A collection this allocation starts runs before the anchor exists.
-        anchor = cppgc::MakeGarbageCollected<NodeAnchor>(heap->GetAllocationHandle(), slot);
-        registry->anchors.push_back(anchor);
-        record->node_anchors_made += 1;
+        anchor = newNodeAnchor(isolate, record, slot);
     }
     NODE_ANCHOR_IN_FRAME(isolate);
     // 4. The wrapper points at it (while a collection marks,
@@ -8375,6 +8370,37 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
     } else {
         traced->Reset(isolate, object);
     }
+}
+
+/// The node wrap's steps 3-5 (`linkNodeWrapper`) for the object `box` holds,
+/// a fresh `new Global<Object>` the binding made from the interface's
+/// template. `box` stays the caller's, holding the wrapper strongly until it
+/// disposes it: no collection can take the wrapper meanwhile.
+extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, void* slot, bool droppable) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->node_anchors.Get() || !isolate->GetCppHeap()) {
+        fprintf(stderr, "v8_wrapper: a node wrap on an isolate with no node anchor registry\n");
+        abort();
+    }
+    HandleScope scope(isolate);
+    linkNodeWrapper(isolate, record, box->Get(isolate), slot, droppable);
+}
+
+/// A plain node's wrapper in one entry (plain_node_wrap.zig; GitHub #650): a
+/// copy of `prepared`'s object - the realm's prepared object of the node's
+/// interface (preparedObject), whose weak handle v8_Context_PreparedObject
+/// made - linked with the node whose empty slot `slot` is. The node keeps no
+/// values for script, so its reference is droppable.
+///
+/// The object is a Local until the slot has it: the copy may collect, and
+/// then the anchor's allocation, both before anything of the node is reached.
+/// No strong handle is made: the caller hands the slot's handle to script
+/// before anything else allocates, as it does with a wrapper `arm` let go.
+extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+    IsolateData* record = isolateData(isolate);
+    HandleScope scope(isolate);
+    linkNodeWrapper(isolate, record, prepared->Get(isolate)->Clone(isolate), slot, true);
+    record->plain_node_wraps += 1;
 }
 
 /// A kept node's wrapper becomes a traced root (design 7 P4: "Kept nodes are
@@ -13964,6 +13990,25 @@ Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Gl
     Local<Object> object;
     if (!tpl->Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&object)) return nullptr;
     return trackHandle(new Global<Object>(isolate, object));
+}
+
+/// The realm's prepared object of the interface, by a weak handle with no
+/// callback (plain_node_wrap.zig): the context alone keeps the object, and
+/// V8 empties the handle in the collection that takes both. OWNED. Null when
+/// the realm has made none, or in the snapshot generator.
+Global<Object>* v8_Context_PreparedObject(Global<Context>* context, uint16_t interface_index) {
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
+    if (!record || interface_index >= record->prepared_slots.size()) return nullptr;
+    const uint16_t slot = record->prepared_slots[interface_index];
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    if (slot == 0 || ctx->GetNumberOfEmbedderDataFields() <= slot) return nullptr;
+    Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
+    if (!kept->IsObject()) return nullptr;
+    Global<Object>* handle = trackHandle(new Global<Object>(isolate, kept.As<Object>()));
+    handle->SetWeak();
+    return handle;
 }
 
 /// The prepared objects `isolate`'s realms have made (preparedObject).

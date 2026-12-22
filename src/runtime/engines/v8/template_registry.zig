@@ -453,7 +453,7 @@ pub fn wrapInstanceAsV8Object(
 
     // Realm-dependent non-configurable members cannot live on an isolate's
     // shared template. The dispatcher has no work for all other interfaces.
-    @import("interface_bindings.zig").installConditionalUnforgeablesByName(interface_name, isolate, context, v8_object);
+    const added_members = @import("interface_bindings.zig").installConditionalUnforgeablesByName(interface_name, isolate, context, v8_object);
 
     // A Location is a Proxy around its ordinary object (HTML 7.2.4's exotic
     // internal methods); every other wrapper is the API object itself. (A
@@ -523,6 +523,10 @@ pub fn wrapInstanceAsV8Object(
                 @import("interface_bindings.zig").Document.installNamedShadows(instance, held) catch |err| {
                     log.warn("a document's wrapper has not every named property shadow: {s}", .{@errorName(err)});
                 };
+            } else if (own_interface and !in_world and !added_members) {
+                // Nothing was done to this wrapper but its link: a node's
+                // next one of the interface here is one entry into V8.
+                @import("plain_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
             }
             return held;
         } else {
