@@ -34,3 +34,28 @@ fn childrenChangeStales() !void {
 test "a children change makes the selection of a document's style resources stale" {
     try helpers.onFreshThread(childrenChangeStales);
 }
+
+/// With the Debug audit on, as in every run of a page: the step for documents that have style resources is skipped at the
+/// change that brings the first one, and the style element's own step has made the selection stale by then.
+fn firstResourceOfAStyle() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const document = page.browser.current_context.?.document_instance.?;
+    const seen = dom.instance_bridge.getNodeBase(document).?.documentBits();
+    try std.testing.expect(!seen.style_resources_seen);
+    try page.run("document.head.appendChild(document.createElement('style')).textContent = 'b { background-image: url(data:,) }'");
+    try std.testing.expect(seen.style_resources_seen);
+    const engine = dom.style.hooks.engineOf(document) orelse return error.NoStyleEngine;
+    const state = engine.resourceState() orelse return error.NoResourceState;
+    try std.testing.expect(state.pending);
+    // And the ways a parser and the other setters bring one.
+    try page.run(
+        \\document.body.insertAdjacentHTML('beforeend', '<style>i { background-image: url(data:,) }</style>');
+        \\document.querySelector('style').append('u { background-image: url(data:,) }');
+        \\document.querySelector('style').replaceChildren('s { background-image: url(data:,) }');
+    );
+}
+
+test "a style element's first url() is no step the audit finds skipped" {
+    try helpers.onFreshThread(firstResourceOfAStyle);
+}
