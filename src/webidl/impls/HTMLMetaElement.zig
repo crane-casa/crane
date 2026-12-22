@@ -37,6 +37,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .post_connection = &postConnectionSteps,
+        .attribute_changed = &attributeChangeSteps,
     };
 };
 

@@ -5526,6 +5526,13 @@ pub const TreeBuilder = struct {
                 if (previous) |last| if (last.node_type == .text and !last.dom_revoked and
                     last.dom_node == live.node and last.dom_generation == live.generation)
                 {
+                    // Step 5 appends to the data the DOM's Text has now. What script wrote
+                    // into it since this parser last did is there and not in this copy (GitHub
+                    // #740); text still pending is only here, and no script ran since it came.
+                    if (self.pending_text != last and !std.mem.eql(u8, last.text_content.toSlice(), live.data)) {
+                        last.text_content.clear();
+                        try last.text_content.appendSlice(live.data);
+                    }
                     try last.text_content.appendSlice(data);
                     self.markTextPending(last);
                     return;

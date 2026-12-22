@@ -19,6 +19,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const document_lifecycle = @import("document_lifecycle.zig");
 const element_data = @import("element_data.zig");
+const instance_bridge = @import("instance_bridge.zig");
 const Hook = @import("hook.zig").Hook;
 
 /// Implementation policy: render blocking expires 30 seconds after the
@@ -206,6 +207,9 @@ pub fn blockExpectLink(element: *runtime.Instance) error{OutOfMemory}!void {
     if (!impl.allows_adding(document)) return;
     const set = impl.of(document) orelse return;
     try set.addExpect(element);
+    // The one place an expect link joins a set: from now on the document's insertions and ID and
+    // name changes process it.
+    if (instance_bridge.getNodeBase(document)) |base| base.documentBits().expect_links_seen = true;
 }
 
 /// Whether `element` is one of `document`'s render-blocking expect links.

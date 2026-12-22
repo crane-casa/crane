@@ -16,8 +16,8 @@
 //! buffer and the data-* name record are freed by the removal, and the
 //! later step reads 0xAA (std.testing.allocator poisons a free). No real
 //! path reaches it today (img's src step, the one step that runs script, runs
-//! last), so the test installs its own two steps (attribute_change_steps
-//! .overrideForTest).
+//! last), so the test gives its div two steps of its own, through a vtable
+//! of its own.
 //!
 //! These name only generated interfaces and src/dom: no impl (AGENTS.md "The
 //! impls boundary").
@@ -27,7 +27,6 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
-const infra = @import("infra");
 
 fn str(text: []const u8) runtime.DOMString {
     return runtime.DOMString.initInterned(text);
@@ -92,16 +91,22 @@ const Page = struct {
 // The red test: a step that changes the element, then a step that reads
 // ============================================================================
 
-/// The two steps the test installs, and what the second saw.
+/// The two steps the test's div declares, and what the second saw.
 const Steps = struct {
     /// What the later step was handed for "data-v", copied at once.
     const Seen = struct { old: ?[]u8, new: ?[]u8 };
     var seen: std.ArrayList(Seen) = .empty;
     var acted = false;
 
-    /// Runs first (the namespace-wide attribute steps run before the
-    /// element type's): on data-v's change to "two", "script" grows the
-    /// same element's list past its capacity and removes data-v.
+    /// The type's steps for one change: "script", then the step that reads
+    /// what it was handed.
+    fn both(element: *runtime.Instance, local_name: []const u8, old: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+        script(element, local_name, old, value, namespace);
+        later(element, local_name, old, value, namespace);
+    }
+
+    /// Runs first: on data-v's change to "two", "script" grows the same
+    /// element's list past its capacity and removes data-v.
     fn script(element: *runtime.Instance, local_name: []const u8, _: ?[]const u8, value: ?[]const u8, _: ?[]const u8) void {
         _ = local_name;
         const new = value orelse return;
@@ -150,8 +155,15 @@ test "a change step whose script grows the list and removes the attribute leaves
     const override = dom.attribute_change_steps.overrideForTest();
     defer override.restore();
     defer Steps.reset();
-    dom.attribute_change_steps.installForAttribute(infra.namespaces.HTML_NAMESPACE, "data-v", .{ .change = &Steps.script });
-    dom.attribute_change_steps.install("div", &Steps.later);
+    // The div's own type declares the two (dom.node_steps), as an img's does: a step for a name
+    // that is not static is only a type's (lane ins653 D16).
+    dom.attribute_change_steps.install("div", &Steps.both);
+    const own: dom.node_steps.Steps = .{ .attribute_changed = &Steps.both };
+    const real = page.div.vtable;
+    var vtable = real.*;
+    vtable.node_steps = &own;
+    page.div.vtable = &vtable;
+    defer page.div.vtable = real;
 
     try Page.set(page.div, "data-v", "one");
     try Page.set(page.div, "data-v", "two");

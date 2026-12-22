@@ -997,6 +997,8 @@ pub fn set_textContent(instance: *runtime.Instance, value: ?runtime.DOMString) a
             // new Text node whose data is string and node document is
             // parent's node document."
             const slice = if (value) |v| v.asSlice() else "";
+            // Where the Text it has cannot be told from the new one: that one, with the new data.
+            if (slice.len > 0 and try dom_module.mutation.replaceOnlyText(node_base, slice)) return;
             var text_base: ?*NodeBase = null;
             if (slice.len > 0) {
                 const text_node = try interfaces.Text.initWith(
@@ -1387,7 +1389,7 @@ fn cloneInto(
     // specifications and pass node, copy, and subtree as parameters." A
     // script's copy inherits "already started" here, so a clone of a script
     // that has run does not run again when it is inserted.
-    try dom_module.cloning_steps.run(node, copy, subtree);
+    try dom_module.node_steps.runCloning(node, copy, subtree);
 
     // Step 4: "If parent is non-null, then append copy to parent." A copy of
     // this clone's appends with every step of "append" that can act on two

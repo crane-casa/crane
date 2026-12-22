@@ -85,11 +85,43 @@ pub fn subtreeMoved(node: *Instance, old_parent: ?*Instance, new_parent: ?*Insta
     if (new_parent) |parent| if (parent != old_parent) resetIfLegendOfDisabledFieldset(node, parent);
 }
 
-/// An attribute in no namespace changed on `element`.
-pub fn attributeChanged(element: *Instance, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
+/// Whether a form owner is KEPT in `node`'s document, or for an element of
+/// its subtree: a parser association or an ID observer of the document, a
+/// form of the document with past names, a form-associated custom element
+/// `node` carries. With none, `subtreeMoved` and `attributeChanged` do
+/// nothing - which is what a document whose sticky bit
+/// (NodeBase.DocumentBits.form_owners_seen, set where each is made) is clear
+/// says; dom.mutation's and Element's Debug checks ask here.
+pub fn ownersKept(node: *Instance) bool {
+    const base = dom.instance_bridge.getNodeBase(node) orelse return false;
+    if (base.getNodeDocument()) |document| if (document.registeredInstance()) |instance| {
+        if (dom.document_internals.parserFormAssociations(instance)) |list| if (list.items.len != 0) return true;
+    };
+    if (past_names.registryOf(node.ctx)) |registry| if (registry.hasFormIn(dom.form_past_names.documentOf(base))) return true;
+    const state = activeState(node.ctx) orelse return false;
+    var observing = state.form_id_observers.by_element.iterator();
+    while (observing.next()) |entry| {
+        const element = entry.key_ptr.*;
+        if (runtime.SlabAllocator.generationOf(element) != entry.value_ptr.generation) continue;
+        const observer = dom.instance_bridge.getNodeBase(element) orelse continue;
+        if (dom.form_past_names.documentOf(observer) == dom.form_past_names.documentOf(base)) return true;
+    }
+    var walk = dom.tree_helpers.ShadowIncludingWalk.init(base);
+    while (walk.next()) |current| {
+        if (current.node_type != ELEMENT_NODE or current.element.customElementState() != .custom) continue;
+        if (instanceOf(current)) |element| if (ce.isFormAssociated(element)) return true;
+    }
+    return false;
+}
+
+/// An attribute in no namespace changed on `element`: the form steps its
+/// name has (`steps`). The first two are plain form controls' too, on a page
+/// with no form-associated custom element; only the third asks for one.
+pub fn attributeChanged(element: *Instance, steps: dom.attribute_change_steps.OwnSteps, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
     // A form attribute set, changed or removed resets a parser association.
-    form_associated.parserAssociationAttributeChanged(element, local_name);
-    past_names.attributeChanged(element, local_name);
+    if (steps.form_association) form_associated.parserAssociationAttributeChanged(element, local_name);
+    if (steps.form_past_names) past_names.attributeChanged(element, local_name);
+    if (!steps.form_owner) return;
     const state = activeState(element.ctx) orelse return;
     if (std.mem.eql(u8, local_name, "id")) {
         if (state.form_id_observers.count() == 0) return;

@@ -385,135 +385,141 @@ pub const NameId = enum(u32) {
 /// (setAttributeNS(null, "FOO") is not "foo").
 pub const names = [_][]const u8{
     // HTML's attribute index.
-    "abbr",                        "accept",                          "accept-charset",           "accesskey",                 "action",
-    "allow",                       "allowfullscreen",                 "alpha",                    "alt",                       "as",
-    "async",                       "autocapitalize",                  "autocomplete",             "autocorrect",               "autofocus",
-    "autoplay",                    "blocking",                        "charset",                  "checked",                   "cite",
-    "class",                       "closedby",                        "color",                    "colorspace",                "cols",
-    "colspan",                     "command",                         "commandfor",               "content",                   "contenteditable",
-    "controls",                    "coords",                          "crossorigin",              "data",                      "datetime",
-    "decoding",                    "default",                         "defer",                    "dir",                       "dirname",
-    "disabled",                    "download",                        "draggable",                "enctype",                   "enterkeyhint",
-    "fetchpriority",               "for",                             "form",                     "formaction",                "formenctype",
-    "formmethod",                  "formnovalidate",                  "formtarget",               "headers",                   "headingoffset",
-    "headingreset",                "height",                          "hidden",                   "high",                      "href",
-    "hreflang",                    "http-equiv",                      "id",                       "imagesizes",                "imagesrcset",
-    "inert",                       "inputmode",                       "integrity",                "is",                        "ismap",
-    "itemid",                      "itemprop",                        "itemref",                  "itemscope",                 "itemtype",
-    "kind",                        "label",                           "lang",                     "list",                      "loading",
-    "loop",                        "low",                             "max",                      "maxlength",                 "media",
-    "method",                      "min",                             "minlength",                "multiple",                  "muted",
-    "name",                        "nomodule",                        "nonce",                    "novalidate",                "open",
-    "optimum",                     "pattern",                         "ping",                     "placeholder",               "playsinline",
-    "popover",                     "popovertarget",                   "popovertargetaction",      "poster",                    "preload",
-    "readonly",                    "referrerpolicy",                  "rel",                      "required",                  "reversed",
-    "rows",                        "rowspan",                         "sandbox",                  "scope",                     "selected",
-    "shadowrootclonable",          "shadowrootcustomelementregistry", "shadowrootdelegatesfocus", "shadowrootmode",            "shadowrootserializable",
-    "shadowrootslotassignment",    "shape",                           "size",                     "sizes",                     "slot",
-    "span",                        "spellcheck",                      "src",                      "srcdoc",                    "srclang",
-    "srcset",                      "start",                           "step",                     "style",                     "tabindex",
-    "target",                      "title",                           "translate",                "type",                      "usemap",
+    "abbr",                        "accept",                          "accept-charset",           "accesskey",            "action",
+    "allow",                       "allowfullscreen",                 "alpha",                    "alt",                  "as",
+    "async",                       "autocapitalize",                  "autocomplete",             "autocorrect",          "autofocus",
+    "autoplay",                    "blocking",                        "charset",                  "checked",              "cite",
+    "class",                       "closedby",                        "color",                    "colorspace",           "cols",
+    "colspan",                     "command",                         "commandfor",               "content",              "contenteditable",
+    "controls",                    "coords",                          "crossorigin",              "data",                 "datetime",
+    "decoding",                    "default",                         "defer",                    "dir",                  "dirname",
+    "disabled",                    "download",                        "draggable",                "enctype",              "enterkeyhint",
+    "fetchpriority",               "for",                             "form",                     "formaction",           "formenctype",
+    "formmethod",                  "formnovalidate",                  "formtarget",               "headers",              "headingoffset",
+    "headingreset",                "height",                          "hidden",                   "high",                 "href",
+    "hreflang",                    "http-equiv",                      "id",                       "imagesizes",           "imagesrcset",
+    "inert",                       "inputmode",                       "integrity",                "is",                   "ismap",
+    "itemid",                      "itemprop",                        "itemref",                  "itemscope",            "itemtype",
+    "kind",                        "label",                           "lang",                     "list",                 "loading",
+    "loop",                        "low",                             "max",                      "maxlength",            "media",
+    "method",                      "min",                             "minlength",                "multiple",             "muted",
+    "name",                        "nomodule",                        "nonce",                    "novalidate",           "open",
+    "optimum",                     "pattern",                         "ping",                     "placeholder",          "playsinline",
+    "popover",                     "popovertarget",                   "popovertargetaction",      "poster",               "preload",
+    "readonly",                    "referrerpolicy",                  "rel",                      "required",             "reversed",
+    "rows",                        "rowspan",                         "sandbox",                  "scope",                "selected",
+    "shadowrootclonable",          "shadowrootcustomelementregistry", "shadowrootdelegatesfocus", "shadowrootmode",       "shadowrootserializable",
+    "shadowrootslotassignment",    "shape",                           "size",                     "sizes",                "slot",
+    "span",                        "spellcheck",                      "src",                      "srcdoc",               "srclang",
+    "srcset",                      "start",                           "step",                     "style",                "tabindex",
+    "target",                      "title",                           "translate",                "type",                 "usemap",
     "value",                       "width",                           "wrap",                     "writingsuggestions",
 
     // Event handler content attributes.
-           "onabort",
-    "onafterprint",                "onanimationcancel",               "onanimationend",           "onanimationiteration",      "onanimationstart",
-    "onauxclick",                  "onbeforeinput",                   "onbeforematch",            "onbeforeprint",             "onbeforetoggle",
-    "onbeforeunload",              "onblur",                          "oncancel",                 "oncanplay",                 "oncanplaythrough",
-    "onchange",                    "onclick",                         "onclose",                  "oncommand",                 "oncontextlost",
-    "oncontextmenu",               "oncontextrestored",               "oncopy",                   "oncuechange",               "oncut",
-    "ondblclick",                  "ondrag",                          "ondragend",                "ondragenter",               "ondragleave",
-    "ondragover",                  "ondragstart",                     "ondrop",                   "ondurationchange",          "onemptied",
-    "onended",                     "onerror",                         "onfocus",                  "onformdata",                "ongotpointercapture",
-    "onhashchange",                "oninput",                         "oninvalid",                "onkeydown",                 "onkeypress",
-    "onkeyup",                     "onlanguagechange",                "onload",                   "onloadeddata",              "onloadedmetadata",
-    "onloadstart",                 "onlostpointercapture",            "onmessage",                "onmessageerror",            "onmousedown",
-    "onmouseenter",                "onmouseleave",                    "onmousemove",              "onmouseout",                "onmouseover",
-    "onmouseup",                   "onoffline",                       "ononline",                 "onpagehide",                "onpagereveal",
-    "onpageshow",                  "onpageswap",                      "onpaste",                  "onpause",                   "onplay",
-    "onplaying",                   "onpointercancel",                 "onpointerdown",            "onpointerenter",            "onpointerleave",
-    "onpointermove",               "onpointerout",                    "onpointerover",            "onpointerrawupdate",        "onpointerup",
-    "onpopstate",                  "onprogress",                      "onratechange",             "onrejectionhandled",        "onreset",
-    "onresize",                    "onscroll",                        "onscrollend",              "onsecuritypolicyviolation", "onseeked",
-    "onseeking",                   "onselect",                        "onselectionchange",        "onselectstart",             "onslotchange",
-    "onstalled",                   "onstorage",                       "onsubmit",                 "onsuspend",                 "ontimeupdate",
-    "ontoggle",                    "ontouchcancel",                   "ontouchend",               "ontouchmove",               "ontouchstart",
-    "ontransitioncancel",          "ontransitionend",                 "ontransitionrun",          "ontransitionstart",         "onunhandledrejection",
-    "onunload",                    "onvolumechange",                  "onwaiting",                "onwebkitanimationend",      "onwebkitanimationiteration",
-    "onwebkitanimationstart",      "onwebkittransitionend",           "onwheel",
+      "onabort",
+    "onafterprint",                "onanimationcancel",               "onanimationend",           "onanimationiteration", "onanimationstart",
+    "onauxclick",                  "onbeforeinput",                   "onbeforematch",            "onbeforeprint",        "onbeforetoggle",
+    "onbeforeunload",              "onblur",                          "oncancel",                 "oncanplay",            "oncanplaythrough",
+    "onchange",                    "onclick",                         "onclose",                  "oncommand",            "oncontextlost",
+    "oncontextmenu",               "oncontextrestored",               "oncopy",                   "oncuechange",          "oncut",
+    "ondblclick",                  "ondrag",                          "ondragend",                "ondragenter",          "ondragleave",
+    "ondragover",                  "ondragstart",                     "ondrop",                   "ondurationchange",     "onemptied",
+    "onended",                     "onerror",                         "onfocus",                  "onformdata",           "ongotpointercapture",
+    "onhashchange",                "oninput",                         "oninvalid",                "onkeydown",            "onkeypress",
+    "onkeyup",                     "onlanguagechange",                "onload",                   "onloadeddata",         "onloadedmetadata",
+    "onloadstart",                 "onlostpointercapture",            "onmessage",                "onmessageerror",       "onmousedown",
+    "onmouseenter",                "onmouseleave",                    "onmousemove",              "onmouseout",           "onmouseover",
+    "onmouseup",                   "onoffline",                       "ononline",                 "onorientationchange",  "onpagehide",
+    "onpagereveal",                "onpageshow",                      "onpageswap",               "onpaste",              "onpause",
+    "onplay",                      "onplaying",                       "onpointercancel",          "onpointerdown",        "onpointerenter",
+    "onpointerleave",              "onpointermove",                   "onpointerout",             "onpointerover",        "onpointerrawupdate",
+    "onpointerup",                 "onpopstate",                      "onprogress",               "onratechange",         "onrejectionhandled",
+    "onreset",                     "onresize",                        "onscroll",                 "onscrollend",          "onsecuritypolicyviolation",
+    "onseeked",                    "onseeking",                       "onselect",                 "onselectionchange",    "onselectstart",
+    "onslotchange",                "onstalled",                       "onstorage",                "onsubmit",             "onsuspend",
+    "ontimeupdate",                "ontoggle",                        "ontouchcancel",            "ontouchend",           "ontouchmove",
+    "ontouchstart",                "ontransitioncancel",              "ontransitionend",          "ontransitionrun",      "ontransitionstart",
+    "onunhandledrejection",        "onunload",                        "onvolumechange",           "onwaiting",            "onwebkitanimationend",
+    "onwebkitanimationiteration",  "onwebkitanimationstart",          "onwebkittransitionend",    "onwheel",
+
+    // GlobalEventHandlers' others (its generated mixin): every handler's name is static, which
+    // Element's change steps rely on and check (`requireStatic`).
+                 "onbeforexrselect",
+    "onfencedtreeclick",           "oninstallresult",                 "onsnapchanged",            "onsnapchanging",
 
     // Obsolete and presentational attributes HTML 15 and 16 still read.
-                     "align",                     "alink",
-    "archive",                     "axis",                            "background",               "bgcolor",                   "border",
-    "bordercolor",                 "bottommargin",                    "cellpadding",              "cellspacing",               "char",
-    "charoff",                     "classid",                         "clear",                    "code",                      "codebase",
-    "codetype",                    "compact",                         "declare",                  "direction",                 "event",
-    "face",                        "frame",                           "frameborder",              "hspace",                    "language",
-    "leftmargin",                  "link",                            "longdesc",                 "lowsrc",                    "manifest",
-    "marginheight",                "marginwidth",                     "nohref",                   "noshade",                   "nowrap",
-    "profile",                     "rev",                             "rightmargin",              "rules",                     "scheme",
-    "scrollamount",                "scrolldelay",                     "scrolling",                "standby",                   "summary",
-    "text",                        "topmargin",                       "truespeed",                "valign",                    "valuetype",
-    "version",                     "vlink",                           "vspace",                   "behavior",                  "allowtransparency",
+          "align",
+    "alink",                       "archive",                         "axis",                     "background",           "bgcolor",
+    "border",                      "bordercolor",                     "bottommargin",             "cellpadding",          "cellspacing",
+    "char",                        "charoff",                         "classid",                  "clear",                "code",
+    "codebase",                    "codetype",                        "compact",                  "declare",              "direction",
+    "event",                       "face",                            "frame",                    "frameborder",          "hspace",
+    "language",                    "leftmargin",                      "link",                     "longdesc",             "lowsrc",
+    "manifest",                    "marginheight",                    "marginwidth",              "nohref",               "noshade",
+    "nowrap",                      "profile",                         "rev",                      "rightmargin",          "rules",
+    "scheme",                      "scrollamount",                    "scrolldelay",              "scrolling",            "standby",
+    "summary",                     "text",                            "topmargin",                "truespeed",            "valign",
+    "valuetype",                   "version",                         "vlink",                    "vspace",               "behavior",
+    "allowtransparency",
 
     // ARIA.
-    "role",                        "aria-activedescendant",           "aria-atomic",              "aria-autocomplete",         "aria-braillelabel",
-    "aria-brailleroledescription", "aria-busy",                       "aria-checked",             "aria-colcount",             "aria-colindex",
-    "aria-colindextext",           "aria-colspan",                    "aria-controls",            "aria-current",              "aria-describedby",
-    "aria-description",            "aria-details",                    "aria-disabled",            "aria-dropeffect",           "aria-errormessage",
-    "aria-expanded",               "aria-flowto",                     "aria-grabbed",             "aria-haspopup",             "aria-hidden",
-    "aria-invalid",                "aria-keyshortcuts",               "aria-label",               "aria-labelledby",           "aria-level",
-    "aria-live",                   "aria-modal",                      "aria-multiline",           "aria-multiselectable",      "aria-orientation",
-    "aria-owns",                   "aria-placeholder",                "aria-posinset",            "aria-pressed",              "aria-readonly",
-    "aria-relevant",               "aria-required",                   "aria-roledescription",     "aria-rowcount",             "aria-rowindex",
-    "aria-rowindextext",           "aria-rowspan",                    "aria-selected",            "aria-setsize",              "aria-sort",
-    "aria-valuemax",               "aria-valuemin",                   "aria-valuenow",            "aria-valuetext",
+              "role",                            "aria-activedescendant",    "aria-atomic",          "aria-autocomplete",
+    "aria-braillelabel",           "aria-brailleroledescription",     "aria-busy",                "aria-checked",         "aria-colcount",
+    "aria-colindex",               "aria-colindextext",               "aria-colspan",             "aria-controls",        "aria-current",
+    "aria-describedby",            "aria-description",                "aria-details",             "aria-disabled",        "aria-dropeffect",
+    "aria-errormessage",           "aria-expanded",                   "aria-flowto",              "aria-grabbed",         "aria-haspopup",
+    "aria-hidden",                 "aria-invalid",                    "aria-keyshortcuts",        "aria-label",           "aria-labelledby",
+    "aria-level",                  "aria-live",                       "aria-modal",               "aria-multiline",       "aria-multiselectable",
+    "aria-orientation",            "aria-owns",                       "aria-placeholder",         "aria-posinset",        "aria-pressed",
+    "aria-readonly",               "aria-relevant",                   "aria-required",            "aria-roledescription", "aria-rowcount",
+    "aria-rowindex",               "aria-rowindextext",               "aria-rowspan",             "aria-selected",        "aria-setsize",
+    "aria-sort",                   "aria-valuemax",                   "aria-valuemin",            "aria-valuenow",        "aria-valuetext",
 
     // RDFa and Open Graph names real pages carry on meta and other elements.
-               "property",
-    "about",                       "typeof",                          "vocab",                    "resource",                  "prefix",
+    "property",                    "about",                           "typeof",                   "vocab",                "resource",
+    "prefix",
 
     // SVG: the names "adjust SVG attributes" makes, then common lowercase ones.
-    "attributeName",               "attributeType",                   "baseFrequency",            "baseProfile",               "calcMode",
-    "clipPathUnits",               "diffuseConstant",                 "edgeMode",                 "filterUnits",               "glyphRef",
-    "gradientTransform",           "gradientUnits",                   "kernelMatrix",             "kernelUnitLength",          "keyPoints",
-    "keySplines",                  "keyTimes",                        "lengthAdjust",             "limitingConeAngle",         "markerHeight",
-    "markerUnits",                 "markerWidth",                     "maskContentUnits",         "maskUnits",                 "numOctaves",
-    "pathLength",                  "patternContentUnits",             "patternTransform",         "patternUnits",              "pointsAtX",
-    "pointsAtY",                   "pointsAtZ",                       "preserveAlpha",            "preserveAspectRatio",       "primitiveUnits",
-    "refX",                        "refY",                            "repeatCount",              "repeatDur",                 "requiredExtensions",
-    "requiredFeatures",            "specularConstant",                "specularExponent",         "spreadMethod",              "startOffset",
-    "stdDeviation",                "stitchTiles",                     "surfaceScale",             "systemLanguage",            "tableValues",
-    "targetX",                     "targetY",                         "textLength",               "viewBox",                   "viewTarget",
-    "xChannelSelector",            "yChannelSelector",                "zoomAndPan",               "d",                         "fill",
-    "stroke",                      "x",                               "y",                        "x1",                        "y1",
-    "x2",                          "y2",                              "cx",                       "cy",                        "r",
-    "rx",                          "ry",                              "dx",                       "dy",                        "fr",
-    "fx",                          "fy",                              "points",                   "transform",                 "opacity",
-    "fill-opacity",                "fill-rule",                       "stroke-width",             "stroke-opacity",            "stroke-linecap",
-    "stroke-linejoin",             "stroke-dasharray",                "stroke-dashoffset",        "stroke-miterlimit",         "clip-path",
-    "clip-rule",                   "mask",                            "filter",                   "offset",                    "stop-color",
-    "stop-opacity",                "font-family",                     "font-size",                "font-weight",               "font-style",
-    "font-variant",                "font-stretch",                    "text-anchor",              "text-decoration",           "dominant-baseline",
-    "alignment-baseline",          "baseline-shift",                  "letter-spacing",           "word-spacing",              "writing-mode",
-    "visibility",                  "display",                         "overflow",                 "color-interpolation",       "color-interpolation-filters",
-    "flood-color",                 "flood-opacity",                   "lighting-color",           "marker-start",              "marker-mid",
-    "marker-end",                  "vector-effect",                   "paint-order",              "pointer-events",            "shape-rendering",
-    "text-rendering",              "image-rendering",                 "cursor",                   "focusable",                 "in",
-    "in2",                         "result",                          "mode",                     "operator",                  "k1",
-    "k2",                          "k3",                              "k4",                       "values",                    "begin",
-    "dur",                         "end",                             "from",                     "to",                        "by",
-    "rotate",                      "scale",                           "order",                    "radius",                    "azimuth",
-    "elevation",                   "amplitude",                       "exponent",                 "intercept",                 "slope",
-    "seed",                        "path",
+                         "attributeName",                   "attributeType",            "baseFrequency",        "baseProfile",
+    "calcMode",                    "clipPathUnits",                   "diffuseConstant",          "edgeMode",             "filterUnits",
+    "glyphRef",                    "gradientTransform",               "gradientUnits",            "kernelMatrix",         "kernelUnitLength",
+    "keyPoints",                   "keySplines",                      "keyTimes",                 "lengthAdjust",         "limitingConeAngle",
+    "markerHeight",                "markerUnits",                     "markerWidth",              "maskContentUnits",     "maskUnits",
+    "numOctaves",                  "pathLength",                      "patternContentUnits",      "patternTransform",     "patternUnits",
+    "pointsAtX",                   "pointsAtY",                       "pointsAtZ",                "preserveAlpha",        "preserveAspectRatio",
+    "primitiveUnits",              "refX",                            "refY",                     "repeatCount",          "repeatDur",
+    "requiredExtensions",          "requiredFeatures",                "specularConstant",         "specularExponent",     "spreadMethod",
+    "startOffset",                 "stdDeviation",                    "stitchTiles",              "surfaceScale",         "systemLanguage",
+    "tableValues",                 "targetX",                         "targetY",                  "textLength",           "viewBox",
+    "viewTarget",                  "xChannelSelector",                "yChannelSelector",         "zoomAndPan",           "d",
+    "fill",                        "stroke",                          "x",                        "y",                    "x1",
+    "y1",                          "x2",                              "y2",                       "cx",                   "cy",
+    "r",                           "rx",                              "ry",                       "dx",                   "dy",
+    "fr",                          "fx",                              "fy",                       "points",               "transform",
+    "opacity",                     "fill-opacity",                    "fill-rule",                "stroke-width",         "stroke-opacity",
+    "stroke-linecap",              "stroke-linejoin",                 "stroke-dasharray",         "stroke-dashoffset",    "stroke-miterlimit",
+    "clip-path",                   "clip-rule",                       "mask",                     "filter",               "offset",
+    "stop-color",                  "stop-opacity",                    "font-family",              "font-size",            "font-weight",
+    "font-style",                  "font-variant",                    "font-stretch",             "text-anchor",          "text-decoration",
+    "dominant-baseline",           "alignment-baseline",              "baseline-shift",           "letter-spacing",       "word-spacing",
+    "writing-mode",                "visibility",                      "display",                  "overflow",             "color-interpolation",
+    "color-interpolation-filters", "flood-color",                     "flood-opacity",            "lighting-color",       "marker",
+    "marker-start",                "marker-mid",                      "marker-end",               "vector-effect",        "paint-order",
+    "pointer-events",              "shape-rendering",                 "text-rendering",           "image-rendering",      "cursor",
+    "focusable",                   "in",                              "in2",                      "result",               "mode",
+    "operator",                    "k1",                              "k2",                       "k3",                   "k4",
+    "values",                      "begin",                           "dur",                      "end",                  "from",
+    "to",                          "by",                              "rotate",                   "scale",                "order",
+    "radius",                      "azimuth",                         "elevation",                "amplitude",            "exponent",
+    "intercept",                   "slope",                           "seed",                     "path",
 
     // MathML: "adjust MathML attributes" and the presentation attributes.
-                               "definitionURL",            "mathvariant",               "displaystyle",
-    "scriptlevel",                 "mathcolor",                       "mathbackground",           "mathsize",                  "linethickness",
-    "stretchy",                    "symmetric",                       "largeop",                  "movablelimits",             "accent",
-    "accentunder",                 "lspace",                          "rspace",                   "fence",                     "separator",
-    "minsize",                     "maxsize",                         "columnspan",               "rowspacing",                "columnspacing",
-    "notation",                    "encoding",
+                    "definitionURL",
+    "mathvariant",                 "displaystyle",                    "scriptlevel",              "mathcolor",            "mathbackground",
+    "mathsize",                    "linethickness",                   "stretchy",                 "symmetric",            "largeop",
+    "movablelimits",               "accent",                          "accentunder",              "lspace",               "rspace",
+    "fence",                       "separator",                       "minsize",                  "maxsize",              "columnspan",
+    "rowspacing",                  "columnspacing",                   "notation",                 "encoding",
 };
 
 /// HTML "adjust foreign attributes": the names the parser puts in a
@@ -579,6 +585,48 @@ pub fn staticId(namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const
 pub inline fn staticRecord(id: NameId) *const QualifiedName {
     return &static_records[@backingInt(id)];
 }
+
+/// A set of static names, one bit a name: whether an attribute's name is one of a few is one load
+/// and one shift, with no name decoded (lane ins653 D19). Only static ids are in one: a name made
+/// at run time that spells a static one carries the static id ([ruling ins653-27]), so a name with
+/// a dynamic id is none of them.
+pub const NameSet = struct {
+    words: [word_count]u64 = @splat(0),
+
+    const word_count = (static_records.len + 63) / 64;
+
+    /// The attributes in no namespace of these local names, each one of `names`.
+    pub fn of(comptime local_names: []const []const u8) NameSet {
+        return comptime names: {
+            var set: NameSet = .{};
+            for (local_names) |name| {
+                const index = @backingInt(comptimeLocalId(name));
+                set.words[index / 64] |= @as(u64, 1) << @intCast(index % 64);
+            }
+            break :names set;
+        };
+    }
+
+    /// This set and `other`'s names.
+    pub fn with(self: NameSet, other: NameSet) NameSet {
+        var both: NameSet = undefined;
+        for (&both.words, self.words, other.words) |*word, a, b| word.* = a | b;
+        return both;
+    }
+
+    pub fn isEmpty(self: *const NameSet) bool {
+        for (self.words) |word| if (word != 0) return false;
+        return true;
+    }
+
+    pub inline fn has(self: *const NameSet, id: NameId) bool {
+        const index = @backingInt(id);
+        const word = index / 64;
+        // A dynamic id has the top bit: past every word.
+        if (word >= word_count) return false;
+        return self.words[word] >> @intCast(index % 64) & 1 != 0;
+    }
+};
 
 /// The record `id` names: a static one, or one of `table`'s (which a dynamic
 /// id needs: its element's Browser's, `tableOf`).

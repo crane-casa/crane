@@ -54,7 +54,7 @@ fn exercise(comptime svg: bool, comptime oom: bool) !void {
         try testing.expectEqualStrings("private", borrowed);
         // The cloning hook's owned copy fails without dropping the old slot
         // or aliasing the source. Normal cloneNode is exercised below.
-        try testing.expectError(error.OutOfMemory, dom.cloning_steps.run(original, copy, false));
+        try testing.expectError(error.OutOfMemory, dom.node_steps.runCloning(original, copy, false));
         try testing.expectError(error.OutOfMemory, I.set_nonce(original, runtime.DOMString.initInterned("replacement")));
         try testing.expectError(error.OutOfMemory, I.get_nonce(original));
         failing.fail_index = std.math.maxInt(usize);
