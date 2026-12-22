@@ -60,6 +60,7 @@ const platform_anchor = @import("platform_anchor.zig");
 const protocol_worlds_mod = @import("protocol_worlds.zig");
 const tombstones = @import("webidl").utils.tombstones;
 pub const WorldRecords = @import("world_records.zig").WorldRecords;
+pub const UnwrappedOwners = @import("unwrapped_owners.zig").UnwrappedOwners;
 /// Every map keyed by an instance hashes it under a seed of its own
 /// (infra.address_map): this cache's end frees objects by walking `cache`,
 /// and the slab issues their slots again in that order.
@@ -1267,13 +1268,9 @@ fn traceUnwrapped(data: ?*anyopaque, raw_registry: ?*anyopaque, visitor: ?*anyop
     if (registry.ended) return;
     var tracer: node_wrappers.Tracer = .{ .visitor = vis, .registry = registry };
     for (caches.items) |cache| {
-        if (cache.is_tearing_down or cache.unwrapped_traced_owners.count() == 0) continue;
-        var it = cache.unwrapped_traced_owners.iterator();
-        while (it.next()) |entry| {
-            const owner = entry.key_ptr.*;
-            const gen = entry.value_ptr.*;
-            if (runtime.SlabAllocator.generationOf(owner) != gen) continue;
-            if (runtime.instance_lifecycle.isCleanupStarted(owner)) continue;
+        if (cache.is_tearing_down) continue;
+        var owners = cache.unwrapped_traced_owners.iterator();
+        while (owners.next()) |owner| {
             const trace = owner.vtable.trace_held_nodes orelse continue;
             registry.in_walk = true;
             defer registry.in_walk = false;
@@ -1299,19 +1296,13 @@ pub fn noteUnwrappedTracedOwner(owner: *runtime.Instance) error{OutOfMemory}!voi
         if (!cache.registered) return error.OutOfMemory;
     }
     node_wrappers.noteWrapWaits(owner);
-    cache.pruneDeadUnwrappedTracedOwners();
-    if (cache.walks == 0) cache.unwrapped_guard.beforeInsert(&cache.unwrapped_traced_owners);
-    const generation = runtime.SlabAllocator.generationOf(owner);
-    try cache.unwrapped_traced_owners.put(cache.allocator, owner, generation);
+    try cache.unwrapped_traced_owners.note(cache.allocator, owner, cache.walks != 0);
 }
 
 /// Remove any pending unwrapped-owner trace registration for `owner`.
 pub fn forgetUnwrappedTracedOwner(owner: *runtime.Instance) void {
     const cache = cacheOf(owner) orelse return;
-    if (cache.unwrapped_traced_owners.count() == 0) return;
-    if (cache.unwrapped_traced_owners.remove(owner)) {
-        cache.unwrapped_guard.noteRemoval(&cache.unwrapped_traced_owners);
-    }
+    cache.unwrapped_traced_owners.remove(owner);
 }
 
 /// A collection took `raw`'s wrapper, and the record's handle is Reset and
@@ -1847,12 +1838,9 @@ pub const WrapperCache = struct {
 
     /// Unwrapped owners whose TracedHold values must survive full collections
     /// until they receive a wrapper (`noteUnwrappedTracedOwner`, lane rc9):
-    /// keyed by instance pointer -> slab generation, traced during every full
-    /// collection's atomic pause (`traceUnwrapped`), and removed on first wrap
-    /// or unwrapped teardown.
-    unwrapped_traced_owners: address_map.AddressHashMapUnmanaged(*runtime.Instance, u64) = .empty,
-    unwrapped_guard: tombstones.TombstoneGuard = .{},
-    unwrapped_prune_watermark: usize = small_deferred_map,
+    /// traced during every full collection's atomic pause (`traceUnwrapped`),
+    /// and removed on first wrap or unwrapped teardown.
+    unwrapped_traced_owners: UnwrappedOwners = .{},
 
     /// Past `small_deferred_map` owners, `deferEdge` prunes dead owners'
     /// edges only once the map has grown to this many - then to twice what
@@ -2099,8 +2087,7 @@ pub const WrapperCache = struct {
     /// a keep, an edge, a value held for script - or it is to be tied to the wrapper the object has in another world.
     /// `setConstructed` does each.
     pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
-        if (self.unwrapped_traced_owners.count() != 0 and self.unwrapped_traced_owners.contains(instance)) return true;
-        return self.keepOrEdgeWaits(instance) or
+        return self.unwrapped_traced_owners.get(instance) != null or self.keepOrEdgeWaits(instance) or
             protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
     }
 
@@ -2118,9 +2105,8 @@ pub const WrapperCache = struct {
 
     /// `instance` has a wrapper from here, whose anchor traces the values it holds for script: the realm's list of
     /// unwrapped owners does no more (`noteUnwrappedTracedOwner`).
-    pub fn tracedByWrapper(self: *Self, instance: *runtime.Instance) void {
-        if (self.unwrapped_traced_owners.count() != 0 and self.unwrapped_traced_owners.remove(instance))
-            self.unwrapped_guard.noteRemoval(&self.unwrapped_traced_owners);
+    pub inline fn tracedByWrapper(self: *Self, instance: *runtime.Instance) void {
+        self.unwrapped_traced_owners.remove(instance);
     }
 
     /// `entry` is its instance's record no more. It calls nothing and
@@ -3417,13 +3403,7 @@ pub const WrapperCache = struct {
         self.drawDeferredEdges(instance, entry.stamp.generation, wrapper);
         // Owner is now wrapped (in its own realm or an isolated world): its
         // wrapper's HolderAnchor traces its TracedHold values from here on.
-        if (own_cache) |oc| {
-            if (oc.unwrapped_traced_owners.count() != 0) {
-                if (oc.unwrapped_traced_owners.remove(instance)) {
-                    oc.unwrapped_guard.noteRemoval(&oc.unwrapped_traced_owners);
-                }
-            }
-        }
+        if (own_cache) |oc| oc.unwrapped_traced_owners.remove(instance);
         // In a Browser that made an isolated world: this wrapper and the
         // object's wrappers in the other realms of its group keep each other,
         // and a world's wrap of an object whose edges still wait in its own
@@ -3480,31 +3460,8 @@ pub const WrapperCache = struct {
         defer node_wrappers.arm(isolate, instance, adopted);
         // Edges traced from the node before script saw it.
         self.drawDeferredEdges(instance, generation, adopted.handle);
-        if (self.unwrapped_traced_owners.count() != 0) {
-            if (self.unwrapped_traced_owners.remove(instance)) {
-                self.unwrapped_guard.noteRemoval(&self.unwrapped_traced_owners);
-            }
-        }
+        self.unwrapped_traced_owners.remove(instance);
         return adopted.handle;
-    }
-
-    /// Prune dead entries from `unwrapped_traced_owners` (same watermark
-    /// policy as `edges_before_wrap`: safety net if an unwrapped owner was
-    /// freed without calling `forgetUnwrappedTracedOwner`).
-    fn pruneDeadUnwrappedTracedOwners(self: *Self) void {
-        const count = self.unwrapped_traced_owners.count();
-        if (count < self.unwrapped_prune_watermark) return;
-        var it = self.unwrapped_traced_owners.iterator();
-        while (it.next()) |entry| {
-            const owner = entry.key_ptr.*;
-            const gen = entry.value_ptr.*;
-            if (runtime.SlabAllocator.generationOf(owner) != gen or runtime.instance_lifecycle.isCleanupStarted(owner)) {
-                self.unwrapped_traced_owners.removeByPtr(entry.key_ptr);
-                self.unwrapped_guard.noteRemoval(&self.unwrapped_traced_owners);
-            }
-        }
-        const remaining = self.unwrapped_traced_owners.count();
-        self.unwrapped_prune_watermark = @max(small_deferred_map, remaining *| 2);
     }
 
     /// Clear the entire cache
