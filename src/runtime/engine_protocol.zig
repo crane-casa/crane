@@ -2175,7 +2175,8 @@ pub const InspectorGroup = u64;
 /// an event - as UTF-8 JSON, BORROWED for the call. Called on the agent's
 /// thread from inside the engine (a dispatch, a script that logs, a microtask
 /// checkpoint): the host queues the message and calls no engine operation of
-/// this session from it.
+/// this session from it. An agent that is killed (`killAgent`, [memory_limit])
+/// sends none any more: a command it was running then stays unanswered.
 pub const InspectorChannel = struct {
     context: ?*anyopaque,
     send: *const fn (context: ?*anyopaque, message: []const u8) void,
