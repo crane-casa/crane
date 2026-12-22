@@ -1383,6 +1383,63 @@ test "fuzz (version 5): relatively positioned boxes moved, in flow, inline, floa
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 5);
 }
 
+/// A relatively positioned box of `style` whose left and right insets are both
+/// set: the containing block's direction says which one moves it (CSS 2 9.4.3) -
+/// 10px to the right in an ltr one, 30px to the left in an rtl one.
+fn movedBySide(style: LayoutStyle) LayoutStyle {
+    var s = sized(style, 20, 10);
+    s.position = .relative;
+    s.inset[3] = LayoutLength.fixed(10);
+    s.inset[1] = LayoutLength.fixed(30);
+    return s;
+}
+
+test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 100, null));
+    const span = try f.tree.element(p, "span", test_tree.inlineBox());
+    const moved = try f.tree.element(span, "b", movedBySide(test_tree.inlineBlock()));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+    // Its own style and what it is offered are as they were.
+    f.tree.at(p).style.direction = .rtl;
+    f.restyled(p);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    // The line starts at the right edge: at 80, then 30 to the left.
+    try testing.expectEqual(@as(f64, 50), (try f.rect(moved)).x);
+}
+
+test "a relatively positioned float with both sides set is moved by the other one when a new box with another direction holds it (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const level = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    const holder = try f.tree.element(level, "div", test_tree.contents());
+    _ = try f.tree.text(holder, "XX");
+    var style = movedBySide(test_tree.block());
+    style.float = .left;
+    const moved = try f.tree.element(holder, "b", style);
+    // A block beside them: the text and the float are in an anonymous block.
+    _ = try f.tree.element(level, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+    f.tree.at(holder).style = test_tree.block();
+    f.tree.at(holder).style.direction = .rtl;
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    try testing.expectEqual(@as(f64, -30), (try f.rect(moved)).x);
+}
+
+test "a fuzz round that once differed (version 5): relatively positioned boxes under an element that is a block with its own direction now (GitHub #647; launch seed 0xe938f34f3cad8a86)" {
+    try fuzzRound(0x2d2a698f3dc8e73e, 5);
+}
+
 test "fuzz rounds that once differed: a float that is a block now, display: contents to none, a chain under a float's context root" {
     try fuzzRound(0x58f4c3f8bfa1a969, 1);
     try fuzzRound(0x9102210b53287098, 1);
