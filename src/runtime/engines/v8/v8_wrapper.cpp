@@ -3728,10 +3728,12 @@ static_assert(!std::is_trivially_destructible_v<CraneWrappable>,
 // ----------------------------------------------------------------------------
 
 struct IsolateData;
+struct RealmScope;
 
 
 static IsolateData* isolateData(Isolate* isolate);
 static void traceAnchorTree(IsolateData* record, void* slot, cppgc::Visitor* visitor);
+static void freeRealmScopes(IsolateData* record);
 
 /// The record of the isolate whose collection's atomic pause runs a Trace
 /// of `object` (a node anchor or the anchors' registry, on that isolate's
@@ -4532,6 +4534,13 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// The realm scopes no entry is using, a list through RealmScope::next
+    /// (v8_RealmScope_Enter takes one, v8_RealmScope_Leave gives it back):
+    /// OWNED, freed with the record. As many exist as realms were ever
+    /// entered inside one another. Isolate's thread only.
+    RealmScope* spare_realm_scopes = nullptr;
+    /// The realm scopes made for this isolate (v8_Debug_RealmScopesMade).
+    uint64_t realm_scopes_made = 0;
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
     std::shared_ptr<ForegroundTasks> foreground_tasks = std::make_shared<ForegroundTasks>();
@@ -9240,6 +9249,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
         // the blob", v8-isolate.h CreateParams::snapshot_blob). The bytes it
         // points at are the caller's, freed by the caller after this. Its C++
         // heap is gone already: Dispose deleted it (IsolateData::cpp_heap).
+        if (record) freeRealmScopes(record);
         delete record;
     }
 }
@@ -18647,6 +18657,99 @@ void v8_HandleScope_Dispose(void* scope_ptr) {
     
     HeapHandleScope* scope = static_cast<HeapHandleScope*>(scope_ptr);
     delete scope;
+}
+
+// ============================================================================
+// Realm scopes: a realm the host is inside (js_scope.zig)
+// ============================================================================
+
+/// A realm entered from Zig: a handle scope, and in it the realm's context,
+/// entered. Every engine operation Zig starts is inside one, so what an entry
+/// costs is paid by all of them (GitHub #652): entered piece by piece it was
+/// a HandleScope from the C++ heap, two handle scopes more to read the
+/// context's Global on the way in and again on the way out, and six calls.
+///
+/// Its address is fixed from the entry to the leave, and nothing copies it: a
+/// HandleScope is V8's own stack-shaped object, and the context's handle is a
+/// slot of it. The record is the isolate's, not the caller's stack: an entry
+/// is a value the Zig side returns through several functions
+/// (realm_entry.Entered, engine.EnteredRealm, protocol_scripts.ScriptScope,
+/// each inside the next), and a value that is returned has no address yet.
+/// Entries end in the reverse of their order, as handle scopes must, so the
+/// list of records nobody uses is as long as the deepest nesting was, and
+/// the next entry takes the one last left - still in the processor's cache.
+struct RealmScope {
+    std::optional<HeapHandleScope> handles;
+    /// The context entered, held by a handle of `handles`: the steps inside
+    /// may end their realm and dispose its Global, and the leave still exits
+    /// the context the entry entered. Empty: exited already
+    /// (v8_RealmScope_ExitContext).
+    Local<Context> context;
+    /// Null for an isolate this file did not make (a snapshot creator's):
+    /// the scope goes back to the C++ heap.
+    IsolateData* record = nullptr;
+    RealmScope* next = nullptr;
+};
+
+static void giveBackRealmScope(RealmScope* scope) {
+    scope->handles.reset();
+    IsolateData* record = scope->record;
+    if (!record) {
+        delete scope;
+        return;
+    }
+    scope->next = record->spare_realm_scopes;
+    record->spare_realm_scopes = scope;
+}
+
+static void freeRealmScopes(IsolateData* record) {
+    while (RealmScope* scope = record->spare_realm_scopes) {
+        record->spare_realm_scopes = scope->next;
+        delete scope;
+    }
+}
+
+/// Enter `context` - null: the current context - of `isolate`, the current
+/// isolate. Null when there is no context to enter, and nothing is entered.
+/// Ended by v8_RealmScope_Leave, the innermost first.
+RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
+    IsolateData* record = isolateData(isolate);
+    RealmScope* scope = record ? record->spare_realm_scopes : nullptr;
+    if (scope) {
+        record->spare_realm_scopes = scope->next;
+    } else {
+        scope = new RealmScope();
+        scope->record = record;
+        if (record) record->realm_scopes_made += 1;
+    }
+    scope->handles.emplace(isolate);
+    scope->context = context ? context->Get(isolate) : isolate->GetCurrentContext();
+    if (scope->context.IsEmpty()) {
+        giveBackRealmScope(scope);
+        return nullptr;
+    }
+    scope->context->Enter();
+    return scope;
+}
+
+/// Exit the scope's context, its handle scope still open: HTML "clean up
+/// after running script" performs its microtask checkpoint there.
+void v8_RealmScope_ExitContext(RealmScope* scope) {
+    scope->context->Exit();
+    scope->context.Clear();
+}
+
+/// End the scope: its context exited, if it is not yet, and its handles gone.
+void v8_RealmScope_Leave(RealmScope* scope) {
+    if (!scope->context.IsEmpty()) v8_RealmScope_ExitContext(scope);
+    giveBackRealmScope(scope);
+}
+
+/// How many realm scopes `isolate` ever made: its deepest nesting of entries.
+/// For the tests; 0 for an isolate this file did not make.
+uint64_t v8_Debug_RealmScopesMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->realm_scopes_made : 0;
 }
 
 // ============================================================================

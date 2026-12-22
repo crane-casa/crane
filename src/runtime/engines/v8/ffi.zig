@@ -4302,6 +4302,24 @@ pub extern fn v8_HandleScope_New(isolate: *Isolate) ?*HandleScope;
 /// @param scope - Pointer from v8_HandleScope_New
 pub extern fn v8_HandleScope_Dispose(scope: ?*HandleScope) void;
 
+/// A realm entered: a handle scope with a context entered in it, at one fixed
+/// address, the isolate's (js_scope.zig; v8_wrapper.cpp `RealmScope`).
+pub const RealmScope = opaque {};
+
+/// Enter `context` - null: the current context - of `isolate`, the CURRENT
+/// isolate. Null when there is no context to enter; nothing is entered then.
+/// The scope holds the context by a handle of its own: the realm may end, and
+/// its Context be disposed, before the leave.
+pub extern fn v8_RealmScope_Enter(isolate: *Isolate, context: ?*Context) ?*RealmScope;
+/// Exit the scope's context and keep its handle scope open, for the microtask
+/// checkpoint of "clean up after running script". At most once.
+pub extern fn v8_RealmScope_ExitContext(scope: *RealmScope) void;
+/// End the scope: its context exited, if it is not yet, and its handles gone.
+/// Scopes end in the reverse of the order they were entered in.
+pub extern fn v8_RealmScope_Leave(scope: *RealmScope) void;
+/// The realm scopes `isolate` ever made, which is its deepest nesting: tests.
+pub extern fn v8_Debug_RealmScopesMade(isolate: *Isolate) u64;
+
 // ============================================================================
 // V8 Proxy API - For ObservableArray Exotic Objects
 // ============================================================================
