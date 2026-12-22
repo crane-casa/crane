@@ -932,6 +932,23 @@ pub fn get_textContent(instance: *runtime.Instance) anyerror!?runtime.DOMString 
     };
 }
 
+/// `get_textContent`, a direct member (codegen/direct_members.zig; lane sel667, GitHub #595, [ruling sel667-51]), where the
+/// answer is one Text's own data: of a Text, and of an element whose only child it is - a list item, a cell, a label. Any
+/// other node's, a text put together of several nodes and a very long one are the getter's.
+pub fn direct_textContent(node: *const NodeBase) error{AskGeneric}!?[]const u8 {
+    const text = if (node.node_type == NodeType.TEXT_NODE) node else only: {
+        if (node.node_type != NodeType.ELEMENT_NODE) return error.AskGeneric;
+        const child = node.firstChild() orelse return "";
+        if (child.next_sibling != null or child.node_type != NodeType.TEXT_NODE) return error.AskGeneric;
+        break :only child;
+    };
+    const data = leafDataOf(@constCast(text)) orelse return error.AskGeneric;
+    if (data.len > longest_direct_text) return error.AskGeneric;
+    return data;
+}
+
+const longest_direct_text = 1 << 16;
+
 // =============================================================================
 // Setters
 // =============================================================================

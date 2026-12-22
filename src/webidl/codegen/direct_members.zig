@@ -48,6 +48,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "hasChildNodes" },
     .{ .definer = "Node", .member = "isSameNode" },
     .{ .definer = "Node", .member = "contains" },
+    .{ .definer = "Node", .member = "textContent" },
     .{ .definer = "ParentNode", .member = "firstElementChild" },
     .{ .definer = "ParentNode", .member = "lastElementChild" },
     .{ .definer = "ParentNode", .member = "childElementCount" },
