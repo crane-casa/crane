@@ -190,3 +190,50 @@ test "A3: a clone shares its source's block, deep clones and imports too, and ei
     _ = try interfaces.Node.call_appendChild(page.div, made);
     _ = try interfaces.Node.call_appendChild(page.div, made_clone);
 }
+
+test "A3: a full block's source moves to the next one: six hundred kept copies of one element share at most three lists" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+
+    // The attribute list of a virtual-DOM or template source: one element, copied again and
+    // again while every copy is kept (#759). A block counts 255 holders, so three blocks carry
+    // the source and its 600 copies: 255, 255 and the rest.
+    const source = try interfaces.Document.call_createElement(page.document, str("p"), .notPassed());
+    try interfaces.Element.call_setAttribute(source, str("class"), .{ .domstring = str("item") });
+    try interfaces.Element.call_setAttribute(source, str("id"), .{ .domstring = str("x") });
+    _ = try interfaces.Node.call_appendChild(page.div, source);
+
+    var copies: [600]*runtime.Instance = undefined;
+    var lists: usize = 0;
+    var last: ?*const dom.element_data.AttributeList = null;
+    for (&copies) |*slot| {
+        slot.* = try interfaces.Node.call_cloneNode(source, .passed(false));
+        _ = try interfaces.Node.call_appendChild(page.div, slot.*);
+        const block = blockOf(slot.*).?;
+        // A copy always shares the list its source has now.
+        try testing.expect(block == blockOf(source).? and block.isShared());
+        if (block != last) lists += 1;
+        last = block;
+    }
+    try testing.expectEqual(@as(usize, 3), lists);
+
+    // A write on any one of them - a full block's holder, the source, the last block's - is its
+    // own: every other element keeps its attributes and its block.
+    const full = blockOf(copies[0]).?;
+    const newest = blockOf(source).?;
+    try testing.expect(full != newest);
+    try interfaces.Element.call_setAttribute(copies[0], str("class"), .{ .domstring = str("first") });
+    try interfaces.Element.call_setAttribute(source, str("id"), .{ .domstring = str("y") });
+    try interfaces.Element.call_removeAttribute(copies[599], str("class"));
+    try testing.expectEqualStrings("first", (try Page.get(copies[0], "class")).?);
+    try testing.expectEqualStrings("y", (try Page.get(source, "id")).?);
+    try testing.expect((try Page.get(copies[599], "class")) == null);
+    try testing.expect(blockOf(copies[1]).? == full and blockOf(copies[598]).? == newest);
+    for (copies[1..599]) |copy| {
+        try testing.expectEqualStrings("item", (try Page.get(copy, "class")).?);
+        try testing.expectEqualStrings("x", (try Page.get(copy, "id")).?);
+        try testing.expectEqualStrings("item", dom.element_data.of(copy).?.classValue());
+        try testing.expectEqualStrings("x", dom.element_data.of(copy).?.idValue());
+    }
+}
