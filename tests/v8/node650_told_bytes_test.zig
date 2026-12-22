@@ -3,6 +3,9 @@
 //! owns when the cache takes the wrapper - wrapper_cache.zig
 //! `instanceHeldBytes`.
 //!
+//! (Lane bind621, GitHub #663: the map slot below is gone - a word of the
+//! object's own block names its record - and the word is told in its place.)
+//!
 //! Until node650 the figure was the instance's slab slot, its generated State
 //! block, the cache's record and the internal state blocks its State names,
 //! and called itself a floor: NOT counted were the cache's map slot (each
@@ -102,13 +105,15 @@ const Page = struct {
     }
 };
 
-test "node650: V8 is told a record's map slot, each traced callback its state keeps, and what V8 keeps for each handle" {
+test "node650: V8 is told an object's engine word, each traced callback its state keeps, and what V8 keeps for each handle" {
     const page = try Page.open();
     defer page.close();
-    // A hold cell is two words (v8_wrapper.cpp HoldCell's static_assert); a
-    // map slot is at least a key and a value, a pointer each.
+    // A hold cell is two words (v8_wrapper.cpp HoldCell's static_assert).
     const hold_cell = 16;
-    const map_slot_floor = 16;
+    // The word before the State block that names the object's record
+    // (runtime.Instance.engineWord; lane bind621, which it replaced a slot of
+    // the realm's map with).
+    const engine_word = 8;
     // What V8 keeps for one traced reference: a node of two words, in a block
     // of 256 (4,176 bytes measured).
     const handle_node = 16;
@@ -121,14 +126,14 @@ test "node650: V8 is told a record's map slot, each traced callback its state ke
     const observer = try page.told("MutationObserver", "new MutationObserver(() => {})");
     std.debug.print("node650: V8 is told {d} B for a MutationObserver ({d} B before node650)\n", .{ observer.told, observer.parts_before });
     // Two handles: its wrapper's, and its callback's.
-    try testing.expect(observer.told >= observer.parts_before + map_slot_floor + table_entry + hold_cell + 2 * handle_node);
+    try testing.expect(observer.told >= observer.parts_before + engine_word + table_entry + hold_cell + 2 * handle_node);
 
-    // An Event keeps no callback: its map slot, and its wrapper's handle and
+    // An Event keeps no callback: its word, and its wrapper's handle and
     // table entry.
     const event = try page.told("Event", "new Event('x')");
     std.debug.print("node650: V8 is told {d} B for an Event ({d} B before node650)\n", .{ event.told, event.parts_before });
-    try testing.expect(event.told >= event.parts_before + map_slot_floor + table_entry + handle_node);
-    try testing.expect(event.told < event.parts_before + map_slot_floor + table_entry + handle_node + 2 * hold_cell);
+    try testing.expect(event.told >= event.parts_before + engine_word + table_entry + handle_node);
+    try testing.expect(event.told < event.parts_before + engine_word + table_entry + handle_node + 2 * hold_cell);
 
     // The figure stays within what a record's byte keeps exactly (Cell.Stamp.
     // held: up to 1,016 bytes) and a multiple of its unit.

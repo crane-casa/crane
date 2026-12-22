@@ -377,13 +377,16 @@ pub const SVGRadialGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cx(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_cx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) cached else null;
+    }
+
     pub fn get_cx(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cx) @compileError("SVGRadialGradientElementImpl declares no get_cx: SVGRadialGradientElement.cx is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cx) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) return cached;
-        }
+        if (kept_cx(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
@@ -392,13 +395,16 @@ pub const SVGRadialGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cy(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_cy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) cached else null;
+    }
+
     pub fn get_cy(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cy) @compileError("SVGRadialGradientElementImpl declares no get_cy: SVGRadialGradientElement.cy is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cy) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) return cached;
-        }
+        if (kept_cy(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
@@ -407,13 +413,16 @@ pub const SVGRadialGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_r(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_r orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_r_generation)) cached else null;
+    }
+
     pub fn get_r(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_r) @compileError("SVGRadialGradientElementImpl declares no get_r: SVGRadialGradientElement.r is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_r) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_r_generation)) return cached;
-        }
+        if (kept_r(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_r(instance);
         try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
         state.own.cached_r = value;
@@ -422,13 +431,16 @@ pub const SVGRadialGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_fx(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_fx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fx_generation)) cached else null;
+    }
+
     pub fn get_fx(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_fx) @compileError("SVGRadialGradientElementImpl declares no get_fx: SVGRadialGradientElement.fx is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_fx) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fx_generation)) return cached;
-        }
+        if (kept_fx(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_fx(instance);
         try @import("dom").same_object_cache.made(instance, value, "fx", .per_miss);
         state.own.cached_fx = value;
@@ -437,13 +449,16 @@ pub const SVGRadialGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_fy(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_fy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fy_generation)) cached else null;
+    }
+
     pub fn get_fy(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_fy) @compileError("SVGRadialGradientElementImpl declares no get_fy: SVGRadialGradientElement.fy is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_fy) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fy_generation)) return cached;
-        }
+        if (kept_fy(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_fy(instance);
         try @import("dom").same_object_cache.made(instance, value, "fy", .per_miss);
         state.own.cached_fy = value;
@@ -452,13 +467,16 @@ pub const SVGRadialGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_fr(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_fr orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fr_generation)) cached else null;
+    }
+
     pub fn get_fr(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_fr) @compileError("SVGRadialGradientElementImpl declares no get_fr: SVGRadialGradientElement.fr is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_fr) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fr_generation)) return cached;
-        }
+        if (kept_fr(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_fr(instance);
         try @import("dom").same_object_cache.made(instance, value, "fr", .per_miss);
         state.own.cached_fr = value;

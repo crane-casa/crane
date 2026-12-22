@@ -130,7 +130,7 @@ pub const Level = union(enum) {
                 .content = what,
                 .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
                 .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
-                .flags = @bitCast(Flags{ .live = live, .leaf = @intFromBool(what == .text), .element = if (what == .text) 0 else uncustomized }),
+                .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
             };
         }
     }
@@ -182,7 +182,7 @@ const Flags = packed struct(u64) {
     traces_held: u8 = 0,
     rc_flags: u8 = 0,
     element: u8 = 0,
-    leaf: u8 = 0,
+    child_facts: u8 = 0,
 
     comptime {
         isWordOf(Flags, "node_type");
@@ -204,18 +204,21 @@ fn isWordOf(comptime Packed: type, comptime first: []const u8) void {
 /// An element that is no custom element, its registry its node document's or none.
 const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) });
 
+/// A node whose first-child word is its own data's.
+const a_leaf: u8 = @bitCast(NodeBase.ChildFacts{ .leaf = true });
+
 /// The bits of the flag bytes that say how a node is freed. Not asked: its node type (its type
 /// answers), whether it was connected (nothing in a teardown reads it), and what the wrapper walk
 /// and the engine's wrap ask it (`traces_held`: the values behind those bits are in the rare
-/// block) - but whether an observer observes it is asked. And which of the two unremarkable places
-/// an element's registry is in.
+/// block) - but whether an observer observes it is asked. Nor what is known of its children beside
+/// that it can have any, or which of the two unremarkable places an element's registry is in.
 const flags_mask: u64 = @bitCast(Flags{
     .live = 0xff,
     .traces_held = @bitCast(NodeBase.TracesHeld{ .observed = true }),
     .is_shadow_host = 0xff,
     .rc_flags = 0xff,
     .element = ~@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })),
-    .leaf = 0xff,
+    .child_facts = a_leaf,
 });
 
 /// The mark a detached tree's root carries (its document counts it): its own to lose.

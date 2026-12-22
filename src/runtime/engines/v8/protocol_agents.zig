@@ -230,6 +230,15 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the Window members' receivers found in their own context
     /// (context_manager.currentGlobal), with no handle and no lookup.
     current_global_calls: DebugCount = debug_zero,
+    /// GitHub #621: String arguments read from, and results answered with,
+    /// what an earlier call kept (string_caches.zig).
+    argument_string_hits: DebugCount = debug_zero,
+    result_string_hits: DebugCount = debug_zero,
+    /// GitHub #621: a generic callback's receivers, and arguments, asked of
+    /// the C++ API because the call's own words did not answer
+    /// (binding_plumbing.receiverOf, conversions.quickArgument).
+    receiver_api_reads: DebugCount = debug_zero,
+    argument_api_reads: DebugCount = debug_zero,
     /// Lane evt657 round 3: one-call invokes whose callback realm was the
     /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
     /// own frame - no realm id read and no context lookup of their own.
@@ -2306,6 +2315,10 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
     defer entered.leave();
     switch (level) {
         .critical => {
+            // The host wants memory back: the kept result Strings go first.
+            if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| {
+                if (storage.strings) |strings| strings.forgetResults();
+            }
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);

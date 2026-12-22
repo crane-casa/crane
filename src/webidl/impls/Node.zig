@@ -887,7 +887,7 @@ fn textDataOf(node: *NodeBase) ?[]const u8 {
 /// The data of `node`, a CharacterData node by its type, borrowed; null for one that has claimed no
 /// data yet, or no longer stands.
 inline fn leafDataOf(node: *NodeBase) ?[]const u8 {
-    if (!node.leaf or node.registeredInstance() == null) return null;
+    if (!node.child_facts.leaf or node.registeredInstance() == null) return null;
     return dom_module.character_data.Data.ofLeaf(node).getData();
 }
 

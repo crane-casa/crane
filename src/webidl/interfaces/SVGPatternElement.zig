@@ -407,13 +407,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_patternUnits(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_patternUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_patternUnits_generation)) cached else null;
+    }
+
     pub fn get_patternUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_patternUnits) @compileError("SVGPatternElementImpl declares no get_patternUnits: SVGPatternElement.patternUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_patternUnits) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_patternUnits_generation)) return cached;
-        }
+        if (kept_patternUnits(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_patternUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "patternUnits", .per_miss);
         state.own.cached_patternUnits = value;
@@ -422,13 +425,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_patternContentUnits(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_patternContentUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_patternContentUnits_generation)) cached else null;
+    }
+
     pub fn get_patternContentUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_patternContentUnits) @compileError("SVGPatternElementImpl declares no get_patternContentUnits: SVGPatternElement.patternContentUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_patternContentUnits) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_patternContentUnits_generation)) return cached;
-        }
+        if (kept_patternContentUnits(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_patternContentUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "patternContentUnits", .per_miss);
         state.own.cached_patternContentUnits = value;
@@ -437,13 +443,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_patternTransform(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_patternTransform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_patternTransform_generation)) cached else null;
+    }
+
     pub fn get_patternTransform(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_patternTransform) @compileError("SVGPatternElementImpl declares no get_patternTransform: SVGPatternElement.patternTransform is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_patternTransform) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_patternTransform_generation)) return cached;
-        }
+        if (kept_patternTransform(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_patternTransform(instance);
         try @import("dom").same_object_cache.made(instance, value, "patternTransform", .per_miss);
         state.own.cached_patternTransform = value;
@@ -452,13 +461,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGPatternElementImpl declares no get_x: SVGPatternElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -467,13 +479,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGPatternElementImpl declares no get_y: SVGPatternElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -482,13 +497,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_width) @compileError("SVGPatternElementImpl declares no get_width: SVGPatternElement.width is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -497,13 +515,16 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_height) @compileError("SVGPatternElementImpl declares no get_height: SVGPatternElement.height is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try SVGPatternElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -512,12 +533,15 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_viewBox(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_viewBox orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewBox_generation)) cached else null;
+    }
+
     pub fn get_viewBox(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_viewBox) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewBox_generation)) return cached;
-        }
+        if (kept_viewBox(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
@@ -526,12 +550,15 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_preserveAspectRatio(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_preserveAspectRatio orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_preserveAspectRatio_generation)) cached else null;
+    }
+
     pub fn get_preserveAspectRatio(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_preserveAspectRatio) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_preserveAspectRatio_generation)) return cached;
-        }
+        if (kept_preserveAspectRatio(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;
@@ -540,12 +567,15 @@ pub const SVGPatternElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_href(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
+    }
+
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_href) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) return cached;
-        }
+        if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;

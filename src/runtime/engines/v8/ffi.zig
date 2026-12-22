@@ -132,8 +132,32 @@ pub const v8_layout = @import("v8_layout.zig");
 /// no handles.
 pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
+/// v8_layout.Nullish's values, then 4 for false and 5 for true.
+pub extern fn v8_FunctionCallbackInfo_DebugArgumentKind(info: *const FunctionCallbackInfo, index: c_int) c_int;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIs(info: *const FunctionCallbackInfo, kind: v8_layout.ReturnKind, integer: i64) bool;
+pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackInfo) usize;
+pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
+pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
+pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
+pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
+
+/// string_caches.zig: the Strings an agent passes to DOM members and is given
+/// back (v8_wrapper.cpp, "string_caches.zig").
+pub const ArgumentKeys = extern struct {
+    used: u32 = 0,
+    keys: [256]u32 = @splat(0),
+};
+pub const ResultStrings = opaque {};
+pub extern fn v8_ArgumentKeys_Size() usize;
+/// False for an isolate with no record: its collections would not empty them.
+pub extern fn v8_Isolate_SetArgumentKeys(isolate: *Isolate, keys: ?*ArgumentKeys) bool;
+/// OWNED: deleted on the isolate's thread before it is disposed.
+pub extern fn v8_ResultStrings_New() ?*ResultStrings;
+pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
+pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
+pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
+pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 
 /// Record `entry` (context_manager.ContextEntry) as the context's realm, for
 /// v8_FunctionCallbackInfo_CurrentGlobalEntry. The registry keeps it alive for
@@ -307,6 +331,9 @@ pub const FunctionCallbackInfo = opaque {
     /// Argument `index`, read with no handle (`ArgumentRead`): a String's
     /// WTF-8 into `buffer` when it fits.
     pub extern fn v8_FunctionCallbackInfo_ReadArgument(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) void;
+
+    /// Argument `index`'s length in code units when it is a String, else -1.
+    pub extern fn v8_FunctionCallbackInfo_ArgumentStringLength(self: *const FunctionCallbackInfo, index: c_int) c_int;
 
     /// A String argument too long for ReadArgument's buffer, whole, into
     /// `buffer` of `length` bytes; the bytes written, or -1.
@@ -2344,11 +2371,15 @@ pub extern fn v8_FreeFunctionCallResult(result: ?*V8FunctionCallResult) void;
 /// cleared. A terminating isolate is rethrown and reports false.
 pub extern fn v8_RunCatching(isolate: *Isolate, body: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque, exception: *?*Value) bool;
 
-/// Run `body(data)` in a binding catch scope - what a [CEReactions] member's
-/// dispatch runs in (Blink's CEReactionsScope holds a TryCatch the same way):
-/// an exception the body leaves pending is held by the scope, where
+/// A binding catch scope - what a [CEReactions] member's dispatch runs in
+/// (Blink's CEReactionsScope holds a TryCatch the same way): an exception the
+/// dispatch leaves pending is held by the scope, where
 /// `v8_WithBindingExceptionSetAside` can set it aside, and rethrown when it ends.
-pub extern fn v8_RunInBindingCatchScope(isolate: *Isolate, body: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+/// The scope is catch_scope.zig's: this constructs its TryCatch in `storage`.
+pub extern fn v8_TryCatch_Begin(storage: *TryCatchStorage, isolate: *Isolate) void;
+/// The end of the TryCatch in `storage`: what it caught is thrown again.
+pub extern fn v8_TryCatch_End(storage: *TryCatchStorage) void;
+pub const TryCatchStorage = @import("v8_layout_reads.zig").TryCatchStorage;
 
 /// Run `steps(data)` with what the innermost binding catch scope holds set
 /// aside, then pending again in that scope; whatever the steps leave pending

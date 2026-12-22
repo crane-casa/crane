@@ -696,33 +696,26 @@ test "the cache's pool of records gives its memory back once a burst of wrappers
     try testing.expect(after <= before + 4 * 1024);
 }
 
-test "the cache's map gives its slots back once a burst of wrappers is collected, and still answers for the rest" {
-    // The cache's map is std's, which only grows: a slot (17 bytes) per live non-node wrapper at the page's
-    // high-water mark, for the realm's life. The perf suite's streams page holds 200,000 streams with their
-    // readers and controllers at once - a million slots, 17.8 MB that stayed after everything was collected
-    // (lane wrap1 b3's reading of that page: "the cache's map 17.8 MB"). The map now follows the live
-    // wrappers down, as the pool does (the test above): rebuilt smaller where a record is freed, once an
-    // eighth or less of more than `map_shrink_floor` slots is in use.
+test "a burst of wrappers leaves a main world's realm no table, and the wrappers that stay are found" {
+    // A realm's cache had a table of its wrappers by instance, 17 bytes a slot, which kept the slots of the page's most
+    // wrappers at once: 17.8 MB for the perf suite's streams page (lane wrap1 b3), 1.1 MB for one row of Events (lane
+    // retain1). A main world's record is a word of its object now (runtime.Instance.engineWord; lane bind621, GitHub
+    // #663) and its realm keeps no table, before, during or after a burst. (An isolated world's: world_records_test.)
     const WrapperCache = @import("v8").WrapperCache;
     const page = try Page.open();
     defer page.close();
     const cache: *WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage() orelse return error.NoCache));
-    const floor = WrapperCache.map_shrink_floor;
-    // A burst well over the floor, beside five wrappers that stay.
     const n = 120_000;
     var source: [200]u8 = undefined;
     try page.run("globalThis.stay = []; for (let i = 0; i < 5; i++) { const p = new URLSearchParams('a=' + i); p.mine = i; stay.push(p); } 0");
     try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = []; for (let i = 0; i < {d}; i++) keep.push(new URLSearchParams('a=b')); 0", .{n}));
-    const peak = cache.cache.capacity();
-    try testing.expect(cache.cache.count() >= n and peak > floor);
+    try testing.expect(cache.size() >= n);
+    try testing.expectEqual(@as(u32, 0), cache.world_records.map.capacity());
     try page.run("globalThis.keep = null; 0");
     page.fullGC();
     page.fullGC();
-    const after = cache.cache.capacity();
-    std.debug.print("the map: {d} slots with {d} kept wrappers, {d} slots after their collection ({d} entries)\n", .{ peak, n, after, cache.cache.count() });
-    try testing.expect(cache.cache.count() < 64);
-    // Std's map alone would still hold `peak` slots.
-    try testing.expect(after <= floor and after * 4 <= peak);
+    try testing.expect(cache.size() < 64);
+    try testing.expectEqual(@as(u32, 0), cache.world_records.map.capacity());
     // The wrappers that stayed are the same objects, found by the same records.
     try page.expectOk("stay.every((p, i) => p.mine === i && p.get('a') === String(i)) ? 'ok' : 'a wrapper that stayed was lost'");
     try page.run("globalThis.stay = null; 0");
@@ -1084,8 +1077,8 @@ test "an anchor a scan of the stack keeps past its wrapper's death names no reco
         try testing.expectEqual(@as(c_int, -1), ffi.v8_test_PlatformAnchorWatch_Names(watch));
         while (ffi.v8_Platform_PumpMessageLoop(page.isolate())) {}
         _ = ffi.v8_Isolate_RunQueuedFinalizers(page.isolate());
-        // The instance is freed now: ask the cache's map by address - `get` reads the instance's vtable, a read after its free (the heap zeroes a freed slot's Instance words; allocator hardening batch A).
-        try testing.expect(cache.cache.get(instance) == null);
+        // The instance is freed now: ask the cache's records by address - `get` reads the instance, a read after its free (the heap zeroes a freed slot's Instance words; allocator hardening batch A).
+        try testing.expect(!cache.namesForTest(instance));
         try testing.expectEqual(pending_before, cache.pendingFinalizerCount());
     }
 }
@@ -1174,8 +1167,8 @@ test "a wrapper held by a weak handle that the cache keeps survives both kinds o
         try testing.expectEqual(handle, cache.get(instance) orelse return error.NotCached);
         try testing.expect(ffi.v8_Global_IsWeak(@ptrCast(handle)));
         page.fullGC();
-        // The instance is freed now: ask the cache's map by address - `get` reads the instance's vtable, a read after its free (the heap zeroes a freed slot's Instance words; allocator hardening batch A).
-        try testing.expect(cache.cache.get(instance) == null);
+        // The instance is freed now: ask the cache's records by address - `get` reads the instance, a read after its free (the heap zeroes a freed slot's Instance words; allocator hardening batch A).
+        try testing.expect(!cache.namesForTest(instance));
         try testing.expect(generation != runtime.SlabAllocator.generationOf(instance));
     }
 
@@ -1200,8 +1193,8 @@ test "a wrapper held by a weak handle that the cache keeps survives both kinds o
         const full_before = page.fullCollections();
         try page.minorGC(4);
         if (page.fullCollections() != full_before) continue;
-        // The instance is freed now: ask the cache's map by address - `get` reads the instance's vtable, a read after its free (the heap zeroes a freed slot's Instance words; allocator hardening batch A).
-        try testing.expect(cache.cache.get(instance) == null);
+        // The instance is freed now: ask the cache's records by address - `get` reads the instance, a read after its free (the heap zeroes a freed slot's Instance words; allocator hardening batch A).
+        try testing.expect(!cache.namesForTest(instance));
         try testing.expect(generation != runtime.SlabAllocator.generationOf(instance));
         // Arming, disarming and both deaths left no callback record behind.
         try testing.expect(try page.counter("live_weak_callback_data") <= records_before);

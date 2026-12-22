@@ -32,6 +32,7 @@ const invariant = @import("invariant");
 const log = std.log.scoped(.v8_interface);
 const debug = @import("debug.zig");
 const v8 = @import("ffi.zig");
+const CatchScope = @import("catch_scope.zig").CatchScope;
 const dom_algorithm = @import("dom_algorithm.zig");
 const cross_origin = @import("cross_origin.zig");
 const engine_capabilities = @import("protocol.zig").capabilities;
@@ -45,6 +46,7 @@ const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
+const string_caches = @import("string_caches.zig");
 const protocol_agents = @import("protocol_agents.zig");
 /// What the binding does with a fresh result whose wrap failed - for
 /// tests/v8/leak2_fresh_result_wrap_failure_test.zig to pin its guards.
@@ -1172,9 +1174,10 @@ pub fn convertArgAt(
 ) !T {
     var value: T = converted: {
         if (comptime argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface)) {
+            if (try quickArgAt(T, mode, null_to_empty, isolate, info, index)) |quick| break :converted quick;
             var read: ArgumentRead = undefined;
             var buffer: [conv.argument_buffer_len]u8 = undefined;
-            v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
+            string_caches.readArgument(info, index, &read, &buffer);
             if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, &buffer)) |fast| break :converted fast;
         }
         // A dictionary's members are read from the call's own object.
@@ -1216,9 +1219,10 @@ pub fn convertArgAtBorrowing(
         return convertArgAt(T, mode, null_to_empty, allocator, isolate, frame, info, index);
     }
     invariant.assert(buffer.len == conv.argument_buffer_len, @src());
-    var read: ArgumentRead = undefined;
-    v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, buffer.ptr, @intCast(buffer.len));
     var value: T = converted: {
+        if (try quickArgAt(T, mode, null_to_empty, isolate, info, index)) |quick| break :converted quick;
+        var read: ArgumentRead = undefined;
+        string_caches.readArgument(info, index, &read, buffer);
         if (conv.borrowedArgument(T, &read, buffer)) |borrowed| break :converted borrowed;
         if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, buffer)) |fast| break :converted fast;
         const raw = info.get(index);
@@ -1231,6 +1235,13 @@ pub fn convertArgAtBorrowing(
     };
     try finishArgChecks(T, mode, allocator, &value);
     return value;
+}
+
+/// `conv.quickArgument` for an argument of `mode`: nothing under
+/// [LegacyNullToEmptyString], whose null is no null.
+inline fn quickArgAt(comptime T: type, comptime mode: ArgMode, comptime null_to_empty: bool, isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int) conv.ConversionError!?T {
+    if (comptime null_to_empty) return null;
+    return conv.quickArgument(T, mode.interface, mode.integer, isolate, info, index);
 }
 
 /// Whether an operation argument of type `T` converted by `mode` borrows a
@@ -1603,23 +1614,6 @@ pub fn dispatchRunsCEReactions(comptime Interface: type, comptime zig_name: []co
     return false;
 }
 
-/// Run `body(info)` in a binding catch scope (v8_wrapper.cpp, "Binding catch
-/// scopes"): the dispatch of a [CEReactions] member, so what its steps leave
-/// pending is held where engine.withPendingExceptionSetAside can set it aside - V8 hands a
-/// thrown exception only to a TryCatch made before the throw. Blink's
-/// CEReactionsScope holds a v8::TryCatch for its life the same way
-/// (third_party/blink/renderer/core/html/custom/ce_reactions_scope.cc). A
-/// caught exception is rethrown when the scope ends, so script sees what it
-/// would have.
-fn inBindingCatchScope(info: *const v8.FunctionCallbackInfo, comptime body: fn (*const v8.FunctionCallbackInfo) void) void {
-    const Thunk = struct {
-        fn run(data: ?*anyopaque) callconv(.c) void {
-            body(@ptrCast(@alignCast(data.?)));
-        }
-    };
-    v8.v8_RunInBindingCatchScope(info.getIsolate(), Thunk.run, @ptrCast(@constCast(info)));
-}
-
 /// `function(args)`, in a binding catch scope when its generated interface
 /// lists `fn_name` in `ce_reactions` - an interceptor's call of a special
 /// setter, which has no FunctionCallbackInfo to scope.
@@ -1630,20 +1624,11 @@ fn callInCatchScopeIfListed(
     comptime function: anytype,
     args: anytype,
 ) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
-    const Result = @typeInfo(@TypeOf(function)).@"fn".return_type.?;
     if (comptime !runsCEReactions(Interface, fn_name)) return @call(.auto, function, args);
-    const Call = struct {
-        args: @TypeOf(args),
-        result: Result = undefined,
-
-        fn run(data: ?*anyopaque) callconv(.c) void {
-            const self: *@This() = @ptrCast(@alignCast(data.?));
-            self.result = @call(.auto, function, self.args);
-        }
-    };
-    var call: Call = .{ .args = args };
-    v8.v8_RunInBindingCatchScope(isolate, Call.run, &call);
-    return call.result;
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    return @call(.auto, function, args);
 }
 
 pub fn legacyNullToEmptyMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
@@ -4268,6 +4253,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
                     if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
+                    if (comptime keeps_child) if (direct_members.answerKept(Interface, node_interface, @field(Interface, "kept_" ++ prop_name), info)) return;
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
@@ -4277,9 +4263,14 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// off this one.
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(prop_name))) break :blk false;
-                    if (!lean) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must be one the lean path could take");
+                    if (!plain) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
+
+                /// The attribute is [SameObject] and its owner keeps the object
+                /// (codegen's `kept_<attribute>`): a read that finds it kept,
+                /// and its wrapper tied to the owner, has nothing more to do.
+                const keeps_child = plain and same_object and @hasDecl(Interface, "kept_" ++ prop_name);
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
@@ -4293,11 +4284,15 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and kind == .instance and !is_global_interface and !returns_promise and
+                const lean = node_interface and plain and binding_plumbing.leanGetterResult(LeanPayload);
+
+                /// An instance attribute with none of the generic callback's
+                /// own steps, of any interface.
+                const plain = kind == .instance and !is_global_interface and !returns_promise and
                     !plumbing.checks_receiver and !plumbing.answers_window and !plumbing.returns_global_this and
                     !plumbing.lenient_this and plumbing.window_access == null and acceptsAnyReceiver(prop_name, .getter) and
                     !returnsByteString(Interface, getter_name) and !frozenArrayAttribute(prop_name) and
-                    !freshResultAttribute(prop_name) and binding_plumbing.leanGetterResult(LeanPayload);
+                    !freshResultAttribute(prop_name);
 
                 /// The getter's result type, its error union unwrapped.
                 const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
@@ -4333,7 +4328,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// attribute of every interface.
                 const plumbing: binding_plumbing.Getter = .{
                     .interface_name = interface_name,
-                    .node_receiver = node_interface,
                     .getter_name = getter_name,
                     .kind = kind,
                     .checks_receiver = std.mem.eql(u8, iface_name, "Location") and
@@ -4622,7 +4616,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// The operation is a direct member (codegen's direct_members.zig).
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(operation_name))) break :blk false;
-                    if (!lean) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must be one the lean path could take");
+                    if (!plain) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
 
@@ -4634,8 +4628,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// dispatch runs (their binding catch scope), not
                 /// promise-typed (the rejection), no overload set and no
                 /// variadic argument, not a [Default] toJSON.
-                const lean = node_interface and !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
-                    !plumbing.returns_promise and !plumbing.ce_reactions and !plumbing.checks_receiver and
+                const lean = node_interface and plain and !plumbing.ce_reactions;
+
+                /// An instance operation with none of the generic callback's
+                /// own steps, of any interface - but [CEReactions], which the
+                /// lean path has not and a direct member needs not.
+                const plain = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
+                    !plumbing.returns_promise and !plumbing.checks_receiver and
                     plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json and
                     !has_variadic_param;
 
@@ -4652,7 +4651,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// shared by every operation of every interface.
                 const plumbing: binding_plumbing.Operation = .{
                     .interface_name = interface_name,
-                    .node_receiver = node_interface,
                     .operation_name = if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name,
                     .returns_promise = returnsPromise(Interface, zig_name),
                     .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
@@ -5735,6 +5733,15 @@ pub fn V8Interface(comptime Interface: type) type {
             return .kYes;
         }
 
+        /// The direct member (codegen's direct_members.zig) of the operation
+        /// that is this interface's indexed getter, if it has one.
+        const direct_item_name: ?[]const u8 = direct: {
+            const getter = indexed_getter_name orelse break :direct null;
+            if (!std.mem.startsWith(u8, getter, "call_")) break :direct null;
+            const declared = direct_members.declarationName(getter["call_".len..]);
+            break :direct if (@hasDecl(Interface, declared)) declared else null;
+        };
+
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
         /// For example, NodeList has "getter Node? item(unsigned long index)" which enables list[0] syntax.
@@ -5748,6 +5755,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 return .kNo;
             }
             const indexed_getter = @field(Interface, indexed_getter_name.?);
+            // The getter's own direct member answers for a list and an item
+            // whose main-world wrappers stand (direct_members.answerIndexed).
+            if (comptime direct_item_name) |declared| switch (direct_members.answerIndexed(Interface, @field(Interface, declared), index, info)) {
+                .answered => return .kYes,
+                .no_such_index => return .kNo,
+                .ask_generic => {},
+            };
 
             const isolate = info.getIsolate();
             // The current context, taken where a path uses it - wrapping or
@@ -9226,7 +9240,6 @@ pub fn V8Interface(comptime Interface: type) type {
         /// binding_plumbing's, every attribute's.
         const css_getter_plumbing: binding_plumbing.Getter = .{
             .interface_name = interface_name,
-            .node_receiver = node_interface,
             .getter_name = "get_cssPropertyAttribute",
             .kind = .instance,
             .checks_receiver = false,
@@ -9242,7 +9255,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
         const css_setter_plumbing: binding_plumbing.Setter = .{
             .interface_name = interface_name,
-            .node_receiver = node_interface,
             .ce_reactions = true,
             .value_retains_context = false,
             .checks_receiver = false,
@@ -9296,12 +9308,14 @@ pub fn V8Interface(comptime Interface: type) type {
                 return;
             };
             value_handed_over.* = true;
+            var buffer: [conv.argument_buffer_len]u8 = undefined;
             const converted_value: conv.ConversionError!runtime.DOMString = converted: {
                 // A String (or a primitive) read from `info` with no handle,
-                // as every copied attribute value is (makeSetterCallback).
+                // and lent from this frame when it fits, as every copied
+                // attribute value is (makeSetterCallback).
                 var read: ArgumentRead = undefined;
-                var buffer: [conv.argument_buffer_len]u8 = undefined;
-                v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, 0, &read, &buffer, buffer.len);
+                string_caches.readArgument(info, 0, &read, &buffer);
+                if (conv.borrowedArgument(runtime.DOMString, &read, &buffer)) |lent| break :converted lent;
                 if (read.kind != .missing) {
                     const fast = conv.fromArgumentRead(runtime.DOMString, null, .modulo, true, allocator, info, 0, &read, &buffer) catch |err| break :converted err;
                     if (fast) |done| break :converted done;
@@ -9510,7 +9524,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// attribute of every interface.
                 const plumbing: binding_plumbing.Setter = .{
                     .interface_name = interface_name,
-                    .node_receiver = node_interface,
                     .ce_reactions = runsCEReactions(Interface, setter_name_param),
                     // Released unless converting the value may keep it - the
                     // allowlist every other binding path consults.
@@ -9586,6 +9599,14 @@ pub fn V8Interface(comptime Interface: type) type {
                         break :blk false;
                     };
                     const value_interface = comptime argumentInterface(Interface, setter_name_param, 0);
+                    // A String that fits is lent to the setter from this frame,
+                    // as an operation's argument is (`convertArgAtBorrowing`):
+                    // the value was always freed when the setter returned, so a
+                    // setter that keeps it copies it
+                    // (tests/html/bind621_setter_strings_test.zig).
+                    const reads_in_place = comptime value_is_copied and conv.argReadConverts(ValueType, value_interface);
+                    const borrows = comptime reads_in_place and byteStringMask(Interface, setter_name_param) & 1 == 0 and conv.argReadBorrows(ValueType);
+                    var buffer: [if (reads_in_place) conv.argument_buffer_len else 0]u8 = undefined;
                     const converted_value = converted: {
                         if (comptime legacy_callback) break :converted conv.fromV8LegacyCallbackAttribute(ValueType, value.get());
                         // A value whose type copies out of it and converts
@@ -9594,10 +9615,14 @@ pub fn V8Interface(comptime Interface: type) type {
                         // handle (perf3 phase 1b, `conv.fromArgumentRead`);
                         // any other takes its Global (`value.get`) and the
                         // current context, and converts as before.
-                        if (comptime value_is_copied and conv.argReadConverts(ValueType, value_interface)) {
+                        if (comptime reads_in_place) {
+                            if (comptime legacyNullToEmptyMask(Interface, setter_name_param) == 0) {
+                                const quick = conv.quickArgument(ValueType, value_interface, setter_integer, isolate_inner, info, 0) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
+                                if (quick) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                            }
                             var read: ArgumentRead = undefined;
-                            var buffer: [conv.argument_buffer_len]u8 = undefined;
-                            v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, 0, &read, &buffer, buffer.len);
+                            string_caches.readArgument(info, 0, &read, &buffer);
+                            if (comptime borrows) if (conv.borrowedArgument(ValueType, &read, &buffer)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);
                             if (read.kind != .missing) {
                                 const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, comptime legacyNullToEmptyMask(Interface, setter_name_param) != 0, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (fast) |done| break :converted @as(conv.ConversionError!ValueType, done);
@@ -9935,7 +9960,10 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// A [CEReactions] operation is dispatched in a binding catch
                 /// scope (engine.withPendingExceptionSetAside).
                 fn scoped(info: *const v8.FunctionCallbackInfo) void {
-                    if (comptime runsCEReactions(Interface, zig_name)) return inBindingCatchScope(info, body);
+                    if (comptime !runsCEReactions(Interface, zig_name)) return body(info);
+                    var scope: CatchScope = undefined;
+                    scope.begin(info.getIsolate());
+                    defer scope.end();
                     body(info);
                 }
 

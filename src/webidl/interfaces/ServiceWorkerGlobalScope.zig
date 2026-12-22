@@ -334,13 +334,16 @@ pub const ServiceWorkerGlobalScope = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_clients(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_clients orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_clients_generation)) cached else null;
+    }
+
     pub fn get_clients(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_clients) @compileError("ServiceWorkerGlobalScopeImpl declares no get_clients: ServiceWorkerGlobalScope.clients is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_clients) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_clients_generation)) return cached;
-        }
+        if (kept_clients(state)) |cached| return cached;
         const value = try ServiceWorkerGlobalScopeImpl.get_clients(instance);
         try @import("dom").same_object_cache.made(instance, value, "clients", .per_miss);
         state.own.cached_clients = value;
@@ -349,13 +352,16 @@ pub const ServiceWorkerGlobalScope = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_registration(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_registration orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_registration_generation)) cached else null;
+    }
+
     pub fn get_registration(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_registration) @compileError("ServiceWorkerGlobalScopeImpl declares no get_registration: ServiceWorkerGlobalScope.registration is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_registration) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_registration_generation)) return cached;
-        }
+        if (kept_registration(state)) |cached| return cached;
         const value = try ServiceWorkerGlobalScopeImpl.get_registration(instance);
         try @import("dom").same_object_cache.made(instance, value, "registration", .impl_keeps);
         state.own.cached_registration = value;
@@ -364,13 +370,16 @@ pub const ServiceWorkerGlobalScope = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_serviceWorker(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_serviceWorker orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceWorker_generation)) cached else null;
+    }
+
     pub fn get_serviceWorker(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_serviceWorker) @compileError("ServiceWorkerGlobalScopeImpl declares no get_serviceWorker: ServiceWorkerGlobalScope.serviceWorker is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_serviceWorker) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceWorker_generation)) return cached;
-        }
+        if (kept_serviceWorker(state)) |cached| return cached;
         const value = try ServiceWorkerGlobalScopeImpl.get_serviceWorker(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceWorker", .impl_keeps);
         state.own.cached_serviceWorker = value;
@@ -491,13 +500,16 @@ pub const ServiceWorkerGlobalScope = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cookieStore(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_cookieStore orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookieStore_generation)) cached else null;
+    }
+
     pub fn get_cookieStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cookieStore) @compileError("ServiceWorkerGlobalScopeImpl declares no get_cookieStore: ServiceWorkerGlobalScope.cookieStore is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cookieStore) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookieStore_generation)) return cached;
-        }
+        if (kept_cookieStore(state)) |cached| return cached;
         const value = try ServiceWorkerGlobalScopeImpl.get_cookieStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookieStore", .per_miss);
         state.own.cached_cookieStore = value;

@@ -224,13 +224,16 @@ pub const ShadowAnimation = struct {
     };
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_sourceAnimation(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_sourceAnimation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sourceAnimation_generation)) cached else null;
+    }
+
     pub fn get_sourceAnimation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_sourceAnimation) @compileError("ShadowAnimationImpl declares no get_sourceAnimation: ShadowAnimation.sourceAnimation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_sourceAnimation) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sourceAnimation_generation)) return cached;
-        }
+        if (kept_sourceAnimation(state)) |cached| return cached;
         const value = try ShadowAnimationImpl.get_sourceAnimation(instance);
         try @import("dom").same_object_cache.made(instance, value, "sourceAnimation", .impl_keeps);
         state.own.cached_sourceAnimation = value;

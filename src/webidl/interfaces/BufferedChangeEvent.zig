@@ -210,13 +210,16 @@ pub const BufferedChangeEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_addedRanges(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_addedRanges orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedRanges_generation)) cached else null;
+    }
+
     pub fn get_addedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_addedRanges) @compileError("BufferedChangeEventImpl declares no get_addedRanges: BufferedChangeEvent.addedRanges is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_addedRanges) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedRanges_generation)) return cached;
-        }
+        if (kept_addedRanges(state)) |cached| return cached;
         const value = try BufferedChangeEventImpl.get_addedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "addedRanges", .impl_keeps);
         state.own.cached_addedRanges = value;
@@ -225,13 +228,16 @@ pub const BufferedChangeEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_removedRanges(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_removedRanges orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedRanges_generation)) cached else null;
+    }
+
     pub fn get_removedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_removedRanges) @compileError("BufferedChangeEventImpl declares no get_removedRanges: BufferedChangeEvent.removedRanges is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_removedRanges) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedRanges_generation)) return cached;
-        }
+        if (kept_removedRanges(state)) |cached| return cached;
         const value = try BufferedChangeEventImpl.get_removedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "removedRanges", .impl_keeps);
         state.own.cached_removedRanges = value;

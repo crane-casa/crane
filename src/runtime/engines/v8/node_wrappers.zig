@@ -124,7 +124,14 @@ pub fn wrapperOf(slot: *NodeWrapperSlot) ?*ffi.Object {
 /// null for an instance that is not a node, or whose NodeBase is gone.
 fn targetOf(instance: *runtime.Instance) ?*anyopaque {
     if (instance.vtable.counted == null) return null;
-    const node = @import("dom").instance_bridge.getNodeBase(@ptrCast(instance)) orelse return null;
+    // A node's NodeBase is at one offset in every node's State: read there,
+    // for a slot that is live, not through Node's hook and its brand check -
+    // 27 instructions of every node a member returned (lane bind621, GitHub
+    // #621). What getNodeBase answers, and the zombie audit still hears of it.
+    if (runtime.SlabAllocator.generationOf(instance) == runtime.SlabAllocator.dead_generation) return null;
+    const node = @import("dom").node_base.ofLiveNode(instance) orelse return null;
+    if (@import("builtin").mode == .debug) invariant.assert(@import("dom").instance_bridge.getNodeBaseUnaudited(@ptrCast(instance)) == node, @src());
+    if (@import("dom").refcount_audit.on()) @import("dom").refcount_audit.checkRead(node, .get_node_base, @returnAddress());
     return node;
 }
 

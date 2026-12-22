@@ -163,13 +163,16 @@ pub const XRSubImage = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_viewport(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_viewport orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewport_generation)) cached else null;
+    }
+
     pub fn get_viewport(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_viewport) @compileError("XRSubImageImpl declares no get_viewport: XRSubImage.viewport is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_viewport) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewport_generation)) return cached;
-        }
+        if (kept_viewport(state)) |cached| return cached;
         const value = try XRSubImageImpl.get_viewport(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewport", .impl_keeps);
         state.own.cached_viewport = value;

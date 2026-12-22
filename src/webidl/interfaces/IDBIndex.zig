@@ -221,13 +221,16 @@ pub const IDBIndex = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_objectStore(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_objectStore orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_objectStore_generation)) cached else null;
+    }
+
     pub fn get_objectStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_objectStore) @compileError("IDBIndexImpl declares no get_objectStore: IDBIndex.objectStore is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_objectStore) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_objectStore_generation)) return cached;
-        }
+        if (kept_objectStore(state)) |cached| return cached;
         const value = try IDBIndexImpl.get_objectStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "objectStore", .impl_keeps);
         state.own.cached_objectStore = value;
