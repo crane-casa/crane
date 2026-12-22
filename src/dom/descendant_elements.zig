@@ -12,6 +12,7 @@
 //! No script runs and nothing is made or freed while a walk runs.
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const ElementName = @import("element_name.zig").ElementName;
@@ -19,6 +20,8 @@ const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
 const element_data = @import("element_data.zig");
 const ValueId = attribute_values.ValueId;
+
+const debug_checks = builtin.mode == .debug;
 
 /// The node after `node` in tree order among `root`'s descendants (its light tree: no shadow tree, no template contents).
 pub inline fn following(node: *NodeBase, root: *NodeBase) ?*NodeBase {
@@ -31,11 +34,38 @@ pub inline fn following(node: *NodeBase, root: *NodeBase) ?*NodeBase {
     return null;
 }
 
+/// The element after `node` - `root`, or an element below it - in tree order among `root`'s descendants.
+///
+/// Of the nodes below a root only an element has children (DOM 4.2: a document's, a fragment's and an element's child is an
+/// element, a doctype or character data), so a node that is no element is passed by its sibling, and asked nothing but its
+/// type. More than half of a page's nodes are text, and the walk that asked each for its first child took 25 instructions an
+/// element.
+pub inline fn elementAfter(node: *NodeBase, root: *NodeBase) ?*NodeBase {
+    if (debug_checks) invariant.assert(node == root or node.node_type == NodeBase.ELEMENT_NODE, @src());
+    var at = node;
+    var next = at.firstChild();
+    while (true) {
+        while (next) |candidate| {
+            if (candidate.node_type == NodeBase.ELEMENT_NODE) return candidate;
+            if (debug_checks) invariant.assert(candidate.firstChild() == null, @src());
+            at = candidate;
+            next = candidate.next_sibling;
+        }
+        // `at` has no element after it among its siblings, or is the element whose children ran out.
+        while (true) {
+            if (at == root) return null;
+            next = at.next_sibling;
+            if (next != null) break;
+            at = at.parent_node orelse return null;
+        }
+    }
+}
+
 /// Call `context.visit(node)` for each element below `root`, in tree order, until it answers false.
 pub inline fn forEach(root: *NodeBase, context: anytype) void {
-    var at = root.firstChild();
-    while (at) |node| : (at = following(node, root)) {
-        if (node.node_type == NodeBase.ELEMENT_NODE and !context.visit(node)) return;
+    var at = elementAfter(root, root);
+    while (at) |node| : (at = elementAfter(node, root)) {
+        if (!context.visit(node)) return;
     }
 }
 
@@ -47,38 +77,37 @@ pub fn Judged(comptime Filter: type) type {
         const Self = @This();
 
         filter: *const Filter,
-        /// The names asked about: each in the place its address gives it, or in the next free one.
-        names: [places]?*const ElementName = @splat(null),
-        passed: [places]bool = @splat(false),
-        kept: usize = 0,
+        /// The names asked about, each in the place its address gives it or in the next free one, with the answer in the
+        /// address's low bit. 0 for none.
+        kept: [places]usize = @splat(0),
         /// How many times the filter was asked.
         asked: usize = 0,
 
         /// A page has a few dozen names. A walk that meets more than `most` asks about the rest at each element.
         const places = 64;
         const place_shift = 58;
-        comptime {
-            std.debug.assert(places == 1 << (64 - place_shift));
-        }
         const most = 48;
+        comptime {
+            std.debug.assert(places == 1 << (64 - place_shift) and @alignOf(ElementName) > 1);
+        }
 
         pub inline fn passes(self: *Self, name: *const ElementName) bool {
-            var place: usize = @intCast((@as(u64, @intFromPtr(name)) *% 0x9E3779B97F4A7C15) >> place_shift);
+            const address = @intFromPtr(name);
+            var place: usize = @intCast((@as(u64, address) *% 0x9E3779B97F4A7C15) >> place_shift);
             // Ends: a place in four is free.
-            while (self.names[place]) |kept| : (place = (place + 1) % places) {
-                if (kept == name) return self.passed[place];
+            while (true) : (place = (place + 1) % places) {
+                const kept = self.kept[place];
+                const answer = kept ^ address;
+                if (answer < 2) return answer != 0;
+                if (kept == 0) return self.ask(place, name);
             }
-            return self.ask(place, name);
         }
 
         noinline fn ask(self: *Self, place: usize, name: *const ElementName) bool {
             self.asked += 1;
             const answer = self.filter.matches(name);
-            if (self.kept < most) {
-                self.names[place] = name;
-                self.passed[place] = answer;
-                self.kept += 1;
-            }
+            // Each of the first `most` is kept the first time it is asked about.
+            if (self.asked <= most) self.kept[place] = @intFromPtr(name) | @intFromBool(answer);
             return answer;
         }
     };

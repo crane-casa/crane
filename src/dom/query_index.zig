@@ -16,8 +16,8 @@
 //! it moves has a bit for the names of those (refcount.DocumentCounts.Version).
 //! The next query that reads the list brings it up to its notes
 //! (`Index.settle`): a noted element that went is taken out by its address,
-//! never read again, and one that came is put beside the nearest element of the
-//! list beside it in the tree. So a page that changes one row between two
+//! never read again, and one that came is put next to the nearest of the list's
+//! before or after it in the tree. So a page that changes one row between two
 //! queries reads its lists again, where every change used to drop them all.
 //! A list with more notes than it is worth is let go, and made again when its
 //! queries pay for it again. And a page that stops asking stops paying: past a
@@ -106,6 +106,8 @@ const std = @import("std");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const element_data = @import("element_data.zig");
+const descendant_elements = @import("descendant_elements.zig");
+const following = descendant_elements.following;
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
 const invariant = @import("invariant");
@@ -134,19 +136,31 @@ pub const Stats = struct {
 /// candidates (an attribute selector's name with upper case in an HTML
 /// document: an HTML element compares the lowercase name, any other the
 /// name as written). A local name's list is a `TagList`.
-pub const Key = struct {
-    kind: Kind,
+///
+/// One word: made on several paths and read back in others, a struct of three
+/// fields made a query wait for its own stores (lane sel667;
+/// tests/dom/sel667_one_word_test.zig).
+pub const Key = packed struct(u64) {
     first: u32,
+    /// The other name, `first` for one name; `of_class` for a class.
     second: u32,
 
-    pub const Kind = enum(u8) { class, name };
+    /// No name's id (selector.AttributeName.none).
+    const of_class = std.math.maxInt(u32);
+
+    pub const Kind = enum { class, name };
 
     pub fn class(token: ValueId) Key {
-        return .{ .kind = .class, .first = @backingInt(token), .second = @backingInt(token) };
+        return .{ .first = @backingInt(token), .second = of_class };
     }
 
     pub fn name(first: NameId, second: NameId) Key {
-        return .{ .kind = .name, .first = @backingInt(first), .second = @backingInt(second) };
+        invariant.assert(@backingInt(second) != of_class, @src());
+        return .{ .first = @backingInt(first), .second = @backingInt(second) };
+    }
+
+    pub inline fn kind(self: Key) Kind {
+        return if (self.second == of_class) .class else .name;
     }
 };
 
@@ -187,13 +201,12 @@ pub const Change = union(enum) {
 /// query makes several).
 const KeyContext = struct {
     pub fn hash(_: KeyContext, key: Key) u64 {
-        const ids = @as(u64, key.first) << 32 | key.second;
-        const product = (ids ^ @as(u64, @backingInt(key.kind)) << 31) *% 0x9e3779b97f4a7c15;
+        const product = @as(u64, @bitCast(key)) *% 0x9e3779b97f4a7c15;
         return product ^ product >> 32;
     }
 
     pub fn eql(_: KeyContext, a: Key, b: Key) bool {
-        return a.first == b.first and a.second == b.second and a.kind == b.kind;
+        return a == b;
     }
 };
 
@@ -510,7 +523,7 @@ pub const Index = struct {
         while (it.next()) |found| {
             const key = found.key_ptr.*;
             const entry = found.value_ptr;
-            switch (key.kind) {
+            switch (key.kind()) {
                 .name => {
                     if (key.first != name and key.second != name) continue;
                     entry.below = null;
@@ -880,7 +893,7 @@ pub const Index = struct {
     /// (refcount.DocumentCounts.Version.query_names). With no counts the document is on its way out, and changes no more.
     fn hear(self: *const Index, key: Key) void {
         const counts = @import("refcount.zig").countsOfDocumentNode(self.root) orelse return;
-        switch (key.kind) {
+        switch (key.kind()) {
             .class => counts.listsName(comptime attribute_names.comptimeLocalId("class")),
             .name => for ([_]u32{ key.first, key.second }) |name| counts.listsName(@fromBackingInt(name)),
         }
@@ -917,9 +930,8 @@ pub const Index = struct {
         // again as a query's. Null: no element's data exists.
         const reader = element_data.NodeReader.of(self.scope);
         var visited: usize = 0;
-        var node: ?*NodeBase = following(self.root, self.root);
-        while (node) |current| : (node = following(current, self.root)) {
-            if (current.node_type != NodeBase.ELEMENT_NODE) continue;
+        var node = descendant_elements.elementAfter(self.root, self.root);
+        while (node) |current| : (node = descendant_elements.elementAfter(current, self.root)) {
             const data = (reader orelse break).viewOf(current);
             visited += 1;
             for (wanted, 0..) |of, i| {
@@ -1004,7 +1016,7 @@ pub const Index = struct {
 
 /// Whether `data`'s element has `key`'s requirement.
 inline fn has(key: Key, data: element_data.View, table: ?*attribute_values.Table) error{OutOfMemory}!bool {
-    switch (key.kind) {
+    switch (key.kind()) {
         .class => {
             const id = data.classId();
             if (id == .empty) return false;
@@ -1149,17 +1161,6 @@ pub const Slot = struct {
 fn operandFrees(scope: *runtime.BrowserScope) u64 {
     const table = attribute_values.tableOf(scope) orelse return 0;
     return table.operand_frees;
-}
-
-/// The node after `node` in tree order within `root`'s descendants.
-fn following(node: *NodeBase, root: *NodeBase) ?*NodeBase {
-    if (node.firstChild()) |child| return child;
-    var current = node;
-    while (current != root) {
-        if (current.next_sibling) |sibling| return sibling;
-        current = current.parent_node orelse return null;
-    }
-    return null;
 }
 
 /// The node before `node` in tree order among `root`'s descendants.

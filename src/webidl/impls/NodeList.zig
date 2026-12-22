@@ -333,7 +333,8 @@ pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
     const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
     if (internal.live_type == .children) return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
-    return @intCast((try countedItems(internal)).len);
+    const counted = countedItems(internal) orelse return error.AskGeneric;
+    return @intCast(counted.items.items.len);
 }
 
 /// `call_item`, a direct member.
@@ -344,18 +345,20 @@ pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const ru
         const parent = internal.root_hold.liveBase() orelse return null;
         return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
     }
-    const items = try countedItems(internal);
-    return if (index < items.len) items[index].get() orelse error.AskGeneric else null;
+    const counted = countedItems(internal) orelse return error.AskGeneric;
+    const items = counted.items.items;
+    if (index >= items.len) return null;
+    if (items[index].get()) |item| return item;
+    return error.AskGeneric;
 }
 
 /// The items of a getElementsByName list as its count walked them, when they are the tree's still: `prepareCache`'s first
-/// test, `getLiveItem`'s kept list.
-fn countedItems(internal: *const InternalState) error{AskGeneric}![]const live_collections.Link {
-    if (internal.live_type != .elements_by_name) return error.AskGeneric;
-    const named = internal.named orelse return error.AskGeneric;
-    const root = internal.root_hold.liveBase() orelse return error.AskGeneric;
-    if (!named.items.complete or !named.cache.fresh(root)) return error.AskGeneric;
-    return named.items.items.items;
+/// test, `getLiveItem`'s kept list. Null: the generic callback walks.
+inline fn countedItems(internal: *const InternalState) ?*const live_collections.ItemList {
+    if (internal.live_type != .elements_by_name) return null;
+    const named = internal.named orelse return null;
+    const root = internal.root_hold.liveBase() orelse return null;
+    return if (named.items.complete and named.cache.fresh(root)) &named.items else null;
 }
 
 /// Operation: item(index)
@@ -558,9 +561,8 @@ const NameWalk = struct {
         const reader = self.reader;
         const wanted = self.wanted;
         var at = start;
-        while (dom.descendant_elements.following(at, root)) |node| {
+        while (dom.descendant_elements.elementAfter(at, root)) |node| {
             at = node;
-            if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
             const data = reader.viewOf(node);
             if (dom.descendant_elements.hasValue(data, "name", wanted) and data.name.isHtml()) return node.instance();
         }

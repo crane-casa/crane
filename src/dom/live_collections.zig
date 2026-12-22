@@ -14,6 +14,8 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const tree_ordered_map = @import("tree_ordered_map.zig");
 
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 
@@ -140,8 +142,9 @@ pub const IndexCache = struct {
     /// every indexed read: the root - alive, its collection holds it
     /// (node_holds.MemberHold), and `root_base` is its tree node - still
     /// names the document `begin` read, that document is the same slab slot,
-    /// and its tree version has not moved. One registry read (the document's
-    /// counts) against `begin`'s six; false sends the caller to `begin`.
+    /// and its tree version has not moved. No registry read against `begin`'s
+    /// six: the version is read from the document's own node; false sends the
+    /// caller to `begin`.
     ///
     /// Every mutation and adoption of a node of the document moves the
     /// version, so a true answer says the walk the cache remembers is still
@@ -156,10 +159,28 @@ pub const IndexCache = struct {
     /// deinit tears its tree down), so its version reads null from then
     /// on. Each cached entry is still read through `Link.get`, which sees
     /// a teardown that has finished.
-    pub fn fresh(self: *const IndexCache, root_base: *const NodeBase) bool {
+    pub inline fn fresh(self: *const IndexCache, root_base: *const NodeBase) bool {
+        const is_document = root_base.node_type == NodeBase.DOCUMENT_NODE;
+        const key = if (is_document) root_base.keyAsDocument() else root_base.documentKey();
+        if (self.document_key == 0 or key != self.document_key) return false;
+        // The key is an address: a root that is its own document is the one
+        // `begin` read, and another's may have another document there now.
+        const document = if (is_document) @constCast(root_base) else named: {
+            const link = self.document orelse return false;
+            if (runtime.SlabAllocator.generationOf(link.instance) != link.generation) return false;
+            break :named root_base.documentBase() orelse return self.freshByRegistry();
+        };
+        const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return false;
+        const same = if (self.version) |version| counts.version.tree == version else false;
+        if (builtin.mode == .debug) invariant.assert(same == self.freshByRegistry(), @src());
+        return same;
+    }
+
+    /// `fresh` for a document that has no node of its own, once the keys
+    /// agree.
+    noinline fn freshByRegistry(self: *const IndexCache) bool {
         const version = self.version orelse return false;
         const document = self.document orelse return false;
-        if (self.document_key == 0 or documentKey(root_base) != self.document_key) return false;
         if (runtime.SlabAllocator.generationOf(document.instance) != document.generation) return false;
         return treeVersion(document.instance) == version;
     }

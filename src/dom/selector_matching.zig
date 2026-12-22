@@ -58,6 +58,7 @@ const CompoundSelector = selector.CompoundSelector;
 const SimpleSelector = selector.SimpleSelector;
 const Combinator = selector.Combinator;
 const AttributeSelector = selector.AttributeSelector;
+const elementAfter = @import("descendant_elements.zig").elementAfter;
 const PseudoClassKind = selector.PseudoClassKind;
 const NthPattern = selector.NthPattern;
 
@@ -115,8 +116,7 @@ inline fn findFirst(operands: *AttributeOperands, in_quirks: *Narrowing, call: *
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
     if (plan.attribute_operands) {
-        operands.scope = call.browser;
-        operands.len = 0;
+        operands.begin(call.browser, plan);
         matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -179,8 +179,7 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, in_quirks: *Narrowi
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
     if (plan.attribute_operands) {
-        operands.scope = call.browser;
-        operands.len = 0;
+        operands.begin(call.browser, plan);
         matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -259,7 +258,7 @@ noinline fn walkCollecting(matcher: *const Matcher, root: *NodeBase, list: *cons
     var walk = Walk.init(root);
     // With no reader the walk tests by the plain matcher, which filters
     // nothing.
-    var passed: Passed = .{ .allocator = index.allocator, .failed = matcher.reader == null };
+    var passed: Passed = .{ .allocator = index.allocator, .failed = !matcher.reader.exists() };
     defer passed.deinit();
     try testEach(matcher, &walk, list, fast, .open, &passed, context, take);
     if (debug_checks) if (matcher.query_stats) |stats| {
@@ -346,12 +345,13 @@ const Combinators = enum { open, decided };
 /// `passed`: a `*Passed` that takes every element the filter passes, or {}.
 fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, comptime combinators: Combinators, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
     const collects = @TypeOf(passed) != void;
-    const reader = matcher.reader orelse {
+    const reader = matcher.reader;
+    if (!reader.exists()) {
         while (walk.next()) |node| {
             if (matcher.matchesList(.{ .node = node }, list)) if (!try take(context, node)) return;
         }
         return;
-    };
+    }
     switch (fast) {
         .none => while (walk.next()) |node| {
             const ok = switch (combinators) {
@@ -405,13 +405,22 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
                 if (ok) if (!try take(context, node)) return;
             }
         },
-        inline .tag, .id, .attribute => |payload, kind| while (walk.next()) |node| {
+        .attribute => |attribute| {
+            const own: AttributeTest = .of(matcher, attribute, reader.scope);
+            switch (own.kind()) {
+                inline else => |kind| while (walk.next()) |node| {
+                    const ok = own.passes(kind, matcher, attribute, reader.viewOf(node));
+                    if (debug_checks) checkTestedInline(matcher, node, list, ok);
+                    if (ok) if (!try take(context, node)) return;
+                },
+            }
+        },
+        inline .tag, .id => |payload, kind| while (walk.next()) |node| {
             const data = reader.viewOf(node);
             const ok = switch (kind) {
                 .tag => matcher.matchesType(data, payload.name, payload.lower_name, .any),
                 .id => idIs(matcher.quirks, data, payload),
-                .attribute => matcher.matchesAttribute(data, payload),
-                .none, .all, .class, .filtered => @compileError("testEach answers these in their own loops"),
+                .none, .all, .class, .filtered, .attribute => @compileError("testEach answers these in their own loops"),
             };
             if (debug_checks) checkTestedInline(matcher, node, list, ok);
             if (ok) if (!try take(context, node)) return;
@@ -453,6 +462,42 @@ fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
     };
 }
 
+/// What a walk for one attribute selector asks of an element, read once for the walk as `WalkFilter` reads a class (lane
+/// sel667, GitHub #743): its attributes' names compared with one number and, for an exact value, that one's value with
+/// another. The matcher asked an element's questions of the selector again at each: 105 instructions an element.
+const AttributeTest = packed struct(u64) {
+    /// The name's id; `AttributeName.none`: ask the matcher (`Matcher.matchesAttribute`) at each element.
+    name: u32,
+    /// The value's id; `.none`'s for a selector of the name alone.
+    value: u32,
+
+    const Kind = enum { matcher, presence, exact };
+    const by_matcher: AttributeTest = .{ .name = selector.AttributeName.none, .value = @backingInt(attribute_values.ValueId.none) };
+
+    inline fn of(matcher: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeTest {
+        if (attribute.namespace != .none) return by_matcher;
+        // One name for an HTML element, and another for the rest.
+        if (matcher.html_document and attribute.lower_name.ptr != attribute.name.ptr) return by_matcher;
+        const operands = matcher.attribute_operands orelse return by_matcher;
+        const found = operands.of(attribute, scope) orelse return by_matcher;
+        if (attribute.matcher == .Presence) return .{ .name = found.names.written, .value = by_matcher.value };
+        // No element has the value, or it is no exact one: the matcher says so.
+        if (found.value == attribute_values.ValueId.none or IndexPlan.exactValue(attribute, matcher) == null) return by_matcher;
+        return .{ .name = found.names.written, .value = @backingInt(found.value) };
+    }
+
+    inline fn kind(self: AttributeTest) Kind {
+        if (self.name == by_matcher.name) return .matcher;
+        return if (self.value == by_matcher.value) .presence else .exact;
+    }
+
+    inline fn passes(self: AttributeTest, comptime as: Kind, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData) bool {
+        if (as == .matcher) return matcher.matchesAttribute(data, attribute);
+        const index = data.indexOfNameId(@fromBackingInt(self.name)) orelse return false;
+        return as == .presence or data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+    }
+};
+
 /// Debug: `answer`, the walk's own test of `node`, is the plain matcher's.
 fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const SelectorList, answer: bool) void {
     // Without the query's :has() cache, whose counts a test reads
@@ -472,7 +517,7 @@ fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const Sele
 noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const SelectorList, filter: SubjectFilter, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
     const complex = &list.selectors[0];
     const compound = &complex.compound;
-    const reader = matcher.reader.?;
+    const reader = matcher.reader;
     const filter_is_compound = compound.simple_selectors.len == 1 and !compound.active_hover_quirk;
     var chain: QueryChain = .of(matcher, complex, reader);
     chain.readSteps();
@@ -783,18 +828,17 @@ pub fn closestText(element: *const NodeBase, selectors: *CallText) FoundNode {
 /// matcher: whatever is left of a selector once `first` passed its subject
 /// filter, and a selector no filter answers for. The call comes in its words
 /// (`DomCall`).
-noinline fn closestFrom(scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *const QueryPlan, document: ?*runtime.Instance, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) ?*NodeBase {
+noinline fn closestFrom(scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *QueryPlan, document: ?*runtime.Instance, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) ?*NodeBase {
     @setRuntimeSafety(false);
     var operands: AttributeOperands = undefined;
     return closestFromWith(&operands, .{ .document = document, .browser = browser, .context = context, .delta = delta }, scope, first, list, plan);
 }
 
-inline fn closestFromWith(operands: *AttributeOperands, call: DomCall, scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *const QueryPlan) ?*NodeBase {
+inline fn closestFromWith(operands: *AttributeOperands, call: DomCall, scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *QueryPlan) ?*NodeBase {
     call.count("matchers");
     var matcher = call.matcher(scope);
     if (plan.attribute_operands) {
-        operands.scope = call.browser;
-        operands.len = 0;
+        operands.begin(call.browser, plan);
         matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -1830,8 +1874,9 @@ const IndexPlan = struct {
                 .Attribute => |*attribute| blk: {
                     if (attribute.namespace != .none) continue;
                     const cased = attribute.lower_name.ptr != attribute.name.ptr;
-                    const written = attribute_names.find(scope, null, null, attribute.name);
-                    const lower = if (cased) attribute_names.find(scope, null, null, attribute.lower_name) else written;
+                    const names = matcher.namesOf(attribute, scope);
+                    const written = names.of(false);
+                    const lower = names.of(true);
                     if (!cased or !matcher.html_document) {
                         // One name for every element.
                         const name = (if (cased and matcher.html_document) lower else written) orelse return .nothing;
@@ -1861,7 +1906,7 @@ const IndexPlan = struct {
     /// an exact value.
     fn add(self: *IndexPlan, requirement: Requirement) void {
         for (self.requirements[0..self.len]) |*held| {
-            if (!std.meta.eql(held.key, requirement.key)) continue;
+            if (held.key != requirement.key) continue;
             if (held.value == null) held.value = requirement.value;
             return;
         }
@@ -1898,7 +1943,7 @@ const IndexPlan = struct {
                 .unpaid => asked.add(requirement.key),
             }
         }
-        if (requirements.len == 1 and count == 1) if (own) |key| if (std.meta.eql(key, to_make[0])) {
+        if (requirements.len == 1 and count == 1) if (own) |key| if (key == to_make[0]) {
             asked.collect = .{ .key = key };
             return null;
         };
@@ -2856,7 +2901,8 @@ pub const StyleMatcher = struct {
         while (current) |c| {
             if (chain.items.len == std.math.maxInt(u16)) break;
             try chain.append(chain_allocator, c);
-            current = self.matcher.parentElement(c);
+            const above = self.matcher.parentElement(c);
+            current = if (above == .none) null else above.subject();
             if (current == null and !c.featureless) {
                 if (c.node.parent_node) |p| if (p.node_type == DOCUMENT_NODE) {
                     current = .{ .node = p, .featureless = true };
@@ -2979,6 +3025,9 @@ const AttributeOperands = struct {
     /// The Browser of the query's scope: an element of another Browser (none
     /// in one tree) is matched by bytes.
     scope: *runtime.BrowserScope,
+    /// The plan's one attribute selector, whose name's ids it keeps from query
+    /// to query.
+    kept: *selector.AttributeName,
     len: usize,
     entries: [capacity]Entry,
 
@@ -2988,14 +3037,42 @@ const AttributeOperands = struct {
 
     const Entry = struct {
         selector: *const AttributeSelector,
-        /// [0]: the name as written; [1]: its ASCII lowercase. Null when no
-        /// attribute of the Browser has that name.
-        names: [2]?attribute_names.NameId,
-        /// An exact value's id; null when no attribute of the Browser has
+        names: Names,
+        /// An exact value's id; `.none` when no attribute of the Browser has
         /// that value. Read only when `exact`.
-        value: ?attribute_values.ValueId,
+        value: attribute_values.ValueId,
         exact: bool,
     };
+
+    /// An attribute selector's name in no namespace as elements' attributes
+    /// have it: as written, and in ASCII lowercase.
+    const Names = packed struct(u64) {
+        written: u32,
+        lower: u32,
+
+        inline fn of(self: Names, lower: bool) ?attribute_names.NameId {
+            const raw = if (lower) self.lower else self.written;
+            return if (raw == selector.AttributeName.none) null else @fromBackingInt(raw);
+        }
+    };
+
+    /// None looked up yet, for a query of `plan` in `scope`.
+    inline fn begin(self: *AttributeOperands, scope: *runtime.BrowserScope, plan: *QueryPlan) void {
+        self.scope = scope;
+        self.kept = &plan.attribute;
+        self.len = 0;
+    }
+
+    /// `attribute`'s names: looked up by their bytes, a table's look-up or two,
+    /// but for the plan's own, which are looked up again only when a name's
+    /// record was made or freed since.
+    fn namesOf(self: *const AttributeOperands, attribute: *const AttributeSelector) Names {
+        var read: selector.AttributeName = .{ .selector = attribute };
+        const names = if (self.kept.selector == attribute) self.kept else &read;
+        const changes = attribute_names.changesOf(self.scope);
+        if (names.changes != changes) readAttributeName(names, self.scope, changes);
+        return .{ .written = names.ids[0], .lower = names.ids[1] };
+    }
 
     /// `attribute`'s operands in `scope`, looked up on first use; null when
     /// the element is another Browser's or the table is full.
@@ -3005,15 +3082,13 @@ const AttributeOperands = struct {
             if (entry.selector == attribute) return entry;
         }
         if (self.len == capacity) return null;
-        const written = attribute_names.find(self.scope, null, null, attribute.name);
-        const lower = if (attribute.lower_name.ptr == attribute.name.ptr) written else attribute_names.find(self.scope, null, null, attribute.lower_name);
-        const value: ?attribute_values.ValueId = switch (attribute.matcher) {
+        const value: attribute_values.ValueId = switch (attribute.matcher) {
             .Exact => |m| if (m.value.len == 0)
                 .empty
-            else if (attribute_values.tableOf(self.scope)) |table| table.find(m.value) else null,
-            else => null,
+            else if (attribute_values.tableOf(self.scope)) |table| table.find(m.value) orelse .none else .none,
+            else => .none,
         };
-        self.entries[self.len] = .{ .selector = attribute, .names = .{ written, lower }, .value = value, .exact = attribute.matcher == .Exact };
+        self.entries[self.len] = .{ .selector = attribute, .names = self.namesOf(attribute), .value = value, .exact = attribute.matcher == .Exact };
         self.len += 1;
         return &self.entries[self.len - 1];
     }
@@ -3023,6 +3098,7 @@ const AttributeOperands = struct {
 /// or template contents, which are not children).
 const Walk = struct {
     root: *NodeBase,
+    /// The element yielded last, or the root; null past the end.
     current: ?*NodeBase,
     /// The elements yielded.
     visited: usize = 0,
@@ -3031,17 +3107,11 @@ const Walk = struct {
         return .{ .root = root, .current = root };
     }
 
-    fn next(self: *Walk) ?*NodeBase {
-        while (true) {
-            const node = self.current orelse return null;
-            self.current = following(node, self.root);
-            const candidate = self.current orelse return null;
-            if (candidate.node_type == ELEMENT_NODE) {
-                // Its elements are fewer than the address space: no check.
-                self.visited +%= 1;
-                return candidate;
-            }
-        }
+    inline fn next(self: *Walk) ?*NodeBase {
+        self.current = elementAfter(self.current orelse return null, self.root);
+        // Its elements are fewer than the address space: no check.
+        if (self.current != null) self.visited +%= 1;
+        return self.current;
     }
 };
 
@@ -3071,18 +3141,6 @@ const FirstWalk = struct {
         return if (self.walk.visited == Asked.cheap) null else self.walk.next();
     }
 };
-
-/// The node after `node` in tree order within `root`'s inclusive
-/// descendants, or null.
-fn following(node: *NodeBase, root: *NodeBase) ?*NodeBase {
-    if (node.firstChild()) |child| return child;
-    var current = node;
-    while (current != root) {
-        if (current.next_sibling) |sibling| return sibling;
-        current = current.parent_node orelse return null;
-    }
-    return null;
-}
 
 /// Whether `pseudo` selects the pseudo-element the style engine resolves,
 /// `wanted`: its lowercase name, and for a named pseudo-element the name it
@@ -3395,6 +3453,24 @@ const Subject = struct {
     featureless: bool = false,
 };
 
+/// The element a match goes on to, or none, in one word: the node's address, with the low bit for a featureless one. A
+/// `?Subject` was written as an address and two bytes and read back whole at every step of a combinator (lane sel667).
+const Related = enum(usize) {
+    none = 0,
+    _,
+
+    inline fn of(node: *NodeBase, featureless: bool) Related {
+        comptime std.debug.assert(@alignOf(NodeBase) > 1);
+        return @fromBackingInt(@intFromPtr(node) | @intFromBool(featureless));
+    }
+
+    /// The subject it is: not of `.none`.
+    inline fn subject(self: Related) Subject {
+        const word = @backingInt(self);
+        return .{ .node = @ptrFromInt(word & ~@as(usize, 1)), .featureless = word & 1 != 0 };
+    }
+};
+
 /// Stylo's SelectorMatchingResult: how far a failed match tells the
 /// combinator loops above it to back off.
 const Result = enum {
@@ -3418,8 +3494,8 @@ const Matcher = struct {
     quirks: bool,
     /// Each element's data, read by field for the scope's Browser (lane
     /// sel667, GitHub #672, [ruling sel667-3] B3a: element_data.NodeReader,
-    /// made once per call or resolution); null: through `dataOf`.
-    reader: ?element_data.NodeReader = null,
+    /// made once per call or resolution); none (`exists`): through `dataOf`.
+    reader: element_data.NodeReader,
     /// The shadow root whose tree the selector is matched in, and its host.
     shadow_root: ?*NodeBase = null,
     shadow_host: ?*NodeBase = null,
@@ -3473,7 +3549,7 @@ const Matcher = struct {
             .document = document,
             .html_document = if (document) |doc| document_internals.getDocumentType(doc) == .html else false,
             .quirks = if (document) |doc| document_internals.getMode(doc) == .quirks else false,
-            .reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(scope_instance)),
+            .reader = .in(runtime.BrowserScope.ofInstance(scope_instance)),
         };
         var root = scope;
         while (root.parent_node) |parent| root = parent;
@@ -3514,17 +3590,25 @@ const Matcher = struct {
             .document = call.document,
             .html_document = call.context.html_document,
             .quirks = call.context.quirks,
-            .reader = if (call.readsData()) call.reader() else null,
+            .reader = call.reader(),
             .class_ids = true,
             .lazy_shadow = true,
             .query_stats = if (debug_checks) (if (call.caches()) |caches| &caches.stats else null) else {},
         };
     }
 
+    /// The ids of `attribute`'s name, in no namespace, in `scope`.
+    fn namesOf(self: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeOperands.Names {
+        if (self.attribute_operands) |operands| if (operands.scope == scope) return operands.namesOf(attribute);
+        var read: selector.AttributeName = .{ .selector = attribute };
+        readAttributeName(&read, scope, 0);
+        return .{ .written = read.ids[0], .lower = read.ids[1] };
+    }
+
     /// `node`'s element data, by this call's reader (`reader`): its node
     /// plus a constant. Null for a node that is no element.
     inline fn dataOfIn(self: *const Matcher, node: *NodeBase) ?ElementData {
-        if (self.reader) |reader| return reader.view(node);
+        if (self.reader.exists()) return self.reader.view(node);
         return dataOf(node);
     }
 
@@ -3556,12 +3640,12 @@ const Matcher = struct {
         // With the call's reader, the element's view is made straight from
         // scalars, never through an optional (element_data.NodeReader.viewOf
         // says why: a store-forwarding stall on every element).
-        if (self.reader) |reader| switch (fast) {
+        if (self.reader.exists()) switch (fast) {
             .none => return self.matchesList(.{ .node = node }, list),
             .all => return true,
             else => {
                 if (node.node_type != ELEMENT_NODE) return false;
-                const data = reader.viewOf(node);
+                const data = self.reader.viewOf(node);
                 return switch (fast) {
                     .filtered => |filter| self.passesFilter(data, filter) and
                         @call(.always_inline, matchesFiltered, .{ self, node, &list.selectors[0], data }),
@@ -3601,9 +3685,9 @@ const Matcher = struct {
         // The call's reader: the view straight from scalars (matchesForQuery).
         switch (kind) {
             .none, .all => {},
-            else => if (self.reader) |reader| {
+            else => if (self.reader.exists()) {
                 if (node.node_type != ELEMENT_NODE) return false;
-                const data = reader.viewOf(node);
+                const data = self.reader.viewOf(node);
                 return switch (kind) {
                     .filtered => self.passesFilter(data, payload) and self.matchesFiltered(node, &list.selectors[0], data),
                     .tag => self.matchesType(data, payload.name, payload.lower_name, .any),
@@ -3780,7 +3864,7 @@ const Matcher = struct {
         // `*` alone matches every element, with no element data to read.
         if (simples.len == 1 and simples[0] == .Universal) return true;
         // The call's reader: the view straight from scalars (matchesCompound).
-        const data = if (self.reader) |reader| reader.viewOf(node) else (dataOf(node) orelse return false);
+        const data = if (self.reader.exists()) self.reader.viewOf(node) else (dataOf(node) orelse return false);
         for (simples) |*simple| {
             const ok = switch (simple.*) {
                 .Universal => true,
@@ -3837,8 +3921,9 @@ const Matcher = struct {
         // a query's loop keeps the code it had (tests/perf's
         // dom.query-selector-all).
         if (self.state_reads) |reads| recordAdjacent(reads, subject, combinator);
-        var candidate = self.relatedElement(combinator, subject) orelse return candidateNotFound(combinator);
-        while (true) {
+        var related = self.relatedElement(combinator, subject);
+        while (related != .none) {
+            const candidate = related.subject();
             const result = self.matchChain(complex, index + 1, candidate);
             switch (result) {
                 .matched, .not_matched_globally => return result,
@@ -3850,8 +3935,9 @@ const Matcher = struct {
                 .SubsequentSibling => if (result == .not_matched_restart_from_closest_descendant) return result,
                 .Descendant => {},
             }
-            candidate = self.relatedElement(combinator, candidate) orelse return candidateNotFound(combinator);
+            related = self.relatedElement(combinator, candidate);
         }
+        return candidateNotFound(combinator);
     }
 
     /// A relative selector's leftmost compound matched `subject`: does the
@@ -3859,16 +3945,18 @@ const Matcher = struct {
     /// matched by identity, reached through the same loop.
     fn matchAnchor(self: *const Matcher, combinator: Combinator, subject: Subject) Result {
         const anchor = self.anchor orelse return .not_matched_globally;
-        var candidate = self.relatedElement(combinator, subject) orelse return candidateNotFound(combinator);
-        while (true) {
+        var related = self.relatedElement(combinator, subject);
+        while (related != .none) {
+            const candidate = related.subject();
             if (candidate.node == anchor and candidate.featureless == self.anchor_featureless) return .matched;
             switch (combinator) {
                 .NextSibling => return .not_matched_restart_from_closest_later_sibling,
                 .Child => return .not_matched_restart_from_closest_descendant,
                 .SubsequentSibling, .Descendant => {},
             }
-            candidate = self.relatedElement(combinator, candidate) orelse return candidateNotFound(combinator);
+            related = self.relatedElement(combinator, candidate);
         }
+        return candidateNotFound(combinator);
     }
 
     /// Stylo: no element to try is a global failure for an ancestor
@@ -3885,20 +3973,20 @@ const Matcher = struct {
     /// tries several, called again on its last answer for the next one
     /// (descendant: the next ancestor; subsequent sibling: the next earlier
     /// sibling).
-    fn relatedElement(self: *const Matcher, combinator: Combinator, from: Subject) ?Subject {
+    fn relatedElement(self: *const Matcher, combinator: Combinator, from: Subject) Related {
         return switch (combinator) {
             .Child, .Descendant => self.parentElement(from),
-            .NextSibling, .SubsequentSibling => if (from.featureless) null else if (previousElementSibling(from.node)) |s| Subject{ .node = s } else null,
+            .NextSibling, .SubsequentSibling => if (from.featureless) .none else .of(previousElementSibling(from.node) orelse return .none, false),
         };
     }
 
     /// The parent element for combinators: in the shadow tree being matched,
     /// a top-level element's parent is the featureless host (CSS Scoping
     /// 3.1.1), and nothing is above the host.
-    fn parentElement(self: *const Matcher, from: Subject) ?Subject {
-        if (from.featureless) return null;
-        const parent = from.node.parent_node orelse return null;
-        if (parent.node_type == ELEMENT_NODE) return .{ .node = parent };
+    fn parentElement(self: *const Matcher, from: Subject) Related {
+        if (from.featureless) return .none;
+        const parent = from.node.parent_node orelse return .none;
+        if (parent.node_type == ELEMENT_NODE) return .of(parent, false);
         return self.parentAboveTree(parent);
     }
 
@@ -3909,22 +3997,22 @@ const Matcher = struct {
     /// shadow-root test inline it was not, and querySelectorAll('.title ~
     /// .link') read 4.6% more instructions (lane match1, Linux cost job;
     /// [ruling match1-14]).
-    noinline fn parentAboveTree(self: *const Matcher, parent: *NodeBase) ?Subject {
+    noinline fn parentAboveTree(self: *const Matcher, parent: *NodeBase) Related {
         if (self.shadow_root) |root| if (parent == root) {
-            if (self.shadow_host) |host| return .{ .node = host, .featureless = true };
+            if (self.shadow_host) |host| return .of(host, true);
         };
         // A DOM query's tree's shadow root, met here rather than looked for
         // up front: the only ShadowRoot a match reaches is that tree's root
         // (`initForCall`).
         if (self.lazy_shadow and parent.node_type == DOCUMENT_FRAGMENT_NODE and isShadowRoot(parent)) {
-            if (hostOf(parent)) |host| return .{ .node = host, .featureless = true };
+            if (hostOf(parent)) |host| return .of(host, true);
         }
         // Cascade 6 3.5.4: a document that is a scoping root (an implicit
         // scope with no owner element) is above its document element, for
         // :scope alone (scope-implicit-constructed-document.html: `> html`
         // matches the root element, `:scope` no element).
-        if (self.scoped and parent == self.scope and parent.node_type == DOCUMENT_NODE) return .{ .node = parent, .featureless = true };
-        return null;
+        if (self.scoped and parent == self.scope and parent.node_type == DOCUMENT_NODE) return .of(parent, true);
+        return .none;
     }
 
     // ========================================================================
@@ -3939,7 +4027,7 @@ const Matcher = struct {
         if (subject.node.node_type != ELEMENT_NODE) return false;
         // The reader's view goes straight into the compound's tests; the
         // no-reader path (matches(), one element) through the optional.
-        if (self.reader) |reader| return self.matchesCompoundData(subject, compound, reader.viewOf(subject.node));
+        if (self.reader.exists()) return self.matchesCompoundData(subject, compound, self.reader.viewOf(subject.node));
         const data = dataOf(subject.node) orelse return false;
         return self.matchesCompoundData(subject, compound, data);
     }
@@ -4224,14 +4312,12 @@ const Matcher = struct {
     /// Browser, so equal ids are equal bytes - and any other value test over
     /// the value's bytes, as `matchesValue` tests them.
     fn matchesAttributeByIds(self: *const Matcher, data: ElementData, attribute: *const AttributeSelector, operands: *const AttributeOperands.Entry, name_html: bool) bool {
-        const name = operands.names[@intFromBool(name_html)] orelse return false;
+        const name = operands.names.of(name_html) orelse return false;
         const index = data.indexOfNameId(name) orelse return false;
         const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
             self.html_document and isHtml(data));
-        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) {
-            const wanted = operands.value orelse return false;
-            return data.valueIdAt(index) == wanted;
-        }
+        // No attribute's value is `.none`.
+        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.valueIdAt(index) == operands.value;
         const entry: AttributeEntry = .{
             .namespace_uri = null,
             .prefix = null,

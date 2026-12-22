@@ -444,21 +444,32 @@ fn inHtmlDocument(root: *runtime.Instance) bool {
     return dom.document_internals.getDocumentType(document) == .html;
 }
 
-/// The elements a refill takes, in tree order, and whether there was no memory for one.
+/// The elements a refill takes, in tree order, and whether there was no memory for one. They go to the list a batch at a
+/// time: one at a time was 60 instructions an element taken.
 const Taken = struct {
     elements: *infra.List(live_collections.Link),
+    batch: [32]live_collections.Link = undefined,
+    waiting: usize = 0,
     failed: bool = false,
 
-    fn take(self: *Taken, node: *dom.NodeBase) bool {
-        self.elements.append(live_collections.Link.to(node.instance())) catch {
+    inline fn take(self: *Taken, node: *dom.NodeBase) bool {
+        self.batch[self.waiting] = .to(node.instance());
+        self.waiting += 1;
+        return self.waiting < self.batch.len or self.flush();
+    }
+
+    noinline fn flush(self: *Taken) bool {
+        self.elements.appendSlice(self.batch[0..self.waiting]) catch {
             self.failed = true;
             return false;
         };
+        self.waiting = 0;
         return true;
     }
 
     /// The refill's answer: `collection` has what was taken.
-    fn end(self: *const Taken, collection: *runtime.Instance) bool {
+    fn end(self: *Taken, collection: *runtime.Instance) bool {
+        if (!self.failed) _ = self.flush();
         collection.getState(State).own.length = @intCast(self.elements.size());
         return !self.failed;
     }

@@ -1483,9 +1483,19 @@ pub const NodeReader = struct {
     /// The reader for elements of `scope`'s Browser; null when Element or
     /// Node installed nothing.
     pub fn of(scope: *runtime.BrowserScope) ?NodeReader {
-        const delta = installedDelta();
-        if (delta == 0) return null;
-        return .{ .delta = delta, .scope = scope };
+        const reader: NodeReader = .in(scope);
+        return if (reader.exists()) reader else null;
+    }
+
+    /// `of` for a holder that reads it back at each element: two words that
+    /// say of themselves whether there is a reader, where an optional has a
+    /// third, written as a byte and read as a word (lane sel667).
+    pub inline fn in(scope: *runtime.BrowserScope) NodeReader {
+        return .{ .delta = installedDelta(), .scope = scope };
+    }
+
+    pub inline fn exists(self: NodeReader) bool {
+        return self.delta != 0;
     }
 
     /// `delta` in this process, 0 when Element or Node installed nothing: an
