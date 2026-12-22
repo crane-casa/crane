@@ -325,10 +325,11 @@ fn reloadPage(ctx: *Context, page: *Page) !void {
     const Loaded = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.load_fired or self.page.closed;
+            return self.page.load_fired or self.page.closed or self.page.crashed;
         }
     };
     if (!try ctx.session.waitUntil(session_mod.command_timeout_ms, Loaded{ .page = page }, Loaded.done)) return ctx.fail("Navigation timeout of {d} ms exceeded", .{session_mod.command_timeout_ms});
+    if (page.crashed) return error.PageCrashed;
 }
 
 /// The Browser's own user agent (Browser.getVersion, which Puppeteer's
