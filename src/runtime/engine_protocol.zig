@@ -760,6 +760,18 @@ pub const HostHooks = struct {
     /// because no operation reads [[PromiseResult]] (JavaScriptCore has none);
     /// null on "handle".
     promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned) void = null,
+    /// HTML HostEnqueuePromiseJob step 2.4: a
+    /// promise job itself ended with an exception - a capability's reject
+    /// function threw, which only a species constructor's own can - and the
+    /// host reports it for `realm`'s global object. (What a job's HANDLER
+    /// throws never comes here: it rejects the derived promise.) `realm` is
+    /// the job's; a job with no realm of its own (whatwg/html #10526) runs
+    /// in the engine's choice of one, and is reported for that. `info` is
+    /// BORROWED for the call, inside the checkpoint that ran the job: a job
+    /// queued after it runs after the host returns. An engine that cannot
+    /// tell the place of a thrown value that is no Error gives none ("" and
+    /// 0). Not installed: such an exception is dropped.
+    reportPromiseJobException: ?*const fn (host: ?*anyopaque, realm: Context, info: *const ErrorInfo) void = null,
     /// HTML "perform a microtask checkpoint" step 5: notify about rejected
     /// promises. After each checkpoint of each of the agent's queues - its
     /// own and, [window_agent_microtask_queues], each window agent's.
