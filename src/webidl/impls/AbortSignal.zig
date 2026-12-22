@@ -65,6 +65,9 @@ pub const InternalState = struct {
 
     /// DOM § 3.3 "abort algorithms": run, in order, when the signal is aborted.
     abort_algorithms: std.ArrayListUnmanaged(AbortAlgorithm) = .empty,
+    /// How many of them the abort steps have run or are running, the first ones
+    /// (`runAbortSteps`): those are over, and nobody's to remove or to drop.
+    begun: usize = 0,
 
     /// "dependent", "source signals" and "dependent signals" (DOM § 3.3).
     dependent: bool = false,
@@ -78,7 +81,7 @@ pub const InternalState = struct {
     pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         // A signal that dies unaborted never runs these; their owners gave
         // them to the signal, so it hands each back to be freed.
-        for (self.abort_algorithms.items) |algorithm| {
+        for (self.abort_algorithms.items[self.begun..]) |algorithm| {
             if (algorithm.drop) |drop| drop(algorithm.ctx);
         }
         self.abort_algorithms.deinit(allocator);
@@ -125,7 +128,8 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 }
 
 /// DOM § 3.3 "add an algorithm to an AbortSignal": does nothing when the
-/// signal is already aborted.
+/// signal is already aborted. So none is added while the abort steps run: the
+/// signal was aborted before they began ("signal abort" steps 2 and 4.1.1).
 fn addAlgorithm(instance: *runtime.Instance, algorithm: AbortAlgorithm) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
     // Step 1: If signal is aborted, then return.
@@ -134,10 +138,12 @@ fn addAlgorithm(instance: *runtime.Instance, algorithm: AbortAlgorithm) anyerror
     try internal.abort_algorithms.append(internal.allocator, algorithm);
 }
 
-/// DOM § 3.3 "remove an algorithm from an AbortSignal".
+/// DOM § 3.3 "remove an algorithm from an AbortSignal". While the abort steps
+/// run, one they have not come to is still the signal's, and is not run once
+/// it is removed.
 fn removeAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) void {
     const internal = getInternal(instance) orelse return;
-    var i: usize = 0;
+    var i = internal.begun;
     while (i < internal.abort_algorithms.items.len) {
         if (internal.abort_algorithms.items[i].ctx == ctx) {
             _ = internal.abort_algorithms.orderedRemove(i);
@@ -148,14 +154,14 @@ fn removeAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) void {
 /// DOM § 3.3 "remove an algorithm from an AbortSignal", for an owner that
 /// frees the algorithm's context once it is off the signal
 /// (dom.abort_algorithms.removeListed): whether `ctx`'s algorithm was still
-/// in signal's abort algorithms. Not while the abort steps walk them: they
-/// took the list first (`runAbortSteps`), and the walk runs what it took.
-/// From the end: an owner removes its most recent algorithms most often (a
-/// listener added and removed again), and each `ctx` is listed once.
+/// in signal's abort algorithms, and then it never runs. Those the abort steps
+/// have begun are not (`runAbortSteps`). From the end: an owner removes its
+/// most recent algorithms most often (a listener added and removed again), and
+/// each `ctx` is listed once.
 fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
     const internal = getInternal(instance) orelse return false;
     var i = internal.abort_algorithms.items.len;
-    while (i > 0) {
+    while (i > internal.begun) {
         i -= 1;
         if (internal.abort_algorithms.items[i].ctx != ctx) continue;
         _ = internal.abort_algorithms.orderedRemove(i);
@@ -507,11 +513,19 @@ pub fn signalAbort(instance: *runtime.Instance, reason: runtime.JSValue) ImplErr
 fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
     const internal = getInternal(signal) orelse return;
     if (internal.aborted) return;
+    // Held to the end of the steps, which run script: it may let go of the
+    // signal, and an aborted one is kept by nothing else.
+    const held = runtime.ObjectHold.take(signal) catch null;
+    defer if (held) |hold| hold.give();
     setReason(signal, internal, reason);
 
-    // Step 3: Let dependentSignalsToAbort be a new list.
-    var to_abort: std.ArrayListUnmanaged(SignalRef) = .empty;
-    defer to_abort.deinit(internal.allocator);
+    // Step 3: Let dependentSignalsToAbort be a new list. Held as the signal is:
+    // the steps of one may let go of the next, whose own are still to come.
+    var to_abort: std.ArrayListUnmanaged(runtime.ObjectHold) = .empty;
+    defer {
+        for (to_abort.items) |hold| hold.give();
+        to_abort.deinit(internal.allocator);
+    }
     // Step 4: For each dependentSignal of signal's dependent signals: if it
     // is not aborted, set its abort reason to signal's abort reason and
     // append it.
@@ -519,18 +533,17 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
         const dependent = ref.get() orelse continue;
         const dependent_internal = getInternal(dependent) orelse continue;
         if (dependent_internal.aborted) continue;
+        const hold = runtime.ObjectHold.take(dependent) catch null;
         setReason(dependent, dependent_internal, reason);
-        to_abort.append(internal.allocator, ref) catch continue;
+        const kept = hold orelse continue;
+        to_abort.append(internal.allocator, kept) catch kept.give();
     }
 
     // Step 5: Run the abort steps for signal.
     runAbortSteps(signal);
     // Step 6: For each dependentSignal of dependentSignalsToAbort, run the
     // abort steps for dependentSignal.
-    for (to_abort.items) |ref| {
-        const dependent = ref.get() orelse continue;
-        runAbortSteps(dependent);
-    }
+    for (to_abort.items) |hold| if (hold.alive()) runAbortSteps(hold.instance);
 }
 
 /// Mark `signal` aborted with its own handle for `reason` (borrowed). A
@@ -540,16 +553,27 @@ fn setReason(signal: *runtime.Instance, internal: *InternalState, reason: runtim
     keepReason(signal, internal, reason);
 }
 
-/// DOM § 3.3 "run the abort steps" for `signal`.
+/// DOM § 3.3 "run the abort steps" for `signal`, which its caller holds.
 fn runAbortSteps(signal: *runtime.Instance) void {
     const internal = getInternal(signal) orelse return;
-    // Steps 1-2: For each algorithm of signal's abort algorithms, run it;
-    // then empty them. Taken first, so an algorithm that adds or removes one
-    // does not disturb this walk.
-    var algorithms = internal.abort_algorithms;
-    internal.abort_algorithms = .empty;
-    defer algorithms.deinit(internal.allocator);
-    for (algorithms.items) |algorithm| algorithm.run(algorithm.ctx);
+    // Step 1: For each algorithm of signal's abort algorithms: run algorithm.
+    // Where the list is: what one of them does - a sink's abort() is script,
+    // and the microtasks behind it run when no other script does - may end the
+    // owner of another, which then takes its algorithm off the signal and
+    // frees what it runs on (GitHub #819: a pipe). None is added
+    // (`addAlgorithm`). Gecko walks its followers so, an array made for being
+    // changed under its walk (dom/abort/AbortSignal.cpp AbortSignalImpl::
+    // RunAbortSteps). Blink and WebKit run a removed one still, on memory it
+    // keeps (core/dom/abort_signal.cc RemoveAlgorithm; dom/AbortSignal.cpp
+    // runAbortSteps).
+    while (internal.begun < internal.abort_algorithms.items.len) {
+        const algorithm = internal.abort_algorithms.items[internal.begun];
+        internal.begun += 1;
+        algorithm.run(algorithm.ctx);
+    }
+    // Step 2: Empty signal's abort algorithms.
+    internal.abort_algorithms.clearAndFree(internal.allocator);
+    internal.begun = 0;
 
     // Step 3: Fire an event named abort at signal.
     const event = interfaces.Event.call_constructor(

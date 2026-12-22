@@ -2413,6 +2413,8 @@ const PipeState = struct {
     fn release(self: *PipeState) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        // Its signal would run an algorithm on freed memory (GitHub #819).
+        invariant.assert(!self.abort_registered, @src());
         js.disposeOptional(&self.pending_chunk);
         self.promise.deinit();
         const holds = self.holds;
@@ -2625,9 +2627,13 @@ fn pipeAbortDropped(ctx: *anyopaque) void {
 
 fn pipeAbortAlgorithmErased(ctx: *anyopaque) void {
     const state: *PipeState = @ptrCast(@alignCast(ctx));
-    // The signal ran and dropped the algorithm: its reference is ours to end.
+    // The signal runs it once: its reference is ours to end.
     state.abort_registered = false;
-    pipeAbortAlgorithm(state);
+    // A signal of another realm outlives this pipe's, and its streams with it.
+    const gone = for (state.holds) |hold| {
+        if (!hold.alive()) break true;
+    } else false;
+    if (!gone) pipeAbortAlgorithm(state);
     state.release();
 }
 
