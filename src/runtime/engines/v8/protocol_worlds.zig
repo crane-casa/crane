@@ -92,7 +92,10 @@ const log = std.log.scoped(.protocol_worlds);
 const retained_key = "crane:retained";
 
 /// A world's options, recorded by the first realm made for it
-/// (engine.WorldRealmOptions).
+/// (engine.WorldRealmOptions), and kept while the world has one: a world id
+/// is a frame's and is never given out again, so a definition past its last
+/// realm would stay for nothing (GitHub #700). The host gives the options
+/// again with the next realm it asks for (a navigation's).
 const Definition = struct {
     /// OWNED (the agent's allocator, `AgentWorlds.allocator`).
     name: []u8,
@@ -100,6 +103,8 @@ const Definition = struct {
     /// The world's own policy (engine.WorldRealmOptions.
     /// content_security_policy), OWNED (the agent's allocator); null: the page's.
     content_security_policy: ?[]u8 = null,
+    /// The world's realms that have not ended.
+    realms: u32 = 0,
 };
 
 /// A world realm the adapter made and that has not ended.
@@ -153,7 +158,7 @@ pub const AgentWorlds = struct {
     realms: std.AutoHashMapUnmanaged(Context, *WorldRealm) = .empty,
     /// The world realms of each main realm, in the order they were made.
     by_main: std.AutoHashMapUnmanaged(Context, std.ArrayListUnmanaged(*WorldRealm)) = .empty,
-    /// The worlds' options, by world.
+    /// The options of the worlds that have a realm, by world.
     definitions: std.AutoHashMapUnmanaged(WorldId, Definition) = .empty,
     /// WindowProxies a navigation kept for the next main realm's worlds.
     handed: std.AutoHashMapUnmanaged(Context, std.ArrayListUnmanaged(HandedProxy)) = .empty,
@@ -164,6 +169,8 @@ pub const AgentWorlds = struct {
     realms_guard: tombstones.TombstoneGuard = .{},
     by_main_guard: tombstones.TombstoneGuard = .{},
     handed_guard: tombstones.TombstoneGuard = .{},
+    /// `definitions`' too: its keys are ids that never come back.
+    definitions_guard: tombstones.TombstoneGuard = .{},
     /// engine.installWorldObserver.
     observer: ?*const engine.WorldObserver = null,
     observer_host: ?*anyopaque = null,
@@ -285,21 +292,35 @@ pub fn createWorldRealm(main_realm: Context, options: *const engine.WorldRealmOp
     if (find(worlds, main, options.world)) |w| return w.realm;
     const facts = protocol_realms.windowRealmFacts(main) orelse return error.OperationFailed;
     if (facts.detached) return error.OperationFailed;
-    _ = try define(worlds, options);
+    try define(worlds, options);
+    errdefer forgetUnused(worlds, options.world);
     return makeWorldRealm(worlds, main, facts, options.world);
 }
 
-/// The world's definition: the one recorded, or `options` recorded now.
-fn define(worlds: *AgentWorlds, options: *const engine.WorldRealmOptions) Error!Definition {
-    if (worlds.definitions.get(options.world)) |known| return known;
+/// Record the world's definition, unless a realm of it lives and it is.
+fn define(worlds: *AgentWorlds, options: *const engine.WorldRealmOptions) Error!void {
+    if (worlds.definitions.contains(options.world)) return;
     const alloc = worlds.alloc();
     const name = alloc.dupe(u8, options.name) catch return error.OutOfMemory;
     errdefer alloc.free(name);
     const policy: ?[]u8 = if (options.content_security_policy) |text| alloc.dupe(u8, text) catch return error.OutOfMemory else null;
     errdefer if (policy) |p| alloc.free(p);
     const definition: Definition = .{ .name = name, .universal_access = options.universal_access, .content_security_policy = policy };
+    worlds.definitions_guard.beforeInsert(&worlds.definitions);
     worlds.definitions.put(alloc, options.world, definition) catch return error.OutOfMemory;
-    return definition;
+}
+
+/// `world` has one realm less, or none could be made: with none left, its
+/// definition goes.
+fn forgetUnused(worlds: *AgentWorlds, world: WorldId) void {
+    const kept = worlds.definitions.getPtr(world) orelse return;
+    if (kept.realms != 0) return;
+    const definition = kept.*;
+    _ = worlds.definitions.remove(world);
+    worlds.definitions_guard.noteRemoval(&worlds.definitions);
+    const alloc = worlds.alloc();
+    alloc.free(definition.name);
+    if (definition.content_security_policy) |policy| alloc.free(policy);
 }
 
 /// engine.worldRealmFor.
@@ -495,6 +516,8 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     const by_main = worlds.by_main.getOrPut(world_alloc, main) catch return error.OutOfMemory;
     if (!by_main.found_existing) by_main.value_ptr.* = .empty;
     by_main.value_ptr.append(world_alloc, state) catch return error.OutOfMemory;
+    // Both callers have the definition; nothing below fails.
+    if (worlds.definitions.getPtr(world)) |definition| definition.realms += 1;
     noteActive(worlds, isolate, main);
     // Its cached `document` (lane docfast1): the Window's Document as this
     // world wraps it, which only a registered world realm can (`wrapperRealm`).
@@ -611,6 +634,11 @@ fn isLive(context: *ffi.Context) bool {
 fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     const alloc = w.allocator;
     defer alloc.destroy(w);
+    // Last: what the end runs may still ask for the world's name.
+    defer {
+        if (worlds.definitions.getPtr(w.world)) |definition| definition.realms -= 1;
+        forgetUnused(worlds, w.world);
+    }
     if (worlds.observer) |observer| observer.destroyed(worlds.observer_host, w.realm);
     if (worlds.realms.remove(w.realm)) worlds.realms_guard.noteRemoval(&worlds.realms);
     const realm = w.realm;

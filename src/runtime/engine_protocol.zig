@@ -1959,7 +1959,8 @@ pub inline fn globalBuiltinFunction(realm: Context, key: []const u8, function_na
 //   navigation, as the main world's is.
 // - The world's options (a name, universal access - Playwright's utility
 //   world, Blink's isolated world security origin) are the world's, per
-//   agent: the first realm made for a world id records them.
+//   agent: the first realm made for a world id records them, and they last
+//   until the world has no realm left.
 //
 // No capability: an engine that cannot make world realms answers
 // createWorldRealm with error.NotSupported, and the host has no worlds
@@ -2005,7 +2006,7 @@ pub const WorldInfo = struct {
     name: []const u8,
     universal_access: bool,
     /// The world's own policy (WorldRealmOptions.content_security_policy),
-    /// BORROWED until the agent ends; null: the page's governs it.
+    /// BORROWED until the realm ends; null: the page's governs it.
     content_security_policy: ?[]const u8 = null,
     /// The main-world realm whose Window the world realm's global wraps.
     main: Context,
