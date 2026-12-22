@@ -180,14 +180,15 @@ test "a stream start() closed is collected inside the task that made and dropped
 }
 
 /// Runs `source`, which makes at least `made` instances, ends its streams and
-/// calls collectNow(): all but a few of them went in that collection. What
-/// earlier tasks left goes first.
+/// calls collectNow(): all but a few of them went in that collection, or in
+/// one V8 made of its own accord in the same task. What earlier tasks left
+/// goes first.
 fn expectCollected(page: *rounds_lib.Page, name: []const u8, source: []const u8, made: usize) !bool {
     for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
     try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
     const start = live_after;
     try rounds_lib.expectEval(page.realm, source, "ok");
-    if (live_before >= start + made and live_after <= start + made / 10) return true;
+    if (live_after <= start + made / 10) return true;
     std.debug.print("{s}: {d} instances, {d} with {d} made, {d} after a collection: the streams are held\n", .{ name, start, live_before, made, live_after });
     return false;
 }
