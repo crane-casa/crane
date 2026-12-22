@@ -19,17 +19,31 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Its DOM steps, dispatched by kind (dom.node_steps; lane ins653 D14).
+    pub const node_steps: @import("dom").node_steps.Steps = .{ .insertion = &insertionSteps };
+};
 
 /// Filter Effects 1 §15.13: an href (or xlink:href, which an href attribute
 /// overrides - SVG 2 §16.1.2) or crossorigin change fetches the image the
 /// href names, as Blink's SVGFEImageElement::SvgAttributeChanged rebuilds its
-/// pending resource. The insertion half is the style resource insertion step
-/// every element takes (dom.style.engine.resource_loading.insertionSteps);
-/// the fetch itself, and its golden-rule-2 evidence, is
+/// pending resource. The insertion half is its own kind's step
+/// (`insertionSteps`); the fetch itself, and its golden-rule-2 evidence, is
 /// resource_loading.fetchReferencedImage.
 pub fn installHooks() void {
     @import("dom").attribute_change_steps.installForSvgElement("feImage", &attributeChangeSteps);
+}
+
+/// An feImage set up while detached fetches the image its href names once it
+/// is connected (Blink's SVGFEImageElement::InsertedInto).
+fn insertionSteps(node: *@import("dom").NodeBase) bool {
+    const dom = @import("dom");
+    if (!node.is_connected) return false;
+    const instance = node.registeredInstance() orelse return false;
+    if (instance.stateAs(State) == null) return false;
+    if (dom.style.engine.resource_loading.svg_resources.href(instance) == null) return false;
+    dom.style.engine.resource_loading.fetchFeImageReference(instance);
+    return true;
 }
 
 fn attributeChangeSteps(instance: *runtime.Instance, local_name: []const u8, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {

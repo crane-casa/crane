@@ -141,3 +141,59 @@ test "evt657: a slot name made in a buffer reads its own value, never the key of
     try testing.expect(engine.sameValue(page.realm, read.value, runtime.JSValue.fromHandle(@ptrCast(second))));
     try fixture.ok(page.realm, "delete globalThis.owner; 'ok'");
 }
+
+/// How many private symbols V8's API registry holds - the table
+/// Private::ForApi registers each name in for the isolate's life - from a
+/// heap snapshot (v8_Debug_ApiPrivateSymbolCount, lane wld693); -1 when V8's
+/// snapshot does not name the table.
+fn apiPrivateSymbols(page: *fixture.Page) !i64 {
+    const Count = struct {
+        agent: *engine.Agent,
+        count: i64 = -1,
+
+        fn steps(data: ?*anyopaque) void {
+            const out: *@This() = @ptrCast(@alignCast(data.?));
+            out.count = ffi.v8_Debug_ApiPrivateSymbolCount(@ptrCast(@alignCast(out.agent)));
+        }
+    };
+    var count: Count = .{ .agent = page.agent };
+    try engine.runInRealm(page.realm, Count.steps, &count);
+    return count.count;
+}
+
+// GitHub #693: a v8::Private::ForApi name stays in the isolate's registry for
+// the isolate's life, so a key must be made from a fixed name, once. The
+// direct read's key is Private::ForApi("crane:traced:<slot name>") - the
+// slot's fixed name, the same the old path looked up on every read - made
+// once per slot for the agent (TracedKeys). 1,000 reads, in the page's realm,
+// in a same-origin frame's realm and of the page's events from the frame,
+// must add no name to the registry.
+test "evt657: 1,000 detail reads in two realms add no name to V8's private-symbol registry" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    const frame = try page.frameRealm();
+    const reader =
+        \\globalThis.makeEvent = (n) => new CustomEvent('x', { detail: { n } });
+        \\globalThis.readDetails = (make, count) => { let sum = 0; for (let i = 0; i < count; i++) sum += make(1).detail.n; return String(sum); };
+        \\'ok'
+    ;
+    try fixture.ok(page.realm, reader);
+    try fixture.ok(frame, reader);
+    const page_make = try fixture.global(page.realm, "makeEvent");
+    defer ffi.v8_Global_Dispose(page_make);
+    try fixture.setGlobal(frame, "parentMakeEvent", page_make);
+    // The first read in each makes what it makes once: the slot's key.
+    try fixture.expect(page.realm, "readDetails(makeEvent, 1)", "1");
+    try fixture.expect(frame, "readDetails(makeEvent, 1) + readDetails(parentMakeEvent, 1)", "11");
+    const before = try apiPrivateSymbols(&page);
+    const direct_before = if (builtin.mode == .debug) try directReads(&page) else 0;
+    try fixture.expect(page.realm, "readDetails(makeEvent, 400)", "400");
+    try fixture.expect(frame, "readDetails(makeEvent, 400)", "400");
+    try fixture.expect(frame, "readDetails(parentMakeEvent, 200)", "200");
+    const after = try apiPrivateSymbols(&page);
+    std.debug.print("V8's API private symbols: {d} before, {d} after 1,000 detail reads\n", .{ before, after });
+    // The count is V8's own: its heap snapshot names the registry.
+    try testing.expect(before >= 0);
+    try testing.expectEqual(before, after);
+    if (builtin.mode == .debug) try testing.expect(try directReads(&page) >= direct_before + 1000);
+}

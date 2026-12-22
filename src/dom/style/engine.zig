@@ -384,6 +384,18 @@ pub const StyleEngine = struct {
         /// Rare exists - void in every other build. A test reads it
         /// (tests/html/sel667_rule_collection_test.zig).
         covered_rules: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-1):
+        /// the resolutions that ran on lists their tree reader kept from an
+        /// earlier read (TreeStyleReader.takeLists) while this Rare exists -
+        /// void in every other build. A test reads it
+        /// (tests/html/sel667_resolution_lists_test.zig).
+        kept_resolution_lists: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-4):
+        /// the complex selectors whose combinators style matching walked in
+        /// the easy loop (selector_matching.StateReads.easy_chains) while
+        /// this Rare exists - void in every other build. A test reads it
+        /// (tests/html/sel667_easy_match_test.zig).
+        easy_chains: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #119, [ruling load119-42]): the elements
         /// the update walks' ancestor filters pushed while this Rare
         /// exists. A test reads it
@@ -401,6 +413,9 @@ pub const StyleEngine = struct {
         /// GitHub #669 B1: the last walk's proof that its subtree's cached
         /// styles hold (`WalkProof`), or none.
         walk_proof: ?WalkProof = null,
+        /// GitHub #667 ([rulings sel667-9, -10] R3-7; bst598's (D)): the
+        /// stamp of the inputs the last lone read saw (`ReadProof`).
+        read_proof: ReadProof = .{},
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
@@ -426,6 +441,20 @@ pub const StyleEngine = struct {
         /// flat parent is an entry the reader holds and its own cached style
         /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
         reader_fast_reads: usize = 0,
+        resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-5):
+        /// the pointer reads' checks of an element's cached style that failed
+        /// (`readerCachedReadAt` answering null) - void in every other build.
+        /// A test reads it (tests/html/sel667_resolution_lists_test.zig): a
+        /// walk's read of a stale element fails one check, not three. (Hits
+        /// are not counted: a Debug build's full re-read of a hit makes a
+        /// check a release build does not.)
+        reader_pointer_misses: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [rulings sel667-9, -10]
+        /// R3-7): the lone reads (getComputedStyle: no walk, no reader)
+        /// the read proof answered - void in every other build. A test reads
+        /// it (tests/html/sel667_proven_read_test.zig).
+        proven_reads: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
@@ -2031,6 +2060,50 @@ fn singletonKey(document: *runtime.Instance) [5]u64 {
 }
 
 /// What resolving one lineage shares.
+/// GitHub #667 ([ruling sel667-9] R3-1): the lists one style read's
+/// resolutions use - the matched declarations, the candidate copies, the
+/// scoping spans and activations (Resolution), and the read's flat-tree
+/// lineage (`resolvedStyleWith`). Their items borrow (rule blocks, nodes,
+/// spans), so emptying them releases nothing. A tree reader keeps them from
+/// one read to the next (TreeStyleReader.takeLists): Blink's
+/// ElementRuleCollector and WebKit's keep the matched rules in
+/// inline-capacity vectors (HeapVector<MatchedRule, 32>,
+/// Vector<MatchedRule, 64>), Stylo in a SmallVec<[_; 16]> - none puts
+/// per-element matching on the heap. Kept capacity grows with the largest
+/// element the walk read and has no cap; a stack buffer would take
+/// ReleaseSafe's fill at every read.
+const ResolutionLists = struct {
+    /// What the lists' capacity came from; null while they have none.
+    allocator: ?Allocator = null,
+    matched: std.ArrayList(Matched) = .empty,
+    candidates: std.ArrayList(u32) = .empty,
+    scope_spans: std.ArrayList(?ScopeSpan) = .empty,
+    activations: std.ArrayList(Activation) = .empty,
+    lineage: std.ArrayList(LineageEntry) = .empty,
+
+    /// Each list emptied with its capacity kept. The lengths set directly:
+    /// clearRetainingCapacity writes undefined over the dropped items,
+    /// which ReleaseSafe fills with 0xAA - a pass over every matched
+    /// declaration of every read ([ruling sel667-9] R3-1, measured).
+    fn clear(self: *ResolutionLists) void {
+        self.matched.items.len = 0;
+        self.candidates.items.len = 0;
+        self.scope_spans.items.len = 0;
+        self.activations.items.len = 0;
+        self.lineage.items.len = 0;
+    }
+
+    fn deinit(self: *ResolutionLists) void {
+        const allocator = self.allocator orelse return;
+        self.matched.deinit(allocator);
+        self.candidates.deinit(allocator);
+        self.scope_spans.deinit(allocator);
+        self.activations.deinit(allocator);
+        self.lineage.deinit(allocator);
+        self.* = .{};
+    }
+};
+
 const Resolution = struct {
     /// The update walk's ancestor filter (ancestor_filter.Walk) for
     /// `ancestor_node`, the element being resolved: a candidate it rules out
@@ -2101,6 +2174,9 @@ const Resolution = struct {
     /// read (`inTopLayer`): null in a document that never had one.
     top_layer: ?*top_layer_mod.State = null,
     top_layer_read: bool = false,
+    /// The prepared animation registry of the document's realm (R3-5):
+    /// `animationComponent` reads an element of that realm on it.
+    registry: ?*animations.registry.Registry = null,
     /// The element collectMatched is matching rules for, as an @container
     /// condition asks (`containerQueries`); a pseudo-element's originating
     /// element with `pseudo` set.
@@ -2170,8 +2246,9 @@ const ScopeSpan = struct { start: u32, len: u32 };
 /// A sheet with no owner node (a constructed sheet) takes the tree it applies
 /// to: the one `tree_node` is in.
 fn beginScopes(res: *Resolution, contents: *const Contents, active_sheet: ?*const ActiveSheet, tree_node: *NodeBase) Error!void {
-    res.activations.clearRetainingCapacity();
-    res.scope_spans.clearRetainingCapacity();
+    // The lengths set directly (no ReleaseSafe fill; R3-1).
+    res.activations.items.len = 0;
+    res.scope_spans.items.len = 0;
     try res.scope_spans.appendNTimes(res.allocator, null, contents.scopes.items.len);
     res.implicit_root = null;
     const sheet = active_sheet orelse return;
@@ -2392,6 +2469,91 @@ pub const WalkProof = struct {
     stamp: ProofStamp,
 };
 
+/// GitHub #667 ([rulings sel667-9, sel667-10] R3-7; bst598's (D)): a lone
+/// style read's proof - getComputedStyle with no walk and no reader. The
+/// stamp of the inputs the last lone read saw (`ProofStamp`, the walk
+/// proof's) and an epoch that moves whenever a read finds the stamp moved;
+/// and the elements a full lone read validated under the current epoch with
+/// nothing resolved: its whole flat-tree lineage checked from the root
+/// against those inputs. A read whose stamp equals the kept one, of an
+/// element its table holds at the current epoch, takes the element's cached
+/// style without the lineage walk - the proof TreeStyleReader's readerInputs
+/// makes for a whole walk, made per element.
+///
+/// The table is small - 32 elements, searched in full, the oldest entry
+/// replaced (a lone read is usually of the few elements a script keeps
+/// reading: style.computed-read cycles through 16) - and lives with the
+/// document's engine:
+/// an element in it is one of the document's, at the epoch the document
+/// gave it. The stamp's counters only grow, so no stamp comes back (no
+/// A->B->A); every removal and insertion moves the DOM tree version, so an
+/// element that left the document - adopted elsewhere, or with its document
+/// replaced - never matches its old entry; a freed element left the tree
+/// first. The epoch saturates instead of wrapping: past it no read is
+/// proven, so an old entry can never match again. Debug builds read in full
+/// as well and fail on another style.
+pub const ReadProof = struct {
+    stamp: ?ProofStamp = null,
+    epoch: u32 = 0,
+    proven: [slots]Entry = @splat(.{}),
+
+    /// The entry `prove` replaces next.
+    next: u8 = 0,
+
+    pub const slots = 32;
+    const saturated = std.math.maxInt(u32);
+
+    const Entry = struct { node: ?*NodeBase = null, epoch: u32 = 0 };
+
+    fn indexOf(self: *const ReadProof, node: *NodeBase) ?usize {
+        for (self.proven, 0..) |entry, i| if (entry.node == node) return i;
+        return null;
+    }
+
+    /// The read's stamp `now`: moves the epoch when the inputs moved since
+    /// the last lone read. Answers whether `node` is proven under it.
+    fn check(self: *ReadProof, now: ProofStamp, node: *NodeBase) bool {
+        if (self.stamp == null or !self.stamp.?.eql(now)) {
+            self.stamp = now;
+            if (self.epoch != saturated) self.epoch += 1;
+            return false;
+        }
+        if (self.epoch == saturated) return false;
+        const i = self.indexOf(node) orelse return false;
+        return self.proven[i].epoch == self.epoch;
+    }
+
+    /// `node`'s cached style was validated, its lineage from the root with
+    /// it, by a read that resolved nothing under the stamp kept now.
+    fn prove(self: *ReadProof, node: *NodeBase) void {
+        if (self.epoch == saturated or self.epoch == 0) return;
+        const i = self.indexOf(node) orelse replaced: {
+            const oldest = self.next;
+            self.next = @intCast((oldest + 1) % slots);
+            break :replaced oldest;
+        };
+        self.proven[i] = .{ .node = node, .epoch = self.epoch };
+    }
+};
+
+/// The stamp of the inputs a lone read prepared (`ReadProof`): the walk
+/// proof's (TreeStyleReader.stamp), from inputs prepared just now. Null
+/// without the realm's animation registry.
+fn readStampOf(p: *const Prepared) ?ProofStamp {
+    const registry = p.registry orelse return null;
+    return .{
+        .dom_version = p.dom_version,
+        .key = p.key,
+        .focused = p.focused_element,
+        .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
+        .state_changes = p.engine.dynamicStateChanges(),
+        .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
+        .style_serial = registry.style_serial,
+        .values_revision = registry.values_revision,
+        .animations = registry.animations.items.len,
+    };
+}
+
 /// A walk of a subtree through a reader (`TreeStyleReader.beginWalk`).
 pub const Walk = struct {
     root: *NodeBase,
@@ -2407,6 +2569,12 @@ pub const TreeStyleReader = struct {
     allocator: Allocator,
     filter: ancestor_filter.Walk,
     prepared: ?Prepared = null,
+    /// GitHub #667 ([ruling sel667-9] R3-1): the lists of the resolutions
+    /// this reader serves, kept with their capacity from one read to the
+    /// next (`takeLists`, `giveLists`), so a walk's resolution allocates
+    /// nothing but its style. Out while a resolution has them.
+    lists: ResolutionLists = .{},
+    lists_out: bool = false,
     /// The last read's flat-tree lineage below the reuse point, root first,
     /// each entry with the resolution's state after it.
     lineage: std.ArrayList(LineageState) = .empty,
@@ -2432,6 +2600,40 @@ pub const TreeStyleReader = struct {
     pub fn deinit(self: *TreeStyleReader) void {
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
+        invariant.assert(!self.lists_out, @src());
+        self.lists.deinit();
+    }
+
+    /// Lend the reader's lists to a resolution of a read through it (R3-1):
+    /// empty, with the capacity earlier reads grew, their allocator
+    /// `allocator` - or false while another resolution has them (a read
+    /// inside a read takes lists of its own and frees them; a same-document
+    /// one is never made: `StyleEngine.enterResolution`). A reader serves
+    /// one walk on one thread: the lists are never another Browser's or
+    /// another thread's. The resolution moves each list in by field and
+    /// back (`takeBackLists`): a list is a few words and a safety lock in
+    /// ReleaseSafe, and copies of the whole struct were measurable.
+    fn lendLists(self: *TreeStyleReader, allocator: Allocator) bool {
+        if (self.lists_out) return false;
+        // Lists another allocator grew (a reader that served another
+        // document's reads) go back to it.
+        if (self.lists.allocator) |kept| if (kept.ptr != allocator.ptr or kept.vtable != allocator.vtable) self.lists.deinit();
+        self.lists.allocator = allocator;
+        self.lists_out = true;
+        return true;
+    }
+
+    /// The lent lists back from `res` and `lineage`, emptied with their
+    /// capacity kept, for the next resolution.
+    fn takeBackLists(self: *TreeStyleReader, res: *const Resolution, lineage: *const std.ArrayList(LineageEntry)) void {
+        invariant.assert(self.lists_out, @src());
+        self.lists.matched = res.matched;
+        self.lists.candidates = res.candidates;
+        self.lists.scope_spans = res.scope_spans;
+        self.lists.activations = res.activations;
+        self.lists.lineage = lineage.*;
+        self.lists.clear();
+        self.lists_out = false;
     }
 
     /// Forget what the reader knows - its prepared inputs, its lineage and
@@ -2486,7 +2688,14 @@ pub const TreeStyleReader = struct {
         if (rare.tree_reads == 0) rare.tree_reader = self;
         rare.tree_reads += 1;
         rare.has_cache.open(engine.allocator);
-        return .{ .rare = rare, .hold = script_engine.holdTeardowns(document.ctx) };
+        // GitHub #667 (R3-2): the walk keeps each selector class name's
+        // look-up in the Browser's values table, as a style update does
+        // (`beginClassLookups`; attribute_values.Table.findForStyle) - one
+        // look-up per name for the scope, not a hash of the name at every
+        // check. Sound for the same reason: no script runs while the scope
+        // is open, so no sheet or selector changes under the kept look-ups.
+        // An inert scope keeps none (it holds nothing against script).
+        return .{ .rare = rare, .hold = script_engine.holdTeardowns(document.ctx), .class_table = beginClassLookups(document) };
     }
 
     /// `computedStyle(element, null)`, resolved with the reader's filter and
@@ -2517,7 +2726,14 @@ pub const TreeStyleReader = struct {
             checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
             return style;
         }
-        return resolvedStyleWith(element, null, &self.filter, self);
+        // GitHub #667 ([ruling sel667-9] R3-5): the full read, without its
+        // own pointer read - the one directHit just made and failed. Where
+        // directHit made none, the read prepares the reader again (its
+        // lineage emptied: none could hit), or the document keeps no DOM
+        // counts (rare: the full read's answer is the pointer read's, only
+        // slower - the pointer read is its shortcut, checked equal in Debug
+        // builds by checkReaderHit).
+        return readStyle(element, null, &self.filter, self, true);
     }
 
     /// GitHub #669: `walkStyle` of `element` - its node `node` - for a walk
@@ -2530,17 +2746,26 @@ pub const TreeStyleReader = struct {
     /// - `k` no longer `parent`'s entry (a read of another lineage in
     /// between), a miss - is `walkStyle`.
     pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
-        if (self.directChildHit(element, node, parent, k)) |hit| {
-            if (builtin.mode != .debug) {
-                try hit.commit(self);
-                return hit.entry.style;
-            }
-            const style = try resolvedStyleWith(element, null, &self.filter, self);
-            const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
-            checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
-            return style;
+        switch (self.directChildRead(element, node, parent, k)) {
+            .hit => |hit| {
+                if (builtin.mode != .debug) {
+                    try hit.commit(self);
+                    return hit.entry.style;
+                }
+                const style = try resolvedStyleWith(element, null, &self.filter, self);
+                const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
+                checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
+                return style;
+            },
+            // GitHub #667 ([ruling sel667-9] R3-5): the element's cache
+            // failed the check at `k`, its flat parent's entry - the one entry
+            // `parent` has, so walkStyle's directHit and the full read's own
+            // pointer read would make the same check and fail it again (three
+            // checks an element of a restyle walk). The full read, without
+            // them.
+            .missed => return readStyle(element, null, &self.filter, self, true),
+            .unchecked => return self.walkStyle(element),
         }
-        return self.walkStyle(element);
     }
 
     /// GitHub #669 B1: a walk of `root`'s subtree begins, after the walk's
@@ -2614,9 +2839,14 @@ pub const TreeStyleReader = struct {
     }
 
     /// `directHit` for `walkChild`: the same inputs checked, below entry `k`.
-    fn directChildHit(self: *const TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) ?ReaderHit {
-        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
-        if (k >= self.lineage.items.len or self.lineage.items[k].node != parent) return null;
+    /// `directChildRead`'s answer: the pointer read's hit, its check that
+    /// failed, or no check made (a reader not prepared, `k` not `parent`'s
+    /// entry, the prepared inputs moved).
+    const ChildRead = union(enum) { hit: ReaderHit, missed, unchecked };
+
+    fn directChildRead(self: *const TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) ChildRead {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return .unchecked;
+        if (k >= self.lineage.items.len or self.lineage.items[k].node != parent) return .unchecked;
         if (builtin.mode == .debug) {
             // What the walk vouches for, which directHit asks.
             invariant.assert(instance_bridge.getNodeBase(element) == node, @src());
@@ -2625,11 +2855,11 @@ pub const TreeStyleReader = struct {
             const flat = flatParent(node, &slotted);
             invariant.assert(flat == .element and flat.element == parent, @src());
         }
-        const counts = p.counts orelse return null;
+        const counts = p.counts orelse return .unchecked;
         const dom_version = counts.version.tree;
         if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
-            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
-        return readerCachedReadAt(self, p, element, node, k);
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return .unchecked;
+        return if (readerCachedReadAt(self, p, element, node, k)) |hit| .{ .hit = hit } else .missed;
     }
 
     /// `walkStyle`'s pointer read, when it applies: a prepared reader whose
@@ -2691,6 +2921,10 @@ pub const ReadScope = struct {
     /// The document's engine's Rare state, or null for an inert scope.
     rare: ?*StyleEngine.Rare,
     hold: script_engine.TeardownHold,
+    /// The values table whose class look-ups the scope keeps (R3-2;
+    /// `beginClassLookups`), ended at the close; null for an inert scope or
+    /// a Browser with no values table yet.
+    class_table: ?*attribute_values.Table = null,
 
     /// The reader every read of the scope's document goes through while it
     /// is open - the outermost walk's, which a nested scope shares - for a
@@ -2707,6 +2941,7 @@ pub const ReadScope = struct {
             if (rare.tree_reads == 0) rare.tree_reader = null;
             rare.has_cache.close();
         }
+        endClassLookups(self.class_table);
         self.hold.release();
     }
 };
@@ -2739,6 +2974,11 @@ const Prepared = struct {
     /// every read - only the lookup, through the realm's tab, is done once.
     /// The registry is the realm's for the document's life.
     registry: ?*animations.registry.Registry,
+    /// The document's top-layer state (dom.top_layer), found once per
+    /// prepare (GitHub #667, [ruling sel667-9] R3-5): a top-layer change
+    /// moves the generation (`StyleEngine.observeTopLayer`), so it never
+    /// changes under prepared inputs that still hold.
+    top_layer: ?*top_layer_mod.State = null,
 };
 
 /// A lineage entry a reader walked, and the resolution's state after it -
@@ -2847,6 +3087,7 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         .engine = engine,
         .counts = refcount.documentCounts(document),
         .registry = registry,
+        .top_layer = top_layer_mod.ofDocument(document, false) catch null,
     };
 }
 
@@ -2876,6 +3117,14 @@ const reader_log = std.log.scoped(.style_reader);
 /// resolvedStyleIn, through a TreeStyleReader's prepared inputs and the
 /// lineage it last walked when `reader` is given.
 fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ancestor_filter.Walk, given_reader: ?*TreeStyleReader) Error!?*const ComputedStyle {
+    return readStyle(element, pseudo, given_walk, given_reader, false);
+}
+
+/// `resolvedStyleWith`, its reader's pointer read skipped when
+/// `pointer_tried`: the walk made it already for this element and it
+/// failed, or cannot hit (TreeStyleReader.walkStyle, walkChild; GitHub #667,
+/// [ruling sel667-9] R3-5).
+fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ancestor_filter.Walk, given_reader: ?*TreeStyleReader, pointer_tried: bool) Error!?*const ComputedStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     // The element's node document, from its own node word (Node's
@@ -2924,14 +3173,34 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
     // GitHub #655: the reader's pointer read (`readerCachedRead`). Debug
     // builds run the full path below as well and panic if it answers
     // anything else (`checkReaderHit`).
+    // GitHub #667 ([rulings sel667-9, -10] R3-7): a lone read of an
+    // element the read proof holds takes its cached style (ReadProof).
+    // Debug builds read in full as well and compare at the end.
+    const lone = pseudo == null and reader == null and walk == null;
+    const read_stamp: ?ProofStamp = if (lone) readStampOf(&prepared) else null;
+    var proven_style: ?*const ComputedStyle = null;
+    if (read_stamp) |now| if (engine.rare) |rare| if (rare.read_proof.check(now, node)) {
+        if (element_style.existingOf(element)) |state| if (state.cached) |cached| {
+            if (builtin.mode != .debug) return cached.style;
+            if (builtin.mode == .debug) rare.proven_reads += 1;
+            proven_style = cached.style;
+        };
+    };
     var reader_hit: ?ReaderHit = null;
-    if (pseudo == null) if (reader) |r| if (readerCachedRead(r, &prepared, element, node)) |hit| {
+    if (pseudo == null and !pointer_tried) if (reader) |r| if (readerCachedRead(r, &prepared, element, node)) |hit| {
         if (builtin.mode != .debug) {
             try hit.commit(r);
             return hit.entry.style;
         }
         if (engine.rare) |rare| rare.reader_fast_reads += 1;
         reader_hit = hit;
+    };
+    // GitHub #667 ([ruling sel667-9] R3-1): the read's lists - its
+    // reader's kept ones when it has a reader and no other resolution has
+    // them, else lists of its own - given back (or freed) when it returns.
+    const lender: ?*TreeStyleReader = if (reader) |r| (if (r.lendLists(engine.allocator)) r else null) else null;
+    if (builtin.mode == .debug) if (lender) |r| if (r.lists.matched.capacity != 0 or r.lists.lineage.capacity != 0) if (engine.rare) |rare| {
+        rare.kept_resolution_lists += 1;
     };
     var res: Resolution = .{
         .allocator = engine.allocator,
@@ -2944,14 +3213,26 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
+        // R3-5: the prepared top-layer state, not a lookup per read.
+        .top_layer = prepared.top_layer,
+        .top_layer_read = true,
+        .registry = prepared.registry,
     };
-    defer res.deinit();
-
     // The flat-tree lineage, the element first - with a reader, up to the
     // nearest ancestor it walked and may start below (`reuse`, its index in
     // the reader's lineage).
     var lineage: std.ArrayList(LineageEntry) = .empty;
-    defer lineage.deinit(engine.allocator);
+    if (lender) |r| {
+        res.matched = r.lists.matched;
+        res.candidates = r.lists.candidates;
+        res.scope_spans = r.lists.scope_spans;
+        res.activations = r.lists.activations;
+        lineage = r.lists.lineage;
+    }
+    defer if (lender) |r| r.takeBackLists(&res, &lineage) else {
+        res.deinit();
+        lineage.deinit(engine.allocator);
+    };
     var reuse: ?usize = null;
     var current: *NodeBase = node;
     while (true) {
@@ -2989,7 +3270,13 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
     var generation: ?u64 = null;
     // H-R3-ENGINE-KEY: the effect stack's view for this read, found once
     // (again after a transition started or was canceled).
-    var animation_reader = animations.effect_stack.reader(element);
+    // R3-5: on the prepared registry when the element is of the document's
+    // realm (an adopted node can be of another, whose registry it finds
+    // itself) - the realm's registry looked up once per prepare.
+    var animation_reader = if (element.ctx == document.ctx) animations.effect_stack.readerOn(prepared.registry) else animations.effect_stack.reader(element);
+    // A style of the lineage was resolved by this read (R3-7: only a read
+    // that resolved nothing proves its element).
+    var resolved_any = false;
     if (reader) |r| {
         // The length set directly: shrinkRetainingCapacity fills the dropped
         // entries with undefined, which ReleaseSafe writes as 0xaa bytes
@@ -3045,6 +3332,10 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
             break :blk unmarked.validFor(res.key, is_focused_now) and cached.animations == animated and cached.parent_serial == parent_serial;
         } else false;
         if (must_resolve) {
+            if (builtin.mode == .debug) if (engine.rare) |rare| {
+                rare.resolutions += 1;
+            };
+            resolved_any = true;
             // Resolved while the update still owes its subtree a walk: the
             // walk may not take its serial as its descendants' (Walk.resolved)
             // unless the resolution kept it - a kept serial is the one their
@@ -3207,6 +3498,13 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
     const state = element_style.existingOf(element) orelse return null;
     const own = state.cached orelse return null;
     if (reader_hit) |hit| checkReaderHit(hit, reader.?, own);
+    if (proven_style) |proven| if (proven != own.style or resolved_any)
+        invariant.fail(@src(), "a proven lone read answered a style the full read did not: the read proof misses an input");
+    // R3-7: a lone read that checked its whole lineage from the root under
+    // the stamp it took, and resolved nothing, proves its element.
+    if (read_stamp != null and !resolved_any) if (engine.ensureRare() catch null) |rare| {
+        if (rare.read_proof.stamp) |kept| if (kept.eql(read_stamp.?)) rare.read_proof.prove(node);
+    };
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     return (try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation)).style;
@@ -3239,6 +3537,17 @@ fn preparedGeneration(p: *const Prepared) u64 {
     const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
     if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
     return generation;
+}
+
+/// effect_stack.component of (`element`, `pseudo`) on the resolution's
+/// prepared registry when the element is of the document's realm (R3-5:
+/// no registry lookup per resolution), else on its own realm's. Made after
+/// the style change events, which can start or cancel a transition.
+fn animationComponent(res: *const Resolution, element: *runtime.Instance, pseudo: ?[]const u8) u64 {
+    if (element.ctx != res.document.ctx or res.registry == null) return animations.effect_stack.component(element, pseudo);
+    const component = animations.effect_stack.readerOn(res.registry).component(element, pseudo);
+    if (builtin.mode == .debug) invariant.assert(component == animations.effect_stack.component(element, pseudo), @src());
+    return component;
 }
 
 /// `element`'s own animation component (effect_stack.component), read on
@@ -3329,6 +3638,15 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
 
 /// `readerCachedRead` below lineage entry `k`, the element's flat parent's.
 fn readerCachedReadAt(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
+    const hit = readerCachedReadCheck(r, prepared, element, node, k);
+    if (builtin.mode == .debug and hit == null) if (prepared.engine.rare) |rare| {
+        rare.reader_pointer_misses += 1;
+    };
+    return hit;
+}
+
+/// `readerCachedReadAt`'s check itself.
+inline fn readerCachedReadCheck(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
     if (!r.reusable(k)) return null;
     const above = r.lineage.items[k];
     // The loop's `must_resolve`, for its one entry: a volatile parent, no
@@ -3667,10 +3985,18 @@ const Resolved = struct {
 /// CalculateAfterChangeStyle: `state.base_style`); the transitions run
 /// before the animated cascade, so a new transition's value applies at once.
 fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool, reads: *selector_matching.StateReads, change: StyleChange) Error!Resolved {
-    res.matched.clearRetainingCapacity();
+    // The length set directly (no ReleaseSafe fill of the last element's
+    // declarations; [ruling sel667-9] R3-1).
+    res.matched.items.len = 0;
     res.own_blocks = false;
     res.parent_non_inherited = false;
+    // Debug builds count the easy loop's chains for a test ([ruling
+    // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
+    const easy_before = reads.easy_chains;
     try collectMatched(res, element, node, state, pseudo, reads);
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.easy_chains += reads.easy_chains - easy_before;
+    };
     var random_context: RandomContext = .{
         .engine = res.engine,
         .identity = .{
@@ -3765,7 +4091,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         }) or transitions_changed;
     }
     // H-R3-ENGINE-RESOLVE.
-    if (animations.effect_stack.component(element, pseudo) != 0) {
+    if (animationComponent(res, element, pseudo) != 0) {
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
             return .{ .style = style, .base = base, .rendered = rendered, .transitions_changed = transitions_changed };
         }
@@ -5198,6 +5524,9 @@ const KeyScratch = struct {
     /// B2a: hashed once for every sheet's buckets).
     name_hashes: [32]u64,
     class_hashes: [64]u64,
+    /// One sheet's candidate lists at a time (matchContents; [ruling
+    /// sel667-9] R3-1: declared here, it takes no fill per sheet).
+    candidate_lists: sheet_mod.CandidateLists,
 };
 
 fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
@@ -5324,23 +5653,23 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 
     // The UA origin, and HTML's presentational hints.
     if (ua_sheet.get()) |ua| {
-        try matchContents(res, &matcher, element, node, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null);
+        try matchContents(res, &matcher, element, node, &keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         // Fullscreen 5.2's rules, only while the document has a fullscreen
         // element (StyleEngine.observeFullscreen). Their order is between
         // html.css's last rule and html-quirks.css's first (1 << 20), where
         // html.css's last block had them: every tie resolves as before.
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
-            try matchContents(res, &matcher, element, node, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
         // ::view-transition-* pseudo-elements only.
         if (pseudo != null) if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| {
-            try matchContents(res, &matcher, element, node, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, &keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
-        if (quirks) try matchContents(res, &matcher, element, node, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null);
-        try matchContents(res, &matcher, element, node, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero);
+        if (quirks) try matchContents(res, &matcher, element, node, &keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        try matchContents(res, &matcher, element, node, &keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
     }
     if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
         try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
@@ -5375,12 +5704,12 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     var own_depth: u16 = 0;
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
         for (res.active.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null);
+            try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null, &scratch.candidate_lists);
         }
     } else if (res.active.scopeOf(root)) |scope| {
         own_depth = scope.depth;
         for (scope.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+            try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
         }
     } else if (isShadowRoot(root)) {
         own_depth = shadowDepth(root);
@@ -5404,15 +5733,15 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         if (svg_use_shadow.ruleSourceOf(root)) |source| switch (source) {
             .tree => |tree| if (tree.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null);
+                    try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null, &scratch.candidate_lists);
                 }
             } else if (res.active.scopeOf(tree)) |scope| {
                 for (scope.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+                    try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
                 }
             },
             .document => |other| for (try otherDocumentSheets(res, other)) |*s| {
-                try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null);
+                try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null, &scratch.candidate_lists);
             },
             .none => {},
         };
@@ -5434,8 +5763,14 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     // slot's tree's (inner) context.
     var assigned = node;
     var hops: usize = 0;
-    while (slot_helpers.slottable(assigned)) |slottable| : (hops += 1) {
+    while (true) : (hops += 1) {
         if (hops == 64) break;
+        // DOM 4.2.2.3 "find a slot": only a shadow host's child has one -
+        // the slottable state, behind the element's registry, is read only
+        // there (R3-5; flatParent does the same).
+        const parent = assigned.parent_node orelse break;
+        if (!parent.is_shadow_host) break;
+        const slottable = slot_helpers.slottable(assigned) orelse break;
         const slot = slottable.state.assignedSlot() orelse break;
         const slot_instance = instanceOf(slot) orelse break;
         var slot_root = slot;
@@ -5516,7 +5851,7 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     };
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
-    if (pseudo == null) res.generated = try pseudoRulesFor(res, &matcher, element, node, root, keys, quirks);
+    if (pseudo == null) res.generated = try pseudoRulesFor(res, &matcher, element, node, root, &keys, quirks);
 }
 
 /// ::before, ::after and ::marker of `element` that a rule of its sheets -
@@ -5530,7 +5865,7 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 /// element's instance's are reached by other trees' rules (:host::before,
 /// ::slotted(x)::before, ::part(x)::before, another document's sheets): all
 /// three taken as possible.
-fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
+fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: *const sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
     if (node.is_shadow_host) return .all;
     if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot() != null) return .all;
     if (isShadowRoot(root)) {
@@ -5551,12 +5886,12 @@ fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, el
     return found;
 }
 
-fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
     if (contents.buckets.generated.filed == 0) return;
-    res.candidates.clearRetainingCapacity();
+    res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
     try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
@@ -5711,7 +6046,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
 /// (sheet.sharedArgumentKey) matches no element without that key - the
 /// elements whose candidates leave it out. A scoped rule's match needs its
 /// scoping roots, and is not checked here.
-fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, quirks: bool) void {
+fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, quirks: bool) void {
     const generated = if (pseudo) |name| sheet_mod.isGenerated(name) else false;
     if (pseudo != null and !generated) return;
     for (contents.buckets.argument_keyed.items) |entry| {
@@ -5724,14 +6059,16 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
-fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
     // The candidates: an element's (no pseudo-element, no quirks mode) read
     // in place from the bucket lists (lane sel667, GitHub #667, [ruling
-    // sel667-3] B3c); otherwise copied into res.candidates.
-    var in_place: sheet_mod.CandidateLists = .{};
-    if (pseudo != null or quirks or !contents.candidateLists(keys, &in_place)) {
-        res.candidates.clearRetainingCapacity();
+    // sel667-3] B3c); otherwise copied into res.candidates. The lists'
+    // array is collectMatched's (KeyScratch: no ReleaseSafe fill per sheet,
+    // [ruling sel667-9] R3-1).
+    in_place.len = 0;
+    if (pseudo != null or quirks or !contents.candidateLists(keys, in_place)) {
+        res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
         try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
         in_place.len = 0;
         _ = in_place.add(res.candidates.items);
@@ -5942,14 +6279,15 @@ pub const AnimationGate = struct {
 /// HTMLLinkElement::RemovedFrom calls RemoveStyleSheetCandidateNode during an
 /// atomic move, and InsertedInto adds it again
 /// (dom/nodes/moveBefore/stylesheet-cascade-order.html).
-pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
-    if (node.node_type != NodeBase.ELEMENT_NODE and node.node_type != NodeBase.PROCESSING_INSTRUCTION_NODE) return;
-    const owner = instanceOf(node) orelse return;
-    if (hooks.sheetOf(owner) == null) return;
-    const document = (interfaces.Node.get_ownerDocument(owner) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
+    if (node.node_type != NodeBase.ELEMENT_NODE and node.node_type != NodeBase.PROCESSING_INSTRUCTION_NODE) return false;
+    const owner = instanceOf(node) orelse return false;
+    if (hooks.sheetOf(owner) == null) return false;
+    const document = (interfaces.Node.get_ownerDocument(owner) catch null) orelse return false;
+    const engine = hooks.engineOf(document) orelse return false;
     engine.ownerMoved();
+    return true;
 }
 
 /// CSSOM View's layout-dependent reads of `element` - getBoundingClientRect,

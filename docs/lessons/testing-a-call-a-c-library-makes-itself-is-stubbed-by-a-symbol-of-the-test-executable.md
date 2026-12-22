@@ -1,6 +1,7 @@
 # Testing: A call a C library makes itself is stubbed by a symbol of the test executable
 
 **Date**: 2026-12-09
+**Status (2026-12-21)**: On the testing platform the exported getaddrinfo is the platform's now, and the stub goes in front of it with `platform.adapter.setResolver` for one test at a time (GH #734). Two strong definitions do not link, and a weak one loses to libSystem's on macOS. The forwarding rules below stand.
 **Lesson**: When the behaviour under test is a libc call that a statically linked C library makes on its own (curl's getaddrinfo), no adapter of Crane's is on the path, so the test's seam is a symbol: the test file exports the function, the library's reference binds to it, and it forwards everything it does not handle to the definition it replaced. Three details decide whether that builds and stays correct on every gate.
 
 **Why**: The rule that a test reaches platform code only through the testing adapter assumes Crane's code makes the call. curl resolves a host name inside curl_multi_perform, from its own threads, and Crane never sees the name. Chrome's tests stand in at the same place: net/dns/host_resolver_proc.h's HostResolverProc is "a getaddrinfo()-like procedure ... used by tests to control the underlying resolutions", with the system resolver as "the final fallback".

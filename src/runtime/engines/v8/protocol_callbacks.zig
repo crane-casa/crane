@@ -264,6 +264,8 @@ fn ArgumentsWith(comptime capacity: usize) type {
         /// The call is over: each platform object's wrapper Global goes to the
         /// call roots (dom_algorithm.keepHandedOff), the rest is released.
         fn release(self: *Self) void {
+            // A call with no argument (queueMicrotask's) keeps nothing.
+            if (comptime capacity == 0) return;
             if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
                 const value = &self.values[handed.index];
                 // The wrapper's Global, or - an instance with no interface to
@@ -406,11 +408,15 @@ fn ArgumentsWith(comptime capacity: usize) type {
 
 const Arguments = ArgumentsWith(max_arguments);
 
-/// The one call's arguments (`invokeDirect`): eight at most (`directArgs`),
-/// so the struct a call declares is small - ReleaseSafe fills an undefined
-/// array with 0xaa on every declaration, and three 32-entry arrays were a
-/// 1,280-byte fill per listener call.
-const DirectArguments = ArgumentsWith(8);
+/// The one call's arguments (`invokeDirect`): exactly as many as the typed
+/// tuple has fields (`directArgs`: each converts to one value), so the struct
+/// a call declares is small - ReleaseSafe fills an undefined array with 0xaa
+/// on every declaration: three 32-entry arrays were a 1,280-byte fill per
+/// listener call, and three 8-entry ones still 320 bytes (lane evt657 round
+/// 3); a listener's one argument is 40.
+fn DirectArguments(comptime Args: type) type {
+    return ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+}
 
 /// WebIDL 3.2.27 for a typed `sequence<T>` argument whose T is an interface
 /// type (step 10 of "invoke a callback function"): a new Array of `context` -
@@ -1258,7 +1264,7 @@ pub fn invokeCallbackFunctionAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.function.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, null, this_arg, args, behavior, deferred)) |answer| return answer;
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{}, null, this_arg, args, behavior, deferred)) |answer| return answer;
     }
     const entered = try support.enter(realm);
     defer entered.leave();
@@ -1586,7 +1592,7 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, operation, this_arg, args, behavior, deferred)) |answer| return answer;
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
     const entered = try support.enter(realm);
     defer entered.leave();
@@ -1862,6 +1868,14 @@ const DirectRecord = struct {
     }
 };
 
+/// What the caller of "call a user object's operation" found for this call
+/// (engine.CallbackInterface.realm and .timing_recorded): none for "invoke a
+/// callback function".
+const DirectHint = struct {
+    realm: ?Context = null,
+    timing_recorded: bool = false,
+};
+
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
 /// a callback function" (3.12, `op` null) with an `undefined` return, by one
 /// call into V8 (v8_Callback_Call): steps 7-12 on locals of one C++ frame,
@@ -1898,6 +1912,7 @@ fn invokeDirect(
     realm: Context,
     callable: *ffi.Value,
     callback_context: ?Context,
+    hint: DirectHint,
     op: ?[]const u8,
     this_arg: engine.CallbackThis,
     args: anytype,
@@ -1917,6 +1932,25 @@ fn invokeDirect(
     const record = protocol_agents.fastRecordOf(isolate) orelse return null;
     if (record.stale_document_caches != 0) return null;
     const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    if (protocol_worlds.realmMayHaveWorlds(realm)) return null;
+    // 3-5 by the caller's hint (lane evt657 round 3, [ruling evt657-10]):
+    // the realm DOM inner invoke found for the listener, with no realm id
+    // read and no context looked up here. The call confirms it is the
+    // callback's creation context before anything runs (v8_Callback_Call's
+    // status 3); a hint it is not, and one this agent does not host, refused
+    // or of a realm with isolated worlds, are decided below as with none.
+    if (hint.realm) |hinted| hinted: {
+        if (realm_entry.agentOf(hinted) != isolate) break :hinted;
+        const hinted_context: *ffi.Context = @ptrCast(@alignCast(hinted.engine_ctx orelse break :hinted));
+        if (protocol_worlds.realmMayHaveWorlds(hinted)) break :hinted;
+        if (refusalOf(record, hinted) != null) break :hinted;
+        if (comptime R == void and directArgs(@TypeOf(args))) {
+            const recorded = hint.timing_recorded;
+            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .confirm = .{ .timing_recorded = recorded } }, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
+            if (confirmed) |answer| return answer;
+        }
+    }
     // 3-5. The callback's object, and its associated realm.
     var is_function = false;
     const id = ffi.v8_Callback_RealmId(isolate, callable, &is_function);
@@ -1927,18 +1961,35 @@ fn invokeDirect(
     const entry = record.realms.contexts.get(id) orelse return null;
     const callback_realm: Context = &entry.runtime_ctx;
     const context: *ffi.Context = @ptrCast(@alignCast(callback_realm.engine_ctx orelse return null));
-    if (protocol_worlds.realmMayHaveWorlds(callback_realm) or protocol_worlds.realmMayHaveWorlds(realm)) return null;
-    if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    if (protocol_worlds.realmMayHaveWorlds(callback_realm)) return null;
     // Nothing is called, thrown or reported for a refused callback.
     if (refusalOf(record, callback_realm)) |refused| return refused;
     // Instantiated for what the one call covers only (checked above, at
     // comptime): the generic path's types never reach invokeDirectIn.
     if (comptime R == void and directArgs(@TypeOf(args))) {
-        return invokeDirectIn(R, identifier, isolate, record, caller_context, callable, is_function, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred);
+        // With no hint to confirm, v8_Callback_Call never answers status 3.
+        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
+        if (found) |answer| return answer;
+        return error.OperationFailed;
     }
     return null;
 }
 
+/// How `invokeDirectIn` knows the callback's realm: found by its id, whether
+/// it is callable known with it (Long Animation Frames records a callable
+/// one before the call), or the caller's hint, for the call to confirm.
+const DirectRealm = union(enum) {
+    is_function: bool,
+    confirm: struct {
+        /// The caller recorded the event listener entry point in this realm:
+        /// the user callback one is left out (create script entry point
+        /// step 7 would return at once).
+        timing_recorded: bool,
+    },
+};
+
+/// The one call in `callback_realm` (its context `context`), known as `how`
+/// says. Null - nothing ran - when `how` is a hint the call did not confirm.
 fn invokeDirectIn(
     comptime R: type,
     comptime identifier: []const u8,
@@ -1946,7 +1997,7 @@ fn invokeDirectIn(
     record: *protocol_agents.AgentRecord,
     caller_context: *ffi.Context,
     callable: *ffi.Value,
-    is_function: bool,
+    how: DirectRealm,
     callback_realm: Context,
     context: *ffi.Context,
     callback_context: ?Context,
@@ -1955,7 +2006,7 @@ fn invokeDirectIn(
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
-) Error!engine.Returned(R) {
+) Error!?engine.Returned(R) {
     // `this`: a platform object's wrapper, from the call roots when a recent
     // hand-off kept it (Receiver.of's).
     var receiver: Receiver = .{};
@@ -1969,7 +2020,7 @@ fn invokeDirectIn(
     }
     defer receiver.release();
     // 11 (3.11) / 10 (3.12). The arguments: platform objects.
-    var js_args: DirectArguments = .{};
+    var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
     var recording: DirectRecord = .{
@@ -1980,9 +2031,20 @@ fn invokeDirectIn(
     };
     // Long Animation Frames 4.1, just before the call: a callable callback
     // here (nothing fails between this and the call, whose clean up finishes
-    // what it opens - [ruling geo2-24]); a function the Get returned, by
-    // v8_Callback_Call once it has it.
-    if (is_function) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable);
+    // what it opens - [ruling geo2-24]), or by v8_Callback_Call for a hinted
+    // callback, whose callability this does not know (`record_callable`); a
+    // function the Get returned, by v8_Callback_Call once it has it. Left
+    // out entirely where the caller recorded the event listener entry point
+    // for this realm, which the call has confirmed (lane evt657 round 3).
+    const records = record.hooks.recordTimingInfoForUserCallback != null;
+    const timing_recorded = switch (how) {
+        .is_function => false,
+        .confirm => |c| c.timing_recorded,
+    };
+    switch (how) {
+        .is_function => |is_function| if (is_function) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable),
+        .confirm => {},
+    }
     const operation = op orelse "";
     const argv = js_args.slice();
     var call: ffi.CallbackCall = .{
@@ -1995,17 +2057,26 @@ fn invokeDirectIn(
         .op_len = @intCast(operation.len),
         .op = operation.ptr,
         .data = &recording.clean_up,
-        .record_function = if (record.hooks.recordTimingInfoForUserCallback != null) &DirectRecord.record else null,
+        .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
         .clean_up = &DirectCleanUp.run,
+        .expected_context = if (how == .confirm) context else null,
+        .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
     };
-    if (builtin.mode == .debug) record.read_path_counts.callback_one_call_invokes += 1;
     ffi.v8_Callback_Call(&call);
+    // 3: the hint was not the callback's realm - nothing ran.
+    if (call.status == 3) return null;
+    if (builtin.mode == .debug) {
+        record.read_path_counts.callback_one_call_invokes += 1;
+        if (how == .confirm) record.read_path_counts.callback_realm_hints += 1;
+        if (timing_recorded) record.read_path_counts.callback_timing_skips += 1;
+        if (call.context_was_entered != 0) record.read_path_counts.callback_context_reentries_skipped += 1;
+    }
     switch (call.status) {
         0 => {
             if (call.value) |value| ffi.v8_Global_Dispose(value);
             return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
         },
-        1 => return finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        1 => return try finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
         2 => return terminated(),
         else => return error.OperationFailed,
     }

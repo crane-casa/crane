@@ -61,7 +61,6 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     const state = instance.getState(StateType);
     state.base.own.type = runtime.DOMString.initEmpty();
-    state.base.own._internal = null;
     state.own._internal = null;
     return instance;
 }
@@ -118,7 +117,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
 
     // The inherited Event internal state and its initialized flag: without
     // them dispatchEvent throws InvalidStateError.
-    try webidl.utils.initEventBase(&state.base.own, runtime.arenaOf(instance), ctx.allocator);
+    try @import("dom").event_construction.initializeEventState(instance);
 }
 
 /// "The activation attribute must return the value it was initialized to."

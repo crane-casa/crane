@@ -65,14 +65,15 @@ const Seen = struct {
         count = 0;
     }
 
-    fn insertion(node: *dom.NodeBase) void {
+    fn insertion(node: *dom.NodeBase) bool {
         if (count < nodes.len) nodes[count] = node;
         count += 1;
+        return true;
     }
 
-    fn removing(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+    fn removing(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
         _ = old_parent;
-        insertion(node);
+        return insertion(node);
     }
 };
 
@@ -117,8 +118,8 @@ test "insert 7.7 and remove 14 snapshot up to 32 nodes with no allocation, and a
     defer page.close();
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
-    try dom.mutation.registerInsertionStepsCallback(&Seen.insertion);
-    try dom.mutation.registerRemovingStepsCallback(&Seen.removing);
+    dom.node_steps.registerInsertion(.{ .run = &Seen.insertion });
+    dom.node_steps.registerRemoving(.{ .run = &Seen.removing });
 
     // A detached parent: no connected step, no post-connection walk, no style.
     const parent = try page.element("section");

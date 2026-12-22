@@ -50,7 +50,7 @@ pub fn init(
     state.base.own.cancelBubble = false;
     state.base.own.returnValue = true;
     state.base.own.defaultPrevented = false;
-    try webidl.utils.initEventBase(&state.base.own, runtime.arenaOf(instance), ctx.allocator);
+    try @import("dom").event_construction.initializeEventState(instance);
     return instance;
 }
 

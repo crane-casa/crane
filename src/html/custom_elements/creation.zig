@@ -154,6 +154,65 @@ pub fn create(requested: Creation) !*runtime.Instance {
     return createInternal(options, state, .appropriate);
 }
 
+/// node650 (GitHub #650): the interface of the known HTML element
+/// `local_name` names, when an HTML document's createElement may take the
+/// name as it is, or null for every name DOM's full steps must see.
+///
+/// A name in HTML's element table (element_interface.forLocalName steps 1-4)
+/// is a valid element local name and already ASCII-lowercase - the table's
+/// names are, and the match is exact - so createElement's steps 1-2 leave it
+/// unchanged. It is never a valid custom element name (none has a hyphen;
+/// forLocalName's step 6 answers HTMLElement for those, refused here): so
+/// with no `is` value, "look up a custom element definition" (HTML 4.13.4)
+/// finds nothing in any registry, and create-an-element's step 6 sets the
+/// state "uncustomized". Uppercase, unknown and custom names, and any
+/// options, take the full steps (`create`).
+///
+/// Blink tries its generated factory on the raw name first and "bypasses
+/// string validation, lowercasing, and custom element checks" on a hit
+/// (Document::CreateElementForBinding, document.cc); WebKit tries
+/// createKnownElement first and validates only an unknown name
+/// (createHTMLElementWithNameValidation, Document.cpp); Gecko lowercases
+/// only a name that is not lowercase already (Document::CreateElement).
+pub fn knownHtmlTag(local_name: []const u8) ?core.element_interface.ElementInterface {
+    // Every HTML element name is ASCII lower alphas and digits (h1-h6): a
+    // name with any other byte - an upper alpha, a hyphen - is none, and is
+    // refused with no table lookup (a custom element name's lookup was 0.3 k
+    // of createElement('x-y'): the table's miss, then forLocalName's step 6).
+    if (local_name.len == 0) return null;
+    for (local_name) |c| {
+        if (!std.ascii.isLower(c) and !std.ascii.isDigit(c)) return null;
+    }
+    const which = core.element_interface.forLocalName(local_name);
+    if (which == .HTMLUnknownElement) return null;
+    return which;
+}
+
+/// DOM createElement steps 3-5 for a name `knownHtmlTag` answered `which`
+/// for, in an HTML document, with no options (node650, GitHub #650): step
+/// 3's flattening gives the document's registry and no `is` value; step 4's
+/// namespace is HTML's; step 5 creates the element, which - as
+/// `knownHtmlTag` says - no definition matches: create-an-element step 6,
+/// state "uncustomized", the element interface for the name.
+pub fn createKnownHtml(document: *runtime.Instance, which: core.element_interface.ElementInterface, local_name: []const u8) !*runtime.Instance {
+    const realm = document.ctx;
+    // Step 3 (flatten): no options - the document's registry, no `is`.
+    const registry = try interfaces.Document.get_customElementRegistry(document);
+    const element = switch (which) {
+        inline else => |interface| try @field(interfaces, @tagName(interface)).init(realm.allocator, realm),
+    };
+    errdefer dom.node_creation.destroyUninserted(element);
+    try finishInternal(element, .{
+        .document = document,
+        .local_name = local_name,
+        .namespace = html_namespace,
+        .is_value = null,
+        .registry = .{ .explicit = registry },
+        .synchronous = true,
+    }, .uncustomized);
+    return element;
+}
+
 pub const Interface = enum { appropriate, autonomous, unknown };
 
 /// DOM create-an-element-internal steps 1–4. No script-visible setters run.
@@ -179,6 +238,14 @@ pub fn createInternal(options: Creation, state: ce.State, interface: Interface) 
     else
         try interfaces.Element.init(realm.allocator, realm);
     errdefer dom.node_creation.destroyUninserted(element);
+    try finishInternal(element, options, state);
+    return element;
+}
+
+/// Create-an-element-internal's steps after the element interface's object
+/// is made: the namespace, prefix and local name, the node document, the
+/// custom element state and `is` value, and the registry.
+fn finishInternal(element: *runtime.Instance, options: Creation, state: ce.State) !void {
     // Step 1's namespace, prefix and local name, at once: one name record.
     try dom.node_creation.setElementQualifiedNames(element, options.namespace, options.prefix, options.local_name);
     try dom.node_document.set(element, options.document);
@@ -187,7 +254,6 @@ pub fn createInternal(options: Creation, state: ce.State, interface: Interface) 
         .default => try interfaces.Document.get_customElementRegistry(options.document),
         .explicit => |value| value,
     });
-    return element;
 }
 
 fn validateConstructed(options: Creation, element: *runtime.Instance) !?engine.Owned {

@@ -68,7 +68,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": typedefs.CSSOMStri
     state.own.matches = init_dict.matches orelse false;
     // The inherited Event internal state and its initialized flag: without
     // them dispatchEvent throws InvalidStateError.
-    try webidl.utils.initEventBase(&state.base.own, runtime.arenaOf(instance), ctx.allocator);
+    try @import("dom").event_construction.initializeEventState(instance);
 }
 
 /// Getter for media.

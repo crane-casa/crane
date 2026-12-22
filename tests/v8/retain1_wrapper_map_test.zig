@@ -99,6 +99,15 @@ const Page = struct {
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
     }
 
+    /// One young collection, by filling new space, and every finalizer it queued: a binding's return runs them in
+    /// slices, and the collection's epoch ends with the last of them.
+    fn minorGC(self: Page) void {
+        const entered = self.enter();
+        defer self.leave(entered);
+        ffi.v8_test_Isolate_MinorGC(self.isolate(), 1);
+        _ = ffi.v8_Isolate_RunQueuedFinalizers(self.isolate());
+    }
+
     fn minorCollections(self: Page) u64 {
         const entered = self.enter();
         defer self.leave(entered);
@@ -121,9 +130,11 @@ test "the map comes down after a burst of wrappers once the page goes on, below 
     // The burst is dropped and collected: the epoch that ends held it, so nothing is rebuilt yet.
     try page.run("globalThis.keep = null; 0");
     page.fullGC();
-    // The page goes on - a few wrappers made and dropped, a collection - with no burst in sight.
-    try page.run("for (let i = 0; i < 16; i++) void new Event('y'); 0");
-    page.fullGC();
+    // The page goes on - a few wrappers made and dropped, a collection, twice - with no burst in sight.
+    for (0..2) |_| {
+        try page.run("for (let i = 0; i < 16; i++) void new Event('y'); 0");
+        page.fullGC();
+    }
     const after = cache.cache.capacity();
     std.debug.print("the map: {d} slots with the burst alive, {d} after it ({d} entries)\n", .{ peak, after, cache.cache.count() });
     try testing.expect(cache.cache.count() < 64);
@@ -149,4 +160,31 @@ test "a make-and-drop loop does not rebuild its map at each young collection" {
     std.debug.print("the loop: {d} young collections, {d} map rebuilds, {d} slots\n", .{ minors, shrinks, cache.cache.capacity() });
     try testing.expect(minors >= 4);
     try testing.expectEqual(@as(u32, 0), shrinks);
+}
+
+test "one quiet collection epoch after a burst does not rebuild the map: a full collection that follows a young one ends an epoch the loop had no time to fill" {
+    // The test above meets this by the phase of the two collections alone: how soon after a young collection V8
+    // asks for a full one depends on what V8 was told the loop's Events hold (lane str652, GitHub #652). Here the
+    // two come in that order by hand: a loop's burst, the young collection that takes it, a few Events more, a
+    // full collection.
+    const page = try Page.open();
+    defer page.close();
+    const cache = try page.cache();
+    try page.run("for (let i = 0; i < 60000; i++) void new Event('x'); 0");
+    const slots = cache.cache.capacity();
+    try testing.expect(slots > 8 * 1024 and slots <= WrapperCache.map_shrink_floor);
+    // New space starts empty, so no young collection of V8's own cuts a burst in two.
+    page.minorGC();
+    for (0..4) |_| {
+        // An eighth of the slots and more: a burst, which the young collection ends with its epoch.
+        try page.run("for (let i = 0; i < 12000; i++) void new Event('x'); 0");
+        page.minorGC();
+        // The epoch the full collection ends holds these few.
+        try page.run("for (let i = 0; i < 16; i++) void new Event('y'); 0");
+        const shrinks_before = cache.map_shrinks;
+        page.fullGC();
+        try page.run("for (let i = 0; i < 16; i++) void new Event('y'); 0");
+        try testing.expectEqual(shrinks_before, cache.map_shrinks);
+        try testing.expectEqual(slots, cache.cache.capacity());
+    }
 }
