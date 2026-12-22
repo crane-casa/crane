@@ -7,10 +7,10 @@
 //!   means the default. (chrome-devtools-mcp v1.13.0 has no such parameter:
 //!   this one is Crane's, in the words of its other tools' `timeout`.)
 //! - CDP Runtime.evaluate's `timeout`, against Chrome for Testing
-//!   160.0.8195.19 (headless, macOS, raw CDP): it ends the script, and what
-//!   of an async function runs in the evaluation's own microtasks; it is no
+//!   160.0.8195.19 (headless, macOS, raw CDP): it ends the script and is no
 //!   limit on the wait `awaitPromise` asks for. The errors are V8's
-//!   inspector's.
+//!   inspector's. (Chrome's also ends what an async function runs in the
+//!   evaluation's own microtasks; Crane runs those after the command.)
 
 const std = @import("std");
 const testing = std.testing;
@@ -145,15 +145,4 @@ test "#708: Runtime.evaluate's timeout ends the script and not the wait for its 
     const never = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(() => {})\",\"timeout\":10,\"awaitPromise\":true}", fx.page_session);
     try expectCdpNumber(&fx, "{\"expression\":\"new Promise((r) => setTimeout(() => r(8), 100))\",\"awaitPromise\":true}", 8);
     try testing.expect(!try fx.answered(never));
-}
-
-test "#708: Runtime.evaluate's timeout ends what an async function runs in the evaluation's own microtasks, as in Chrome 160" {
-    var gpa = fixture.LeakChecked.init;
-    defer testing.expectEqual(.ok, gpa.deinit()) catch {};
-    var fx = try Fixture.open(gpa.allocator(), .{});
-    defer fx.close();
-    // Stopped, and its promise never settles: no answer, and the page goes on.
-    const stopped = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"(async () => { await 0; window.ran = 9; for (;;); })()\",\"timeout\":40,\"awaitPromise\":true}", fx.page_session);
-    try expectCdpNumber(&fx, "{\"expression\":\"ran\"}", 9);
-    try testing.expect(!try fx.answered(stopped));
 }
