@@ -256,14 +256,18 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (construct) frameOf(info)[receiver_index] else null;
         }
 
+        /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects
+        /// whose map is one, until a full collection moves it.
+        pub inline fn mapOf(object: Tagged) u32 {
+            return load(u32, object, @as(usize, placed("object_map_offset")) -% heap_object_tag);
+        }
+
         /// Whether the object a handle holds has the map of the heap object `object`: one constructor made both, of one realm,
-        /// and nothing was done to either (`Internals::kHeapObjectMapOffset`). False for an empty handle.
+        /// and nothing was done to either. False for an empty handle.
         pub inline fn sameMap(handle: *const anyopaque, object: Tagged) bool {
             const location = load(usize, @intFromPtr(handle), 0);
             if (location == 0) return false;
-            const held = load(Tagged, location, 0);
-            const offset: usize = placed("object_map_offset");
-            return load(u32, held, offset -% heap_object_tag) == load(u32, object, offset -% heap_object_tag);
+            return mapOf(load(Tagged, location, 0)) == mapOf(object);
         }
 
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object

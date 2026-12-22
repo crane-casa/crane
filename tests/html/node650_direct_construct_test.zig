@@ -127,6 +127,34 @@ test "a frame's constructor makes the frame's events directly, and each realm ke
     );
 }
 
+test "a page with a dozen realms constructs each one's events directly, in turn and after a realm has gone" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\globalThis.frames12 = Array.from({ length: 12 }, () => document.body.appendChild(document.createElement('iframe')));
+        \\globalThis.Types = frames12.map((frame) => frame.contentWindow.Event);
+        \\// A round makes one event of each realm that is left, and says how many were not that realm's.
+        \\globalThis.round = () => { let wrong = 0; for (const Type of Types) if (Object.getPrototypeOf(new Type('x')) !== Type.prototype) wrong++; return wrong; };
+        \\round() + round() === 0 ? 'ok' : 'wrong'
+    );
+    const rounds = "(() => { let wrong = 0; for (let i = 0; i < 20; i++) wrong += round(); return wrong === 0 ? 'ok' : wrong + ' wrong'; })()";
+    {
+        const before = if (counts) try Calls.read(&fixture) else undefined;
+        try fixture.expectOk(rounds);
+        // Two of the twelve may want one place and take turns at it.
+        if (counts) try testing.expect((try Calls.read(&fixture)).since(before).direct >= 20 * 10 * nearly_all / 100);
+    }
+    // Five realms go, first, last and between, and a full collection may move the maps of the seven others.
+    try fixture.expectOk("for (const at of [11, 7, 4, 3, 0]) { frames12[at].remove(); Types.splice(at, 1); } round() === 0 ? 'ok' : 'wrong'");
+    try fixture.collect();
+    try fixture.expectOk("round() === 0 ? 'ok' : 'wrong'");
+    {
+        const before = if (counts) try Calls.read(&fixture) else undefined;
+        try fixture.expectOk(rounds);
+        if (counts) try testing.expect((try Calls.read(&fixture)).since(before).direct >= 20 * 5 * nearly_all / 100);
+    }
+}
+
 test "the event is the one the constructor steps make, to every read" {
     var fixture = try Fixture.start();
     defer fixture.stop();
@@ -141,8 +169,10 @@ test "the event is the one the constructor steps make, to every read" {
         \\  prevented: (e) => e.defaultPrevented, returnValue: (e) => e.returnValue, cancelBubble: (e) => e.cancelBubble,
         \\  descriptor: (e) => { const d = Object.getOwnPropertyDescriptor(e, 'isTrusted'); return [typeof d.get, d.configurable, d.enumerable].join(); },
         \\};
+        \\// wall-clock: lower bound: two readings of the one clock an event's time is read on, before and after it was made: the later is no smaller, however long that took
+        \\const now = () => performance.now();
         \\for (const type of ['x', 'click', '', 'é', '日本', 'a-type-of-23-bytes-long', 'DOMContentLoaded', 'with space']) {
-        \\  const before = performance.now(), got = new Event(type), after = performance.now(), want = new Event(type, {});
+        \\  const before = now(), got = new Event(type), after = now(), want = new Event(type, {});
         \\  for (const [what, read] of Object.entries(facts)) if (!Object.is(read(got), read(want))) bad.push(JSON.stringify(type) + ' ' + what + ': ' + String(read(got)) + ' for ' + String(read(want)));
         \\  if (!(before <= got.timeStamp && got.timeStamp <= after)) bad.push('time ' + got.timeStamp + ' between ' + before + ' and ' + after);
         \\}

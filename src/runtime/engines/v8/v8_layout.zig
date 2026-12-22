@@ -29,6 +29,7 @@ pub const receiverAddress = reads.receiverAddress;
 pub const contextAddress = reads.contextAddress;
 pub const argumentAddress = reads.argumentAddress;
 pub const constructed = reads.constructed;
+pub const mapOf = reads.mapOf;
 pub const sameMap = reads.sameMap;
 pub const receiverNodeSlot = reads.receiverNodeSlot;
 pub const smiArgument = reads.smiArgument;

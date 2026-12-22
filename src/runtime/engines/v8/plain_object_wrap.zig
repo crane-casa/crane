@@ -31,7 +31,7 @@
 //! is the same - but the realm is not known from an object native code made. The object V8 made says it: a copy of what
 //! the interface's template gives in one realm, its map is the map of that realm's prepared object, and no other realm's,
 //! no subclass's and no isolated world's object has it. So an agent keeps the constructors its realms were called by
-//! (`Constructors`), and the call finds its own by one compare. The object is then linked and held as a copy is, by
+//! (`Constructors`), and the object's map leads the call to its own. The object is then linked and held as a copy is, by
 //! v8_PlatformWrapper_TakeReceiver. Blink's constructor callback finds its realm from the function's context, and links the
 //! same receiver (V8DOMWrapper::AssociateObjectWithWrapper).
 //!
@@ -70,43 +70,74 @@ pub const Constructor = struct {
     prepared: *const ffi.Object,
     cache: *WrapperCache,
     realm: runtime.Context,
+    /// The map of the prepared object when the constructor was put here: its place.
+    map: u32,
     facts: Facts,
 };
 
 /// The constructors an agent's realms answer from the call's own words: a field of the agent's storage
-/// (isolate_templates.IsolateTemplates). A few, looked through in order: a page constructs events in one realm or two.
+/// (isolate_templates.IsolateTemplates). The map of the object V8 made says its place, so a page that constructs objects of
+/// many interfaces, or in many realms, asks no more of a call than one with a single constructor.
+///
+/// The place only leads to a constructor; that the maps are the same (`layout.sameMap`) says it is the call's. A full
+/// collection may move a map - V8 keeps them in the old space - and its constructor is then not found where the map now
+/// leads: the generic callback answers that call and leaves the constructor at its new place (`add`).
 pub const Constructors = struct {
-    known: [8]Constructor = undefined,
-    count: u8 = 0,
-    /// Where the next goes once all are taken.
-    next: u8 = 0,
+    known: [places]Constructor = undefined,
+    /// Which of them there are, a bit for each.
+    taken: u64 = 0,
+
+    const places = 64;
+    /// How many places from its own one may be at: as many as a reader looks at.
+    const reach = 4;
+
+    inline fn placeOf(map: u32) usize {
+        return (map *% 0x9E3779B9) >> (32 - std.math.log2_int(u32, places));
+    }
+
+    inline fn has(self: *const Constructors, at: usize) bool {
+        return (self.taken >> @intCast(at)) & 1 != 0;
+    }
 
     pub inline fn find(self: *const Constructors, vtable: *const runtime.VTable, object: layout.Tagged) ?*const Constructor {
-        for (self.known[0..self.count]) |*one| if (one.vtable == vtable and layout.sameMap(one.prepared, object)) return one;
+        const place = placeOf(layout.mapOf(object));
+        inline for (0..reach) |step| {
+            const at = (place + step) % places;
+            // None is past an empty place (`put`, `forget`).
+            if (!self.has(at)) return null;
+            const one = &self.known[at];
+            if (one.vtable == vtable and layout.sameMap(one.prepared, object)) return one;
+        }
         return null;
     }
 
+    /// `one` is known from here, and what was known of its interface in its realm is not: its map was elsewhere.
     fn add(self: *Constructors, one: Constructor) void {
-        if (self.count < self.known.len) {
-            self.known[self.count] = one;
-            self.count += 1;
-            return;
-        }
-        self.known[self.next] = one;
-        self.next = (self.next + 1) % @as(u8, self.known.len);
+        self.forget(one.cache, one.vtable);
+        self.put(one);
     }
 
-    fn forget(self: *Constructors, cache: *const WrapperCache) void {
-        var i: u8 = 0;
-        while (i < self.count) {
-            if (self.known[i].cache != cache) {
-                i += 1;
-                continue;
-            }
-            self.count -= 1;
-            self.known[i] = self.known[self.count];
+    /// With every place it may take taken, the one at its own is the generic callback's again.
+    fn put(self: *Constructors, one: Constructor) void {
+        const place = placeOf(one.map);
+        const at = for (0..reach) |step| {
+            const at = (place + step) % places;
+            if (!self.has(at)) break at;
+        } else place;
+        self.known[at] = one;
+        self.taken |= @as(u64, 1) << @intCast(at);
+    }
+
+    /// `cache`'s realm's constructor of `vtable`'s interface goes, or with null all of them. The others are put again: a
+    /// reader stops at an empty place.
+    fn forget(self: *Constructors, cache: *const WrapperCache, vtable: ?*const runtime.VTable) void {
+        const before = self.*;
+        self.taken = 0;
+        for (&before.known, 0..) |*one, at| {
+            if (!before.has(at)) continue;
+            if (one.cache == cache and (vtable == null or one.vtable == vtable)) continue;
+            self.put(one.*);
         }
-        self.next = 0;
     }
 };
 
@@ -148,13 +179,13 @@ pub fn learnConstructor(cache: *WrapperCache, instance: *runtime.Instance, info:
     const known = table.find(instance.vtable).?;
     // A subclass's object, another NewTarget's, one given another prototype.
     if (table.isolate != isolate or !layout.sameMap(known.prepared, layout.constructed(info).?)) return;
-    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .facts = known.facts });
+    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .map = layout.mapOf(layout.constructed(info).?), .facts = known.facts });
 }
 
 /// The realm leaves its agent's map or is detached, or its cache ends: its table closes and its constructors are the
 /// generic callback's again.
 pub fn close(cache: *WrapperCache) void {
-    if (cache.plain_objects.isolate) |isolate| if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.constructors.forget(cache);
+    if (cache.plain_objects.isolate) |isolate| if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.constructors.forget(cache, null);
     cache.plain_objects.close(cache.allocator);
 }
 
