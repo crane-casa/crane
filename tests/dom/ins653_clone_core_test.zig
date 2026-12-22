@@ -233,6 +233,7 @@ test "a copy into another document is created there, element by element" {
     try page.open(testing.allocator);
     defer page.close();
     const implementation = try interfaces.Document.get_implementation(page.document);
+    defer runtime.Instance.deinit(implementation);
     const other = try interfaces.DOMImplementation.call_createHTMLDocument(implementation, .notPassed());
     defer interfaces.Document.deinit(other);
     const root = try page.item();
@@ -252,6 +253,7 @@ test "a source in a document with no browsing context is copied in it" {
     try page.open(testing.allocator);
     defer page.close();
     const implementation = try interfaces.Document.get_implementation(page.document);
+    defer runtime.Instance.deinit(implementation);
     const other = try interfaces.DOMImplementation.call_createHTMLDocument(implementation, .notPassed());
     defer interfaces.Document.deinit(other);
     const root = try elementOf(other, "section");
