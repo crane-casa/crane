@@ -4994,14 +4994,15 @@ pub const KnownCall = extern struct {
     function: *Value,
     context: *Context,
     receiver: *Value,
-    argument: *Value,
+    /// Null for a call with none.
+    argument: ?*Value,
     /// Written for status 1 alone: OWNED, and where it was thrown.
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
 };
-/// `v8_Callback_CallScriptFunction` below other script, with one argument and
-/// a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
+/// `v8_Callback_CallScriptFunction` below other script, with one argument or
+/// none and a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
 /// the host's abort, -1 nothing ran.
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 

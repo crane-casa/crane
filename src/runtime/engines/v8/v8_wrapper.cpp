@@ -23961,7 +23961,8 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
 }
 
 /// v8_Callback_CallKnownFunction's call: a script function, `this` and the one
-/// argument, each a handle the caller keeps, and the function's realm. What a
+/// argument (null: none), each a handle the caller keeps, and the function's
+/// realm. What a
 /// CraneCallbackCall says beside these says nothing there: twenty-two fields,
 /// written and read for every listener of a dispatch, where seven are enough
 /// (lane evt657 round 9, GitHub #657).
@@ -23992,7 +23993,9 @@ int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
     // Every handle read before anything runs.
     Local<Function> function = call->function->Get(isolate).As<Function>();
     Local<Value> receiver = call->receiver->Get(isolate);
-    Local<Value> argument = call->argument->Get(isolate);
+    const int argc = call->argument ? 1 : 0;
+    Local<Value> argument;
+    if (argc) argument = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
@@ -24002,10 +24005,10 @@ int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
         // As scriptFunctionCallIn: a scope is open further out on this stack.
-        result = function->Call(isolate, context, receiver, 1, &argument);
+        result = function->Call(isolate, context, receiver, argc, &argument);
     } else {
         SuppressHostMicrotasks hold_call_depth(isolate);
-        result = function->Call(isolate, context, receiver, 1, &argument);
+        result = function->Call(isolate, context, receiver, argc, &argument);
     }
     if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
