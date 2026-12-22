@@ -145,11 +145,12 @@ pub const InternalPromise = struct {
     /// `react`, from a job of its own: what resolving another promise with this
     /// one queues (ECMA-262 27.2.2.2 NewPromiseResolveThenableJob, whose `then`
     /// is this promise's). `reaction`'s steps are to settle that other promise.
-    /// The owner is held until the job has run.
-    pub fn reactInJob(self: *InternalPromise, reaction: *Reaction) void {
+    /// The owner is held until the job has run. On an error no job is queued,
+    /// none of the steps runs, and `reaction` stays the caller's.
+    pub fn reactInJob(self: *InternalPromise, reaction: *Reaction) engine.Error!void {
+        try reaction.queueHolding(self.owner, null);
         reaction.job = self;
         self.jobs += 1;
-        reaction.queueHolding(self.owner, null);
     }
 
     /// The reactions waiting, taken off: a singly linked list by `next`.
@@ -223,26 +224,29 @@ pub const InternalPromise = struct {
             // The object went while the reaction waited: its steps have
             // nothing to run on.
             if (SlabAllocator.generationOf(self.object) != self.generation) return self.steps.dropped(self);
-            self.queueHolding(self.object, rejection);
-        }
-
-        fn queueHolding(self: *Reaction, held: *Instance, rejection: ?Rejection) void {
-            self.next = null;
-            self.rejected = rejection != null;
-            self.hold = ObjectHold.take(held) catch return self.end();
-            if (rejection) |r| self.reason = engine.retainValue(self.realm, r.reason) catch return self.end();
             // On an error the realm's end began, or memory ran out: nothing
             // of the realm's runs later either.
-            engine.queueRealmMicrotask(self.realm, &microtask, self) catch return self.end();
+            self.queueHolding(self.object, rejection) catch self.steps.dropped(self);
         }
 
-        /// The reaction ends without its steps.
+        fn queueHolding(self: *Reaction, held: *Instance, rejection: ?Rejection) engine.Error!void {
+            const hold = try ObjectHold.take(held);
+            errdefer hold.give();
+            const reason: ?engine.Owned = if (rejection) |r| try engine.retainValue(self.realm, r.reason) else null;
+            errdefer if (reason) |r| r.release();
+            try engine.queueRealmMicrotask(self.realm, &microtask, self);
+            self.next = null;
+            self.rejected = rejection != null;
+            self.hold = hold;
+            self.reason = reason;
+        }
+
+        /// What was queued ends without its steps.
         fn end(self: *Reaction) void {
             const hold = self.hold;
             if (self.job) |promise| {
                 self.job = null;
-                // No hold: it could not be taken, by the promise's own user.
-                if (hold == null or hold.?.alive()) promise.jobRan();
+                if (hold.?.alive()) promise.jobRan();
             }
             const reason = self.reason;
             self.hold = null;
@@ -283,7 +287,10 @@ pub const InternalPromise = struct {
         /// it does nothing else may reach the object: held meanwhile.
         fn followEngine(self: *Reaction, promise: JSValue) void {
             if (SlabAllocator.generationOf(self.object) != self.generation) return self.steps.dropped(self);
-            self.hold = ObjectHold.take(self.object) catch return self.end();
+            const hold = ObjectHold.take(self.object) catch return self.steps.dropped(self);
+            self.next = null;
+            self.rejected = false;
+            self.hold = hold;
             engine.reactToPromise(self.realm, promise, &following, self) catch return self.end();
         }
 

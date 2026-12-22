@@ -208,7 +208,7 @@ test "resolving one promise with another, and reacting to that: the turns of ECM
             inner.fulfill();
             try s.script("go()");
         }
-        inner.reactInJob(&adopts.reaction);
+        try inner.reactInJob(&adopts.reaction);
         try s.script("outer()");
         if (!settled_first) {
             inner.fulfill();
@@ -234,7 +234,7 @@ test "resolved with an engine promise, it settles as that one does, in its turns
         var waited = s.told("waited");
         var job = s.told("job");
         promise.react(&waited.reaction);
-        promise.reactInJob(&job.reaction);
+        try promise.reactInJob(&job.reaction);
         const followed = if (fulfils) try protocol.createResolvedPromise(s.page.realm, .undefined) else try protocol.createRejectedPromise(s.page.realm, .{ .number = 1 });
         promise.follow(followed);
         // Held until the job has reacted to it, and no longer.
@@ -282,7 +282,7 @@ test "its realm ends with steps queued, a job queued and one waiting: each dropp
     var waiting: Told = .on(realm, object, "waiting");
     promise.react(&queued.reaction);
     promise.fulfill();
-    waits.reactInJob(&job.reaction);
+    try waits.reactInJob(&job.reaction);
     waits.react(&waiting.reaction);
     wrapper.release();
     protocol.destroyWindowRealm(realm, .global_detached);
