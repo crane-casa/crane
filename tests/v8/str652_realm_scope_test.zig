@@ -77,6 +77,62 @@ test "a scope whose realm's handle went inside it leaves the realm it was entere
     try testing.expect(ffi.v8_Value_StrictEquals(before, after));
 }
 
+/// Enter `context` as every operation does, and say whether that entered it.
+const Entry = struct {
+    scope: v8.JsScope,
+    entered: bool,
+
+    fn into(isolate: *ffi.Isolate, context: *ffi.Context) !Entry {
+        const before = ffi.v8_Debug_RealmContextsEntered(isolate);
+        const scope = v8.JsScope.initFromV8Context(context) orelse return error.NotEntered;
+        errdefer scope.deinit();
+        // Whether entered or not, both are `context` inside.
+        const current = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return error.NoContext;
+        defer ffi.v8_Context_Dispose(current);
+        const entry = ffi.v8_Isolate_GetEnteredOrMicrotaskContext(isolate) orelse return error.NoContext;
+        defer ffi.v8_Context_Dispose(entry);
+        for ([_]*ffi.Context{ current, entry }) |c| {
+            try testing.expectEqual(ffi.v8_Context_GetRawAddress(context), ffi.v8_Context_GetRawAddress(c));
+        }
+        return .{ .scope = scope, .entered = ffi.v8_Debug_RealmContextsEntered(isolate) != before };
+    }
+};
+
+test "a realm that is the current one and the entry one already is not entered again" {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest; // the counter is Debug's
+    var page = try Page.make();
+    defer page.end();
+    const isolate = isolateOf(&page);
+    const mine = page.realm.getEngineContextAs(ffi.Context).?;
+    const other = ffi.v8_Context_New(isolate) orelse return error.NoContext;
+    defer ffi.v8_Context_Dispose(other);
+    const first = try Entry.into(isolate, mine);
+    defer first.scope.deinit();
+    {
+        const again = try Entry.into(isolate, mine);
+        defer again.scope.deinit();
+        try testing.expect(!again.entered);
+    }
+    {
+        // Another realm inside, and the first inside that.
+        const inner = try Entry.into(isolate, other);
+        defer inner.scope.deinit();
+        const back = try Entry.into(isolate, mine);
+        defer back.scope.deinit();
+        try testing.expect(inner.entered and back.entered);
+    }
+    // The scopes that entered nothing took nothing off either.
+    const last = try Entry.into(isolate, mine);
+    defer last.scope.deinit();
+    try testing.expect(!last.entered);
+    // "Clean up after running script" exits a context it may not have entered.
+    const script = try Entry.into(isolate, mine);
+    script.scope.exitContext();
+    script.scope.deinit();
+    const current = try currentGlobal(isolate);
+    defer ffi.v8_Global_Dispose(current);
+}
+
 /// What a promise job's steps see: script "running", as HTML
 /// HostEnqueuePromiseJob prepares it, and no new handle of a context.
 const Job = struct {

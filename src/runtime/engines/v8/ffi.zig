@@ -4345,6 +4345,10 @@ pub extern fn v8_RealmScope_ExitContext(scope: *RealmScope) void;
 pub extern fn v8_RealmScope_Leave(scope: *RealmScope) void;
 /// The realm scopes `isolate` ever made, which is its deepest nesting: tests.
 pub extern fn v8_Debug_RealmScopesMade(isolate: *Isolate) u64;
+/// How many contexts the isolate's realm scopes entered: an entry into a realm
+/// that is the current and the entry one already enters none. Debug C++ only,
+/// 0 otherwise. For the tests.
+pub extern fn v8_Debug_RealmContextsEntered(isolate: *Isolate) u64;
 
 // ============================================================================
 // V8 Proxy API - For ObservableArray Exotic Objects

@@ -4629,6 +4629,8 @@ struct IsolateData {
     /// Debug: the scope entered last and not left yet, which must be the next
     /// one left (giveBackRealmScope).
     RealmScope* innermost_realm_scope = nullptr;
+    /// Debug: the contexts realm scopes entered (v8_Debug_RealmContextsEntered).
+    uint64_t realm_contexts_entered = 0;
 #endif
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
@@ -18873,6 +18875,9 @@ RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
         return nullptr;
     }
     scope->context->Enter();
+#ifndef NDEBUG
+    if (record) record->realm_contexts_entered += 1;
+#endif
     return scope;
 }
 
@@ -18894,6 +18899,18 @@ void v8_RealmScope_Leave(RealmScope* scope) {
 uint64_t v8_Debug_RealmScopesMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->realm_scopes_made : 0;
+}
+
+/// How many contexts `isolate`'s realm scopes entered. For the tests; Debug
+/// builds count, any other answers 0.
+uint64_t v8_Debug_RealmContextsEntered(Isolate* isolate) {
+#ifndef NDEBUG
+    IsolateData* record = isolateData(isolate);
+    return record ? record->realm_contexts_entered : 0;
+#else
+    (void)isolate;
+    return 0;
+#endif
 }
 
 // ============================================================================
