@@ -174,9 +174,9 @@ test "a field keeps what it holds, and lets it go with its owner" {
 
 /// A wrapper of a stream's own template, which no cache holds.
 fn unheldWrapper(page: *rounds_lib.Page) !*ffi.Object {
-    const template = v8.template_registry.getTemplate("ReadableStream") orelse return error.NoTemplate;
+    const registered = v8.template_registry.getRegisteredForIsolate("ReadableStream", page.isolate()) orelse return error.NoTemplate;
     const context: *ffi.Context = @ptrCast(@alignCast(page.realm.engine_ctx.?));
-    return ffi.v8_FunctionTemplate_NewWrapper(template, context) orelse error.NoObject;
+    return ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse error.NoObject;
 }
 
 const Asked = struct {
