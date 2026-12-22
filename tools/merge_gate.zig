@@ -141,7 +141,9 @@
 //! a changed gate list voids what reads it. A verify stands for the files it
 //! names that did not change since. A whole test run and test-browser stand
 //! when each changed test file has its own run at the train's tree on that OS,
-//! a plain test-verify that passes. A FLAKY there of a test whose file was
+//! a plain test-verify that passes. A Zig source whose tokens outside its
+//! top-level `test` blocks are the same is a changed test file too
+//! (`sameButTests`, GitHub #846). A FLAKY there of a test whose file was
 //! corrected since is answered by that same run. A test file the train no
 //! longer holds has no run of its own, so everything runs again.
 //!
@@ -4005,10 +4007,32 @@ pub fn countTestBlocks(text: []const u8) u64 {
     return n;
 }
 
-/// Whether two versions of a Zig source are the same but for their top-level `test` blocks (GitHub #846).
+/// Whether two versions of a Zig source are the same but for their top-level
+/// `test` blocks, token by token (GitHub #846): no binary but the file's own
+/// suite holds such a block. A comment is no token; a documentation comment
+/// is one, and so is a helper that only tests read. A version that does not
+/// parse is the same as nothing.
 pub fn sameButTests(arena: Allocator, a: []const u8, b: []const u8) !bool {
-    _ = arena;
-    return mem.eql(u8, a, b);
+    const x = (try tokensOutsideTests(arena, a)) orelse return false;
+    const y = (try tokensOutsideTests(arena, b)) orelse return false;
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| if (!mem.eql(u8, p, q)) return false;
+    return true;
+}
+
+fn tokensOutsideTests(arena: Allocator, text: []const u8) !?[]const []const u8 {
+    const ast = try std.zig.Ast.parse(arena, try arena.dupeSentinel(u8, text, 0), .{});
+    if (ast.errors.len > 0) return null;
+    var out: std.ArrayList([]const u8) = .empty;
+    var next: std.zig.Ast.TokenIndex = 0;
+    for (ast.rootDecls()) |decl| {
+        if (ast.nodeTag(decl) != .test_decl) continue;
+        while (next < ast.firstToken(decl)) : (next += 1) try out.append(arena, ast.tokenSlice(next));
+        next = ast.lastToken(decl) + 1;
+    }
+    // The last token is the end of the file.
+    while (next + 1 < ast.tokens.len) : (next += 1) try out.append(arena, ast.tokenSlice(next));
+    return out.items;
 }
 
 /// Main's `floor-retired` ruling for `suite`, with its held-files line, or null.
@@ -4744,7 +4768,7 @@ pub const Context = struct {
             var data: std.ArrayList([]const u8) = .empty;
             for (diff) |p| {
                 if (isDocsPath(p)) continue;
-                if (isTestFilePath(p)) try tests.append(c.arena, p) else if (gateData(p) != null) try data.append(c.arena, p) else continue :next;
+                if (isTestFilePath(p) or try c.testsAlone(p, tree, t.tree)) try tests.append(c.arena, p) else if (gateData(p) != null) try data.append(c.arena, p) else continue :next;
             }
             if (tests.items.len > 0) {
                 const gone = c.git.names(c.arena, tree, t.tree, "D") catch |err| if (err == error.GitDiffFailed) continue else return err;
@@ -4755,6 +4779,15 @@ pub const Context = struct {
             return n;
         }
         return null;
+    }
+
+    /// Whether the Zig source `path` holds the same code at both commits and
+    /// other tests beside it (GitHub #846).
+    fn testsAlone(c: *Context, path: []const u8, a: []const u8, b: []const u8) !bool {
+        if (!mem.endsWith(u8, path, ".zig")) return false;
+        const x = (try c.git.show(c.arena, a, path)) orelse return false;
+        const y = (try c.git.show(c.arena, b, path)) orelse return false;
+        return sameButTests(c.arena, x, y);
     }
 
     /// Whether run `it`, at an earlier tree of the train `n` names, stands

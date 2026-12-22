@@ -152,7 +152,7 @@ That evidence counts for every member, because the combined tree is exactly the 
 3. run again whatever had failed at the earlier tree by those tests alone (a whole test run whose only failure is a FLAKY of a corrected test needs no second run);
 4. copy the earlier tree's logs and its comparison into the new tree's evidence, without its `train.txt`.
 
-The comparison, the smoke, the cross links, the runners and the whole test runs of the earlier tree stand. A change to any other file, or a test file taken out, means every shared job again.
+The comparison, the smoke, the cross links, the runners and the whole test runs of the earlier tree stand. A source file changed only inside its top-level `test` blocks counts as a test file (GitHub #846): give it its own run with `-Dverify-files=<that file>`. A change to any other file, or a test file taken out, means every shared job again.
 
 **How the train's A/B is read.** Its base is main, the train tree's merge base. Its list is the union of the members' lists, which is the whole worklist when any member is WIDE. Each loss and each bug-finding finding (a CRASH, a NEW difference) is attributed to a member ([ruling train2-5]; merge_gate's `attributeTrainFinding`). A member's area is its A/B plan from the A/B map at its merge base (`merge_gate --ab-plan`).
 - **Exactly one member's area reaches it.** That member's gate rules on it, and the other gates note it and pass over it.
