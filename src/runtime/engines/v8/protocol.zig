@@ -1539,6 +1539,7 @@ pub fn endNativeFrame(agent: *Agent, mark: usize) void {
 
 const protocol_tracing = @import("protocol_tracing.zig");
 pub const traceChildChecked = protocol_tracing.traceChildChecked;
+pub const traceEachOther = protocol_tracing.traceEachOther;
 pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
 pub const forgetTracedChild = protocol_tracing.forgetTracedChild;
 pub const traceValueChecked = protocol_tracing.traceValueChecked;

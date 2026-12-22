@@ -342,11 +342,46 @@ pub fn heldNodesOf(comptime State: type) ?*const fn (*Instance, *engine.Tracer) 
 /// or not) or an `_embedded` value - when it declares `traceHeldNodes`.
 fn tracerOf(comptime Field: type) ?type {
     comptime {
+        const T = internalStateOf(Field) orelse return null;
+        return if (@hasDecl(T, "traceHeldNodes")) T else null;
+    }
+}
+
+fn internalStateOf(comptime Field: type) ?type {
+    comptime {
         var T: type = Field;
         if (@typeInfo(T) == .optional) T = @typeInfo(T).optional.child;
         if (@typeInfo(T) == .pointer) T = @typeInfo(T).pointer.child;
-        if (@typeInfo(T) != .@"struct") return null;
-        return if (@hasDecl(T, "traceHeldNodes")) T else null;
+        return if (@typeInfo(T) == .@"struct") T else null;
+    }
+}
+
+/// How many of its traced edges every wrapper of an interface has a place for
+/// (engine.TracedSlot.field), for one whose generated `State` is `State`: the
+/// `pub const traced_fields: u8` its impl's InternalState declares, found as
+/// `heldNodesOf` finds a tracer - its own or the nearest ancestor's that has
+/// one, whose slots are then its own too; 0 when none does. The interface's
+/// template makes its wrappers with that many fields.
+pub fn tracedFieldsOf(comptime State: type) u8 {
+    comptime {
+        var Level: type = State;
+        while (@typeInfo(Level) == .@"struct") {
+            var fields: []const type = &.{};
+            if (@hasField(Level, "_embedded")) fields = fields ++ &[_]type{@FieldType(Level, "_embedded")};
+            if (@hasField(Level, "own")) {
+                const Own = @FieldType(Level, "own");
+                if (@typeInfo(Own) == .@"struct" and @hasField(Own, "_internal")) fields = fields ++ &[_]type{@FieldType(Own, "_internal")};
+            }
+            for (fields) |Field| {
+                const T = internalStateOf(Field) orelse continue;
+                if (@hasDecl(T, "traced_fields")) return T.traced_fields;
+            }
+            if (!@hasField(Level, "base")) break;
+            const Base = @FieldType(Level, "base");
+            if (Base == void) break;
+            Level = Base;
+        }
+        return 0;
     }
 }
 

@@ -918,6 +918,7 @@ pub fn endNativeFrame(_: *Agent, _: usize) void {}
 /// reachable).
 /// Nothing to record, so nothing can fail (engine.traceChildChecked).
 pub fn traceChildChecked(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!void {}
+pub fn traceEachOther(_: *Instance, _: engine.TracedSlot, _: *Instance, _: engine.TracedSlot) Error!void {}
 pub fn forgetTracedChild(_: *Instance, _: engine.TracedSlot) void {}
 /// No wrappers to hang an edge on (engine.traceChildFromWrappers): none.
 pub fn traceChildFromWrappers(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!engine.TracedFrom {

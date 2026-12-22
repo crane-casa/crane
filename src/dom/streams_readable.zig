@@ -42,6 +42,7 @@ pub const StreamState = enum { readable, closed, errored };
 pub const Stream = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.reader });
 
     allocator: std.mem.Allocator,
     /// The ReadableStream these are the slots of.
@@ -146,6 +147,7 @@ pub const ReaderKind = enum { default, byob };
 pub const Reader = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
 
     allocator: std.mem.Allocator,
     /// The reader these are the slots of.
@@ -218,6 +220,7 @@ pub const QueueItem = struct { value: js.TracedValue, size: f64 };
 pub const DefaultController = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.source });
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of its traced
@@ -393,6 +396,7 @@ pub const ByteEntry = struct {
 pub const ByteController = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.source, js.slot.byob_request });
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of (see DefaultController).
@@ -456,6 +460,7 @@ pub const ByteController = struct {
 pub const ByobRequest = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.controller});
 
     allocator: std.mem.Allocator,
     /// The ReadableStreamBYOBRequest these are the slots of.

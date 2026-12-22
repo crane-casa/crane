@@ -50,6 +50,7 @@ pub const PendingAbortRequest = struct {
 pub const Stream = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.writer });
 
     allocator: std.mem.Allocator,
     /// The WritableStream these are the slots of.
@@ -135,6 +136,7 @@ fn clearStoredError(stream: *Stream) void {
 pub const Writer = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
 
     allocator: std.mem.Allocator,
     /// The writer these are the slots of.
@@ -257,6 +259,7 @@ pub const QueueEntry = union(enum) {
 pub const Controller = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.source, js.slot.abort_controller });
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of its traced

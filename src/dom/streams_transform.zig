@@ -35,6 +35,7 @@ const InternalPromise = runtime.InternalPromise;
 pub const Stream = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.readable, js.slot.writable });
 
     allocator: std.mem.Allocator,
     /// [[backpressure]]; null is the spec's initial undefined.
@@ -111,6 +112,7 @@ pub const Transformer = struct {
 pub const Controller = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of [[finishPromise]]

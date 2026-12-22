@@ -592,34 +592,38 @@ pub const ReactionHold = struct {
 /// owner_readable_stream_, a controller its stream and its algorithms
 /// (core/streams). Names are per owner; the namespace is streams code's alone
 /// (no streams interface has a [SameObject] attribute).
+///
+/// An edge every object of its interface has is a field of the wrapper
+/// (engine.TracedSlot.field): its interface's InternalState names them
+/// (`fieldsOf`).
 pub const slot = struct {
     /// A stream's [[controller]]; a TransformStream's [[controller]]; a BYOB
     /// request's [[controller]].
-    pub const controller: engine.TracedSlot = .{ .name = "streams:controller" };
+    pub const controller: engine.TracedSlot = .{ .name = "streams:controller", .field = 0 };
     /// A ReadableStream's [[reader]].
-    pub const reader: engine.TracedSlot = .{ .name = "streams:reader" };
+    pub const reader: engine.TracedSlot = .{ .name = "streams:reader", .field = 1 };
     /// A WritableStream's [[writer]].
-    pub const writer: engine.TracedSlot = .{ .name = "streams:writer" };
+    pub const writer: engine.TracedSlot = .{ .name = "streams:writer", .field = 1 };
     /// A controller's, a reader's or a writer's [[stream]].
-    pub const stream: engine.TracedSlot = .{ .name = "streams:stream" };
+    pub const stream: engine.TracedSlot = .{ .name = "streams:stream", .field = 0 };
     /// A byte controller's [[byobRequest]].
-    pub const byob_request: engine.TracedSlot = .{ .name = "streams:byobRequest" };
+    pub const byob_request: engine.TracedSlot = .{ .name = "streams:byobRequest", .field = 2 };
     /// The platform object a controller's algorithms close over: a
     /// TransformStream (both its sides), a tee's source stream (both
     /// branches), a Blob (its stream()).
-    pub const source: engine.TracedSlot = .{ .name = "streams:source" };
+    pub const source: engine.TracedSlot = .{ .name = "streams:source", .field = 1 };
     /// The TransformStream of a TextDecoderStream, TextEncoderStream,
     /// CompressionStream or DecompressionStream (their [[transform]]).
-    pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream" };
+    pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream", .field = 0 };
     /// A TransformStream's [[readable]] and [[writable]].
-    pub const readable: engine.TracedSlot = .{ .name = "streams:readable" };
-    pub const writable: engine.TracedSlot = .{ .name = "streams:writable" };
+    pub const readable: engine.TracedSlot = .{ .name = "streams:readable", .field = 1 };
+    pub const writable: engine.TracedSlot = .{ .name = "streams:writable", .field = 2 };
     /// A tee's branches, kept by its source stream (Blink's TeeEngine traces
     /// both; an unread branch lives as long as its source, as in Chrome).
     pub const tee_branch1: engine.TracedSlot = .{ .name = "streams:teeBranch1" };
     pub const tee_branch2: engine.TracedSlot = .{ .name = "streams:teeBranch2" };
     /// A writable controller's [[abortController]].
-    pub const abort_controller: engine.TracedSlot = .{ .name = "streams:abortController" };
+    pub const abort_controller: engine.TracedSlot = .{ .name = "streams:abortController", .field = 2 };
     /// A cross-realm transform's (Streams 8.2): its controller keeps the
     /// MessagePort its algorithms post to, and the port keeps the controller
     /// its message handler runs - Blink's CrossRealmTransformReadable and
@@ -664,6 +668,16 @@ pub const slot = struct {
     pub const pipe_error: engine.TracedSlot = .{ .name = "streams:pipe:error" };
 };
 
+/// An InternalState's `traced_fields`: how many places its interface's wrappers
+/// have for traced edges (runtime.lifetime.tracedFieldsOf) - one for each of
+/// `slots`, in the order of their fields.
+pub fn fieldsOf(comptime slots: []const engine.TracedSlot) u8 {
+    comptime {
+        for (slots, 0..) |at, place| if (at.field != place) @compileError(at.name ++ " is not in the field its place in the list says");
+        return slots.len;
+    }
+}
+
 /// `owner` and `member` keep each other: two traced edges, `member` in
 /// `owner`'s `to_member` and `owner` in `member`'s `to_owner` - a stream and
 /// its controller, its reader. They are kept whole while anything reaches
@@ -676,11 +690,7 @@ pub const slot = struct {
 /// as a failed `wrap` once made it (tests/v8/sa_transform_setup_oom_test.zig
 /// fails each allocation of a setup in turn).
 pub fn traceBoth(owner: *runtime.Instance, to_member: engine.TracedSlot, member: *runtime.Instance, to_owner: engine.TracedSlot) error{OutOfMemory}!void {
-    // An edge that could not be drawn is reported (lane traceerr1), as an
-    // unwrapped object is: the edge's own failure was silent.
-    engine.traceChildChecked(owner, member, to_member) catch return error.OutOfMemory;
-    engine.traceChildChecked(member, owner, to_owner) catch return error.OutOfMemory;
-    if (!engine.hasWrapper(owner) or !engine.hasWrapper(member)) return error.OutOfMemory;
+    engine.traceEachOther(owner, to_member, member, to_owner) catch return error.OutOfMemory;
 }
 
 /// End both edges `traceBoth` drew (a reader released, a BYOB request

@@ -4639,7 +4639,21 @@ pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
 /// the owner's `Trace` visits. A key, never a property: script cannot see or
 /// reach it. One child per (owner, slot); a name is unique within its owner's
 /// interface, not across interfaces.
-pub const TracedSlot = struct { name: []const u8 };
+pub const TracedSlot = struct {
+    name: []const u8,
+    /// The place of the edge in its owner's wrapper itself, for an interface
+    /// whose every object has it - a stream's controller, a reader's stream -
+    /// and whose impl says how many such edges its objects have
+    /// (`traced_fields` on its InternalState: runtime.lifetime.tracedFieldsOf).
+    /// V8: an internal field, eight bytes the interface's template gives every
+    /// wrapper, written with one store - where an edge kept by name is a
+    /// private property, whose key is found and whose first one moves the
+    /// wrapper to another map. Null, or past what the owner's interface
+    /// declares: kept by `name`. A child's place only (`traceChildChecked`,
+    /// `traceEachOther`, `forgetTracedChild`), never a value's: a field
+    /// that holds undefined holds nothing.
+    field: ?u8 = null,
+};
 
 /// `owner` keeps `child` alive: `child`'s wrapper lives for exactly as long as
 /// `owner`'s wrapper does - an edge the collector traces, never a root, so an
@@ -4703,6 +4717,20 @@ pub const TracedSlot = struct { name: []const u8 };
 /// owner whose realm has no engine realm left draws nothing and succeeds.
 pub inline fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) Error!void {
     return impl.traceChildChecked(owner, child, slot);
+}
+
+/// `a` keeps `b` in `to_b` and `b` keeps `a` in `to_a`: a stream and its
+/// controller, a stream and its reader. `traceChildChecked` both ways, with
+/// each object's wrapper made first if script has not seen it, so neither edge
+/// waits for one. They are kept whole while anything reaches either, and
+/// collected together otherwise.
+///
+/// Success: both have a wrapper and both edges are drawn. error.OutOfMemory:
+/// not both - an object with no wrapper then is its maker's to free
+/// (`Instance.releaseIfUnwrapped`), a wrapped one the collector's. Must not run
+/// while the collector does.
+pub inline fn traceEachOther(a: *Instance, to_b: TracedSlot, b: *Instance, to_a: TracedSlot) Error!void {
+    return impl.traceEachOther(a, to_b, b, to_a);
 }
 
 /// DEBT (lane traceerr1): `traceChildChecked` with its failure dropped - an

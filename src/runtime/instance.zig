@@ -435,6 +435,10 @@ pub const VTable = struct {
     /// anchor, and the walk for a node that holds nodes.
     trace_held_nodes: ?*const fn (*Instance, *@import("engine").Tracer) void = null,
 
+    /// How many of its traced edges a wrapper of this type has a place for
+    /// (engine.TracedSlot.field, `lifetime.tracedFieldsOf`).
+    traced_fields: u8 = 0,
+
     /// This type's DOM steps - insertion, removing, children changed,
     /// post-connection, moving and cloning (dom.node_steps.Steps) - composed
     /// at comptime, base first, from every level of its State chain whose
