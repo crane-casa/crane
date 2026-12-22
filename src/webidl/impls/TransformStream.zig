@@ -89,13 +89,13 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
 
     // Step 10: Perform ! InitializeTransformStream(this, startPromise, ...).
     const instance = try st.newStream(ctx);
-    // Until it is returned, the construction is the stream's only owner: a
-    // failed step frees it whole when no wrapper took it. Once the sides'
-    // setup traced it (InitializeTransformStream), it is its wrapper's, and
-    // goes with everything it reaches when script lets go - a controller
-    // start() kept still works on it meanwhile (Instance.releaseIfUnwrapped).
+    // Until the object of the call is its wrapper, the construction is the
+    // stream's only owner. From then on it is its wrapper's, and goes with
+    // everything it reaches when script lets go - a controller start() kept
+    // still works on it meanwhile (Instance.releaseIfUnwrapped).
     const instance_generation = runtime.SlabAllocator.generationOf(instance);
     errdefer instance.releaseIfUnwrapped(instance_generation);
+    try engine.bindConstructed(instance);
     const sizes_taken = .{ writable_size, readable_size };
     writable_size = .one;
     readable_size = .one;

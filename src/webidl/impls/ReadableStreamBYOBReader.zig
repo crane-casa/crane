@@ -10,6 +10,7 @@ const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
+const engine = @import("engine");
 const js = @import("dom").streams_js;
 const srd = @import("dom").streams_readable;
 const sw = @import("dom").streams_writable;
@@ -35,9 +36,12 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `new ReadableStreamBYOBReader(stream)` - § 4.5.3:
 /// Perform ? SetUpReadableStreamBYOBReader(this, stream).
 pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runtime.Instance {
-    _ = srd.streamOf(stream) orelse return error.TypeError;
+    const slots = srd.streamOf(stream) orelse return error.TypeError;
+    if (srd.refusesReader(slots, .byob)) return error.TypeError;
     const reader = try srd.newReader(ctx, .byob);
-    errdefer runtime.Instance.deinit(reader);
+    const generation = runtime.SlabAllocator.generationOf(reader);
+    errdefer reader.releaseIfUnwrapped(generation);
+    try engine.bindConstructed(reader);
     try srd.setUpByobReader(reader, stream);
     return reader;
 }

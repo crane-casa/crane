@@ -1468,6 +1468,15 @@ pub const abortWebAssemblyResponse = protocol_webassembly.abortWebAssemblyRespon
 // 4.12 Platform objects
 // ============================================================================
 
+/// engine.bindConstructed: the trampoline's receiver becomes `instance`'s
+/// wrapper (binding_plumbing.Construction).
+pub fn bindConstructed(instance: *Instance) Error!void {
+    @import("binding_plumbing.zig").Construction.bindOf(instance) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.OperationFailed,
+    };
+}
+
 /// engine.hasWrapper: a wrapper in ANY world - the wrapper cache of the
 /// realm it was created in, or a node's own slot, then (once its Browser made
 /// an isolated world: one load until then) each world realm's cache of its

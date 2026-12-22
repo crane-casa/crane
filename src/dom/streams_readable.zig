@@ -1105,22 +1105,27 @@ pub fn defaultReaderRelease(realm: Realm, reader_instance: *runtime.Instance) vo
     defaultReaderErrorReadRequests(realm, readerSlots(reader_instance), e);
 }
 
+/// Whether setting up a reader of `kind` on `stream` is a TypeError: the stream
+/// is locked (SetUpReadableStreamDefaultReader step 1, SetUpReadableStreamBYOBReader
+/// step 1), or a BYOB reader's is no byte stream (its step 2). A constructor
+/// asks before it makes the reader.
+pub fn refusesReader(stream: *const Stream, kind: ReaderKind) bool {
+    if (isLocked(stream)) return true;
+    return kind == .byob and byteControllerOf(stream.controller.?) == null;
+}
+
 /// SetUpReadableStreamBYOBReader(reader, stream)
 pub fn setUpByobReader(reader_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
-    const stream = streamSlots(stream_instance);
-    // Step 1: A locked stream is a TypeError.
-    if (isLocked(stream)) return error.TypeError;
-    // Step 2: So is one that is not a byte stream.
-    if (byteControllerOf(stream.controller.?) == null) return error.TypeError;
+    // Steps 1-2
+    if (refusesReader(streamSlots(stream_instance), .byob)) return error.TypeError;
     // Steps 3-4
     try readerGenericInitialize(reader_instance, stream_instance);
 }
 
 /// SetUpReadableStreamDefaultReader(reader, stream)
 pub fn setUpDefaultReader(reader_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
-    const stream = streamSlots(stream_instance);
-    // Step 1: A locked stream is a TypeError.
-    if (isLocked(stream)) return error.TypeError;
+    // Step 1
+    if (refusesReader(streamSlots(stream_instance), .default)) return error.TypeError;
     // Steps 2-3
     try readerGenericInitialize(reader_instance, stream_instance);
 }

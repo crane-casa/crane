@@ -8,6 +8,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
+const engine = @import("engine");
 const WritableStreamDefaultWriter = interfaces.WritableStreamDefaultWriter;
 const js = @import("dom").streams_js;
 const sw = @import("dom").streams_writable;
@@ -33,9 +34,13 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `new WritableStreamDefaultWriter(stream)` - § 5.3.3:
 /// Perform ? SetUpWritableStreamDefaultWriter(this, stream).
 pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runtime.Instance {
-    _ = sw.streamOf(stream) orelse return error.TypeError;
+    const slots = sw.streamOf(stream) orelse return error.TypeError;
+    // SetUpWritableStreamDefaultWriter step 1, before the writer is made.
+    if (sw.isLocked(slots)) return error.TypeError;
     const writer = try sw.newWriter(ctx);
-    errdefer runtime.Instance.deinit(writer);
+    const generation = runtime.SlabAllocator.generationOf(writer);
+    errdefer writer.releaseIfUnwrapped(generation);
+    try engine.bindConstructed(writer);
     try sw.setUpWriter(writer, stream);
     return writer;
 }

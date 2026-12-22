@@ -4427,6 +4427,23 @@ pub inline fn abortWebAssemblyResponse(compilation: *WebAssemblyResponseCompilat
 // it - script has run since - so a node wrapped again, put back in a tree, or
 // freed by someone else in between is not the queue's to free.
 
+/// WebIDL 3.7.2 [[Construct]]: constructor steps run "with O as the this
+/// value", O being the object the call returns. An impl's steps make the
+/// instance themselves, and the binding makes O its wrapper once they have
+/// returned it; steps that need the wrapper sooner - a stream's draw edges
+/// between it and its controller - say here, as soon as they have made
+/// `instance`, that it is the one: O is its wrapper from then on, and no
+/// second object is made for it.
+///
+/// From a call that succeeds inside a construct call, the instance is its
+/// wrapper's: steps that fail afterwards free it with `releaseIfUnwrapped`,
+/// which leaves a wrapped one to the collector. An error leaves it the
+/// caller's, unwrapped. Outside a construct call of the instance's interface
+/// - an algorithm that makes a stream of its own - nothing happens.
+pub inline fn bindConstructed(instance: *Instance) Error!void {
+    return impl.bindConstructed(instance);
+}
+
 /// Whether `instance` has a wrapper in ANY world: its relevant realm's, or
 /// an isolated world's (section 4.2a) - "has script seen it" asks every
 /// world, so a caller that frees an instance it finds unwrapped never frees

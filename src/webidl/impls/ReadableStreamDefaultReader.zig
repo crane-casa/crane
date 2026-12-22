@@ -8,6 +8,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
+const engine = @import("engine");
 const js = @import("dom").streams_js;
 const srd = @import("dom").streams_readable;
 const sw = @import("dom").streams_writable;
@@ -33,9 +34,12 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `new ReadableStreamDefaultReader(stream)` - § 4.4.3:
 /// Perform ? SetUpReadableStreamDefaultReader(this, stream).
 pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runtime.Instance {
-    _ = srd.streamOf(stream) orelse return error.TypeError;
+    const slots = srd.streamOf(stream) orelse return error.TypeError;
+    if (srd.refusesReader(slots, .default)) return error.TypeError;
     const reader = try srd.newReader(ctx, .default);
-    errdefer runtime.Instance.deinit(reader);
+    const generation = runtime.SlabAllocator.generationOf(reader);
+    errdefer reader.releaseIfUnwrapped(generation);
+    try engine.bindConstructed(reader);
     try srd.setUpDefaultReader(reader, stream);
     return reader;
 }
