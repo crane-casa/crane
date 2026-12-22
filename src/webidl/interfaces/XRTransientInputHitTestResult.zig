@@ -75,6 +75,7 @@ pub const XRTransientInputHitTestResult = struct {
         Meta.MixinTypes,
         struct {
             cached_inputSource: ?*runtime.Instance = null,
+            cached_inputSource_generation: u64 = 0,
             _internal: ?*XRTransientInputHitTestResultImpl.InternalState = null,
         },
     );
@@ -178,11 +179,12 @@ pub const XRTransientInputHitTestResult = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_inputSource) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSource_generation)) return cached;
         }
         const value = try XRTransientInputHitTestResultImpl.get_inputSource(instance);
         try @import("dom").same_object_cache.made(instance, value, "inputSource", .impl_keeps);
         state.own.cached_inputSource = value;
+        state.own.cached_inputSource_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

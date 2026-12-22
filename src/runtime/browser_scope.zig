@@ -137,6 +137,42 @@ pub const BrowserScope = struct {
     /// cleared. Read by every thread of the Browser (a worker's conversions
     /// read their realm's), hence atomic.
     isolated_worlds_active: std.atomic.Value(bool) = .init(false),
+    /// The activity epoch (lane evt657 round 4, GitHub #657): a count of the
+    /// changes that can change whether one of this Browser's documents is
+    /// fully active, or whether one of its realms may run a callback. An
+    /// answer found at one epoch holds until the epoch moves, so a realm
+    /// keeps its last answers with the epoch they were found at
+    /// (ContextData.activity) and a dispatch asks with one compare
+    /// (dom.document_activity).
+    ///
+    /// THE DUTY: a write that can end a "yes" calls `activityChanged` right
+    /// after it. Only "yes" is kept, so a write that can only turn a "no"
+    /// into one owes nothing (a page the back/forward cache gives back, a
+    /// first window for a document), and neither does one that comes after
+    /// the write that ended it (a closed context's orphaned flag, a realm
+    /// retired after its Window's teardown). The writers: a browsing
+    /// context's active window and active document, their end and its closed
+    /// flag (html.window.browsing_context); a document's window and its
+    /// destroyed flag (Document's impl); a page the back/forward cache takes
+    /// (browser.BackForwardCache); a Window realm's parent, its detached
+    /// record and its engine context when the collector takes it (v8
+    /// protocol_realms). Each has a test that fails without it
+    /// (tests/v8/evt657_r4_activity_test.zig, tests/html/
+    /// nav4_bfcache_frames_test.zig); a new one - a setting that stops a
+    /// Browser's scripts, when there is one - brings its own. Every Debug
+    /// build finds each answer again at every use and fails an assertion on
+    /// a stale one, so a missed write is a crash of the bug-finding run and
+    /// the unit tests, not a wrong answer in production.
+    ///
+    /// Threads: a realm's answers are read from state of its own thread
+    /// only, and each writer above writes on that thread - the window
+    /// agent's for every one but a worker realm's own end - so a thread
+    /// always sees the moves its answers depend on, in order: relaxed adds
+    /// and relaxed reads are enough. It is atomic because a worker's thread
+    /// reads it for its own callbacks and adds to it as its realm ends; a
+    /// move another thread made, seen late or early, costs one more look and
+    /// never a wrong answer. It starts at 1: a new realm's 0 is no answer.
+    activity_epoch: std.atomic.Value(u64) = .init(1),
     /// The Browser's performance monitor (dom.performance_monitor.Monitor)
     /// while a host is subscribed to a violation, else null: the hot paths
     /// - listener invoke, timer fire - load it and branch, reading no clock
@@ -331,6 +367,17 @@ pub const BrowserScope = struct {
         if (!@hasDecl(T, "scope_slot")) return null;
         if (@TypeOf(T.scope_slot) != Slot) return null;
         return T.scope_slot;
+    }
+
+    /// Something a document's activity is read from changed (`activity_epoch`
+    /// says what, and on which thread): every answer kept so far is over.
+    pub fn activityChanged(self: *BrowserScope) void {
+        _ = self.activity_epoch.fetchAdd(1, .monotonic);
+    }
+
+    /// The epoch an answer found now is kept with (`activity_epoch`).
+    pub inline fn activityEpoch(self: *const BrowserScope) u64 {
+        return self.activity_epoch.load(.monotonic);
     }
 
     const Supplement = struct {
@@ -869,6 +916,10 @@ pub const BrowserScope = struct {
         const allocator = self.allocator;
         const made = try allocator.create(T);
         made.* = T.init(allocator);
+        // hasdecl: every side table type; the one whose changes move the
+        // activity epoch declares `joinActivityEpoch` pub
+        // (html.window.Navigables).
+        if (comptime @hasDecl(T, "joinActivityEpoch")) made.joinActivityEpoch(&self.activity_epoch);
         self.table_ends[index] = Destroy(T).destroy;
         self.table_allocators[index] = allocator;
         self.table_order[self.tables_made] = index;

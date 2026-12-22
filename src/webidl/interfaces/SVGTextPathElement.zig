@@ -292,10 +292,15 @@ pub const SVGTextPathElement = struct {
         Meta.MixinTypes,
         struct {
             cached_startOffset: ?*runtime.Instance = null,
+            cached_startOffset_generation: u64 = 0,
             cached_method: ?*runtime.Instance = null,
+            cached_method_generation: u64 = 0,
             cached_spacing: ?*runtime.Instance = null,
+            cached_spacing_generation: u64 = 0,
             cached_side: ?*runtime.Instance = null,
+            cached_side_generation: u64 = 0,
             cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGTextPathElementImpl.InternalState = null,
         },
     );
@@ -462,11 +467,12 @@ pub const SVGTextPathElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_startOffset) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_startOffset_generation)) return cached;
         }
         const value = try SVGTextPathElementImpl.get_startOffset(instance);
         try @import("dom").same_object_cache.made(instance, value, "startOffset", .per_miss);
         state.own.cached_startOffset = value;
+        state.own.cached_startOffset_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -476,11 +482,12 @@ pub const SVGTextPathElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_method) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_method_generation)) return cached;
         }
         const value = try SVGTextPathElementImpl.get_method(instance);
         try @import("dom").same_object_cache.made(instance, value, "method", .per_miss);
         state.own.cached_method = value;
+        state.own.cached_method_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -490,11 +497,12 @@ pub const SVGTextPathElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_spacing) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spacing_generation)) return cached;
         }
         const value = try SVGTextPathElementImpl.get_spacing(instance);
         try @import("dom").same_object_cache.made(instance, value, "spacing", .per_miss);
         state.own.cached_spacing = value;
+        state.own.cached_spacing_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -504,11 +512,12 @@ pub const SVGTextPathElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_side) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_side_generation)) return cached;
         }
         const value = try SVGTextPathElementImpl.get_side(instance);
         try @import("dom").same_object_cache.made(instance, value, "side", .per_miss);
         state.own.cached_side = value;
+        state.own.cached_side_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -517,11 +526,12 @@ pub const SVGTextPathElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_href) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) return cached;
         }
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

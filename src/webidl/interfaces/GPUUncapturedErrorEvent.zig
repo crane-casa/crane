@@ -82,6 +82,7 @@ pub const GPUUncapturedErrorEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_error: ?*runtime.Instance = null,
+            cached_error_generation: u64 = 0,
             _internal: ?*GPUUncapturedErrorEventImpl.InternalState = null,
         },
     );
@@ -209,11 +210,12 @@ pub const GPUUncapturedErrorEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_error) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_error_generation)) return cached;
         }
         const value = try GPUUncapturedErrorEventImpl.get_error(instance);
         try @import("dom").same_object_cache.made(instance, value, "error", .impl_keeps);
         state.own.cached_error = value;
+        state.own.cached_error_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

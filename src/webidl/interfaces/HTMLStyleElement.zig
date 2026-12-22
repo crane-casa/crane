@@ -274,6 +274,7 @@ pub const HTMLStyleElement = struct {
         Meta.MixinTypes,
         struct {
             cached_blocking: ?*runtime.Instance = null,
+            cached_blocking_generation: u64 = 0,
             _internal: ?*HTMLStyleElementImpl.InternalState = null,
         },
     );
@@ -437,11 +438,12 @@ pub const HTMLStyleElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_blocking) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_blocking_generation)) return cached;
         }
         const value = if (comptime @hasDecl(HTMLStyleElementImpl, "get_blocking")) try HTMLStyleElementImpl.get_blocking(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "blocking" });
         try @import("dom").same_object_cache.made(instance, value, "blocking", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLStyleElementImpl, "get_blocking")) .impl_keeps else .per_miss));
         state.own.cached_blocking = value;
+        state.own.cached_blocking_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

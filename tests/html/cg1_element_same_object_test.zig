@@ -42,15 +42,15 @@ fn classListAtBitZero(page: Page) !void {
     const list = try interfaces.Element.get_classList(div);
     try testing.expect((try interfaces.Element.get_classList(div)) == list);
     try testing.expect(rare_data.get(rare_data.of(div), .class_list).? == list);
-    // One slot after the 8-byte header (Z8: the first cache costs 16 bytes).
-    try testing.expectEqual(@as(usize, 16), blockBytes(div));
+    // The list and its generation, after the 8-byte header: 2 slots, 32 bytes.
+    try testing.expectEqual(@as(usize, 32), blockBytes(div));
     // The list is the element's class attribute's.
     try interfaces.Element.call_setAttribute(div, str("class"), .{ .domstring = str("a b") });
     try testing.expect((try interfaces.Element.get_classList(div)) == list);
     try testing.expect(try interfaces.DOMTokenList.call_contains(list, str("b")));
 }
 
-test "el.classList: the same object every read, kept at bit 0 of a 16-byte block" {
+test "el.classList: the same object every read, kept at bit 0 of a 32-byte block" {
     try native_read_page.onPage(classListAtBitZero);
 }
 
@@ -59,14 +59,14 @@ fn classListAndStyleShareABlock(page: Page) !void {
 
     const list = try interfaces.Element.get_classList(div);
     const style = try interfaces.HTMLElement.get_style(div);
-    // classList's slot, style's and its generation: 3 slots, 32 bytes.
-    try testing.expectEqual(@as(usize, 32), blockBytes(div));
+    // Each with its generation: 4 slots, 64 bytes.
+    try testing.expectEqual(@as(usize, 64), blockBytes(div));
     try testing.expect((try interfaces.Element.get_classList(div)) == list);
     try testing.expect((try interfaces.HTMLElement.get_style(div)) == style);
     try testing.expect(rare_data.keptGet(rare_data.of(div), .style).? == style);
 }
 
-test "classList and style share one 32-byte block, and neither moves the other" {
+test "classList and style share one 64-byte block, and neither moves the other" {
     try native_read_page.onPage(classListAndStyleShareABlock);
 }
 
@@ -90,8 +90,10 @@ fn eachCacheInItsField(page: Page) !void {
     const map = try interfaces.HTMLElement.get_attributeStyleMap(d);
     try testing.expect((try interfaces.HTMLElement.get_attributeStyleMap(d)) == map);
     try testing.expect(rare_data.get(rare_data.of(d), .attribute_style_map).? == map);
-    // One field each: 16 bytes.
-    inline for (.{ a, b, c, d }) |e| try testing.expectEqual(@as(usize, 16), blockBytes(e));
+    // A live collection clears its own slot as it is freed: one field, 16
+    // bytes. Each other child is kept with its generation: 32.
+    try testing.expectEqual(@as(usize, 16), blockBytes(a));
+    inline for (.{ b, c, d }) |e| try testing.expectEqual(@as(usize, 32), blockBytes(e));
 }
 
 test "children, part, dataset and attributeStyleMap: the same object every read, each in its field" {
@@ -152,7 +154,7 @@ fn cachesSurviveEveryGrow() !void {
 
     const getters = .{ interfaces.Element.get_classList, interfaces.HTMLElement.get_style, interfaces.HTMLElement.get_dataset, interfaces.Element.get_children, interfaces.Element.get_part, interfaces.HTMLElement.get_attributeStyleMap, interfaces.Element.get_attributes };
     var made: [getters.len]*runtime.Instance = undefined;
-    // One field after another: the block grows from 16 to 32, 64 and 128
+    // One field after another: the block grows from 32 to 64, 128 and 256
     // bytes and moves each time (a freed block reads 0xdd); every object
     // read before still reads back.
     inline for (getters, 0..) |getter, n| {
@@ -165,8 +167,8 @@ fn cachesSurviveEveryGrow() !void {
     _ = try interfaces.Element.call_attachShadow(div, .{ .mode = ._open_ });
     try interfaces.HTMLElement.set_nonce(div, str("n"));
     inline for (getters, 0..) |again, i| try testing.expect((try again(div)) == made[i]);
-    // 12 fields: 15 slots, 128 bytes.
-    try testing.expectEqual(@as(usize, 128), blockBytes(div));
+    // 16 fields: 31 slots, 256 bytes.
+    try testing.expectEqual(@as(usize, 256), blockBytes(div));
     // The generated caches' objects are their wrappers' to free, at the
     // latest when the page ends; HTMLElement's kept style and Element's
     // NamedNodeMap go with the element. The page's allocator reports what

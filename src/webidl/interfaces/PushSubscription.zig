@@ -85,6 +85,7 @@ pub const PushSubscription = struct {
         Meta.MixinTypes,
         struct {
             cached_options: ?*runtime.Instance = null,
+            cached_options_generation: u64 = 0,
             _internal: ?*PushSubscriptionImpl.InternalState = null,
         },
     );
@@ -203,11 +204,12 @@ pub const PushSubscription = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_options) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_options_generation)) return cached;
         }
         const value = try PushSubscriptionImpl.get_options(instance);
         try @import("dom").same_object_cache.made(instance, value, "options", .impl_keeps);
         state.own.cached_options = value;
+        state.own.cached_options_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

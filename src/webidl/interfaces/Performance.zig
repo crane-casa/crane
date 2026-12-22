@@ -138,8 +138,11 @@ pub const Performance = struct {
         Meta.MixinTypes,
         struct {
             cached_eventCounts: ?*runtime.Instance = null,
+            cached_eventCounts_generation: u64 = 0,
             cached_timing: ?*runtime.Instance = null,
+            cached_timing_generation: u64 = 0,
             cached_navigation: ?*runtime.Instance = null,
+            cached_navigation_generation: u64 = 0,
             _internal: ?*PerformanceImpl.InternalState = null,
         },
     );
@@ -277,11 +280,12 @@ pub const Performance = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_eventCounts) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_eventCounts_generation)) return cached;
         }
         const value = try PerformanceImpl.get_eventCounts(instance);
         try @import("dom").same_object_cache.made(instance, value, "eventCounts", .impl_keeps);
         state.own.cached_eventCounts = value;
+        state.own.cached_eventCounts_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -297,11 +301,12 @@ pub const Performance = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_timing) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_timing_generation)) return cached;
         }
         const value = try PerformanceImpl.get_timing(instance);
         try @import("dom").same_object_cache.made(instance, value, "timing", .per_miss);
         state.own.cached_timing = value;
+        state.own.cached_timing_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -311,11 +316,12 @@ pub const Performance = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_navigation) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_navigation_generation)) return cached;
         }
         const value = try PerformanceImpl.get_navigation(instance);
         try @import("dom").same_object_cache.made(instance, value, "navigation", .per_miss);
         state.own.cached_navigation = value;
+        state.own.cached_navigation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

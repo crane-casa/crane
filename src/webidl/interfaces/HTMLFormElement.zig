@@ -315,6 +315,7 @@ pub const HTMLFormElement = struct {
         Meta.MixinTypes,
         struct {
             cached_relList: ?*runtime.Instance = null,
+            cached_relList_generation: u64 = 0,
             _internal: ?*HTMLFormElementImpl.InternalState = null,
         },
     );
@@ -633,11 +634,12 @@ pub const HTMLFormElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_relList) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_relList_generation)) return cached;
         }
         const value = if (comptime @hasDecl(HTMLFormElementImpl, "get_relList")) try HTMLFormElementImpl.get_relList(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "rel" });
         try @import("dom").same_object_cache.made(instance, value, "relList", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLFormElementImpl, "get_relList")) .impl_keeps else .per_miss));
         state.own.cached_relList = value;
+        state.own.cached_relList_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

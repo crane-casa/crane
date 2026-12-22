@@ -3,6 +3,7 @@
 //! Exports:
 //! - `PanicHandler(comptime info)` -> `pub const panic = crash_handler.PanicHandler(build_info);`
 //! - `handleSegfault` -> `pub const debug = struct { pub const handleSegfault = crash_handler.handleSegfault; };`
+//! - `SelfInfo` -> beside it, in a program its linker optimizes as one: std's trace reader, able to name a function inlined from another unit.
 //! - `installSignalHandlers(info)` -> installs POSIX handlers for SIGSEGV, SIGABRT,
 //!   SIGBUS, SIGILL, and SIGFPE using the thread's alternate signal stack (`SA.ONSTACK`).
 //! - Pure `writeHeader` / `writeFooter` formatting helpers for unit testing.
@@ -40,6 +41,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const root = @import("root");
+
+/// Names and lines for the frames of a program optimized at link time (GitHub
+/// #746): `pub const debug = struct { pub const SelfInfo = crash_handler.SelfInfo; ... };`
+/// in the root of each program that may be (crane, the WPT runner).
+pub const symbols = @import("crash_symbols.zig");
+pub const SelfInfo = symbols.SelfInfo;
 
 /// Where a crash is reported (the user, 2026-12-17): Crane takes bug reports
 /// in GitHub Discussions, and the Crane team opens each issue from a

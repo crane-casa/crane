@@ -150,9 +150,13 @@ pub const ServiceWorkerRegistration = struct {
         Meta.MixinTypes,
         struct {
             cached_navigationPreload: ?*runtime.Instance = null,
+            cached_navigationPreload_generation: u64 = 0,
             cached_index: ?*runtime.Instance = null,
+            cached_index_generation: u64 = 0,
             cached_cookies: ?*runtime.Instance = null,
+            cached_cookies_generation: u64 = 0,
             cached_paymentManager: ?*runtime.Instance = null,
+            cached_paymentManager_generation: u64 = 0,
             _internal: ?*ServiceWorkerRegistrationImpl.InternalState = null,
         },
     );
@@ -292,11 +296,12 @@ pub const ServiceWorkerRegistration = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_navigationPreload) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_navigationPreload_generation)) return cached;
         }
         const value = try ServiceWorkerRegistrationImpl.get_navigationPreload(instance);
         try @import("dom").same_object_cache.made(instance, value, "navigationPreload", .per_miss);
         state.own.cached_navigationPreload = value;
+        state.own.cached_navigationPreload_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -338,11 +343,12 @@ pub const ServiceWorkerRegistration = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_index) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_index_generation)) return cached;
         }
         const value = try ServiceWorkerRegistrationImpl.get_index(instance);
         try @import("dom").same_object_cache.made(instance, value, "index", .impl_keeps);
         state.own.cached_index = value;
+        state.own.cached_index_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -352,11 +358,12 @@ pub const ServiceWorkerRegistration = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cookies) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookies_generation)) return cached;
         }
         const value = try ServiceWorkerRegistrationImpl.get_cookies(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookies", .per_miss);
         state.own.cached_cookies = value;
+        state.own.cached_cookies_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -372,11 +379,12 @@ pub const ServiceWorkerRegistration = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_paymentManager) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_paymentManager_generation)) return cached;
         }
         const value = try ServiceWorkerRegistrationImpl.get_paymentManager(instance);
         try @import("dom").same_object_cache.made(instance, value, "paymentManager", .impl_keeps);
         state.own.cached_paymentManager = value;
+        state.own.cached_paymentManager_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

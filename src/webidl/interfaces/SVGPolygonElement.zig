@@ -265,7 +265,9 @@ pub const SVGPolygonElement = struct {
         Meta.MixinTypes,
         struct {
             cached_points: ?*runtime.Instance = null,
+            cached_points_generation: u64 = 0,
             cached_animatedPoints: ?*runtime.Instance = null,
+            cached_animatedPoints_generation: u64 = 0,
             _internal: ?*SVGPolygonElementImpl.InternalState = null,
         },
     );
@@ -370,11 +372,12 @@ pub const SVGPolygonElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_points) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_points_generation)) return cached;
         }
         const value = try mixins.SVGAnimatedPoints.get_points(instance);
         try @import("dom").same_object_cache.made(instance, value, "points", .per_miss);
         state.own.cached_points = value;
+        state.own.cached_points_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -383,11 +386,12 @@ pub const SVGPolygonElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_animatedPoints) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animatedPoints_generation)) return cached;
         }
         const value = try mixins.SVGAnimatedPoints.get_animatedPoints(instance);
         try @import("dom").same_object_cache.made(instance, value, "animatedPoints", .per_miss);
         state.own.cached_animatedPoints = value;
+        state.own.cached_animatedPoints_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

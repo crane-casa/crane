@@ -128,6 +128,7 @@ pub const MediaSource = struct {
         Meta.MixinTypes,
         struct {
             cached_handle: ?*runtime.Instance = null,
+            cached_handle_generation: u64 = 0,
             _internal: ?*MediaSourceImpl.InternalState = null,
         },
     );
@@ -273,11 +274,12 @@ pub const MediaSource = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_handle) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_handle_generation)) return cached;
         }
         const value = try MediaSourceImpl.get_handle(instance);
         try @import("dom").same_object_cache.made(instance, value, "handle", .impl_keeps);
         state.own.cached_handle = value;
+        state.own.cached_handle_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

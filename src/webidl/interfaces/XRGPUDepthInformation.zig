@@ -73,6 +73,7 @@ pub const XRGPUDepthInformation = struct {
         Meta.MixinTypes,
         struct {
             cached_texture: ?*runtime.Instance = null,
+            cached_texture_generation: u64 = 0,
             _internal: ?*XRGPUDepthInformationImpl.InternalState = null,
         },
     );
@@ -179,11 +180,12 @@ pub const XRGPUDepthInformation = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_texture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_texture_generation)) return cached;
         }
         const value = try XRGPUDepthInformationImpl.get_texture(instance);
         try @import("dom").same_object_cache.made(instance, value, "texture", .impl_keeps);
         state.own.cached_texture = value;
+        state.own.cached_texture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
