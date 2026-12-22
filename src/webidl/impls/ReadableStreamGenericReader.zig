@@ -25,10 +25,7 @@ pub const InternalState = struct {};
 /// Getter for closed (Streams §4.4.2): returns this reader's [[closedPromise]].
 pub fn get_closed(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const reader = srd.readerOf(instance) orelse return error.TypeError;
-    // The promise is traced from the reader (js.slot.closed_promise): a read
-    // of its slot, handed to the binding.
-    const promise = reader.closed_promise.?.promiseOf() orelse return error.OutOfMemory;
-    return js.toReturnOwned(promise);
+    return js.toReturnOwned(try reader.closed_promise.read());
 }
 
 /// Operation: cancel (Streams §4.4.3):

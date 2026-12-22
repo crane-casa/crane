@@ -41,15 +41,19 @@
 //! ## Design (following Chromium's ScriptState::Scope pattern)
 //!
 //! The scope:
-//! 1. Gets the current isolate
-//! 2. Creates a HandleScope (required for Local handle creation)
-//! 3. Enters the V8 context (required for JavaScript execution)
-//! 4. On deinit: exits context and disposes HandleScope
+//! 1. Creates a HandleScope (required for Local handle creation)
+//! 2. Enters the V8 context (required for JavaScript execution)
+//! 3. On deinit: exits context and disposes HandleScope
 //!
-//! Nested scopes are safe - V8 handles them correctly.
+//! Both are one C++ record of the isolate's (v8_wrapper.cpp `RealmScope`),
+//! entered by one call and left by one: every engine operation Zig starts is
+//! inside a scope, and the record is reused, never made per entry. A JsScope
+//! is a pointer to it, so it is returned and copied freely, and ended once.
+//!
+//! Nested scopes are safe - V8 handles them correctly - and end in the
+//! reverse of their order.
 
 const ffi = @import("ffi.zig");
-const ownership = @import("isolate_ownership.zig");
 
 /// RAII scope guard for V8 operations.
 ///
@@ -59,7 +63,9 @@ const ownership = @import("isolate_ownership.zig");
 /// Use this at entry points where Zig initiates V8 operations
 /// (timers, events, async callbacks).
 pub const JsScope = struct {
-    handle_scope: *ffi.HandleScope,
+    record: *ffi.RealmScope,
+    /// BORROWED from the caller, whose realm's it is: gone when the realm
+    /// ended inside the scope. The leave does not read it.
     context: *ffi.Context,
     isolate: *ffi.Isolate,
 
@@ -69,7 +75,6 @@ pub const JsScope = struct {
     /// Returns null if:
     /// - No current isolate
     /// - engine_ctx is null
-    /// - HandleScope creation fails
     ///
     /// Usage:
     /// ```zig
@@ -92,43 +97,20 @@ pub const JsScope = struct {
         // Get the current isolate
         const isolate = ffi.v8_Isolate_GetCurrent() orelse return null;
 
-        // Create HandleScope - this is CRITICAL for Local handle creation
-        const handle_scope = ffi.v8_HandleScope_New(isolate) orelse return null;
-
-        // Enter the context - required for JavaScript execution
-        ffi.v8_Context_Enter(v8_context);
-
-        return JsScope{
-            .handle_scope = handle_scope,
-            .context = v8_context,
-            .isolate = isolate,
-        };
+        return enter(isolate, v8_context);
     }
 
-    /// Initialize a JsScope with just an isolate (uses current context).
-    ///
-    /// Use this when you have an isolate but need to get the current context.
-    pub fn initFromIsolate(isolate: *ffi.Isolate) ?JsScope {
-        // The caller supplies the isolate here, unlike `initFromV8Context` which
-        // takes whatever `GetCurrent()` returns and so cannot be wrong. A scope
-        // opened on an isolate other than the entered one puts every Local created
-        // inside it on the wrong heap.
-        ownership.assertOwned(isolate, "JsScope.initFromIsolate");
+    /// Enter `v8_context`, a context of `isolate`'s, which is the current
+    /// isolate. Null when the context's handle is empty: nothing is entered.
+    pub fn enter(isolate: *ffi.Isolate, v8_context: *ffi.Context) ?JsScope {
+        const record = ffi.v8_RealmScope_Enter(isolate, v8_context) orelse return null;
+        return .{ .record = record, .context = v8_context, .isolate = isolate };
+    }
 
-        // Get current context from isolate
-        const v8_context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return null;
-
-        // Create HandleScope
-        const handle_scope = ffi.v8_HandleScope_New(isolate) orelse return null;
-
-        // Enter the context
-        ffi.v8_Context_Enter(v8_context);
-
-        return JsScope{
-            .handle_scope = handle_scope,
-            .context = v8_context,
-            .isolate = isolate,
-        };
+    /// Exit the context and keep the handle scope, which `deinit` ends: the
+    /// microtask checkpoint of "clean up after running script" runs in it.
+    pub fn exitContext(self: JsScope) void {
+        ffi.v8_RealmScope_ExitContext(self.record);
     }
 
     /// Clean up the scope.
@@ -141,11 +123,7 @@ pub const JsScope = struct {
     /// defer scope.deinit();
     /// ```
     pub fn deinit(self: JsScope) void {
-        // Exit context first (reverse order of init)
-        ffi.v8_Context_Exit(self.context);
-
-        // Then dispose HandleScope
-        ffi.v8_HandleScope_Dispose(self.handle_scope);
+        ffi.v8_RealmScope_Leave(self.record);
     }
 
     /// Get the V8 isolate for this scope.

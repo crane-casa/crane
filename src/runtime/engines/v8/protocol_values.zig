@@ -185,7 +185,7 @@ pub fn hasProperty(realm: Context, object: JSValue, property: []const u8) Error!
 }
 
 /// ECMAScript Type(V). A value that is no handle is read from its IDL arm; a
-/// handle is asked in `realm`'s agent (undefined when it cannot be entered).
+/// handle is asked in `realm`'s agent (undefined when the realm has ended).
 pub fn typeOf(realm: Context, value: JSValue) engine.ValueType {
     return switch (value) {
         .undefined => .undefined,
@@ -195,8 +195,8 @@ pub fn typeOf(realm: Context, value: JSValue) engine.ValueType {
         .string => .string,
         .instance => .object,
         .handle => |h| blk: {
-            const entered = support.enter(realm) catch break :blk .undefined;
-            defer entered.leave();
+            const agent = support.InAgent.of(realm) orelse break :blk .undefined;
+            defer agent.leave();
             break :blk support.typeOfValue(@ptrCast(@alignCast(h.ptr)));
         },
     };
