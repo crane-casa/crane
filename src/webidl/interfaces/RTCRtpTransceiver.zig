@@ -84,7 +84,9 @@ pub const RTCRtpTransceiver = struct {
         Meta.MixinTypes,
         struct {
             cached_sender: ?*runtime.Instance = null,
+            cached_sender_generation: u64 = 0,
             cached_receiver: ?*runtime.Instance = null,
+            cached_receiver_generation: u64 = 0,
             _internal: ?*RTCRtpTransceiverImpl.InternalState = null,
         },
     );
@@ -201,11 +203,12 @@ pub const RTCRtpTransceiver = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_sender) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sender_generation)) return cached;
         }
         const value = try RTCRtpTransceiverImpl.get_sender(instance);
         try @import("dom").same_object_cache.made(instance, value, "sender", .impl_keeps);
         state.own.cached_sender = value;
+        state.own.cached_sender_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -215,11 +218,12 @@ pub const RTCRtpTransceiver = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_receiver) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_receiver_generation)) return cached;
         }
         const value = try RTCRtpTransceiverImpl.get_receiver(instance);
         try @import("dom").same_object_cache.made(instance, value, "receiver", .impl_keeps);
         state.own.cached_receiver = value;
+        state.own.cached_receiver_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

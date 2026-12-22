@@ -81,6 +81,7 @@ pub const NDEFReadingEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_message: ?*runtime.Instance = null,
+            cached_message_generation: u64 = 0,
             _internal: ?*NDEFReadingEventImpl.InternalState = null,
         },
     );
@@ -214,11 +215,12 @@ pub const NDEFReadingEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_message) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_message_generation)) return cached;
         }
         const value = try NDEFReadingEventImpl.get_message(instance);
         try @import("dom").same_object_cache.made(instance, value, "message", .impl_keeps);
         state.own.cached_message = value;
+        state.own.cached_message_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

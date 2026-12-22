@@ -78,6 +78,7 @@ pub const MediaStreamTrackEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_track: ?*runtime.Instance = null,
+            cached_track_generation: u64 = 0,
             _internal: ?*MediaStreamTrackEventImpl.InternalState = null,
         },
     );
@@ -205,11 +206,12 @@ pub const MediaStreamTrackEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_track) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_track_generation)) return cached;
         }
         const value = try MediaStreamTrackEventImpl.get_track(instance);
         try @import("dom").same_object_cache.made(instance, value, "track", .impl_keeps);
         state.own.cached_track = value;
+        state.own.cached_track_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

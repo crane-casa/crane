@@ -116,6 +116,7 @@ pub const IDBObjectStore = struct {
         Meta.MixinTypes,
         struct {
             cached_transaction: ?*runtime.Instance = null,
+            cached_transaction_generation: u64 = 0,
             _internal: ?*IDBObjectStoreImpl.InternalState = null,
         },
     );
@@ -260,11 +261,12 @@ pub const IDBObjectStore = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_transaction) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transaction_generation)) return cached;
         }
         const value = try IDBObjectStoreImpl.get_transaction(instance);
         try @import("dom").same_object_cache.made(instance, value, "transaction", .impl_keeps);
         state.own.cached_transaction = value;
+        state.own.cached_transaction_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

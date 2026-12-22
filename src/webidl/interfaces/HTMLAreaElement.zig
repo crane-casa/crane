@@ -315,6 +315,7 @@ pub const HTMLAreaElement = struct {
         Meta.MixinTypes,
         struct {
             cached_relList: ?*runtime.Instance = null,
+            cached_relList_generation: u64 = 0,
             _internal: ?*HTMLAreaElementImpl.InternalState = null,
         },
     );
@@ -584,11 +585,12 @@ pub const HTMLAreaElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_relList) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_relList_generation)) return cached;
         }
         const value = if (comptime @hasDecl(HTMLAreaElementImpl, "get_relList")) try HTMLAreaElementImpl.get_relList(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "rel" });
         try @import("dom").same_object_cache.made(instance, value, "relList", .per_miss);
         state.own.cached_relList = value;
+        state.own.cached_relList_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

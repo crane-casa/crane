@@ -67,24 +67,20 @@ pub const InternalState = struct {
     /// that must outlive the Headers - `const h = (await fetch(u)).headers`
     /// holds only the Headers. So this object's wrapper keeps the owner's (an
     /// edge: same_object.Traced), and the owner holds nothing but its
-    /// generated `cached_headers` pointer, which this object clears when it
-    /// goes. A Headers that script drops is collected, clears the cache, and
-    /// the owner hands out a new Headers over the same list next time.
+    /// generated `cached_headers`, which is weak (dom.same_object_cache). A
+    /// Headers that script drops is collected, and the owner hands out a new
+    /// Headers over the same list next time.
     const Owner = struct {
-        link: same_object.Link,
         edge: same_object.Traced,
-        /// The owner's `cached_headers`, which must not outlive this object.
-        cache_slot: *?*runtime.Instance,
     };
 };
 
 /// A Request's or Response's headers are given at construction: the owner's
-/// header list (`header_list`, by reference), its guard, the owner and the
-/// owner's generated `cached_headers` field (`cache_slot`) - the four go
-/// together. This object then IS that list and does NOT own it: the owner
-/// frees the header strings. It keeps `owner` alive and clears `cache_slot`
-/// when it is freed - see `InternalState.Owner`.
-pub const construction_args = .{ "header_list", "guard", "owner", "cache_slot" };
+/// header list (`header_list`, by reference), its guard and the owner - the
+/// three go together. This object then IS that list and does NOT own it: the
+/// owner frees the header strings. It keeps `owner` alive - see
+/// `InternalState.Owner`.
+pub const construction_args = .{ "header_list", "guard", "owner" };
 
 /// Headers' own construction steps: an empty list of its own under the guard
 /// "none" (`new Headers()`), or a Request's or Response's list when given.
@@ -101,9 +97,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
             .guard = args.guard,
             .owns_headers = false, // We don't own the headers - Response/Request does
             .owner = .{
-                .link = same_object.Link.to(owner),
                 .edge = .{ .slot = .{ .name = "owner" } },
-                .cache_slot = args.cache_slot,
             },
         };
         // Fails the construction when the edge could not be drawn (lane
@@ -143,16 +137,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         if (internal.owns_headers) {
             internal.header_list.deinit();
         }
-        if (internal.owner) |*owner| {
-            // The owner hands out a fresh Headers over the same list next
-            // time - if it is alive: the collector may take it with this
-            // object, in either order, and a context's teardown frees in no
-            // particular order. The generation check is for both.
-            if (owner.link.isLive() and owner.cache_slot.* == instance) {
-                owner.cache_slot.* = null;
-            }
-            owner.edge.release(instance);
-        }
+        // The owner hands out a fresh Headers over the same list next time.
+        if (internal.owner) |*owner| owner.edge.release(instance);
         allocator.destroy(internal);
     }
     // NOTE: Do NOT call runtime.Instance.deinit(instance) here!
