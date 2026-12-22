@@ -14498,15 +14498,19 @@ test "share2: a subtest the production run has no result for is that run's failu
     const bug = "build compare: production 3 files, bug-finding 3 files\n" ++
         "bug-finding gate: PASS - crashes 0, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n" ++
         "  handle gate: checked 3 of the bug-finding run's 3 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n" ++
-        "differences: 3 (0 known, 3 NEW, 0 STALE)\n" ++
+        "differences: 4 (0 known, 4 NEW, 0 STALE)\n" ++
         "NEW differences\n" ++
         "/html/z.html\tq\tMISSING\tFAIL\n" ++
+        "/html/v.html\tv\tMISSING\tTIMEOUT\n" ++
         "html/k.html\t*\tOK\tTIMEOUT\n" ++
         "/html/k.html\tk\tPASS\tTIMEOUT\n" ++
         "build compare: FAIL\n";
     const base_files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, bug));
-    const good = comptime (rerunRecord("url/a.html", "OK", "5", "0", "production") ++ rerunRecord("css/p.html", "OK", "5", "0", "production") ++ rerunRecord("html/z.html", "OK", "3", "0", "production"));
-    const files = try withReruns(ar, base_files, good, good);
+    // /html/v.html times out on main as well; its subtest had begun there, and had not here.
+    const v = comptime rerunRecord("html/v.html", "TIMEOUT", "0", "0", "production");
+    const good = comptime (rerunRecord("url/a.html", "OK", "5", "0", "production") ++ rerunRecord("css/p.html", "OK", "5", "0", "production") ++ rerunRecord("html/z.html", "OK", "3", "0", "production") ++ v);
+    var files = try withReruns(ar, base_files, good, good);
+    for ([_][]const u8{ "1", "2", "3" }) |i| files = try withFile(ar, files, try std.fmt.allocPrint(ar, "train-3333333333/ab/rerun{s}-base/journal.jsonl", .{i}), v);
     const k = comptime rerunRecord("html/k.html", "OK", "1", "0", "bug-finding");
     const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try withBugReruns(ar, files, k, k)), held_text, wide);
     try testing.expect(reportHas(&r, "NOTE bug-finding gate: NEW difference /html/z.html\tq: in several members' WPT areas", "passes its file in all 3 re-runs of the A/B"));
@@ -14514,6 +14518,11 @@ test "share2: a subtest the production run has no result for is that run's failu
     try testing.expect(reportHas(&r, "REFUSED bug-finding gate: NEW difference /html/k.html\tk without a ruling", ""));
     try testing.expect(!reportHas(&r, "MISSING A/B attribution", ""));
     try testing.expect(!reportHas(&r, "bug-rerun1-tip/journal.jsonl", "no crane-remote header"));
+    try testing.expect(reportHas(&r, "NOTE bug-finding gate: NEW difference /html/v.html\tv: in several members' WPT areas", "does with its file what main does in all 3 re-runs of the A/B"));
+    // One re-run in which main passes it says that the train's tree is slower there: each member's own tree decides.
+    const faster = try withFile(ar, files, "train-3333333333/ab/rerun2-base/journal.jsonl", comptime rerunRecord("html/v.html", "OK", "1", "0", "production"));
+    const w = try check(ar, g.git(), train_opts, try readEvidence(ar, try withBugReruns(ar, faster, k, k)), held_text, wide);
+    try testing.expect(reportHas(&w, "MISSING A/B attribution", "--files=<a list holding: html/v.html>"));
 
     const cases = [_]struct { third: []const u8, why: []const u8 }{
         .{ .third = "", .why = "the third re-run is not there" },
