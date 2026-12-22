@@ -246,6 +246,37 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (isHeapObject(value)) value else null;
         }
 
+        /// The characters of argument `index` when it is a flat String of one-byte characters - Latin-1, in the String itself:
+        /// what `String::ValueView` answers of one that is flat already. IN V8's HEAP, and the length whatever the object says:
+        /// a caller checks it against its room and copies at once, before anything that can collect. Null for every other value,
+        /// and for a String that is a pair of others, a piece of one, a link to one, external or two bytes a character.
+        ///
+        /// `Internals::IsExternalTwoByteString` and its siblings test the representation so: `GetInstanceType(obj) & mask == tag`,
+        /// for a type below `kFirstNonstringType`.
+        pub inline fn oneByteArgument(info: *const FunctionCallbackInfo, index: c_int) ?[]const u8 {
+            const value = heapObjectArgument(info, index) orelse return null;
+            const kind = instanceType(value);
+            if (kind >= placed("first_nonstring_type") or kind & placed("string_representation_mask") != placed("string_sequential_one_byte")) return null;
+            const length = load(u32, value, placed("string_length_offset") - heap_object_tag);
+            const characters: [*]const u8 = @ptrFromInt(value + (placed("string_characters_offset") - heap_object_tag));
+            if (comptime compared) {
+                const same = FunctionCallbackInfo.v8_FunctionCallbackInfo_ArgumentStringLength(info, index) == length and debugSameText(info, index, characters[0..length]);
+                agree(same, @src());
+                if (!same) return null;
+            }
+            return characters[0..length];
+        }
+
+        /// The String argument `index` starts with `text`, as far as the comparison's buffer reaches; its length is known to be
+        /// `text`'s. The API writes a String whole or not at all, and a character past ASCII as two bytes: neither is compared.
+        fn debugSameText(info: *const FunctionCallbackInfo, index: c_int, text: []const u8) bool {
+            var buffer: [512]u8 = undefined;
+            var read: ffi.ArgumentRead = undefined;
+            FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
+            if (read.kind != .string) return false;
+            return !read.fits or read.length != text.len or std.mem.eql(u8, buffer[0..text.len], text);
+        }
+
         /// What argument `index` is to a nullable or an optional parameter: undefined and null by their roots
         /// (`Value::IsUndefined`, `IsNull`: QuickIsUndefined and QuickIsNull ask an oddball its kind; each kind has one root).
         pub inline fn nullishArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Nullish {

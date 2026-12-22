@@ -55,6 +55,16 @@ CRANE_V8_LAYOUT(js_special_api_object_type, 0x410, internal::Internals::kJSSpeci
 CRANE_V8_LAYOUT(first_js_api_object_type, 0x422, internal::Internals::kFirstJSApiObjectType)
 CRANE_V8_LAYOUT(last_js_api_object_type, 0x80a, internal::Internals::kLastJSApiObjectType)
 
+// v8-internal.h, Internals: a String. Its instance type says how its characters are kept; the header names the two external
+// representations and the encoding's bit, and a sequential String's - the characters in the object itself - is the
+// encoding alone. An external String keeps its resource right after the header every String has: the map, the hash and
+// the length; a sequential one keeps its characters there.
+CRANE_V8_LAYOUT(first_nonstring_type, 0x80, internal::Internals::kFirstNonstringType)
+CRANE_V8_LAYOUT(string_representation_mask, 0x0f, internal::Internals::kStringRepresentationAndEncodingMask)
+CRANE_V8_LAYOUT(string_sequential_one_byte, 0x08, internal::Internals::kStringEncodingMask)
+CRANE_V8_LAYOUT(string_length_offset, 8, internal::Internals::kStringResourceOffset - internal::kApiInt32Size)
+CRANE_V8_LAYOUT(string_characters_offset, 12, internal::Internals::kStringResourceOffset)
+
 // v8-exception.h: a TryCatch, which catch_scope.zig keeps in a binding call's frame.
 CRANE_V8_LAYOUT(try_catch_size, 48, sizeof(TryCatch))
 CRANE_V8_LAYOUT(try_catch_alignment, 8, alignof(TryCatch))

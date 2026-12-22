@@ -109,6 +109,7 @@ pub fn call_replaceChildren(instance: *runtime.Instance, nodes: []const mixins.P
 pub const direct_firstElementChild = ParentNodeImpl.direct_firstElementChild;
 pub const direct_lastElementChild = ParentNodeImpl.direct_lastElementChild;
 pub const direct_childElementCount = ParentNodeImpl.direct_childElementCount;
+pub const direct_querySelector = ParentNodeImpl.direct_querySelector;
 
 /// WebIDL interface types: the interface each interface-typed argument
 /// and attribute value converts to - a TypeError unless the value implements

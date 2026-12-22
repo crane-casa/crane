@@ -1500,6 +1500,19 @@ pub const NodeReader = struct {
         if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);
         return read;
     }
+
+    /// `viewOf(node).classId()`, with no view made: a walk that asks each
+    /// element for its class value alone (closest()'s, lane sel667 round 6).
+    pub inline fn classIdOf(self: NodeReader, node: *const NodeBase) ValueId {
+        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const list = data.attrs orelse return .empty;
+        const index = list.class_index;
+        if (index == AttributeList.no_index) return .empty;
+        if (index == AttributeList.saturated_index) return self.viewOf(node).classId();
+        const id = list.items()[index].value;
+        if (debug_checks) invariant.assert(id == self.viewOf(node).classId(), @src());
+        return id;
+    }
 };
 
 /// Debug builds: `ofNode`'s read is the checked hook's.
