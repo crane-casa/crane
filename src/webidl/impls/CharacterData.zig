@@ -71,13 +71,12 @@ pub const construction_args = .{"data"};
 /// Its internal state is a block of its Browser's arena, kept in this level's
 /// own State field (`own._internal`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     // Initialize CharacterData internal state in its own State (runtime.OwnState)
     // The block is the arena's, and `Registry.remove` returns it to the
     // arena. With `set` it was dropped from the map and held to process
     // exit - 904 bytes per discarded element, measured.
     _ = allocator; // the node's Browser's (runtime.allocatorOf): asserted the same in Node's initOwn
-    const head = try Registry.create(instance);
+    const head = Registry.createFor(StateType, instance);
     // The node is a leaf from here: its first-child word is its data's.
     const internal = Data.claim(head);
     if (comptime @hasField(@TypeOf(args), "copied")) {

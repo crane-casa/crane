@@ -217,7 +217,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // whole node, made zeroed by Instance.init (lane perf2 batch 5, Z7). One
     // write of the whole state, no field left `undefined` (a fill in safe
     // builds).
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     errdefer Registry.remove(instance);
     // The chain's live bits are a byte of the NodeBase, which the write
     // below replaces whole: carried over (Node's own bit, just set).

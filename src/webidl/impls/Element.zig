@@ -489,8 +489,7 @@ fn setCustomElementDefinition(instance: *runtime.Instance, definition: ?*dom.cus
 /// Its internal state is a block of its Browser's arena, kept in this level's
 /// own State field (`own._internal`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    if (comptime @hasField(@TypeOf(args), "copied")) return initCopied(instance, args.copied);
+    if (comptime @hasField(@TypeOf(args), "copied")) return initCopied(StateType, instance, args.copied);
 
     // Everything the element allocates later, and every free, goes through
     // its Browser's allocator, runtime.allocatorOf, found from its address -
@@ -509,7 +508,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // The block is the arena's, and `Registry.remove` returns it to the
     // arena. With `set` it was dropped from the map and held to process
     // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     internal.* = InternalState.init();
 }
 
@@ -517,10 +516,10 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 /// single node" steps 2-3): the source's name record - what "create an element" given its three
 /// names finds - and its attribute list, shared (ElementData.shareFrom). The change steps of the
 /// copied attributes are the clone's to run once the element is whole (runCopiedAttributeSteps).
-fn initCopied(instance: *runtime.Instance, birth: dom.node_copy.Birth) !void {
+fn initCopied(comptime StateType: type, instance: *runtime.Instance, birth: dom.node_copy.Birth) !void {
     const source = birth.sourceData();
     const scope = birth.destination.scope;
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     errdefer Registry.remove(instance);
     internal.* = .{ .data = .{} };
     errdefer internal.data.deinit(scope);
