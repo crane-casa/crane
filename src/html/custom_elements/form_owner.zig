@@ -85,11 +85,14 @@ pub fn subtreeMoved(node: *Instance, old_parent: ?*Instance, new_parent: ?*Insta
     if (new_parent) |parent| if (parent != old_parent) resetIfLegendOfDisabledFieldset(node, parent);
 }
 
-/// An attribute in no namespace changed on `element`.
-pub fn attributeChanged(element: *Instance, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
+/// An attribute in no namespace changed on `element`: the form steps its
+/// name has (`steps`). The first two are plain form controls' too, on a page
+/// with no form-associated custom element; only the third asks for one.
+pub fn attributeChanged(element: *Instance, steps: dom.attribute_change_steps.OwnSteps, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
     // A form attribute set, changed or removed resets a parser association.
-    form_associated.parserAssociationAttributeChanged(element, local_name);
-    past_names.attributeChanged(element, local_name);
+    if (steps.form_association) form_associated.parserAssociationAttributeChanged(element, local_name);
+    if (steps.form_past_names) past_names.attributeChanged(element, local_name);
+    if (!steps.form_owner) return;
     const state = activeState(element.ctx) orelse return;
     if (std.mem.eql(u8, local_name, "id")) {
         if (state.form_id_observers.count() == 0) return;

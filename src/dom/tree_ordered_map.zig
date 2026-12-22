@@ -706,11 +706,15 @@ pub const OldName = union(enum) {
     was: []const u8,
 };
 
-/// Before `element`'s ID changes, or after its name attribute did: take it
-/// out of its tree scope's maps as they hold it - its current ID, and
-/// `old_name` or its current name. Null when it is in no tree scope. `data`
-/// is the element's own (Element passes it: no lookup).
-pub fn beginChange(element: *runtime.Instance, data: element_data.View, old_name: OldName) ?Change {
+/// Before `node`'s element's ID changes, or after its name attribute did:
+/// take it out of its tree scope's maps as they hold it - its current ID,
+/// and `old_name` or its current name. Null when it is in no tree scope.
+/// `data` is the element's own (Element passes it: no lookup).
+pub fn beginChange(node: *NodeBase, data: element_data.View, old_name: OldName) ?Change {
+    // A parentless element is its own tree's root, no tree scope: the
+    // parser's and createElement's attributes, set before insertion. First:
+    // it costs one load.
+    if (node.parent_node == null) return null;
     var facts = factsOfData(data);
     switch (old_name) {
         .id_was => |value| facts.id = value,
@@ -720,14 +724,10 @@ pub fn beginChange(element: *runtime.Instance, data: element_data.View, old_name
             facts.name = value;
         },
     }
-    const node = instance_bridge.getNodeBase(element) orelse return null;
-    // A parentless element is its own tree's root, no tree scope: the
-    // parser's and createElement's attributes, set before insertion.
-    if (node.parent_node == null) return null;
     const root = rootOf(node);
     const maps = mapsOfRoot(root) orelse return null;
     if (maps.degraded) return null;
-    const member = Link.to(element);
+    const member = Link.to(node.registeredInstance() orelse return null);
     if (facts.hasKeys()) maps.unregister(facts, member, root);
     return .{ .maps = maps, .member = member, .root = root };
 }

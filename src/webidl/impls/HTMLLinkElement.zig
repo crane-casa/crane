@@ -72,7 +72,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The link element's DOM steps, dispatched by kind (dom.node_steps;
     /// GitHub #653/#676): its insertion steps run as its post-connection steps.
-    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = &attributeChangeSteps };
 
     /// The stylesheet link's load (`style_sheet_loading`), by id, while it
     /// fetches or its event waits; 0 when there is none.
@@ -766,7 +766,10 @@ fn indicatorAttributeChanged(element: *runtime.Instance, local_name: []const u8,
     _ = value;
     // Step 1: "If namespace is not null, then return."
     if (namespace != null) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    // Every id and name change of every HTML element asks: the node document
+    // from the node's own word, not the ownerDocument getter.
+    const node_document = dom_module.node_base.ofState(element.state).getNodeDocument() orelse return;
+    const document = node_document.registeredInstance() orelse return;
     if (!dom_module.document_rendering.hasExpectLinks(document)) return;
     if (!dom_module.document_rendering.canBeIndicated(element)) return;
     // Step 2: "If element is in a stack of open elements of an HTML parser,

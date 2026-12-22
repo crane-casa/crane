@@ -90,6 +90,29 @@ pub fn install(control: Control) void {
     installed.append(control);
 }
 
+/// The attribute change steps of a select and of an optgroup, whose types
+/// declare the two functions below (dom.node_steps). HTMLOptionElement
+/// installs them: both change the selectedness of a select's options, which
+/// is the options' state.
+pub const SelectionAttributeSteps = struct { select: AttributeSteps, optgroup: AttributeSteps };
+const AttributeSteps = @import("attribute_change_steps.zig").Steps;
+/// Process-wide, written once at start-up (hook.zig).
+var selection_attribute_steps: hook.Hook(?SelectionAttributeSteps) = .init(null);
+
+pub fn installSelectionAttributeSteps(steps: SelectionAttributeSteps) void {
+    selection_attribute_steps.install(steps);
+}
+
+/// HTML 4.10.7: a select's multiple or size attribute changed.
+pub fn selectAttributeChanged(select: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+    (selection_attribute_steps.get() orelse return).select(select, local_name, old_value, value, namespace);
+}
+
+/// HTML 4.10.9: an optgroup's disabled attribute changed.
+pub fn optgroupAttributeChanged(group: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+    (selection_attribute_steps.get() orelse return).optgroup(group, local_name, old_value, value, namespace);
+}
+
 /// Run `element`'s reset algorithm, if its type has one installed.
 pub fn reset(element: *runtime.Instance) void {
     for (controls.read().slice()) |control| {

@@ -44,7 +44,7 @@ pub const InternalState = struct {
     /// The track element's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #676: they found their node by comparing the
     /// interface name of every inserted and removed node).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .attribute_changed = &attributeChanged };
 
     /// The arena the block came from: its element's Browser's.
     arena: *runtime.ArenaAllocator,

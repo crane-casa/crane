@@ -41,6 +41,9 @@ const ContextMode = enum { none, @"2d" };
 /// crane/cl-orphan-canvas.html), and with the per-block heap its context's
 /// bitmap too (GH #411).
 pub const InternalState = struct {
+    /// The canvas's own steps, dispatched by kind (dom.node_steps).
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+
     mode: ContextMode = .none,
     /// The 2D context, made once and handed out by every getContext("2d").
     context: ?*runtime.Instance = null,

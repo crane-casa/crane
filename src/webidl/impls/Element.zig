@@ -143,6 +143,13 @@ pub const InternalState = struct {
         return &dom.node_base.ofState(state).element;
     }
 
+    /// The element's NodeBase, in the same State block at a fixed offset, on
+    /// `bits`' terms.
+    pub fn node(self: *const InternalState) *dom.NodeBase {
+        const state: *const State = @alignCast(@fieldParentPtr("_embedded", self));
+        return dom.node_base.ofState(state);
+    }
+
     pub fn init() InternalState {
         return .{ .data = ElementData.init() };
     }
@@ -1039,110 +1046,175 @@ fn lookupName(instance: *runtime.Instance, internal: *const InternalState, name:
     return .{ .slice = owned, .owned = owned };
 }
 
-/// DOM "handle attribute changes" for an attribute - identified by its
-/// namespace and local name - with this element, oldValue and newValue.
+/// DOM "handle attribute changes" for the attribute whose name is `id` and
+/// whose name record is `name`, with this element, oldValue and newValue.
+///
+/// Every attribute the parser, a clone or script gives an element comes
+/// through here, and most have no step but the first: so what the steps ask
+/// is read once - the element's node, its document, what the attribute's
+/// name says (dom.attribute_change_steps.Key) - and a step is called only
+/// when it has something to do (lane ins653 D16).
 ///
 /// Spec: https://dom.spec.whatwg.org/#handle-attribute-changes
 fn handleAttributeChanges(
     instance: *runtime.Instance,
-    namespace: ?[]const u8,
-    /// The attribute's namespace prefix: only CDP's attribute events read it
-    /// (the qualified name Blink reports).
-    prefix: ?[]const u8,
-    local_name: []const u8,
+    internal: *InternalState,
+    id: dom.element_data.NameId,
+    name: *const dom.attribute_names.QualifiedName,
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
+    const namespace = name.namespace_uri;
+    const local_name = name.local_name;
+    const key = dom.attribute_change_steps.Key.of(id, name);
+    const own = key.own();
+    var audit = dom.attribute_change_steps.Audit.begin(internal.data.name, namespace, local_name);
+    defer audit.end();
+    const node = internal.node();
+    // Null for a document freed under its element.
+    const document = node.getNodeDocument();
+    // Without a document nothing is known: each step asks for itself.
+    const seen: ?dom.NodeBase.DocumentBits = if (document) |d| d.documentBits().* else null;
+
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance);
+    dom.refcount.attributeChanged(instance, document);
     // Used style resources are reconsidered at the next rendering turn.
     // Names are filtered before values; no style resolution occurs here.
-    dom.style.engine.resource_loading.attributeChanged(instance, local_name, new_value, namespace);
+    if (own.background) {
+        audit.ran(.background, null);
+        dom.style.engine.resource_loading.backgroundChanged(instance);
+    }
+    if (own.resource) audit.ran(.resource, null);
+    if (node.is_connected) if (document) |d| dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, new_value, own.resource);
     // The style invalidation (dom.style invalidation.zig): a class, id,
     // style, data-* or aria-* change invalidates the styles it reaches and
     // leaves the rest cached; any other keeps the tree version's move, which
-    // makes every style of the document stale. And CSS Transitions: a style
+    // makes every style of the document stale. A document whose styles were
+    // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    dom.style.engine.attributeChanged(instance, local_name, old_value, new_value, namespace);
+    if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(instance, local_name, old_value, new_value, namespace);
 
     // Step 1: "Queue a mutation record of "attributes" for element with
     // attribute's local name, attribute's namespace, oldValue, « », « »,
     // null, and null." The record copies what it keeps. A failure to queue
     // one must not skip the change steps below - the attribute has already
-    // changed, and its caches must follow.
-    dom.mutation_observer_algorithms.queueAttributeMutationRecord(instance, local_name, namespace, old_value) catch |err| {
+    // changed, and its caches must follow. A document none of whose nodes
+    // was ever observed queues none (mutation_observer_algorithms.
+    // observersPossible).
+    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(instance, local_name, namespace, old_value) catch |err| {
         std.log.scoped(.element).warn("attributes mutation record not queued: {}", .{err});
     };
 
     // Step 2: "If element is custom, then enqueue a custom element callback
     // reaction with element, callback name "attributeChangedCallback", and
     // « attribute's local name, oldValue, newValue, attribute's namespace »."
-    if (getInternal(instance)) |internal| {
-        if (internal.bits().customElementState() == .custom) dom.custom_elements.enqueueCallback(instance, .attribute_changed, .{
-            .attribute_changed = .{ .local_name = local_name, .old_value = old_value, .new_value = new_value, .namespace = namespace },
-        });
-    }
+    if (internal.bits().customElementState() == .custom) dom.custom_elements.enqueueCallback(instance, .attribute_changed, .{
+        .attribute_changed = .{ .local_name = local_name, .old_value = old_value, .new_value = new_value, .namespace = namespace },
+    });
 
     // Step 3: "Run the attribute change steps with element, attribute's local
-    // name, oldValue, newValue, and attribute's namespace."
-    attributeChangeSteps(instance, local_name, old_value, new_value, namespace);
+    // name, oldValue, newValue, and attribute's namespace." The element
+    // type's own come last of these and can run script (an image fires load
+    // or error at once), so nothing read above is used below: the element
+    // may be in another document, or in none.
+    attributeChangeSteps(instance, internal, node, key, own, local_name, old_value, new_value, namespace, &audit);
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
-    // one load of the document's rare data when it has no use tree.
-    dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
-    // HTML 4.10.18.3 / 4.10.19.5: form, id and disabled can change a
-    // form-associated custom element's owner or disabled state.
-    if (namespace == null and (std.mem.eql(u8, local_name, "form") or std.mem.eql(u8, local_name, "id") or std.mem.eql(u8, local_name, "disabled"))) {
-        dom.custom_elements.formAttributeChanged(instance, local_name, old_value, new_value);
+    // one bit of the document when it never had a use tree.
+    if (node.is_connected) if (node.getNodeDocument()) |now| if (now.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
+    // HTML 4.10.18.3 / 4.10.3 / 4.10.19.5: form, id and disabled can change
+    // a control's form owner, a form's past names, and a form-associated
+    // custom element's owner or disabled state.
+    if (own.anyForm()) {
+        if (own.form_association) audit.ran(.form_association, null);
+        if (own.form_past_names) audit.ran(.form_past_names, null);
+        if (own.form_owner) audit.ran(.form_owner, null);
+        dom.custom_elements.formAttributeChanged(instance, own, local_name, old_value, new_value);
     }
 
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's probe::DidModifyDOMAttr / DidRemoveDOMAttr after
     // Element::AttributeChanged, and for a styled element's style attribute
-    // its DidInvalidateStyleAttr (StyleAttributeChanged).
+    // its DidInvalidateStyleAttr (StyleAttributeChanged). The namespace
+    // prefix is only theirs: the qualified name Blink reports.
     if (dom.inspector_probes.active()) {
-        const styled = if (getInternal(instance)) |internal| isStyledNamespace(internal.data.name.namespace_uri) else false;
-        const cssom_update = styled and namespace == null and std.mem.eql(u8, local_name, "style") and dom.style.inline_style.updatingStyleAttribute(instance);
-        dom.inspector_probes.attributeChanged(instance, namespace, prefix, local_name, old_value, new_value, styled, cssom_update);
+        const styled = isStyledNamespace(internal.data.name.namespace);
+        const cssom_update = styled and own.style and dom.style.inline_style.updatingStyleAttribute(instance);
+        dom.inspector_probes.attributeChanged(instance, namespace, name.prefix, local_name, old_value, new_value, styled, cssom_update);
     }
 }
 
 /// Blink's IsStyledElement: an HTML, SVG or MathML element - the elements
 /// whose style attribute is their inline style.
-fn isStyledNamespace(namespace: ?[]const u8) bool {
-    const ns = namespace orelse return false;
-    return std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") or
-        std.mem.eql(u8, ns, "http://www.w3.org/2000/svg") or
-        std.mem.eql(u8, ns, "http://www.w3.org/1998/Math/MathML");
+fn isStyledNamespace(namespace: dom.element_name.Namespace) bool {
+    return switch (namespace) {
+        .html, .svg, .mathml => true,
+        else => false,
+    };
 }
 
-/// The attribute change steps this engine defines, in one place.
+/// The attribute change steps this engine defines, in one place. `own` are
+/// the ones of this file the attribute's name has: none for an attribute in
+/// a namespace, whose steps here are all "if namespace is null" steps.
 ///
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-change-ext
 ///
 /// The image step can run script - it fetches and fires load or error
 /// synchronously - so it goes last, after every step that reads the name and
 /// value it was handed.
-fn attributeChangeSteps(
+inline fn attributeChangeSteps(
     instance: *runtime.Instance,
+    internal: *InternalState,
+    node: *dom.NodeBase,
+    key: dom.attribute_change_steps.Key,
+    own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
     old_value: ?[]const u8,
     value: ?[]const u8,
     namespace: ?[]const u8,
+    audit: *dom.attribute_change_steps.Audit,
 ) void {
-    const internal = getInternal(instance) orelse return;
-    // DOM "handle attribute changes" step 3 runs the attribute change steps
-    // with the attribute's namespace, and the element types' own steps that
-    // take a namespaced attribute see it: SVG's URL references, href or
-    // xlink:href (SVG 2 16.1.2; Blink SVGURIReference::IsKnownAttribute -
+    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_value, value, audit);
+
+    // The steps installed for the attribute, for every element of a
+    // namespace: nonce, popover, an SVG href. One that takes the attribute
+    // in a namespace too says so: SVG's URL references, href or xlink:href
+    // (SVG 2 16.1.2; Blink SVGURIReference::IsKnownAttribute -
     // SVGAnimatedHref's href in either namespace - and WebKit's
     // SVGURIReference::isKnownAttribute; Gecko SVGImageElement::AfterSetAttr
-    // takes kNameSpaceID_None or kNameSpaceID_XLink). The steps between here
-    // and them are for attributes in no namespace.
-    if (namespace != null) return namespacedAttributeChangeSteps(instance, internal, local_name, old_value, value, namespace);
+    // takes kNameSpaceID_None or kNameSpaceID_XLink).
+    const own_name = internal.data.name;
+    dom.attribute_change_steps.runForAttribute(instance, own_name.namespace, own_name.namespace_uri, key, local_name, old_value, value, namespace, audit);
 
-    if (rare_data.get(internal.rareHolder().*, .references)) |refs| refs.attributeChanged(runtime.allocatorOf(instance), local_name);
+    // The steps the element's own type declares (an iframe's src and srcdoc:
+    // dom.node_steps), found through its vtable - so a foreign element named
+    // "iframe" or "script", a plain Element, has none. An HTML type's are
+    // all "if namespace is null" steps; an SVG type's take an attribute in a
+    // namespace and say which (an animation element's and feImage's
+    // xlink:href).
+    const type_steps = dom.node_steps.ofInstance(instance) orelse return;
+    const run = type_steps.attribute_changed orelse return;
+    if (namespace != null and own_name.namespace != .svg) return;
+    audit.ran(.element_type, run);
+    run(instance, local_name, old_value, value, namespace);
+}
+
+/// The steps of this file for a changed attribute in no namespace.
+noinline fn ownAttributeChangeSteps(
+    instance: *runtime.Instance,
+    internal: *InternalState,
+    node: *dom.NodeBase,
+    own: dom.attribute_change_steps.OwnSteps,
+    local_name: []const u8,
+    old_value: ?[]const u8,
+    value: ?[]const u8,
+    audit: *dom.attribute_change_steps.Audit,
+) void {
+    if (own.references) {
+        audit.ran(.references, null);
+        if (rare_data.get(internal.rareHolder().*, .references)) |refs| refs.attributeChanged(runtime.allocatorOf(instance), local_name);
+    }
 
     // DOM §4.9: "If localName is id, namespace is null, and value is null or
     // the empty string, then unset element's ID. Otherwise, if localName is
@@ -1153,7 +1225,8 @@ fn attributeChangeSteps(
     // value here, and nothing is left to set. Blink's ElementData keeps
     // `id_for_style_resolution_` and `class_names_` beside its attributes,
     // updated by Element::AttributeChanged.
-    if (std.mem.eql(u8, local_name, "id")) {
+    if (own.id) {
+        audit.ran(.id, null);
         // domindex1: the element's tree scope's maps follow its ID - out
         // under the old one, in under the new one (Blink Element::UpdateId,
         // WebKit Element::updateId). The old ID is the attribute's old value
@@ -1169,69 +1242,37 @@ fn attributeChangeSteps(
         // ID, or it finds nothing where the maps expect the element and
         // degrades them.
         if (!sameAttributeValue(old_value, value)) {
-            const change = dom.tree_ordered_map.beginChange(instance, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
-            dom.tree_ordered_map.endChange(attrsOf(instance, internal), change);
+            const change = dom.tree_ordered_map.beginChange(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
+            if (change != null) dom.tree_ordered_map.endChange(attrsOf(instance, internal), change);
         }
-    } else if (std.mem.eql(u8, local_name, "name")) {
+    } else if (own.name) {
+        audit.ran(.name, null);
         // domindex1: and its name attribute, which names embed, form,
         // iframe, img and object elements (Blink Element::UpdateName, WebKit
         // Element::updateName) - an img's ID too, while the name is
         // non-empty.
         if (!sameAttributeValue(old_value, value)) {
-            dom.tree_ordered_map.endChange(attrsOf(instance, internal), dom.tree_ordered_map.beginChange(instance, attrsOf(instance, internal), .{ .was = old_value orelse "" }));
+            const change = dom.tree_ordered_map.beginChange(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
+            if (change != null) dom.tree_ordered_map.endChange(attrsOf(instance, internal), change);
         }
-    } else if (std.mem.eql(u8, local_name, "slot")) {
+    } else if (own.slot) {
+        audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
         // is read from it (`slotName`) - and a changed name re-assigns it.
         dom.shadow_dom_algorithms.slottableNameChanged(instance, old_value, value);
     }
 
     // HTML §8.1.8.1: event handler content attributes.
-    eventHandlerAttributeChangeSteps(instance, local_name, value);
+    if (own.event_handler) {
+        audit.ran(.event_handler, null);
+        eventHandlerAttributeChangeSteps(instance, internal, local_name, value);
+    }
 
     // HTML 3.2.6.5: the style attribute.
-    if (std.mem.eql(u8, local_name, "style")) styleAttributeChangeSteps(instance, internal, value);
-
-    // The steps the element's own type defines (an iframe's src and srcdoc),
-    // which its impl installs (dom.attribute_change_steps) - for an HTML
-    // element only, as the hook's contract says: its steps are keyed by HTML
-    // local name, and a foreign element named "iframe" or "script" is no
-    // HTMLIFrameElement or HTMLScriptElement (createElementNS(other, "iframe")
-    // ran the iframe's steps on a plain Element, whose state they read as an
-    // iframe's - a wild pointer).
-    const own_name = internal.data.name;
-    const element_namespace = own_name.namespace_uri orelse return;
-    dom.attribute_change_steps.runForAttribute(instance, element_namespace, local_name, old_value, value, namespace);
-    if (own_name.namespace == .svg) {
-        // An SVG element type's own steps (the animation elements' timing
-        // attributes: dom.smil.document_animations).
-        dom.attribute_change_steps.runSvg(instance, own_name.local_name, local_name, old_value, value, namespace);
-        return;
+    if (own.style) {
+        audit.ran(.style, null);
+        styleAttributeChangeSteps(instance, internal, value);
     }
-    if (!own_name.isHtml()) return;
-    dom.attribute_change_steps.run(instance, own_name.local_name, local_name, old_value, value, namespace);
-}
-
-/// The attribute change steps for an attribute in a namespace: the steps
-/// installed per attribute (each checks the namespace it takes:
-/// svg_resources' href, SVGScriptElement's href, document_animations' href
-/// through runSvg; the nonce, media, id, poster, loading and popover steps
-/// return for any namespace) and an SVG element type's own steps
-/// (SVGFEImageElement's xlink:href). The HTML element types' steps (`run`)
-/// are all "if namespace is null" steps in HTML, keyed by local name alone,
-/// so a namespaced attribute does not reach them.
-fn namespacedAttributeChangeSteps(
-    instance: *runtime.Instance,
-    internal: *InternalState,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    const own_name = internal.data.name;
-    const element_namespace = own_name.namespace_uri orelse return;
-    dom.attribute_change_steps.runForAttribute(instance, element_namespace, local_name, old_value, value, namespace);
-    if (own_name.namespace == .svg) dom.attribute_change_steps.runSvg(instance, own_name.local_name, local_name, old_value, value, namespace);
 }
 
 /// Whether an attribute change left its value as it was (both absent, or
@@ -1270,7 +1311,7 @@ fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index:
 
     // Step 3: "Handle attribute changes for attribute with attribute's
     // element, oldValue, and value."
-    handleAttributeChanges(instance, name.namespace_uri, name.prefix, name.local_name, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, held.entry.name, name, tables.value(old_value), tables.value(new_value));
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {
@@ -1320,7 +1361,7 @@ fn appendAttribute(
 
     // Step 4: "Handle attribute changes for attribute with element, null, and
     // attribute's value."
-    handleAttributeChanges(instance, record.namespace_uri, record.prefix, record.local_name, null, tables.value(id));
+    handleAttributeChanges(instance, internal, name, record, null, tables.value(id));
 }
 
 /// DOM "remove an attribute" - the one at `index`.
@@ -1345,7 +1386,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
 
     // Step 4: "Handle attribute changes for attribute with element,
     // attribute's value, and null."
-    handleAttributeChanges(instance, name.namespace_uri, name.prefix, name.local_name, value, null);
+    handleAttributeChanges(instance, internal, entry.name, name, value, null);
 }
 
 /// DOM "set an attribute value": the setter steps of every reflected string
@@ -1442,7 +1483,7 @@ fn handleSetAttributes(instance: *runtime.Instance, internal: *InternalState, sc
         // styleAttributeChangeSteps).
         internal.bits().appending_clone = by_cloning and record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(instance, record.namespace_uri, record.prefix, record.local_name, null, tables.value(entry.value));
+        handleAttributeChanges(instance, internal, entry.name, record, null, tables.value(entry.value));
     }
 }
 
@@ -2234,7 +2275,7 @@ fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, ind
 
     // Step 6: "Handle attribute changes for oldAttribute with element,
     // oldAttribute's value, and newAttribute's value."
-    handleAttributeChanges(instance, record.namespace_uri, record.prefix, record.local_name, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, new_name, record, tables.value(old_value), tables.value(new_value));
 }
 
 /// Operation: scrollTo(options) - "When the scrollTo() method is invoked,
@@ -2821,10 +2862,9 @@ pub fn call_setAttribute(instance: *runtime.Instance, qualifiedName: runtime.DOM
 /// HTML 8.1.8.1 content attribute change steps: retain raw source until first
 /// use. WebKit's JSLazyEventListener likewise keeps source and location
 /// separately from the attribute until initializeJSFunction.
-fn eventHandlerAttributeChangeSteps(instance: *runtime.Instance, local_name: []const u8, value: ?[]const u8) void {
-    // Step 1: the caller has checked the null attribute namespace.
-    if (!std.mem.startsWith(u8, local_name, "on") or local_name.len <= 2) return;
-    const internal = getInternal(instance) orelse return;
+fn eventHandlerAttributeChangeSteps(instance: *runtime.Instance, internal: *InternalState, local_name: []const u8, value: ?[]const u8) void {
+    // Step 1: the caller has checked the null attribute namespace, and that
+    // the name starts with "on" (attribute_change_steps.OwnSteps).
     // Step 1, "the name of an event handler content attribute on element":
     // HTML elements have them (HTML 8.1.8.2), and so do MathML elements
     // (MathML Core 2.1.4: "All MathML elements support event handler content
@@ -2886,8 +2926,17 @@ const global_event_handler_names = blk: {
         names[count] = .{decl.name["get_".len..]};
         count += 1;
     }
+    // A change finds this step by the name's static id: a handler's name the
+    // static table does not have would never be compiled.
+    @setEvalBranchQuota(2_000_000);
+    for (names[0..count]) |name| requireStatic(name[0]);
+    for (dom.event_handlers.window_reflecting) |name| requireStatic(name);
     break :blk std.StaticStringMap(void).initComptime(names[0..count]);
 };
+
+fn requireStatic(comptime name: []const u8) void {
+    if (dom.attribute_names.staticLocalId(name) == null) @compileError(name ++ " is an event handler content attribute: add it to attribute_names.names");
+}
 
 /// Getting the current value, step 3. EventTarget owns `raw` during this
 /// call, with its value already null to make a syntax-error reporter's
