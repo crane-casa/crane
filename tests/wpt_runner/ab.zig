@@ -420,15 +420,36 @@ pub fn subtestChanges(arena: Allocator, base: *const build_compare.Run, tip: *co
     return out.items;
 }
 
-/// A change on its line of the report.
+/// A change on its line of the report: a break in the subtest's name is written `\n`, `\r` or `\t`, because merge_gate
+/// reads the report line by line and counts them (GitHub #809).
 pub fn writeSubtestChange(w: *Io.Writer, s: SubtestChange) !void {
-    try w.print("    {s} :: {s}  {s} -> {s}\n", .{ s.test_id, if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>", s.base, s.tip });
+    try w.print("    {s} :: ", .{s.test_id});
+    const name = if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>";
+    for (name) |c| switch (c) {
+        '\n' => try w.writeAll("\\n"),
+        '\r' => try w.writeAll("\\r"),
+        '\t' => try w.writeAll("\\t"),
+        else => try w.writeByte(c),
+    };
+    try w.print("  {s} -> {s}\n", .{ s.base, s.tip });
 }
 
-/// The listed files that the production run passed and the bug-finding run did not. Not found yet (GitHub #810).
+/// The listed files with a result that the production run passed and the bug-finding run did not, in list order. They are
+/// run again on the bug-finding build in the same window, so that a timeout by chance is told from a bug (GitHub #810).
 pub fn bugOnlyFiles(arena: Allocator, production: *const build_compare.Run, bug_finding: *const build_compare.Run, list: []const []const u8) ![]const []const u8 {
-    _ = .{ arena, production, bug_finding, list };
-    return &.{};
+    const passed = struct {
+        fn f(status: []const u8) bool {
+            return std.mem.eql(u8, status, "PASS") or std.mem.eql(u8, status, "OK");
+        }
+    }.f;
+    var failed: std.StringHashMapUnmanaged(void) = .empty;
+    for (try build_compare.compare(arena, production, bug_finding)) |d| {
+        if (!passed(d.production) or passed(d.bug_finding)) continue;
+        try failed.put(arena, if (std.mem.eql(u8, d.subtest, build_compare.file_status)) d.test_id else try sourceOf(arena, d.test_id), {});
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (list) |p| if (failed.contains(p)) try out.append(arena, p);
+    return out.items;
 }
 
 /// The files the A/B changed, sorted: those whose record changed and those
@@ -1563,6 +1584,20 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 const text = Io.Dir.cwd().readFileAlloc(io, try w.path("bug-compare.txt"), arena, .limited(64 << 20)) catch "";
                 w.say("==== the bug-finding gate (wpt_build_compare) rc={d}:\n{s}", .{ rc, lastLines(text, 30) });
                 if (rc != 0) w.findings = true;
+                var production: build_compare.Run = .{};
+                var bug_finding: build_compare.Run = .{};
+                try build_compare.loadRun(arena, &production, tip_dir);
+                try build_compare.loadRun(arena, &bug_finding, r.dir);
+                const again = try bugOnlyFiles(arena, &production, &bug_finding, list);
+                if (again.len > 0) {
+                    var i: u32 = 1;
+                    while (i <= opts.reruns) : (i += 1) {
+                        const name = try std.fmt.allocPrint(arena, "bug-rerun{d}-tip", .{i});
+                        const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, &.{});
+                        const ee = try w.endLine(name, rr.rc, try w.readRecords(rr.dir), again);
+                        if (!ee.complete) return ended(&w, .incomplete);
+                    }
+                }
             },
             .rerun => {
                 if (shared) |sh| if (sh.reruns_done) {
