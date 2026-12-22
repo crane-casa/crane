@@ -23,19 +23,24 @@
 //! Streams objects reach each other through Zig pointers, and a streams
 //! object lives exactly as long as its wrapper: the wrappers are weak, as any
 //! platform object's, and the collector frees an instance with its wrapper.
-//! So every pointer that must stay valid is one of two things
+//! So every pointer that must stay valid is one of three things
 //! (tmp/plans/streams-lifetime-design.md; Blink's core/streams classes
 //! Trace() the same members):
 //! - a traced edge (engine.traceChild): between the objects of one stream - a
-//!   stream and its controller, its reader, a BYOB request - and from a
-//!   controller to what its algorithms close over; peers die together;
-//! - a `Hold` (below): pending work - a reaction, a pipe, a tee, an iterator,
-//!   a network source - keeps what it will touch until it ends, given back
-//!   in exactly one of its ends. A new stream is held by its setup, then by
-//!   its start step until that has run (a microtask at the soonest), so
-//!   whoever made it has it by then. Script's own readable stream gives that
-//!   hold back when it is closed, errored or cancelled first: the binding has
-//!   it by then.
+//!   stream and its controller, its reader, a BYOB request - from a controller
+//!   to what its algorithms close over, and between the objects an algorithm
+//!   of the specification's own runs on - a pipe's two ends, a tee's source and
+//!   its branches; peers die together;
+//! - a link of the promise that steps wait for (`Realm.reactKeeping`): it keeps
+//!   the object they run on for as long as it can settle, and nothing roots it;
+//! - a `Hold` (below): work on its way - a queued microtask's steps, a chunk
+//!   that a pipe or a tee has taken, a network source - keeps what it will
+//!   touch until it ends, given back in exactly one of its ends. A stream that
+//!   no constructor's call keeps is held by its setup; every stream is then
+//!   held by its start step until that has run (a microtask at the soonest),
+//!   so whoever made it has it by then. Script's own readable stream gives
+//!   that hold back when it is closed, errored or cancelled first: the binding
+//!   has it by then.
 //! The JavaScript values a controller runs (an underlying source's
 //! callbacks and `this`, a size function) are traced from it too
 //! (`AlgorithmValues`): a strong handle on a closure that reaches the
@@ -623,6 +628,10 @@ pub const slot = struct {
     /// of the pipe keeps the other.
     pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader" };
     pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter" };
+    /// The Request or Response whose body the reader of a read of all of it is
+    /// for (webidl/impls/fetch_body.zig `FullRead`): what the read's last steps
+    /// ask, kept by what can still give the stream a chunk.
+    pub const body_owner: engine.TracedSlot = .{ .name = "streams:bodyOwner" };
     /// The TransformStream of a TextDecoderStream, TextEncoderStream,
     /// CompressionStream or DecompressionStream (their [[transform]]).
     pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream", .field = 0 };
@@ -934,6 +943,15 @@ pub fn AlgorithmValues(comptime Member: type) type {
         }
     };
 }
+
+/// What an algorithm of the specification's own keeps, traced from the object
+/// it acquired to run on - a pipe's promise from its writer, that of a body's
+/// full read from its reader - for as long as it runs. A part of the
+/// algorithm's state, which takes it off the object at its end.
+pub const AlgorithmTrace = struct {
+    /// In the collection's atomic pause.
+    trace: *const fn (self: *const AlgorithmTrace, tracer: *engine.Tracer) void,
+};
 
 /// The `optional object` a stream's constructor was given, BORROWED from its
 /// call; null when it is missing, as undefined is. Any other value that is no

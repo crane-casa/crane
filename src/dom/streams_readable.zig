@@ -311,6 +311,9 @@ pub const Reader = struct {
     /// Requests out of either queue that have yet to settle, on the frames that
     /// settle them.
     settling: ?*Settling = null,
+    /// The algorithm that acquired this reader for itself, one that keeps
+    /// something: a body's full read (webidl/impls/fetch_body.zig).
+    algorithm: ?*const js.AlgorithmTrace = null,
 
     pub fn deinit(self: *Reader) void {
         for (self.read_requests.items()) |request| request.drop();
@@ -338,6 +341,7 @@ pub const Reader = struct {
         for (self.read_into_requests.items()) |request| request.trace(tracer);
         var settling = self.settling;
         while (settling) |frame| : (settling = frame.outer) frame.trace(tracer);
+        if (self.algorithm) |algorithm| algorithm.trace(algorithm, tracer);
     }
 };
 
@@ -2408,7 +2412,7 @@ const PipeState = struct {
     /// reach the signal.)
     signal_hold: ?js.Hold = null,
     /// What the writer traces for the pipe.
-    traced: sw.PipeTrace = .{ .trace = tracePipe },
+    traced: js.AlgorithmTrace = .{ .trace = tracePipe },
     prevent_close: bool,
     prevent_abort: bool,
     prevent_cancel: bool,
@@ -2510,7 +2514,7 @@ const PipeState = struct {
         return hold;
     }
 
-    fn tracePipe(traced: *const sw.PipeTrace, tracer: *engine.Tracer) void {
+    fn tracePipe(traced: *const js.AlgorithmTrace, tracer: *engine.Tracer) void {
         const self: *const PipeState = @alignCast(@fieldParentPtr("traced", traced));
         self.promise.traceCapability(tracer);
         if (self.actions) |all| all.deferred.traceCapability(tracer);

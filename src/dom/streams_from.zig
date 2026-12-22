@@ -35,14 +35,6 @@ fn rejectedWith(realm: Realm, thrown: engine.Owned) js.Error!Value {
     return realm.promiseRejectedWith(reason);
 }
 
-/// Reject `deferred` with the value an abrupt completion threw. Takes it.
-fn rejectDeferred(realm: Realm, deferred: js.Deferred, thrown: engine.Owned) void {
-    defer thrown.release();
-    const reason = realm.fromRuntime(thrown.value) catch return;
-    defer js.dispose(reason);
-    deferred.reject(realm, reason);
-}
-
 /// A promise resolved with `value` (an engine value; released).
 fn resolvedWith(realm: Realm, value: engine.Owned) js.Error!Value {
     defer value.release();
@@ -77,7 +69,17 @@ const FromSource = struct {
     ctx: runtime.Context,
     /// What made this source; it frees it.
     allocator: std.mem.Allocator,
-    /// The controller's reference and one per call into the iterator.
+    /// The stream's controller, from `attach` on: what a pull's steps run on,
+    /// which their promise keeps for them (`Realm.reactOn`) - script may hold
+    /// nothing of the stream but the iterator's pending promise.
+    controller: *runtime.Instance = undefined,
+    /// What pullAlgorithm returns, "the result of reacting to nextPromise": no
+    /// script ever has it. One is enough: a controller pulls again once this
+    /// has settled. Undefined until `attach`.
+    pull_promise: runtime.InternalPromise = undefined,
+    attached: bool = false,
+    /// The controller's reference, one per call into the iterator, and one for
+    /// the steps that wait for its next().
     refs: u32 = 1,
 
     fn retain(self: *FromSource) *FromSource {
@@ -89,6 +91,7 @@ const FromSource = struct {
     fn release(self: *FromSource) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        if (self.attached) self.pull_promise.deinit();
         engine.releaseIteratorRecord(self.record);
         self.allocator.destroy(self);
     }
@@ -114,9 +117,6 @@ const FromSource = struct {
         // The pull's own reference: next() can clear the controller's.
         const self = @as(*FromSource, @ptrCast(@alignCast(ctx.?))).retain();
         defer self.release();
-        // Read before script runs: what the reaction is made with.
-        const allocator = controller.ctx.allocator;
-        const source_realm = self.ctx;
         // 1. Let nextResult be IteratorNext(iteratorRecord).
         var next = NextStep{ .source = self };
         const abrupt = engine.completionOf(self.ctx, NextStep.steps, &next) catch |err| return streamsError(err);
@@ -127,22 +127,48 @@ const FromSource = struct {
         const next_promise = try resolvedWith(realm, next.result.?);
         defer js.dispose(next_promise);
         // 4. Return the result of reacting to nextPromise with the fulfillment
-        //    steps (PullStep.fulfilled).
-        const step = try allocator.create(PullStep);
-        errdefer allocator.destroy(step);
-        var deferred = try js.Deferred.init(realm);
-        const hold = js.Hold.take(controller) catch |err| {
-            deferred.deinit();
-            return err;
+        //    steps (`nextFulfilled`).
+        self.pull_promise.renew();
+        realm.reactOn(next_promise, controller, FromSource, self.retain(), nextFulfilled, nextRejected, release) catch {
+            self.release();
+            return .resolved;
         };
-        // The reaction only settles it: handed out (lane leak2).
-        const result = deferred.takePromise();
-        step.* = .{ .deferred = deferred, .controller = controller, .hold = hold, .allocator = allocator, .realm = realm, .ctx = source_realm };
-        realm.react(next_promise, PullStep, step, PullStep.fulfilled, PullStep.rejected, PullStep.finish) catch {
-            step.deferred.resolveUndefined(realm);
-            step.finish();
-        };
-        return .{ .promise = result };
+        return .{ .internal = &self.pull_promise };
+    }
+
+    /// Step 4.4, given iterResult; what the steps throw rejects the promise.
+    fn nextFulfilled(self: *FromSource, iter_result: Value) void {
+        defer self.release();
+        const controller = self.controller;
+        const realm = Realm.of(controller) catch return;
+        // 1. If iterResult is not an Object, throw a TypeError.
+        // 2. Let done be ? IteratorComplete(iterResult).
+        // 4.1 Let value be ? IteratorValue(iterResult).
+        var read = ResultStep{ .ctx = self.ctx, .iter_result = js.toReturn(iter_result) };
+        const abrupt = engine.completionOf(self.ctx, ResultStep.steps, &read) catch return self.pull_promise.fulfill();
+        if (abrupt) |thrown| {
+            defer thrown.release();
+            return self.pull_promise.reject(thrown.borrow());
+        }
+        const result = read.result.?;
+        defer result.value.release();
+        if (result.done) {
+            // 3. If done is true: perform !
+            //    ReadableStreamDefaultControllerClose(stream.[[controller]]).
+            srd.defaultControllerClose(realm, controller);
+        } else {
+            // 4.2 Perform ! ReadableStreamDefaultControllerEnqueue(
+            //     stream.[[controller]], value).
+            const value = realm.fromRuntime(result.value.value) catch return self.pull_promise.fulfill();
+            defer js.dispose(value);
+            if (srd.defaultControllerEnqueueCompletion(realm, controller, value) catch null) |e| js.dispose(e);
+        }
+        self.pull_promise.fulfill();
+    }
+
+    fn nextRejected(self: *FromSource, reason: Value) void {
+        defer self.release();
+        self.pull_promise.reject(reason.value);
     }
 
     /// The iterator's `return` called with `reason`, as steps for
@@ -219,6 +245,9 @@ const FromSource = struct {
     /// emptied.
     fn attach(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *FromSource = @ptrCast(@alignCast(ctx.?));
+        self.controller = controller;
+        self.pull_promise = .init(controller);
+        self.attached = true;
         engine.keepIteratorRecordTraced(controller, self.record) catch {};
     }
 
@@ -247,60 +276,6 @@ const ResultStep = struct {
     fn steps(data: ?*anyopaque) engine.Error!void {
         const self: *ResultStep = @ptrCast(@alignCast(data.?));
         self.result = try engine.iteratorResult(self.ctx, self.iter_result);
-    }
-};
-
-/// The pull algorithm's reaction (step 4.4). Settles the pull's promise.
-const PullStep = struct {
-    deferred: js.Deferred,
-    controller: *runtime.Instance,
-    /// The controller, until the iterator's next() settles: script may hold
-    /// nothing of the stream but the iterator's pending promise.
-    hold: js.Hold,
-    allocator: std.mem.Allocator,
-    realm: Realm,
-    ctx: runtime.Context,
-
-    fn finish(self: *PullStep) void {
-        const hold = self.hold;
-        self.deferred.deinit();
-        self.allocator.destroy(self);
-        hold.give();
-    }
-
-    /// Fulfillment steps, given iterResult. What they throw rejects the
-    /// reaction's promise.
-    fn fulfilled(self: *PullStep, iter_result: Value) void {
-        defer self.finish();
-        // Its realm's end freed the stream: settle nothing on it.
-        if (!self.hold.alive()) return;
-        const realm = self.realm;
-        // 1. If iterResult is not an Object, throw a TypeError.
-        // 2. Let done be ? IteratorComplete(iterResult).
-        // 4.1 Let value be ? IteratorValue(iterResult).
-        var read = ResultStep{ .ctx = self.ctx, .iter_result = js.toReturn(iter_result) };
-        const abrupt = engine.completionOf(self.ctx, ResultStep.steps, &read) catch
-            return self.deferred.resolveUndefined(realm);
-        if (abrupt) |thrown| return rejectDeferred(realm, self.deferred, thrown);
-        const result = read.result.?;
-        defer result.value.release();
-        if (result.done) {
-            // 3. If done is true: perform !
-            //    ReadableStreamDefaultControllerClose(stream.[[controller]]).
-            srd.defaultControllerClose(realm, self.controller);
-        } else {
-            // 4.2 Perform ! ReadableStreamDefaultControllerEnqueue(
-            //     stream.[[controller]], value).
-            const value = realm.fromRuntime(result.value.value) catch return self.deferred.resolveUndefined(realm);
-            defer js.dispose(value);
-            if (srd.defaultControllerEnqueueCompletion(realm, self.controller, value) catch null) |e| js.dispose(e);
-        }
-        self.deferred.resolveUndefined(realm);
-    }
-
-    fn rejected(self: *PullStep, reason: Value) void {
-        self.deferred.reject(self.realm, reason);
-        self.finish();
     }
 };
 
