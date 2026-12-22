@@ -19,6 +19,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const infra = @import("infra");
+const invariant = @import("invariant");
 const EventTarget = interfaces.EventTarget;
 
 pub const State = EventTarget.State;
@@ -33,6 +34,7 @@ const listener_list = dom_module.event_listener_list;
 const ListenerList = listener_list.List;
 const Listener = listener_list.Listener;
 const EventTypeKey = listener_list.Key;
+const ListenerId = listener_list.Id;
 const RawHandler = listener_list.RawHandler;
 
 /// Internal state for EventTarget implementation: one pointer.
@@ -362,7 +364,7 @@ const Listeners = struct {
         return self.current().watched();
     }
 
-    inline fn indexOfId(self: Listeners, id: u56) ?usize {
+    inline fn indexOfId(self: Listeners, id: ListenerId) ?usize {
         return self.current().indexOfId(id);
     }
 
@@ -385,8 +387,11 @@ const Listeners = struct {
         return self.current().clone();
     }
 
+    /// The next listener of the walk, copied out: what the caller does with
+    /// it may move the list.
     inline fn next(self: Listeners, cursor: *listener_list.Cursor) ?Listener {
-        return self.current().next(cursor);
+        const entry = self.current().next(cursor) orelse return null;
+        return entry.*;
     }
 
     // The three below change the list inside its block, which stays where
@@ -790,7 +795,7 @@ pub const Registry = struct {
 
     /// Take the record indexed under listener `id`, if any. Locks `mutex`.
     /// A table that empties after a large one gives its slots back.
-    fn takeRemoval(self: *Registry, id: u56) ?*SignalRemoval {
+    fn takeRemoval(self: *Registry, id: ListenerId) ?*SignalRemoval {
         self.lock();
         defer self.unlock();
         const kv = self.signal_removals.fetchRemove(id) orelse return null;
@@ -1044,10 +1049,10 @@ fn callbackEquals(realm: runtime.Context, kept: Listener, given: ?runtime.JSValu
 // process-wide: an id counter whose only property is uniqueness in the process (a listener is found by id only in its target's list); written with an atomic fetch-add from every thread that runs script, it carries no state of any instance.
 var next_listener_id: std.atomic.Value(u64) = .init(1);
 
-fn nextListenerId() u56 {
+fn nextListenerId() ListenerId {
     const id = next_listener_id.fetchAdd(1, .monotonic);
-    // 2^56 listeners at one a nanosecond is two years of nothing else.
-    return std.math.cast(u56, id) orelse @panic("event listener ids exhausted");
+    // 2^54 listeners at one a nanosecond is six months of nothing else.
+    return std.math.cast(ListenerId, id) orelse @panic("event listener ids exhausted");
 }
 
 /// The abort steps of "add an event listener" step 6, as the signal holds
@@ -1087,7 +1092,7 @@ const SignalRemoval = struct {
     target_generation: u64,
     signal: *runtime.Instance,
     signal_generation: u64,
-    listener_id: u56,
+    listener_id: ListenerId,
 
     /// Whether the signal's slot is still the signal's.
     fn signalStands(self: *const SignalRemoval) bool {
@@ -1135,7 +1140,7 @@ const SignalRemoval = struct {
 /// (`Bits.abort_steps`): take its record off the signal and free it - unless
 /// the signal's abort walk holds the record, which then runs it and frees it
 /// (`SignalRemoval`). `registry` is the target's Browser's.
-fn forgetAbortSteps(registry: ?*Registry, id: u56) void {
+fn forgetAbortSteps(registry: ?*Registry, id: ListenerId) void {
     const table = registry orelse return;
     // Not indexed: the signal ran or dropped it already, or arming it failed.
     const record = table.takeRemoval(id) orelse return;
@@ -1151,7 +1156,7 @@ fn forgetAbortSteps(registry: ?*Registry, id: u56) void {
 /// that remove it. Its record is indexed first, so a failure after the
 /// listener was stored leaves it registered with no steps, "as an
 /// allocation failure anywhere else would" - and its bit finds no record.
-fn armAbortSteps(instance: *runtime.Instance, signal: *runtime.Instance, id: u56) !void {
+fn armAbortSteps(instance: *runtime.Instance, signal: *runtime.Instance, id: ListenerId) !void {
     // "Add an algorithm" step 1: an aborted signal takes none. Step 2 of
     // "add an event listener" returned for one, and nothing since runs
     // script; asked again so that no record is ever indexed that no signal
@@ -1229,7 +1234,7 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
     }
 
     const allocator = runtime.allocatorOf(instance);
-    const kept_type = listener_list.EventType.init(allocator, @"type") catch {
+    const kept_type = listener_list.EventType.initKeyed(allocator, key) catch {
         callback_value.release();
         return error.OutOfMemory;
     };
@@ -1396,7 +1401,8 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
     // which is how a handler set again keeps its place among the listeners
     // (Gecko's SetEventHandlerInternal, WebKit's setAttributeEventListener
     // and Servo's set_inline_event_listener replace it in place).
-    if (listeners.indexOfHandlerIn(EventTypeKey.of(event_type), world)) |index| {
+    const key = EventTypeKey.of(event_type);
+    if (listeners.indexOfHandlerIn(key, world)) |index| {
         var updated = listeners.at(index);
         value.keepIn(&updated, tracesValues(listeners, target));
         const old = listeners.replaceAt(index, updated);
@@ -1413,7 +1419,7 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
     // the order "the event listeners registered with addEventListener()
     // before the first time the event handler's value was set to non-null,
     // then the callback, then the ones registered after" depends on.
-    const kept_type = try listener_list.EventType.init(allocator, event_type);
+    const kept_type = try listener_list.EventType.initKeyed(allocator, key);
     errdefer kept_type.deinit(allocator);
     try listeners.ensureUnusedCapacity(allocator, 1);
     var listener: Listener = .{
@@ -2095,29 +2101,31 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
     const only_world: u32 = if (state.path) |path| path.only_world else dom_module.event_dispatch.DispatchPath.any_world;
     // Whether event handlers are per world here (`HandlerWorld`), read once
     // for the walk: false - one load - for a Browser with no isolated world.
+    // A world made while a listener runs (an automation call served at a
+    // debugger pause) changes nothing for this walk: its handlers are
+    // appended, so the clone holds none of them, and the page's handler is
+    // the first of its name with or without the worlds told apart.
     const handlers_per_world = worldsActive(current_target);
 
     // A host's performance monitor (dom.performance_monitor: handler and
     // blockedEvent violations): one load and a branch while none listens,
-    // and no clock read then (Blink's PerformanceMonitor::enabled_).
+    // and no clock read then (Blink's PerformanceMonitor::enabled_). Read
+    // once for the walk: it is the Browser's, alive as long as its realms,
+    // and a host that subscribes or lets go while a listener runs is served
+    // from the next inner invoke.
     const monitor = dom_module.performance_monitor.active(current_target.ctx);
     const blocked_delay: ?i64 = if (monitor) |m| blockedEventDelay(m, event, current_target) else null;
-
-    // Step 2.6's targetGlobal, found for the first listener called and again
-    // only when a listener moved the target to another node document
-    // (`TargetGlobal`).
-    var target_global: TargetGlobal = .{};
 
     // Step 1: "Let found be false."
     var found = false;
 
     // Step 2: "For each listener of listeners, whose removed is false:"
-    while (list.next(&cursor)) |listener| {
+    while (list.next(&cursor)) |entry| {
         // Step 2.1: "If event's type attribute value is not listener's type,
         // then continue."
-        if (!listener.type.matches(event_type)) {
+        if (!entry.type.matches(event_type)) {
             if (comptime builtin.mode == .debug) {
-                if (listener.type.rejectedByWord(event_type)) dom_module.event_listener_list.DispatchCounts.count(current_target, .type_word_rejects);
+                if (entry.type.rejectedByWord(event_type)) dom_module.event_listener_list.DispatchCounts.count(current_target, .type_word_rejects);
             }
             continue;
         }
@@ -2126,8 +2134,10 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
         // Steps 2.3 and 2.4 - a capturing listener runs only in the capturing
         // pass, a bubbling one only in the bubbling pass. At the target both
         // passes run, which is why [capture, bubble, capture] fires 1, 3, 2.
-        if (phase == .capturing and !listener.bits.capture) continue;
-        if (phase == .bubbling and listener.bits.capture) continue;
+        if (phase == .capturing and !entry.bits.capture) continue;
+        if (phase == .bubbling and entry.bits.capture) continue;
+        // `entry` is in the list; from here on the list can change.
+        const listener = entry.*;
 
         // Step 2.5: "If listener's once is true, then remove an event listener
         // given event's currentTarget attribute value and listener" - BEFORE
@@ -2151,8 +2161,12 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
         // any script runs - or, for a once listener, this call's.
         const started: ?i64 = if (monitor) |m| m.willCallback(false) else null;
         switch (listener.bits.kind) {
-            .listener => callListener(callbackOf(expired orelse listener), event, current_target, &target_global, in_shadow_tree, did_throw, only_world),
-            .handler => invokeIdlEventHandler(current_target, event, &target_global, in_shadow_tree, did_throw, only_world, if (handlers_per_world) handlerListenerWorld(listener) else null),
+            .listener => {
+                // A once listener has left the list: nothing to record there.
+                const called = expired orelse listener;
+                callListener(callbackOf(called), listenerRealm(called, if (expired == null) .{ .list = list, .cursor = cursor } else null), event, current_target, in_shadow_tree, did_throw, only_world);
+            },
+            .handler => invokeIdlEventHandler(current_target, event, in_shadow_tree, did_throw, only_world, if (handlers_per_world) handlerListenerWorld(listener) else null),
         }
         if (monitor) |m| reportListenerViolations(m, event, current_target, listener.bits.id, listener.bits.passive, started, blocked_delay);
 
@@ -2208,7 +2222,7 @@ fn reportListenerViolations(monitor: *dom_module.performance_monitor.Monitor, ev
 /// of the removal, before the callback runs (WebKit's
 /// innerInvokeEventListeners removes a once listener through
 /// removeEventListener, which calls eventListenersDidChange).
-fn detachListener(listeners: Listeners, target: *runtime.Instance, id: u56) ?Listener {
+fn detachListener(listeners: Listeners, target: *runtime.Instance, id: ListenerId) ?Listener {
     const index = listeners.indexOfId(id) orelse return null;
     // "Set listener's removed to true and remove listener from eventTarget's
     // event listener list."
@@ -2232,7 +2246,9 @@ fn detachListener(listeners: Listeners, target: *runtime.Instance, id: u56) ?Lis
 /// Global made and dropped on every listener call). Only what reads it after
 /// the call holds a value of its own: Long Animation Frames' entry point,
 /// whose attribution is taken at its end.
-fn callListener(callback: engine.CallbackInterface, event: *runtime.Instance, current_target: *runtime.Instance, target_global: *TargetGlobal, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32) void {
+///
+/// `found_realm` is what `listenerRealm` found of the callback's object.
+fn callListener(callback: engine.CallbackInterface, found_realm: ListenerRealm, event: *runtime.Instance, current_target: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32) void {
     const realm = current_target.ctx;
     var held = callback;
 
@@ -2240,9 +2256,7 @@ fn callListener(callback: engine.CallbackInterface, event: *runtime.Instance, cu
     // has the event as its current event for the duration of the call
     // (`window.event`) - unless invocationTargetInShadowTree, when it keeps
     // the one it has - and step 2.15 restores whatever it was before.
-    const function_realm = associatedRealm(held.object.value);
-    const listener_realm = function_realm orelse held.context orelse realm;
-    const listener_window = windowOfRealm(listener_realm);
+    const listener_realm = found_realm.realm orelse held.context orelse realm;
 
     // An error report reaches the listeners of its throwing script's world
     // only (`skippedForWorld`).
@@ -2259,7 +2273,9 @@ fn callListener(callback: engine.CallbackInterface, event: *runtime.Instance, cu
     // in its receiver's realm (IDBTransaction enqueueRequest), and a frame's
     // navigation API events fire while its document is still fully active
     // (destroy a child navigable step 4 runs before step 5 destroys it).
-    if (!globalsFullyActive(current_target, target_global, listener_window)) return;
+    const listener_global = realmGlobal(listener_realm);
+    if (!listener_global.runs or !targetGlobalRuns(current_target, listener_realm)) return;
+    const listener_window = listener_global.window;
 
     // The Window keeps its current event (dom.window_globals; DOM 2.3 "Each
     // Window object has an associated current event"), looked up on each
@@ -2291,8 +2307,13 @@ fn callListener(callback: engine.CallbackInterface, event: *runtime.Instance, cu
     // evt657-10]) - only a function realm the engine named, never the
     // fallback. Step 2.12 ran for it when listenerGlobal is a Window, so the
     // call's user callback entry point, nested in it, is left out.
-    held.realm = function_realm;
-    held.timing_recorded = function_realm != null and listener_window != null;
+    held.realm = found_realm.realm;
+    held.timing_recorded = found_realm.realm != null and listener_window != null;
+    held.script_function = found_realm.script_function;
+    // The dispatch keeps its path's nodes with their wrappers through every
+    // collection (dom.event_dispatch.ActiveDispatch), and a Window's wrapper
+    // is its realm's global object: nothing more to keep for the walk.
+    held.this_rooted = nodeOf(current_target) != null or windowOfRealm(realm) == current_target;
 
     // Step 2.11: call a user object's operation with the listener's callback,
     // "handleEvent", « event », and event's currentTarget attribute value -
@@ -2336,7 +2357,7 @@ fn skippedForWorld(only_world: u32, listener_realm: runtime.Context) bool {
 /// The event handler processing algorithm (HTML §8.1.8.1) for `instance`'s
 /// event handler for `event`'s type - the callback of the event handler's
 /// listener, run by inner invoke.
-fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, target_global: *TargetGlobal, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32, handler_world: HandlerWorld) void {
+fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32, handler_world: HandlerWorld) void {
     const realm = instance.ctx;
     const event_type_str = interfaces.Event.get_type(event) catch return;
 
@@ -2387,8 +2408,10 @@ fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, 
     // window.event), Firefox fails it as Crane did. No current event is set
     // for an invocation target in a shadow tree (step 2.10.2).
     // Steps 2.6-2.8 as callListener runs them.
-    const listener_window = windowOfRealm(associatedRealm(callback.function.value) orelse callback.context orelse realm);
-    if (!globalsFullyActive(instance, target_global, listener_window)) return;
+    const listener_realm = associatedRealm(callback.function.value) orelse callback.context orelse realm;
+    const listener_global = realmGlobal(listener_realm);
+    if (!listener_global.runs or !targetGlobalRuns(instance, listener_realm)) return;
+    const listener_window = listener_global.window;
     const handler_window = if (in_shadow_tree) null else listener_window;
     const previous_event = if (handler_window) |w| dom_module.window_globals.swapCurrentEvent(w, event) else null;
     defer if (handler_window) |w| {
@@ -2399,7 +2422,7 @@ fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, 
     // Animation Frames "record timing info for event listener"): its source
     // location is the handler function's, as Blink's JSEventHandler hands
     // its listener object to the monitor (GetListenerObject).
-    const timing = if (listener_window != null) dom_module.script_timing.recordTimingInfoForEventListener(associatedRealm(callback.function.value) orelse callback.context orelse realm, event, instance, callback.function.value) else null;
+    const timing = if (listener_window != null) dom_module.script_timing.recordTimingInfoForEventListener(listener_realm, event, instance, callback.function.value) else null;
     defer dom_module.script_timing.leave(timing);
 
     // "If an exception gets thrown by the callback, it will be rethrown,
@@ -2552,65 +2575,91 @@ fn windowOfRealm(realm: runtime.Context) ?*runtime.Instance {
     return global;
 }
 
-/// DOM inner invoke steps 2.6-2.8: false when targetGlobal - the relevant
-/// global of `current_target`'s node document, or of `current_target` when
-/// it is not a node - or `listener_window` is a Window whose associated
-/// Document is not fully active. Asked before every listener: a listener can
-/// adopt the target into another document or remove the frame it lives in.
-/// `target_global` is the inner invoke's (`TargetGlobal`).
-fn globalsFullyActive(current_target: *runtime.Instance, target_global: *TargetGlobal, listener_window: ?*runtime.Instance) bool {
-    // Step 2.6: targetGlobal's realm. One that has ended - a removed
-    // frame's - has no global left to ask, and its Window's associated
-    // Document was destroyed with it: not fully active. A retired realm
-    // keeps its agent; a context that never had an engine (native parsing)
-    // has none and no realm to end (KeptInstance.get draws the same line).
-    target_global.find(current_target);
-    const target_realm = target_global.realm;
-    if (!target_realm.hasEngine() and target_realm.agent != null) return false;
-    const target_window = target_global.window;
-    if (target_window) |w| {
-        if (!windowFullyActive(w)) return false;
+/// The realm of `listener`'s callback object (its function realm), or null
+/// where the engine cannot name it - the caller falls back to the callback
+/// context. A script function's of the callback context's realm is asked
+/// once, before the listener's first call, and is `Listener.context` from
+/// then on (`ScriptCallback`): its realm and its code cannot change. `place`
+/// is where the walk read `listener`, with nothing run since; null for a
+/// listener that is in no list any more.
+fn listenerRealm(listener: Listener, place: ?ListenerPlace) ListenerRealm {
+    if (comptime engine.capabilities.exact_function_realm == .unsupported) return .{ .realm = null };
+    const value = callbackOf(listener).object.value;
+    if (listener.bits.script == .of_context) {
+        const context = listener.context.?;
+        // The function holds its realm's context, so the realm is hosted
+        // while the listener is - but for a realm that ended under it.
+        if (context.hasEngine()) {
+            if (comptime builtin.mode == .debug) invariant.assert(engine.functionRealm(value) == context and engine.isScriptFunction(value), @src());
+            return .{ .realm = context, .script_function = true };
+        }
     }
-    // Steps 2.7-2.8: listenerGlobal.
-    if (listener_window) |w| {
-        if (w != target_window and !windowFullyActive(w)) return false;
-    }
-    return true;
+    dom_module.event_listener_list.DispatchCounts.countIn(listener.context, .listener_realm_lookups);
+    const found = engine.functionRealm(value);
+    if (listener.bits.script == .unknown) if (place) |at| {
+        const of_context = found != null and found == listener.context and engine.isScriptFunction(value);
+        at.list.setScriptCallback(at.cursor, listener.bits.id, if (of_context) .of_context else .other);
+        return .{ .realm = found, .script_function = of_context };
+    };
+    return .{ .realm = found };
 }
 
-/// Inner invoke step 2.6's targetGlobal for one inner invoke: "event's
-/// currentTarget's node document's relevant global object if event's
-/// currentTarget is a node; otherwise event's currentTarget's relevant
-/// global object" (lane evt657 round 3, GitHub #657). The spec asks it for
-/// every listener, and every listener of one inner invoke has the same
-/// currentTarget, whose node document only adoption changes - which a
-/// listener can do. So each listener reads the node document again, off the
-/// node (`targetGlobalDocument`: the loads Node.ownerDocument's getter
-/// makes), and the realm and its Window are looked up only for a document
-/// they were not found for: once per inner invoke, about 150 instructions a
-/// listener less than the getter and the lookup made each time. Whether the
-/// Window's Document is fully active is not kept: `globalsFullyActive` asks
-/// it before every listener, since a listener can end it.
-const TargetGlobal = struct {
-    /// The document - or non-node target - `realm` and `window` are of, and
-    /// its slab generation (a slot freed and given out again under a
-    /// listener is another document); null before the first listener asked.
-    of: ?*runtime.Instance = null,
-    generation: u64 = 0,
-    realm: runtime.Context = undefined,
-    window: ?*runtime.Instance = null,
-
-    fn find(self: *TargetGlobal, current_target: *runtime.Instance) void {
-        const document = targetGlobalDocument(current_target);
-        const generation = runtime.SlabAllocator.generationOf(document);
-        if (self.of == document and self.generation == generation) return;
-        self.of = document;
-        self.generation = generation;
-        self.realm = document.ctx;
-        self.window = windowOfRealm(self.realm);
-        dom_module.event_listener_list.DispatchCounts.count(current_target, .target_window_lookups);
-    }
+/// What is known of a listener's callback object before its call: its
+/// function realm, null where the engine cannot name it, and whether it is a
+/// script function of that realm (`ScriptCallback.of_context`).
+const ListenerRealm = struct {
+    realm: ?runtime.Context,
+    script_function: bool = false,
 };
+
+/// Where the walk of a list read a listener last.
+const ListenerPlace = struct { list: listener_list.List, cursor: listener_list.Cursor };
+
+/// What DOM inner invoke steps 2.6-2.8 ask of a global, targetGlobal or
+/// listenerGlobal: the Window it is, if it is one, and whether it lets the
+/// listener run - "If targetGlobal or listenerGlobal is a Window object
+/// whose associated Document is not fully active, then continue."
+const RealmGlobal = struct {
+    window: ?*runtime.Instance,
+    runs: bool,
+};
+
+/// `realm`'s global object, asked before every listener: a listener can
+/// remove the frame a later one lives in. One compare while the realm knows
+/// its Window to be fully active (dom.document_activity.knownActiveWindow:
+/// whatever changes that moves the Browser's activity epoch).
+inline fn realmGlobal(realm: runtime.Context) RealmGlobal {
+    if (dom_module.document_activity.knownActiveWindow(realm)) |window| return .{ .window = window, .runs = true };
+    return findRealmGlobal(realm);
+}
+
+fn findRealmGlobal(realm: runtime.Context) RealmGlobal {
+    @branchHint(.cold);
+    const window = windowOfRealm(realm) orelse return .{ .window = null, .runs = true };
+    const active = windowFullyActive(window);
+    if (active) dom_module.document_activity.keepWindow(realm, window);
+    return .{ .window = window, .runs = active };
+}
+
+/// Steps 2.6 and 2.8 for targetGlobal: "event's currentTarget's node
+/// document's relevant global object if event's currentTarget is a node;
+/// otherwise event's currentTarget's relevant global object". Every listener
+/// of an inner invoke has the same currentTarget, but a listener can adopt
+/// it into another document, so the node document is read off the node
+/// before each (`targetGlobalDocument`: the loads Node.ownerDocument's
+/// getter makes). `listener_realm`'s global was asked just before, and lets
+/// the listener run: the same realm is not asked again.
+fn targetGlobalRuns(current_target: *runtime.Instance, listener_realm: runtime.Context) bool {
+    const realm = targetGlobalDocument(current_target).ctx;
+    if (realm == listener_realm and realm.hasEngine()) return true;
+    // One that has ended - a removed frame's - has no global left to ask,
+    // and its Window's associated Document was destroyed with it: not fully
+    // active. A retired realm keeps its agent; a context that never had an
+    // engine (native parsing) has none and no realm to end
+    // (KeptInstance.get draws the same line).
+    if (!realm.hasEngine() and realm.agent != null) return false;
+    return realmGlobal(realm).runs;
+}
 
 /// The instance whose realm is step 2.6's targetGlobal's: `current_target`'s
 /// node document while it lives, `current_target` itself for a document, a

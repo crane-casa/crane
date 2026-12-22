@@ -475,8 +475,7 @@ test "WeakRef: null once the node's slab slot is freed or reissued, and for a ga
     try testing.expect(node.rc_flags.garbage);
     try testing.expect(weak.get(&fixture.ledger) == null);
 
-    // Freed and reissued: the generation is not the one the WeakRef took. The
-    // slots claimed before go back first, so that a new element takes it.
+    // Freed and reissued: the generation is not the one the WeakRef took.
     node.rc_flags.garbage = false;
     try testing.expectEqual(node, weak.get(&fixture.ledger).?);
     // The born reference went above (`creator.release`): the node's own
@@ -484,9 +483,15 @@ test "WeakRef: null once the node's slab slot is freed or reissued, and for a ga
     node.rc_flags.creator = false;
     dom.node_creation.destroyUninserted(instance);
     try testing.expect(weak.get(&fixture.ledger) == null);
-    (try fixture.nodes.scope.heapEngine()).returnClaims();
-    const newcomers = [2]*NodeBase{ try fixture.nodes.bare(.element), try fixture.nodes.bare(.element) };
-    try testing.expect(real_nodes.instanceOf(newcomers[0]) == instance or real_nodes.instanceOf(newcomers[1]) == instance);
+    // Elements are made until one takes the slot: with the claimed slots given
+    // back, at most as many as are free.
+    const heap = try fixture.nodes.scope.heapEngine();
+    heap.returnClaims();
+    const slots = heap.instanceCounts();
+    const reissued = for (0..slots.capacity - slots.live) |_| {
+        if (real_nodes.instanceOf(try fixture.nodes.bare(.element)) == instance) break true;
+    } else false;
+    try testing.expect(reissued);
     try testing.expect(weak.get(&fixture.ledger) == null);
 }
 

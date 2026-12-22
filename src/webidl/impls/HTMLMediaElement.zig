@@ -66,7 +66,8 @@ pub const InternalState = struct {
     src_url: ?[]const u8 = null,
     src_object: ?typedefs.MediaProvider = null,
     object_edge: same_object.Traced = .{ .slot = .{ .name = "srcObject" } },
-    error_object: ?*runtime.Instance = null,
+    /// The MediaError `error` answers (`errorObject`).
+    error_link: ?same_object.Link = null,
     error_edge: same_object.Traced = .{ .slot = .{ .name = "error" } },
     before: ?same_object.Link = null,
     after: ?same_object.Link = null,
@@ -81,7 +82,7 @@ pub const InternalState = struct {
     progress: @import("html_core").media.Progress = .{},
     progress_timer: @import("html_core").media.Deadline(runtime.TimerInterface) = .{},
     stall_timer: @import("html_core").media.Deadline(runtime.TimerInterface) = .{},
-    text_tracks: ?*runtime.Instance = null,
+    /// The list `textTracks` answers (`textTracks`).
     tracks_keep: same_object.KeptChild = .{},
     tracks: @import("html_core").media.track_selection.State = .{},
     fetch_document: ?same_object.Link = null,
@@ -369,7 +370,7 @@ pub const InternalState = struct {
                         return;
                     };
                     self.load.error_code = .source_not_supported;
-                    self.error_object = error_object;
+                    self.error_link = .to(error_object);
                 }
                 self.activity.queuePlay(@backingInt(Kind.failure), self.load.generation, "error", &self.pending_play, "NotSupportedError") catch {
                     self.cancel();
@@ -756,7 +757,7 @@ pub const InternalState = struct {
         // (track-element/track-active-cues.html: no cue is active when the
         // media fails to load).
         const no_data = self.load.ready == .nothing;
-        if (self.text_tracks) |list| {
+        if (self.textTracks()) |list| {
             const tracks = try interfaces.TextTrackList.get_length(list);
             for (0..tracks) |track_index| {
                 const track = try interfaces.TextTrackList.call_getter(list, @intCast(track_index));
@@ -865,11 +866,22 @@ pub const InternalState = struct {
         for (other.items) |tracked| hooks.setCueActive(tracked.cue, false);
     }
 
+    /// The two objects the element keeps for its attributes, while they live:
+    /// the end of the realm one was wrapped in frees it, and the element can
+    /// outlive that.
+    fn textTracks(self: *const InternalState) ?*runtime.Instance {
+        return self.tracks_keep.get();
+    }
+    fn errorObject(self: *const InternalState) ?*runtime.Instance {
+        const link = self.error_link orelse return null;
+        return if (link.isLive()) link.instance else null;
+    }
+
     /// Unset the active flag of every cue of every text track - "whenever
     /// the media element's readyState is changed back to HAVE_NOTHING"
     /// (4.8.11.11.1).
     fn deactivateCues(self: *InternalState) void {
-        const list = self.text_tracks orelse return;
+        const list = self.textTracks() orelse return;
         const tracks = interfaces.TextTrackList.get_length(list) catch return;
         for (0..tracks) |track_index| {
             const track = interfaces.TextTrackList.call_getter(list, @intCast(track_index)) catch return;
@@ -1121,7 +1133,7 @@ pub fn deinit(instance: *runtime.Instance) void {
         self.cancel();
         self.object_edge.release(instance);
         self.error_edge.release(instance);
-        if (self.text_tracks) |list| self.tracks_keep.release(list, severList);
+        if (self.textTracks()) |list| self.tracks_keep.release(list, severList);
         self.activity.detach();
         self.activity.maybeFree();
     }
@@ -1222,7 +1234,7 @@ fn documentAbortSteps(context: ?*anyopaque) void {
         self.cancel();
         return;
     };
-    self.error_object = object;
+    self.error_link = .to(object);
     self.event("abort") catch {
         self.cancel();
         return;
@@ -1706,7 +1718,7 @@ fn runTask(context: *anyopaque, task: *common.Task) void {
                 self.cancel();
                 return;
             };
-            self.error_object = object;
+            self.error_link = .to(object);
             if (task.event) |event| event.dispatch();
             self.finish(task.generation);
         },
@@ -1723,7 +1735,7 @@ fn runTask(context: *anyopaque, task: *common.Task) void {
         },
         .failure => {
             if (!self.load.runDedicatedFailure(task.generation)) return;
-            if (self.error_object == null) {
+            if (self.errorObject() == null) {
                 const error_object = hooks.createError(instance.ctx, .source_not_supported) catch {
                     self.cancel();
                     return;
@@ -1734,7 +1746,7 @@ fn runTask(context: *anyopaque, task: *common.Task) void {
                     self.cancel();
                     return;
                 };
-                self.error_object = error_object;
+                self.error_link = .to(error_object);
             }
             if (task.event) |event| event.dispatch();
             task.rejectPromises("NotSupportedError");
@@ -1847,7 +1859,7 @@ fn loadAlgorithm(instance: *runtime.Instance) anyerror!void {
     // flag (4.8.11.11.1), as Blink's CueTimeline::OnReadyStateReset does.
     if (reset.forget_tracks) self.deactivateCues();
     self.syncDelay();
-    self.error_object = null;
+    self.error_link = null;
     self.error_edge.release(instance);
     setCursor(self, null, null);
     self.candidate = null;
@@ -1934,7 +1946,7 @@ pub fn call_canPlayType(instance: *runtime.Instance, mime: runtime.DOMString) an
     };
 }
 pub fn get_error(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return data(instance).error_object;
+    return data(instance).errorObject();
 }
 pub fn get_currentSrc(instance: *runtime.Instance) anyerror!runtime.USVString {
     return instance.ctx.allocator.dupe(u8, data(instance).load.currentSrc());
@@ -2100,13 +2112,13 @@ pub fn get_videoTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const self = data(instance);
-    const made_now = self.text_tracks == null;
-    if (made_now) {
+    const kept = self.textTracks();
+    const made_now = kept == null;
+    const list = kept orelse made: {
         const list = try hooks.createTextTrackList(instance.ctx);
-        self.text_tracks = list;
         self.tracks_keep.made(list);
-    }
-    const list = self.text_tracks.?;
+        break :made list;
+    };
     self.tracks_keep.handOut(instance, list, .{ .name = "textTracks" }) catch |err| {
         // The hand-out's edge could not be drawn (its wrap ran out of memory;
         // engine.traceChildChecked leaves the list unwrapped). A list made in
@@ -2116,7 +2128,6 @@ pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // the owner names the child). One made earlier stays the element's,
         // and the next read hands it out again.
         if (made_now) {
-            self.text_tracks = null;
             self.tracks_keep = .{};
             runtime.gc.releaseOwned(list);
         }

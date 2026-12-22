@@ -1,0 +1,32 @@
+# V8's OWN HEADER CODE CARRIES NO C SANITIZER CHECK IN THE SHIPPED BUILD.
+#
+# What is off: the undefined-behaviour checks (clang's -fsanitize=undefined, a
+# trap in the shipped build) inside functions that V8's public headers define
+# inline, where v8_wrapper.cpp compiles them - a null or misaligned handle slot
+# read by Local, Global, ReturnValue or the callback info classes, mostly.
+#
+# Where: the builds of Crane as it ships - the release crane, which the
+# performance suite times too, the production WPT runner and the embeddable
+# library (crane-lib-release's libcrane.a) - by one setting
+# (tests/wpt_runner/build_mode.zig, RunnerModes.engine_headers_checked). The
+# Debug, test and bug-finding builds never pass this list, the library's own
+# Debug build included: they check V8's headers as they check everything else.
+#
+# Whose decision: the user's, 2026-12-21, and 2026-12-22 for the library
+# (GitHub #748), on this measurement:
+# 1.7% fewer instructions over the performance suite, against an empty handle
+# that stops at a fault at address 0 instead of at a named check.
+#
+# How far: V8's headers and nothing else. Crane's own C++ keeps every check in
+# every build, and so do Chromium's libc++ and ICU. A line here for any other
+# code - and any other C or C++ library built without its checks - is a new
+# decision for the user, not an edit.
+#
+# clang's format (Sanitizer special case list): a function is matched by the
+# path of the file that defines it. tests/v8/header_checks_test.zig runs both
+# sides of the line in each build.
+[undefined]
+src:*/include/v8.h
+src:*/include/v8-*.h
+src:*/include/cppgc/*
+src:*/include/libplatform/*

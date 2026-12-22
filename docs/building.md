@@ -108,6 +108,19 @@ zig build test -j2                   # unit and integration tests, codegen-check
 zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
 ```
 
+### What the shipped build checks
+
+The release crane, the production WPT runner and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
+
+| Without checks | Where it says so | Decided |
+|---|---|---|
+| zlib | `src/platform/kit/curl/curl_build.zig`, `shipped_zlib_sanitize_c` | 2026-12-20 |
+| V8's own header code, where `v8_wrapper.cpp` compiles its inline functions | `src/runtime/engines/v8/build/unchecked_headers.txt`, which names the headers by path | 2026-12-21, and 2026-12-22 for the library, [#748](https://github.com/crane-casa/crane/issues/748) |
+
+Leaving the checks out of anything else, Crane's own C++ above all, is a new decision for the user. The unit tests, the bug-finding runner and the library's Debug build (`crane-lib`) check everything, V8's headers included. What that means for a crash: an empty V8 handle in the shipped build is a fault at address 0, where the bug-finding runner names the failed check.
+
+The configure step refuses a build that differs from its configuration here, by name: `wpt_runner compiles the engine's header code with the C sanitizer's checks; its modes say without`.
+
 ## Running the Web Platform Tests
 
 WPT is the submodule `tests/wpt` ([crane-casa/wpt](https://github.com/crane-casa/wpt)); its upstream files are never edited, and Crane's own testharness tests are in `tests/wpt/crane/`.

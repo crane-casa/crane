@@ -4936,7 +4936,7 @@ pub fn call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Instance
     };
     // 6. "Return a live CSSStyleProperties object" - computed and readonly,
     // its owner node obj.
-    return interfaces.CSSStyleProperties.initWith(internal.allocator, instance.ctx, .{ .computed_for = target });
+    return interfaces.CSSStyleProperties.initWith(instance.ctx.allocator, instance.ctx, .{ .computed_for = target });
 }
 
 /// The pseudo-element `text` names when it parses as a

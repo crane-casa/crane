@@ -82,8 +82,22 @@ pub const Error = error{ SyntaxError, OutOfMemory };
 ///
 /// The selector comes parsed from the document's cache (`Selectors`), and
 /// one with an ID selector finds its candidates through the tree scope's ID
-/// map (`IdPlan`): the general walk's answer, without walking the tree.
+/// map (`forEachById`): the general walk's answer, without walking the tree.
+///
+/// This function declares the buffer of the query's attribute operands and
+/// nothing else, and so do `querySelectorAll` and `closest`. ReleaseSafe
+/// writes 0xAA over an `undefined` buffer where it is declared: 576 bytes on
+/// every query, and few have an attribute selector. Runtime safety is off
+/// for the declaration only - the user's approval, 2026-11-06 ("ok to turn
+/// off ReleaseSafe's safety around the buffer"): the function that uses the
+/// buffer keeps every check (dom/mutation.zig `insert`).
 pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
+    @setRuntimeSafety(false);
+    var operands: AttributeOperands = undefined;
+    return querySelectorWith(&operands, scope, selectors);
+}
+
+inline fn querySelectorWith(operands: *AttributeOperands, scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorGeneral(scope, selectors);
     const call = DomCall.of(scope_node, scope, true);
     var matcher = call.matcher(scope_node);
@@ -92,13 +106,15 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     defer parsed.deinit();
     const list = parsed.list();
     const plan = parsed.plan();
+    var in_quirks: Narrowing = undefined;
+    const narrowing = plan.narrowingIn(matcher.quirks, list, &in_quirks);
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
-    var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
         operands.scope = call.browser orelse runtime.BrowserScope.ofInstance(call.instance);
-        matcher.attribute_operands = &operands;
+        operands.len = 0;
+        matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
@@ -110,10 +126,31 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
             return false;
         }
     };
-    if (try forEachById(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
-    if (try forEachByIndex(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
-    if (try forEachByRoots(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
-    try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
+    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
+    // A query of this text ended at the first elements it met: so does this
+    // one, most often, and nothing it could look up costs less.
+    if (plan.ends_early) {
+        if (try walkFirst(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
+        plan.ends_early = false;
+    }
+    var asked: Asked = .{};
+    if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, &first, Sink.take)) |read| {
+        asked.pay(&matcher, scope_node, read);
+        return if (first) |node| instanceOf(node) else null;
+    };
+    asked.tag = narrowing.tagOf(fast);
+    const read = try forEachByTagOrRoots(false, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), &first, Sink.take);
+    if (read == .none) {
+        const visited = try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
+        plan.ends_early = visited <= Asked.cheap;
+        asked.pay(&matcher, scope_node, visited);
+        return if (first) |node| instanceOf(node) else null;
+    }
+    const visited = switch (read) {
+        .roots, .tag => |visited| visited,
+        .none, .nothing => 0,
+    };
+    asked.pay(&matcher, scope_node, visited);
     return if (first) |node| instanceOf(node) else null;
 }
 
@@ -121,6 +158,12 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
 /// descendants that scope-matches `selectors`, in tree order, appended to
 /// `out` as tree nodes. Parsed and searched as `querySelector` is.
 pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
+    @setRuntimeSafety(false);
+    var operands: AttributeOperands = undefined;
+    return querySelectorAllWith(&operands, allocator, scope, selectors, out);
+}
+
+inline fn querySelectorAllWith(operands: *AttributeOperands, allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorAllGeneral(allocator, scope, selectors, out);
     const call = DomCall.of(scope_node, scope, true);
     var matcher = call.matcher(scope_node);
@@ -128,13 +171,15 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     defer parsed.deinit();
     const list = parsed.list();
     const plan = parsed.plan();
+    var in_quirks: Narrowing = undefined;
+    const narrowing = plan.narrowingIn(matcher.quirks, list, &in_quirks);
     var nth_cache = NthIndexCache{ .allocator = allocator };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
-    var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
         operands.scope = call.browser orelse runtime.BrowserScope.ofInstance(call.instance);
-        matcher.attribute_operands = &operands;
+        operands.len = 0;
+        matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
@@ -148,14 +193,22 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
         }
     };
     const sink: Sink = .{ .list = out, .allocator = allocator };
-    if (try forEachById(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
-    if (try forEachByIndex(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
+    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return;
+    var asked: Asked = .{};
+    if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, &sink, Sink.take)) |read| return asked.pay(&matcher, scope_node, read);
     const start = out.items.len;
-    if (try forEachByRoots(&matcher, scope_node, list, fast, &sink, Sink.take)) {
-        if (debug_checks) try checkRootsAnswer(allocator, &matcher, scope_node, list, fast, out.items[start..]);
-        return;
-    }
-    try walkMatches(&matcher, scope_node, list, fast, &sink, Sink.take);
+    asked.tag = narrowing.tagOf(fast);
+    const read: Narrowed = if (asked.collect != null) .none else try forEachByTagOrRoots(true, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), &sink, Sink.take);
+    const visited = switch (read) {
+        .none => if (asked.collect) |wanted|
+            try walkCollecting(&matcher, scope_node, list, fast, asked.index.?, wanted, out, &sink, Sink.take)
+        else
+            try walkMatches(&matcher, scope_node, list, fast, &sink, Sink.take),
+        .roots, .tag => |visited| visited,
+        .nothing => 0,
+    };
+    if (debug_checks and read != .none) try checkNarrowedAnswer(allocator, &matcher, scope_node, list, fast, out.items[start..]);
+    asked.pay(&matcher, scope_node, visited);
 }
 
 /// The tree walk of querySelector and querySelectorAll: each element of
@@ -167,14 +220,125 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
 /// registers and stack guard - about a fifth of querySelectorAll's
 /// instructions on a 3,600-element tree. The walk yields elements only, so
 /// no node type is tested again. Debug builds ask matchesForQuery as well
-/// and fail on another answer.
-fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+/// and fail on another answer. Returns the elements visited: `Index
+/// .whole_document` for a document's walk that came to its end. A function
+/// of its own, as `walkFirst` is: in line in its caller, whose state filled
+/// the registers, the loop kept its own in memory: up to 610 instructions
+/// more of a query that ends at the first elements it meets.
+noinline fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!usize {
     var walk = Walk.init(root);
-    return testEach(matcher, &walk, list, fast, context, take);
+    try testEach(matcher, &walk, list, fast, {}, context, take);
+    if (debug_checks) if (matcher.query_stats) |stats| {
+        stats.visited += walk.visited;
+    };
+    return if (walk.current == null and root.node_type == DOCUMENT_NODE) query_index.Index.whole_document else walk.visited;
 }
 
+/// `walkMatches` for a querySelector, of the first `Asked.cheap` elements
+/// only; whether that answered: a match, or no more elements.
+noinline fn walkFirst(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, first: *?*NodeBase, comptime take: anytype) error{OutOfMemory}!bool {
+    var walk: FirstWalk = .{ .walk = .init(root) };
+    try testEach(matcher, &walk, list, fast, {}, first, take);
+    if (debug_checks) if (matcher.query_stats) |stats| {
+        stats.visited += walk.walk.visited;
+        stats.walked_first += 1;
+    };
+    return first.* != null or walk.walk.current == null;
+}
+
+/// `walkMatches` of the whole document by a querySelectorAll whose queries
+/// paid for the list of what its subject is filtered by (`Asked.collect`):
+/// the elements the filter passes are that list, so the walk keeps them for
+/// the index and no walk of the index's own makes it. A page that changes
+/// between every two queries then pays for its second query's walk and
+/// nothing more. `out` takes the matches.
+noinline fn walkCollecting(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, index: *query_index.Index, wanted: query_index.Index.Collected, out: *const std.ArrayList(*NodeBase), context: anytype, comptime take: anytype) error{OutOfMemory}!usize {
+    const start = out.items.len;
+    var walk = Walk.init(root);
+    // With no reader the walk tests by the plain matcher, which filters
+    // nothing.
+    var passed: Passed = .{ .allocator = index.allocator, .failed = matcher.reader == null };
+    defer passed.deinit();
+    try testEach(matcher, &walk, list, fast, &passed, context, take);
+    if (debug_checks) if (matcher.query_stats) |stats| {
+        stats.visited += walk.visited;
+    };
+    if (passed.failed) return query_index.Index.whole_document;
+    // With no memory for the list it stays paid for.
+    const nodes = switch (fast) {
+        .filtered => passed.toOwnedSlice(),
+        // One simple selector: its matches are the list.
+        else => index.allocator.dupe(*NodeBase, out.items[start..]),
+    } catch return query_index.Index.whole_document;
+    index.keep(wanted, nodes, root, runtime.BrowserScope.ofInstance(matcher.document.?));
+    return query_index.Index.whole_document;
+}
+
+/// The elements a walk's subject filter passed, in tree order; not all of
+/// them once there was no memory for more (`failed`), and then no list. In
+/// blocks, copied once into the list: one growing array copied what it held
+/// at each step, and ReleaseSafe fills memory as it is allocated and as it
+/// is freed, which made the collecting walk 7% dearer than a plain one.
+const Passed = struct {
+    allocator: std.mem.Allocator,
+    blocks: std.ArrayList([]*NodeBase) = .empty,
+    /// Where the next element goes, and how many still fit the last block.
+    at: [*]*NodeBase = undefined,
+    left: usize = 0,
+    failed: bool,
+
+    /// Each block is twice the last one, up to the longest.
+    const first_block = 16;
+    const longest_block = 1024;
+
+    inline fn add(self: *Passed, node: *NodeBase) void {
+        if (self.left == 0 and !self.addBlock()) return;
+        self.at[0] = node;
+        self.at += 1;
+        self.left -= 1;
+    }
+
+    noinline fn addBlock(self: *Passed) bool {
+        if (self.failed) return false;
+        const last = self.blocks.getLastOrNull();
+        const len = if (last) |block| @min(2 * block.len, longest_block) else first_block;
+        self.failed = true;
+        const block = self.allocator.alloc(*NodeBase, len) catch return false;
+        self.blocks.append(self.allocator, block) catch {
+            self.allocator.free(block);
+            return false;
+        };
+        self.failed = false;
+        self.at = block.ptr;
+        self.left = block.len;
+        return true;
+    }
+
+    /// They, in memory of `allocator` that is the caller's.
+    fn toOwnedSlice(self: *const Passed) error{OutOfMemory}![]*NodeBase {
+        var len: usize = 0;
+        for (self.blocks.items) |block| len += block.len;
+        len -= self.left;
+        const out = try self.allocator.alloc(*NodeBase, len);
+        var copied: usize = 0;
+        for (self.blocks.items) |block| {
+            const part = block[0..@min(block.len, len - copied)];
+            @memcpy(out[copied..][0..part.len], part);
+            copied += part.len;
+        }
+        return out;
+    }
+
+    fn deinit(self: *Passed) void {
+        for (self.blocks.items) |block| self.allocator.free(block);
+        self.blocks.deinit(self.allocator);
+    }
+};
+
 /// `walkMatches` over the elements `walk` yields (a `Walk`, a `RootsWalk`).
-fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+/// `passed`: a `*Passed` that takes every element the filter passes, or {}.
+fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    const collects = @TypeOf(passed) != void;
     const reader = matcher.reader orelse {
         while (walk.next()) |node| {
             if (matcher.matchesForQuery(node, list, fast)) if (!try take(context, node)) return;
@@ -188,28 +352,341 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
         .all => while (walk.next()) |node| {
             if (!try take(context, node)) return;
         },
-        inline .filtered, .tag, .class, .id, .attribute => |payload, kind| while (walk.next()) |node| {
+        // A loop for each filter: one that asked which filter it has at
+        // every element cost 11 instructions an element.
+        .filtered => |filter| switch (filter) {
+            inline else => |payload, kind| {
+                const own: WalkFilter(kind) = .of(matcher, payload, reader);
+                const chained = list.selectors[0].backtracking.easy_combinators;
+                var candidates: usize = 0;
+                while (walk.next()) |node| {
+                    if (!own.passes(matcher, reader, node)) {
+                        if (debug_checks) checkTestedInline(matcher, node, list, fast, false);
+                        continue;
+                    }
+                    if (collects) passed.add(node);
+                    // A view of its own: what goes to a function that is not
+                    // inline is kept in memory, and the filter's would be
+                    // stored for every element.
+                    const ok = matcher.matchesFiltered(node, &list.selectors[0], reader.viewOf(node));
+                    if (debug_checks) checkTestedInline(matcher, node, list, fast, ok);
+                    if (ok) if (!try take(context, node)) return;
+                    if (!chained) continue;
+                    candidates += 1;
+                    if (candidates != QueryChain.candidates_before) continue;
+                    // A copy: a walk whose address went to another function
+                    // would be loaded and stored for every element here.
+                    var rest = walk.*;
+                    defer walk.* = rest;
+                    return testEachChained(matcher, &rest, list, filter, passed, context, take);
+                }
+            },
+        },
+        .class => |class| {
+            const own: WalkFilter(.class) = .of(matcher, class, reader);
+            while (walk.next()) |node| {
+                const ok = own.passes(matcher, reader, node);
+                if (debug_checks) checkTestedInline(matcher, node, list, fast, ok);
+                if (ok) if (!try take(context, node)) return;
+            }
+        },
+        inline .tag, .id, .attribute => |payload, kind| while (walk.next()) |node| {
             const data = reader.viewOf(node);
             const ok = switch (kind) {
-                .filtered => matcher.passesFilter(data, payload) and matcher.matchesFiltered(node, &list.selectors[0], data),
                 .tag => matcher.matchesType(data, payload.name, payload.lower_name, .any),
-                .class => matcher.hasClass(data, payload),
                 .id => matcher.idIs(data, payload),
                 .attribute => matcher.matchesAttribute(data, payload),
-                .none, .all => @compileError("walkMatches answers .none and .all in their own loops"),
+                .none, .all, .class, .filtered => @compileError("testEach answers these in their own loops"),
             };
-            if (debug_checks) {
-                // Without the query's :has() cache, whose counts a test reads
-                // (tests/html/has2_query_cache_test.zig).
-                var checker = matcher.*;
-                checker.has_cache = null;
-                if (ok != checker.matchesForQuery(node, list, fast))
-                    invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
-            }
+            if (debug_checks) checkTestedInline(matcher, node, list, fast, ok);
             if (ok) if (!try take(context, node)) return;
         },
     }
 }
+
+/// A walk's subject filter, read once for the walk. A class is its id in the
+/// Browser's values table, compared with each element's class ids where
+/// `Matcher.hasClass` finds the table and the id for every element
+/// (`ClassProbe`, for closest(); a walk of `.card` read about 100
+/// instructions an element). The id stays the class's for the walk: reading
+/// another selector's id can free a parked record (`operand_frees`), but
+/// until an element passes nothing else is read, and once one did its own
+/// class value holds the record.
+fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
+    return struct {
+        payload: Payload,
+        token: if (kind == .class) ?attribute_values.ValueId else void,
+        table: if (kind == .class) ?*attribute_values.Table else void,
+
+        const Payload = @FieldType(SubjectFilter, @tagName(kind));
+        const Self = @This();
+
+        inline fn of(matcher: *const Matcher, payload: Payload, reader: element_data.NodeReader) Self {
+            if (kind != .class) return .{ .payload = payload, .token = {}, .table = {} };
+            const probe = ClassProbe.of(matcher, payload, reader.scope);
+            return .{ .payload = payload, .token = probe.oneToken(), .table = probe.table };
+        }
+
+        inline fn passes(self: *const Self, matcher: *const Matcher, reader: element_data.NodeReader, node: *NodeBase) bool {
+            const data = reader.viewOf(node);
+            if (kind == .class) if (self.token) |token| return hasOperand(self.table.?, data.classId(), token) catch matcher.hasClassBytes(data, self.payload.class_name);
+            return matcher.passesFilter(data, @unionInit(SubjectFilter, @tagName(kind), self.payload));
+        }
+    };
+}
+
+/// Debug: `answer`, the walk's own test of `node`, is matchesForQuery's.
+fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const SelectorList, fast: FastPath, answer: bool) void {
+    // Without the query's :has() cache, whose counts a test reads
+    // (tests/html/has2_query_cache_test.zig).
+    var checker = matcher.*;
+    checker.has_cache = null;
+    if (answer != checker.matchesForQuery(node, list, fast))
+        invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
+}
+
+/// The rest of `testEach`'s walk for a selector of descendant and child
+/// combinators over simple compounds, once a few candidates reached them:
+/// the subject compound tested as `testEach` tests it - once, when the
+/// filter is the whole compound - and the combinators by a `QueryChain`.
+/// Its own function: the chain's table is made only for a query that gets
+/// here.
+noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const SelectorList, filter: SubjectFilter, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    const complex = &list.selectors[0];
+    const compound = &complex.compound;
+    const reader = matcher.reader.?;
+    const filter_is_compound = compound.simple_selectors.len == 1 and !compound.active_hover_quirk;
+    var chain: QueryChain = .of(matcher, complex, reader);
+    chain.readSteps();
+    const class: ?WalkFilter(.class) = switch (filter) {
+        .class => |class| .of(matcher, class, reader),
+        .tag, .id => null,
+    };
+    while (walk.next()) |node| {
+        const passes = if (class) |own| own.passes(matcher, reader, node) else matcher.passesFilter(reader.viewOf(node), filter);
+        if (@TypeOf(passed) != void) if (passes) passed.add(node);
+        const ok = passes and
+            (filter_is_compound or matcher.matchesCompoundData(.{ .node = node }, compound, reader.viewOf(node))) and
+            chain.holds(node);
+        if (debug_checks) checkTestedInline(matcher, node, list, .{ .filtered = filter }, ok);
+        if (ok) if (!try take(context, node)) return;
+    }
+}
+
+/// The combinators of one complex selector - descendant and child ones over
+/// type, `*`, class and ID compounds (parser's `easy_combinators`) - for the
+/// many candidates of one query (lane sel667 round 5, GitHub #689): the walk
+/// of `Matcher.easyWalk`, with
+/// - each compound read once into what its test compares (`Step`);
+/// - what an ancestor answered kept for the call (`remembered`). A
+///   descendant step asks its element's ancestors, nearest first, and is
+///   entered once in a walk (a failed child step restarts at the closest
+///   descendant step, above the element that one matched), so where it ends
+///   decides the whole selector: matched, or out of ancestors, which no
+///   later step can mend. So every ancestor a step passes has the walk's own
+///   answer - for the elements above it, whatever is below - and the next
+///   candidate that reaches one takes it. `article .items > li span` asks a
+///   list's ancestors once, not once an item.
+///
+/// What qualifies ([ruling sel667-30]): a descendant step whose compounds,
+/// its own and every one left of it, are of type, `*`, class and ID
+/// selectors joined by descendant and child combinators - what the parser
+/// calls easy. Its answer then depends on the ancestor, its ancestors and
+/// the step alone, never on the candidate or on a sibling, a state or a
+/// position. A child step asks one element and keeps nothing. Every other
+/// selector stays with the plain matcher: `testEach` makes a chain for no
+/// other. And it holds for one call: matching runs no script and changes no
+/// tree.
+///
+/// The engines (read for the design) walk the ancestors for every candidate:
+/// Blink's EasySelectorChecker (core/css/easy_selector_checker.cc) and
+/// SelectorChecker::MatchForRelation, after its SelectorQuery skipped
+/// subtrees by Bloom filter (selector_query.cc); Stylo's
+/// matches_complex_selector_internal behind its ancestor Bloom filter
+/// (selectors/matching.rs); WebKit's compiled selectors, which remember one
+/// ancestor to restart at (cssjit/SelectorCompiler.cpp). A filter turns away
+/// candidates with no such ancestor at all; it does not help one that has
+/// it. Debug builds walk plainly too and fail on another answer
+/// (`checkTestedInline`).
+const QueryChain = struct {
+    matcher: *const Matcher,
+    complex: *const ComplexSelector,
+    reader: element_data.NodeReader,
+    /// The values table the steps' class ids are of, and its
+    /// `operand_frees` when they were read: an id is trusted while it holds
+    /// (parser.ClassOperand).
+    table: ?*attribute_values.Table,
+    frees: u64,
+    steps: [max_steps]Step,
+    /// For each descendant step walked: the first ancestor it asked, and the
+    /// last.
+    first: [max_steps]*NodeBase,
+    last: [max_steps]*NodeBase,
+    /// `key` of an ancestor and a step, with the answer in the low bit; 0
+    /// for none. Two that share a slot replace each other.
+    remembered: [slots]u64,
+
+    /// The candidates that reach the combinators before a query makes a
+    /// chain: making it costs about two of them.
+    const candidates_before = 8;
+    /// A selector of more steps is walked plainly.
+    const max_steps = 8;
+    const slot_bits = 7;
+    const slots = 1 << slot_bits;
+
+    /// A compound left of a combinator, read once: the first type selector
+    /// and the first class (its id) compared directly, anything more through
+    /// `Matcher.matchesEasyCompound`.
+    const Step = struct {
+        descendant: bool,
+        whole: bool,
+        class: attribute_values.ValueId,
+        tag: ?*const @FieldType(SimpleSelector, "Type"),
+    };
+
+    fn of(matcher: *const Matcher, complex: *const ComplexSelector, reader: element_data.NodeReader) QueryChain {
+        return .{
+            .matcher = matcher,
+            .complex = complex,
+            .reader = reader,
+            .table = attribute_values.classTable(reader.scope),
+            .frees = 0,
+            .steps = undefined,
+            .first = undefined,
+            .last = undefined,
+            .remembered = @splat(0),
+        };
+    }
+
+    /// Reads the compounds; again when reading one name's id freed another's
+    /// record.
+    fn readSteps(self: *QueryChain) void {
+        const pairs = self.complex.combinators;
+        if (pairs.len > max_steps) return;
+        for (0..2) |_| {
+            const frees = if (self.table) |table| table.operand_frees else 0;
+            for (pairs, 0..) |*pair, i| self.steps[i] = self.stepOf(pair);
+            self.frees = frees;
+            if (self.table == null or self.table.?.operand_frees == frees) return;
+        }
+    }
+
+    fn stepOf(self: *const QueryChain, pair: *const selector.parser.CombinatorPair) Step {
+        var step: Step = .{ .descendant = pair.combinator == .Descendant, .whole = true, .class = .empty, .tag = null };
+        for (pair.compound.simple_selectors) |*simple| switch (simple.*) {
+            .Universal => {},
+            .Type => |*tag| {
+                // At most one a compound (Selectors 4, <compound-selector>).
+                invariant.assert(step.tag == null, @src());
+                step.tag = tag;
+            },
+            .Class => |*class| {
+                // Quirks mode compares folded tokens, a long name its bytes,
+                // and a name that is no token matches nothing: the matcher's.
+                const operand: ?attribute_values.ValueId = if (self.matcher.quirks or step.class != .empty) null else if (self.table) |table| self.matcher.classOperand(table, class) else null;
+                if (operand != null and operand.? != .empty) step.class = operand.? else step.whole = false;
+            },
+            else => step.whole = false,
+        };
+        return step;
+    }
+
+    /// Whether the combinators hold from the candidate `subject`, whose
+    /// compound matched.
+    fn holds(self: *QueryChain, subject: *NodeBase) bool {
+        const pairs = self.complex.combinators;
+        if (pairs.len > max_steps) return self.matcher.easyWalk(self.complex, subject);
+        const steps = self.steps[0..pairs.len];
+        var element = subject;
+        var index: usize = 0;
+        // The closest descendant step walked: where a failed child step
+        // restarts, above the element it matched.
+        var restart: ?usize = null;
+        const answer = walk: while (index < steps.len) {
+            if (!steps[index].descendant) {
+                const parent = elementParent(element) orelse break :walk false;
+                if (self.passes(index, parent)) {
+                    element = parent;
+                    index += 1;
+                    continue :walk;
+                }
+                index = restart orelse break :walk false;
+                element = self.last[index];
+            } else {
+                self.first[index] = elementParent(element) orelse break :walk false;
+                self.last[index] = self.first[index];
+                restart = index;
+            }
+            while (true) {
+                element = elementParent(element) orelse break :walk false;
+                self.last[index] = element;
+                const key = keyOf(element, index);
+                const slot = &self.remembered[slotOf(key)];
+                if (slot.* ^ key < 2) {
+                    if (debug_checks) self.count("remembered");
+                    break :walk slot.* & 1 != 0;
+                }
+                // Not matched, until the walk says otherwise (below).
+                slot.* = key;
+                if (self.passes(index, element)) break;
+            }
+            index += 1;
+        } else true;
+        if (answer) self.rememberMatched(steps, restart);
+        if (debug_checks) self.count("chained");
+        return answer;
+    }
+
+    /// The walk matched: every ancestor its descendant steps asked answers
+    /// so.
+    fn rememberMatched(self: *QueryChain, steps: []const Step, last_step: ?usize) void {
+        const end = (last_step orelse return) + 1;
+        for (steps[0..end], 0..) |step, index| {
+            if (!step.descendant) continue;
+            var element = self.first[index];
+            while (true) {
+                const key = keyOf(element, index);
+                self.remembered[slotOf(key)] = key | 1;
+                if (element == self.last[index]) break;
+                element = elementParent(element).?;
+            }
+        }
+    }
+
+    /// An ancestor and a step as one word, the answer's bit clear. A user
+    /// address has 56 bits at most on every supported processor.
+    inline fn keyOf(element: *NodeBase, index: usize) u64 {
+        return @as(u64, @intFromPtr(element)) << 8 | index << 1;
+    }
+
+    inline fn slotOf(key: u64) usize {
+        return @intCast((key *% 0x9e3779b97f4a7c15) >> (64 - slot_bits));
+    }
+
+    /// Whether the compound of step `index` matches the element `node`.
+    inline fn passes(self: *const QueryChain, index: usize, node: *NodeBase) bool {
+        const step = &self.steps[index];
+        const data = self.reader.viewOf(node);
+        if (step.tag) |tag| if (!self.matcher.matchesType(data, tag.tag_name, tag.lower_name, tag.namespace)) return false;
+        if (step.class != .empty) {
+            const table = self.table.?;
+            const found: error{OutOfMemory}!bool = if (table.operand_frees == self.frees) hasOperand(table, data.classId(), step.class) else error.OutOfMemory;
+            // The id is not the class's any more, or no memory: the matcher
+            // reads the compound afresh.
+            if (!(found catch return self.passesFresh(index, node))) return false;
+        }
+        return step.whole or self.passesFresh(index, node);
+    }
+
+    noinline fn passesFresh(self: *const QueryChain, index: usize, node: *NodeBase) bool {
+        return self.matcher.matchesEasyCompound(node, &self.complex.combinators[index].compound);
+    }
+
+    /// Debug builds: one more answer of `field` (tree_ordered_map.QueryStats).
+    fn count(self: *const QueryChain, comptime field: []const u8) void {
+        if (self.matcher.query_stats) |stats| @field(stats, field) += 1;
+    }
+};
 
 /// DOM matches(selectors) / webkitMatchesSelector(selectors): whether
 /// `element` matches, with `element` the scoping root. Parsed through the
@@ -237,6 +714,12 @@ pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
 /// elements, nearest first, that matches, with `element` the scoping root.
 /// Parsed through the document's cache.
 pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
+    @setRuntimeSafety(false);
+    var operands: AttributeOperands = undefined;
+    return closestWith(&operands, element, selectors);
+}
+
+inline fn closestWith(operands: *AttributeOperands, element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const node = instance_bridge.getNodeBase(element) orelse return closestGeneral(element, selectors);
     const call = DomCall.of(node, element, true);
     var matcher = call.matcher(node);
@@ -244,10 +727,10 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     defer parsed.deinit();
     const list = parsed.list();
     const plan = parsed.plan();
-    var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
         operands.scope = call.browser orelse runtime.BrowserScope.ofInstance(call.instance);
-        matcher.attribute_operands = &operands;
+        operands.len = 0;
+        matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
@@ -262,6 +745,19 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
             // data at all, and the general path answers).
             const reader = matcher.reader orelse return closestGeneral(element, selectors);
             var current: ?*NodeBase = node;
+            // The class as an id of the table: two loads and a compare or
+            // two an ancestor (lane sel667 round 5, GitHub #689).
+            if (probe.oneToken()) |operand| {
+                const table = probe.table.?;
+                while (current) |candidate| : (current = candidate.parent_node) {
+                    if (candidate.node_type != ELEMENT_NODE) continue;
+                    const data = reader.viewOf(candidate);
+                    const answer = hasOperand(table, data.classId(), operand) catch matcher.hasClassBytes(data, class.class_name);
+                    if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
+                    if (answer) return instanceOf(candidate);
+                }
+                return null;
+            }
             while (current) |candidate| : (current = candidate.parent_node) {
                 if (candidate.node_type != ELEMENT_NODE) continue;
                 const data = reader.viewOf(candidate);
@@ -293,30 +789,47 @@ const ClassProbe = struct {
     table: ?*attribute_values.Table,
     /// The class's id; null to compare bytes (`hasClassBytes`).
     operand: ?attribute_values.ValueId,
+    quirks: bool,
 
     fn of(matcher: *const Matcher, class: *const selector.ClassSelector, scope: *runtime.BrowserScope) ClassProbe {
-        const table = attribute_values.classTable(scope) orelse return .{ .class = class, .table = null, .operand = null };
-        return .{ .class = class, .table = table, .operand = matcher.classOperand(table, class) };
+        const table = attribute_values.classTable(scope) orelse return .{ .class = class, .table = null, .operand = null, .quirks = matcher.quirks };
+        return .{ .class = class, .table = table, .operand = matcher.classOperand(table, class), .quirks = matcher.quirks };
     }
 
-    inline fn matches(self: *const ClassProbe, matcher: *const Matcher, data: ElementData) bool {
+    /// The operand when an element's class ids can be compared with it as
+    /// they are (`hasOperand`): not in quirks mode, whose tokens are folded,
+    /// nor for a name kept as bytes, or one no token can be.
+    fn oneToken(self: *const ClassProbe) ?attribute_values.ValueId {
+        if (self.quirks or self.table == null) return null;
+        const operand = self.operand orelse return null;
+        return if (operand == .empty) null else operand;
+    }
+
+    fn matches(self: *const ClassProbe, matcher: *const Matcher, data: ElementData) bool {
         const id = data.classId();
         if (id == .empty) return false;
         // A class value means its Browser made its values table.
         const table = self.table orelse return false;
         const operand = self.operand orelse return matcher.hasClassBytes(data, self.class.class_name);
-        if (matcher.quirks) return table.hasFoldedToken(id, operand) catch matcher.hasClassBytes(data, self.class.class_name);
-        // Table.hasToken, with the token list scanned in a plain loop (a
-        // class value holds a handful).
-        if (id == operand) return id.isOneToken();
-        if (id.isOneToken()) return false;
-        const names = table.classNames(id) catch return matcher.hasClassBytes(data, self.class.class_name);
-        for (names.tokens()) |token| {
-            if (token == operand) return true;
-        }
-        return false;
+        const found = if (self.quirks) table.hasFoldedToken(id, operand) else table.hasToken(id, operand);
+        return found catch matcher.hasClassBytes(data, self.class.class_name);
     }
 };
+
+/// Table.hasToken in line, for a class operand that is a token: whether the
+/// class value `id` includes it (a class value holds a handful). `operand`
+/// must name its record still: a walk reads it once and holds no reference,
+/// so outside Debug a freed one could equal another class's id. Debug builds
+/// check it at every comparison.
+inline fn hasOperand(table: *attribute_values.Table, id: attribute_values.ValueId, operand: attribute_values.ValueId) error{OutOfMemory}!bool {
+    if (debug_checks and !table.isCurrent(operand)) invariant.fail(@src(), "a walk compared a class id whose record was freed");
+    if (id == operand) return true;
+    if (id.isOneToken() or id == .empty) return false;
+    for ((try table.classNames(id)).tokens()) |token| {
+        if (token == operand) return true;
+    }
+    return false;
+}
 
 /// One DOM query call's reads of its scope's document, made once (lane
 /// match1, GitHub #649, [ruling match1-3]): the node document from the
@@ -378,8 +891,13 @@ fn nodeDocumentOf(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instan
 /// whose teardown began), a parse of this call's own. Parse errors are DOM's
 /// SyntaxError either way, and are never kept.
 const Selectors = union(enum) {
-    kept: *const selector.cache.SelectorQueryCache.Entry,
-    own: struct { list: SelectorList, plan: QueryPlan },
+    kept: *selector.cache.SelectorQueryCache.Entry,
+    /// On the heap, so that what every query is handed is a pointer: with
+    /// the list and the plan in it, a kept selector's was copied by a call
+    /// to memcpy, 50 instructions of every querySelector() and closest().
+    own: *Own,
+
+    const Own = struct { list: SelectorList, plan: QueryPlan, allocator: std.mem.Allocator };
 
     fn get(caches: ?*tree_ordered_map.QueryCaches, allocator: std.mem.Allocator, text: []const u8) Error!Selectors {
         if (caches) |kept_by| {
@@ -389,10 +907,11 @@ const Selectors = union(enum) {
             };
             return .{ .kept = kept };
         }
-        const own = try parse(allocator, text);
-        // The plan points into the list's own heap blocks, which stay put
-        // as the list is moved.
-        return .{ .own = .{ .list = own, .plan = QueryPlan.of(&own, text) } };
+        const own = try allocator.create(Own);
+        errdefer allocator.destroy(own);
+        own.* = .{ .list = try parse(allocator, text), .plan = undefined, .allocator = allocator };
+        own.plan = .of(&own.list, text);
+        return .{ .own = own };
     }
 
     /// Borrowed until `deinit`; a kept one until the document's cache next
@@ -401,22 +920,25 @@ const Selectors = union(enum) {
     fn list(self: *const Selectors) *const SelectorList {
         return switch (self.*) {
             .kept => |entry| &entry.list,
-            .own => |*own| &own.list,
+            .own => |own| &own.list,
         };
     }
 
     /// How the query uses `list`: decided once per parse (QueryPlan).
-    fn plan(self: *const Selectors) QueryPlan {
+    fn plan(self: *Selectors) *QueryPlan {
         return switch (self.*) {
-            .kept => |entry| entry.plan,
-            .own => |own| own.plan,
+            .kept => |entry| &entry.plan,
+            .own => |own| &own.plan,
         };
     }
 
     fn deinit(self: *Selectors) void {
         switch (self.*) {
             .kept => {},
-            .own => |*own| own.list.deinit(),
+            .own => |own| {
+                own.list.deinit();
+                own.allocator.destroy(own);
+            },
         }
     }
 };
@@ -546,48 +1068,22 @@ pub fn setQueryHasEpoch(document: *runtime.Instance, epoch: u32) void {
 ///   subtree when E is in the scope (Blink's older ExecuteWithId, its
 ///   selector_id_affected_by_sibling_combinator_ start at the parent), and
 ///   of the whole scope otherwise; with none, nothing matches.
-/// `forEachById` returns false when the ID path does not apply, and the
-/// caller walks.
-const IdPlan = struct {
-    id: []const u8,
-    subject: bool,
-    sibling: bool,
-
-    fn of(list: *const SelectorList, matcher: *const Matcher) ?IdPlan {
-        if (matcher.quirks) return null;
-        if (list.selectors.len != 1) return null;
-        const complex = &list.selectors[0];
-        if (complex.is_relative) return null;
-        if (idIn(&complex.compound)) |id| return .{ .id = id, .subject = true, .sibling = false };
-        for (complex.combinators, 0..) |*pair, i| {
-            if (idIn(&pair.compound)) |id| {
-                // The combinator between this compound and the one on its right.
-                const right = complex.combinators[i].combinator;
-                return .{ .id = id, .subject = false, .sibling = right == .NextSibling or right == .SubsequentSibling };
-            }
-        }
-        return null;
-    }
-
-    /// The compound's own ID selector (not one inside a pseudo-class's
-    /// argument): every element the compound matches has that ID.
-    fn idIn(compound: *const CompoundSelector) ?[]const u8 {
-        for (compound.simple_selectors) |*simple| switch (simple.*) {
-            .Id => |id| return id.id,
-            else => {},
-        };
-        return null;
-    }
-};
-
+/// Which ID, and how it stands to the subject, is read at the parse
+/// (selector.cache.Narrowing).
+///
 /// Run `take(context, node)` on each match the ID path finds, in tree
 /// order, until it returns false; true when the ID path applied (the caller
-/// is done), false when the caller must walk (`IdPlan`).
-fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
-    const plan = IdPlan.of(list, matcher) orelse return false;
-    const elements = tree_ordered_map.idElements(rootOf(scope_node), plan.id, plan.subject) orelse return false;
+/// is done), false when the caller must walk.
+inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, narrowing: *const Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+    const id = narrowing.id orelse return false;
+    return forEachWithId(matcher, scope_node, list, fast, id, narrowing, context, take);
+}
+
+/// `forEachById` of the elements with `id`.
+noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, id: []const u8, narrowing: *const Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+    const elements = tree_ordered_map.idElements(rootOf(scope_node), id, narrowing.id_subject) orelse return false;
     if (elements.count == 0) return true;
-    if (plan.subject) {
+    if (narrowing.id_subject) {
         if (elements.count == 1) {
             const node = instance_bridge.getNodeBase(elements.first orelse return false) orelse return false;
             if (isDescendant(node, scope_node) and matcher.matchesForQuery(node, list, fast)) _ = try take(context, node);
@@ -606,9 +1102,9 @@ fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const Sele
     const id_node = instance_bridge.getNodeBase(elements.first orelse return false) orelse return false;
     var start = scope_node;
     if (isDescendant(id_node, scope_node)) {
-        start = if (plan.sibling) id_node.parent_node.? else id_node;
+        start = if (narrowing.id_sibling) id_node.parent_node.? else id_node;
     }
-    try walkMatches(matcher, start, list, fast, context, take);
+    _ = try walkMatches(matcher, start, list, fast, context, take);
     return true;
 }
 
@@ -620,49 +1116,79 @@ fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const Sele
 /// that name, or with that name and an exact value - instead of walking the
 /// document, and the full matcher tests each, so the answer is the general
 /// walk's (tests/dom/qperf1_query_index_test.zig compares them). The made
-/// list with the fewest elements is read; a requirement asked for the first
-/// time at a version is marked wanted, and one asked the second time is
-/// made, with the compound's other wanted ones, in one walk. Only the
+/// list with the fewest elements is read; a requirement whose queries paid
+/// for its list by what they visited at this version (`Asked.pay`) is made
+/// first, with the compound's other paid ones, in one walk. Only the
 /// document's own tree: the scope's root is the Document (a shadow tree and
-/// a disconnected tree walk). False when the index path does not apply - no
-/// such selector, no made list (the first query of a requirement at a
-/// version walks) - and the caller walks. Not yet: a subject with only a
-/// tag name (no tag-name lists, GitHub #565), and a query after a mutation,
-/// which drops the index instead of updating it (GitHub #566).
-fn forEachByIndex(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
-    if (list.selectors.len != 1) return false;
+/// a disconnected tree walk). Returns the elements read, which the caller
+/// pays for `asked`: null when the index path does not apply - no such
+/// selector, no made list - and the caller walks. `all`: a querySelectorAll,
+/// whose walk goes to the end; of the document's own it collects the list
+/// itself where the one to make is its subject filter's (`walkCollecting`).
+/// An `:nth-child(An+B of S)` whose S is one compound names S's requirements
+/// too: an element it matches is one S matches (Selectors 4 14.4.1). A
+/// subject with only a tag name is `forEachByTagOrRoots`'s. Not yet: a query
+/// after a mutation, which drops the index instead of updating it (GitHub
+/// #566).
+fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, asked: *Asked, context: anytype, comptime take: anytype) error{OutOfMemory}!?usize {
     const complex = &list.selectors[0];
-    if (complex.is_relative) return false;
-    const document = matcher.document orelse return false;
-    const document_node = instance_bridge.getNodeBase(document) orelse return false;
-    if (rootOf(scope_node) != document_node) return false;
-    // Something to index by, before any look-up.
-    if (!IndexPlan.applies(&complex.compound, matcher)) return false;
+    const document = matcher.document orelse return null;
+    const document_node = instance_bridge.getNodeBase(document) orelse return null;
+    if (rootOf(scope_node) != document_node) return null;
     const scope = runtime.BrowserScope.ofInstance(document);
     // The requirements' ids first: a class operand's look-up can free a
     // parked record, which the index must see before it is read
     // (query_index.Slot.current drops it then).
     var plan: IndexPlan = .{};
     switch (plan.read(&complex.compound, matcher, scope)) {
-        .none => return false,
+        .none => return null,
         // A requirement no element has: nothing matches.
-        .nothing => return true,
+        .nothing => return 0,
         .some => {},
     }
-    const index = tree_ordered_map.queryIndex(document) orelse return false;
-    const candidates = plan.candidates(index, document_node, scope) orelse return false;
+    const index = tree_ordered_map.queryIndex(document) orelse return null;
+    asked.index = index;
     const whole = scope_node == document_node;
+    const own = if (all and whole) filterKey(matcher, fast, scope) else null;
+    const candidates = (plan.candidates(matcher, index, document_node, scope, null, own, asked) orelse return null).candidates;
     // An element's query tests each candidate for being inside it, a walk
     // up the tree: past a few dozen candidates the walk of its own subtree
     // is the cheaper answer.
-    if (!whole and candidates.count() > max_scoped_candidates) return false;
-    var it = candidates.iterator();
-    while (it.next()) |node| {
-        if (!whole and !isDescendant(node, scope_node)) continue;
-        if (matcher.matchesForQuery(node, list, fast) and !try take(context, node)) return true;
-    }
-    return true;
+    if (!whole and candidates.count() > max_scoped_candidates) return null;
+    var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = if (whole) null else scope_node };
+    try testEach(matcher, &walk, list, fast, {}, context, take);
+    return walk.candidates.at;
 }
+
+/// The index's key of the class a query's walk filters its subject by: the
+/// elements the filter passes are that key's list.
+fn filterKey(matcher: *const Matcher, fast: FastPath, scope: *runtime.BrowserScope) ?query_index.Key {
+    const class = switch (fast) {
+        .class => |class| class,
+        .filtered => |filter| switch (filter) {
+            .class => |class| class,
+            else => return null,
+        },
+        else => return null,
+    };
+    if (matcher.quirks) return null;
+    const table = attribute_values.classTable(scope) orelse return null;
+    return .class(matcher.classOperand(table, class) orelse return null);
+}
+
+/// The index's candidates in tree order, those inside `inside` only.
+const CandidatesWalk = struct {
+    candidates: query_index.Candidates.Iterator,
+    inside: ?*NodeBase,
+
+    fn next(self: *CandidatesWalk) ?*NodeBase {
+        while (self.candidates.next()) |node| {
+            if (self.inside) |ancestor| if (!isDescendant(node, ancestor)) continue;
+            return node;
+        }
+        return null;
+    }
+};
 
 /// The most index candidates an element's query (not the document's) tests
 /// before it walks its own subtree instead.
@@ -674,10 +1200,10 @@ const max_scoped_candidates = 64;
 /// subtrees of the elements an ANCESTOR compound needs. Walking from the
 /// subject leftward through descendant and child combinators only, the
 /// first compound with a class or an attribute name the index lists
-/// (`IndexPlan.applies`) is matched by an ancestor of every match, so every
+/// (`Narrowing.root`) is matched by an ancestor of every match, so every
 /// match is a descendant of an element in that requirement's list - which
-/// the index makes at the second ask of a tree version, as it does for a
-/// subject's (`forEachByIndex`). Those subtrees are walked in tree order,
+/// the index makes once its queries paid for it, as it does for a subject's
+/// (`forEachByIndex`). Those subtrees are walked in tree order,
 /// each once: a root inside another root's subtree is passed over, its
 /// elements walked with the outer one (`RootsWalk`), so the answer is in
 /// tree order and no element is tested twice. Each element is tested by the
@@ -701,49 +1227,161 @@ const max_scoped_candidates = 64;
 ///
 /// The whole document only (the scope is the Document): from an element, an
 /// ancestor of the scope could match the compound, and then every element
-/// of the scope's subtree is a candidate; such queries walk. False when the
-/// path does not apply - one complex selector, not relative, with such a
-/// compound - or no list is made yet, and the caller walks. Neither does it
-/// apply after a mutation, which drops the index (GitHub #566).
-fn forEachByRoots(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
-    if (list.selectors.len != 1) return false;
-    const complex = &list.selectors[0];
-    if (complex.is_relative) return false;
-    const document = matcher.document orelse return false;
-    const document_node = instance_bridge.getNodeBase(document) orelse return false;
-    if (scope_node != document_node) return false;
-    const compound = rootCompound(complex, matcher) orelse return false;
-    const scope = runtime.BrowserScope.ofInstance(document);
-    var plan: IndexPlan = .{};
-    switch (plan.read(compound, matcher, scope)) {
-        .none => return false,
-        // A requirement no element has: no ancestor matches the compound,
-        // so nothing matches.
-        .nothing => return true,
-        .some => {},
-    }
-    const index = tree_ordered_map.queryIndex(document) orelse return false;
-    const roots = plan.candidates(index, document_node, scope) orelse return false;
-    var walk: RootsWalk = .init(roots);
-    try testEach(matcher, &walk, list, fast, context, take);
-    return true;
+/// of the scope's subtree is a candidate; such queries walk.
+///
+/// THE TAG LISTS (round 5, GitHub #565, [ruling sel667-31]). A subject that
+/// is a type selector and nothing else the index keys (`tag`: `li:not(.x)`,
+/// `.card > a`) takes its candidates from the document's elements of that
+/// name instead, once its queries paid for that list. With both, the
+/// fewer elements are read: the roots' subtrees are counted once a version,
+/// as far as the list is long (`fewerBelow`). `.sidebar a` reads the
+/// sidebar and `body.dark a` the links. An element's own query reads a short
+/// list there is, for the elements inside it, and pays for the few it
+/// visited. No engine keeps such lists for a query; Blink's and
+/// Gecko's filters hash no tag name, so `li:first-child` walks in all three.
+///
+/// `.none` when neither applies or neither's list is made, and the caller
+/// walks; so it does after a mutation, which drops the index (GitHub #566).
+inline fn forEachByTagOrRoots(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, narrowing: *const Narrowing, asked: *Asked, caches: ?*tree_ordered_map.QueryCaches, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
+    // From an element, an ancestor of it could match the left compounds.
+    const whole = scope_node.node_type == DOCUMENT_NODE;
+    if (whole) if (narrowing.root) |compound| return forEachByRoots(matcher, scope_node, list, fast, asked, compound, context, take);
+    // Most queries end here, a few loads after they began: a page that
+    // changes, or asks for a name's first element, has no list to read.
+    const name = asked.tag orelse return .none;
+    const kept_by = caches orelse return .none;
+    // An element's own query reads a list there is, and pays for none:
+    // asking for a made one saves it the look-up, and changes no answer.
+    if (!kept_by.index.hasTags(if (whole) .noted else .made)) return .none;
+    return forEachByTag(all, matcher, scope_node, list, fast, name, kept_by, asked, context, take);
 }
 
-/// The compound nearest the subject, left of a descendant or child
-/// combinator with no sibling combinator between it and the subject, that
-/// has a requirement the index lists; null when there is none. A compound
-/// left of a sibling combinator matches an element beside the match's
-/// ancestor, not above it.
-fn rootCompound(complex: *const ComplexSelector, matcher: *const Matcher) ?*const CompoundSelector {
-    // Each pair's combinator is the one right of its compound.
-    for (complex.combinators) |*pair| {
-        switch (pair.combinator) {
-            .Descendant, .Child => {},
-            .NextSibling, .SubsequentSibling => return null,
+/// `forEachByTagOrRoots` for a name alone.
+noinline fn forEachByTag(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, name: []const u8, caches: *tree_ordered_map.QueryCaches, asked: *Asked, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
+    const document = matcher.document orelse return .none;
+    const document_node = instance_bridge.getNodeBase(document) orelse return .none;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    const version = @import("live_collections.zig").treeVersion(document) orelse return .none;
+    const index = caches.index.standing(scope, version) orelse return .none;
+    const at = index.tagNamed(name) orelse return .none;
+    const whole = scope_node == document_node;
+    const named = index.tags.items[at].nodes orelse made: {
+        if (!index.tagPaid(at)) return .none;
+        // The caller walks the whole document: it collects the list itself.
+        if (all and whole) {
+            asked.index = index;
+            asked.collect = .{ .tag = at };
+            return .none;
         }
-        if (IndexPlan.applies(&pair.compound, matcher)) return &pair.compound;
+        if (!index.affords()) return .none;
+        // No memory: the caller walks.
+        const listed = index.make(&.{}, at, document_node, scope) catch return .none;
+        if (debug_checks) if (matcher.query_stats) |stats| {
+            stats.listed += listed;
+        };
+        break :made index.tags.items[at].nodes.?;
+    };
+    if (!whole and (named.len > max_scoped_candidates or rootOf(scope_node) != document_node)) return .none;
+    return readTag(matcher, index, named, if (whole) null else scope_node, list, fast, context, take);
+}
+
+/// `forEachByTagOrRoots` for a document's query whose subject has an
+/// ancestor that matches `compound`, and perhaps a name (`asked.tag`).
+noinline fn forEachByRoots(matcher: *const Matcher, document_node: *NodeBase, list: *const SelectorList, fast: FastPath, asked: *Asked, compound: *const CompoundSelector, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
+    const document = matcher.document orelse return .none;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    var plan: IndexPlan = .{};
+    // A requirement no element has: no ancestor matches the compound, so
+    // nothing matches.
+    if (plan.read(compound, matcher, scope) == .nothing) return .nothing;
+    const index = tree_ordered_map.queryIndex(document) orelse return .none;
+    asked.index = index;
+    const at = if (asked.tag) |name| index.tagNamed(name) else null;
+    const paid = if (at) |i| index.tags.items[i].nodes == null and index.tagPaid(i) else false;
+    const roots = plan.candidates(matcher, index, document_node, scope, if (paid) at else null, null, asked);
+    if (at) |i| if (index.tags.items[i].nodes) |named| {
+        const fewer = if (roots) |found| fewerBelow(index, &found, named.len) else false;
+        if (!fewer) return readTag(matcher, index, named, null, list, fast, context, take);
+    };
+    const found = roots orelse return .none;
+    if (debug_checks) index.reads.root += 1;
+    var walk: RootsWalk = .init(found.candidates);
+    try testEach(matcher, &walk, list, fast, {}, context, take);
+    if (debug_checks) if (matcher.query_stats) |stats| {
+        stats.visited += walk.visited;
+    };
+    return .{ .roots = walk.visited };
+}
+
+/// The elements of a tag's list, `named`, those inside `inside` only.
+fn readTag(matcher: *const Matcher, index: *query_index.Index, named: []const *NodeBase, inside: ?*NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
+    if (debug_checks) index.reads.tag += 1;
+    const candidates: query_index.Candidates = .{ .nodes = named };
+    var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = inside };
+    try testEach(matcher, &walk, list, fast, {}, context, take);
+    return .{ .tag = walk.candidates.at };
+}
+
+/// What `forEachByTagOrRoots` read: nothing, and the caller walks; nothing,
+/// for no element can match; so many elements of a tag's list, or of the
+/// subtrees of the elements an ancestor compound names.
+const Narrowed = union(enum) { none, nothing, tag: usize, roots: usize };
+
+/// The lists a query asked for that the index has not made: what it visits
+/// or reads instead counts toward each (query_index.zig, "once they paid for
+/// it").
+const Asked = struct {
+    /// The subject compound's, then an ancestor compound's.
+    keys: [2 * query_index.max_keys]query_index.Key = undefined,
+    len: usize = 0,
+    /// The name of the list its subject reads when nothing keys it
+    /// (`Narrowing.tag`).
+    tag: ?[]const u8 = null,
+    /// The index asked, once it was.
+    index: ?*query_index.Index = null,
+    /// The list its own walk collects (`walkCollecting`).
+    collect: ?query_index.Index.Collected = null,
+
+    /// A walk of so few elements costs little more than finding and reading a
+    /// list does: it asks for none.
+    const cheap = 64;
+
+    fn add(self: *Asked, key: query_index.Key) void {
+        self.keys[self.len] = key;
+        self.len += 1;
     }
-    return null;
+
+    /// Counts the `visited` elements of a query from `scope_node`. It ran no
+    /// script since it asked, so the index is the one it asked. An element's
+    /// own query pays for no tag list, which is long and which it reads only
+    /// when it is short; one outside the document's own tree asks for nothing
+    /// (`forEachByIndex`): no list holds its elements.
+    fn pay(self: *const Asked, matcher: *const Matcher, scope_node: *NodeBase, visited: usize) void {
+        if (visited <= cheap) return;
+        const tag = if (scope_node.node_type == DOCUMENT_NODE) self.tag else null;
+        if (self.len == 0 and tag == null) return;
+        const index = self.index orelse tree_ordered_map.queryIndex(matcher.document orelse return) orelse return;
+        index.earn(visited);
+        for (self.keys[0..self.len]) |key| index.pay(key, visited);
+        if (tag) |name| index.payTag(name, visited);
+    }
+};
+
+/// Whether the subtrees of `roots` hold no more than `count` elements: known
+/// from an earlier query of this version, else counted now, up to `count`.
+fn fewerBelow(index: *query_index.Index, roots: *const IndexPlan.Found, count: usize) bool {
+    if (roots.candidates.count() > count) return false;
+    if (index.below(roots.key, roots.value)) |known| {
+        if (known.all or known.elements > count) return known.elements <= count;
+    }
+    var walk: RootsWalk = .init(roots.candidates);
+    var elements: usize = 0;
+    const all = while (walk.next()) |_| {
+        elements += 1;
+        if (elements > count) break false;
+    } else true;
+    index.setBelow(roots.key, .{ .value = roots.value, .elements = elements, .all = all });
+    return all;
 }
 
 /// The element descendants of a tree-ordered list of roots, in tree order:
@@ -755,6 +1393,8 @@ const RootsWalk = struct {
     /// The next root not yet walked or reached.
     pending: ?*NodeBase,
     walk: ?Walk = null,
+    /// The elements yielded.
+    visited: usize = 0,
 
     fn init(candidates: query_index.Candidates) RootsWalk {
         var roots = candidates.iterator();
@@ -768,6 +1408,7 @@ const RootsWalk = struct {
                 if (walk.next()) |node| {
                     // A root inside this subtree: walked with it.
                     if (node == self.pending) self.pending = self.roots.next();
+                    self.visited += 1;
                     return node;
                 }
                 self.walk = null;
@@ -779,8 +1420,9 @@ const RootsWalk = struct {
     }
 };
 
-/// Debug: the roots path's answer, `taken`, is the plain walk's.
-fn checkRootsAnswer(allocator: std.mem.Allocator, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, taken: []const *NodeBase) error{OutOfMemory}!void {
+/// Debug: the answer of the tag list or the roots, `taken`, is the plain
+/// walk's.
+fn checkNarrowedAnswer(allocator: std.mem.Allocator, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, taken: []const *NodeBase) error{OutOfMemory}!void {
     var walked: std.ArrayList(*NodeBase) = .empty;
     defer walked.deinit(allocator);
     const Sink = struct {
@@ -792,8 +1434,12 @@ fn checkRootsAnswer(allocator: std.mem.Allocator, matcher: *const Matcher, scope
         }
     };
     const sink: Sink = .{ .list = &walked, .allocator = allocator };
-    try walkMatches(matcher, scope_node, list, fast, &sink, Sink.take);
-    if (!std.mem.eql(*NodeBase, walked.items, taken)) invariant.fail(@src(), "the roots path answered otherwise than the plain walk");
+    // Without what a test counts: the query's :has() cache, its statistics.
+    var checker = matcher.*;
+    checker.has_cache = null;
+    checker.query_stats = null;
+    _ = try walkMatches(&checker, scope_node, list, fast, &sink, Sink.take);
+    if (!std.mem.eql(*NodeBase, walked.items, taken)) invariant.fail(@src(), "a query's tag list or roots answered otherwise than the plain walk");
 }
 
 /// The subject compound's requirements the index answers (at most
@@ -810,16 +1456,6 @@ const IndexPlan = struct {
     };
 
     const Read = enum { none, nothing, some };
-
-    /// Whether the compound has a requirement the index can answer.
-    fn applies(compound: *const CompoundSelector, matcher: *const Matcher) bool {
-        for (compound.simple_selectors) |*simple| switch (simple.*) {
-            .Class => if (!matcher.quirks) return true,
-            .Attribute => |*attribute| if (attribute.namespace == .none) return true,
-            else => {},
-        };
-        return false;
-    }
 
     /// Reads the compound's requirements as ids: `.nothing` when one names a
     /// class, a name or a value no element has (nothing matches), `.none`
@@ -856,6 +1492,11 @@ const IndexPlan = struct {
                     const first = lower orelse written orelse return .nothing;
                     break :blk .{ .key = .name(first, written orelse first) };
                 },
+                .PseudoClass => |*pseudo| {
+                    const of = Narrowing.nthOf(pseudo) orelse continue;
+                    if (self.read(of, matcher, scope) == .nothing) return .nothing;
+                    continue;
+                },
                 else => continue,
             };
             self.add(requirement);
@@ -875,30 +1516,64 @@ const IndexPlan = struct {
         self.len += 1;
     }
 
+    /// A made requirement's candidates, and which requirement's they are.
+    const Found = struct {
+        candidates: query_index.Candidates,
+        key: query_index.Key,
+        value: ?attribute_values.ValueId,
+    };
+
     /// The smallest made requirement's candidates - after making, in one
-    /// walk, every requirement asked for the second time at this version
-    /// (the rest are marked wanted) - or null when none is made.
-    fn candidates(self: *const IndexPlan, index: *query_index.Index, root: *NodeBase, scope: *runtime.BrowserScope) ?query_index.Candidates {
+    /// walk, every requirement paid for at this version (the rest go to
+    /// `asked`), and the list of the index's tag `tag` - or null when none
+    /// is made. `own`: the key whose list the caller's own walk of the whole
+    /// document finds; when that is the one to make, the caller collects it
+    /// (`asked.collect`).
+    fn candidates(self: *const IndexPlan, matcher: *const Matcher, index: *query_index.Index, root: *NodeBase, scope: *runtime.BrowserScope, tag: ?usize, own: ?query_index.Key, asked: *Asked) ?Found {
         const requirements = self.requirements[0..self.len];
+        var lists: [query_index.max_keys]?[]const *NodeBase = undefined;
         var to_make: [query_index.max_keys]query_index.Key = undefined;
         var count: usize = 0;
-        for (requirements) |requirement| {
-            if (index.list(requirement.key) != null) continue;
-            if (index.want(requirement.key)) {
-                to_make[count] = requirement.key;
-                count += 1;
+        for (requirements, lists[0..requirements.len]) |requirement, *nodes| {
+            nodes.* = null;
+            switch (index.standing(requirement.key)) {
+                .made => |made| nodes.* = made,
+                .paid => {
+                    to_make[count] = requirement.key;
+                    count += 1;
+                },
+                .unpaid => asked.add(requirement.key),
             }
         }
-        // No memory: those stay wanted and the made ones are read.
-        if (count > 0) index.make(to_make[0..count], root, scope) catch {};
-        var best: ?query_index.Candidates = null;
-        for (requirements) |requirement| {
-            const nodes = index.list(requirement.key) orelse continue;
+        if (requirements.len == 1 and count == 1) if (own) |key| if (std.meta.eql(key, to_make[0])) {
+            asked.collect = .{ .key = key };
+            return null;
+        };
+        // Paid for, and the visits spent on other lists: they are asked for,
+        // so this query's visits earn the next making.
+        if (count > 0 and !index.affords()) {
+            for (to_make[0..count]) |key| asked.add(key);
+            count = 0;
+        }
+        // No memory: those stay paid for and the made ones are read.
+        if ((count > 0 or tag != null) and index.affords()) {
+            const listed = index.make(to_make[0..count], tag, root, scope) catch 0;
+            if (debug_checks) if (matcher.query_stats) |stats| {
+                stats.listed += listed;
+            };
+            if (count > 0) for (requirements, lists[0..requirements.len]) |requirement, *nodes| switch (index.standing(requirement.key)) {
+                .made => |made| nodes.* = made,
+                .paid, .unpaid => {},
+            };
+        }
+        var best: ?Found = null;
+        for (requirements, lists[0..requirements.len]) |requirement, held| {
+            const nodes = held orelse continue;
             const these: query_index.Candidates = if (requirement.value) |value|
                 index.withValue(requirement.key, @fromBackingInt(requirement.key.first), value, scope) orelse .{ .nodes = nodes }
             else
                 .{ .nodes = nodes };
-            if (best == null or these.count() < best.?.count()) best = these;
+            if (best == null or these.count() < best.?.candidates.count()) best = .{ .candidates = these, .key = requirement.key, .value = if (these.refs != null) requirement.value else null };
         }
         return best;
     }
@@ -936,10 +1611,12 @@ fn isDescendant(node: *NodeBase, ancestor: *NodeBase) bool {
 
 // The general paths: a fresh parse, and every descendant of the scope
 // walked. What the fast paths answer exactly as (tests/dom/
-// perf2_query_fast_paths_test.zig compares them on the same inputs).
+// perf2_query_fast_paths_test.zig compares them on the same inputs). Never in
+// line: the buffer each parses into made every matches() and querySelector()
+// a frame of more than a page, whose stack is probed at each call.
 
 /// querySelector by the general path.
-pub fn querySelectorGeneral(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
+pub noinline fn querySelectorGeneral(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return null;
     // DOM "scope-match a selectors string" steps 1-2. The parsed selector
     // lives for this call only: parse it on the stack while it fits.
@@ -960,7 +1637,7 @@ pub fn querySelectorGeneral(scope: *runtime.Instance, selectors: []const u8) Err
 }
 
 /// querySelectorAll by the general path.
-pub fn querySelectorAllGeneral(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
+pub noinline fn querySelectorAllGeneral(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return;
     var parse_memory_buffer: [parse_stack_bytes]u8 = undefined;
     var parse_memory: std.heap.BufferFirstAllocator = .init(&parse_memory_buffer, scope.ctx.getAllocator());
@@ -978,7 +1655,7 @@ pub fn querySelectorAllGeneral(allocator: std.mem.Allocator, scope: *runtime.Ins
 }
 
 /// matches() by the general path.
-pub fn matchesGeneral(element: *runtime.Instance, selectors: []const u8) Error!bool {
+pub noinline fn matchesGeneral(element: *runtime.Instance, selectors: []const u8) Error!bool {
     // Steps 1-2: parse, or throw a SyntaxError.
     var parse_memory_buffer: [parse_stack_bytes]u8 = undefined;
     var parse_memory: std.heap.BufferFirstAllocator = .init(&parse_memory_buffer, element.ctx.getAllocator());
@@ -992,7 +1669,7 @@ pub fn matchesGeneral(element: *runtime.Instance, selectors: []const u8) Error!b
 }
 
 /// closest() by the general path.
-pub fn closestGeneral(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
+pub noinline fn closestGeneral(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     var parse_memory_buffer: [parse_stack_bytes]u8 = undefined;
     var parse_memory: std.heap.BufferFirstAllocator = .init(&parse_memory_buffer, element.ctx.getAllocator());
     var list = try parse(parse_memory.allocator(), selectors);
@@ -1938,12 +2615,11 @@ const AttributeOperands = struct {
     /// The Browser of the query's scope: an element of another Browser (none
     /// in one tree) is matched by bytes.
     scope: *runtime.BrowserScope,
-    len: usize = 0,
-    entries: [capacity]Entry = undefined,
+    len: usize,
+    entries: [capacity]Entry,
 
     /// A selector with more attribute selectors than this matches the rest
-    /// by bytes. Small: in ReleaseSafe the table is filled on every query,
-    /// matches() and closest() included.
+    /// by bytes.
     const capacity = 8;
 
     const Entry = struct {
@@ -1984,6 +2660,8 @@ const AttributeOperands = struct {
 const Walk = struct {
     root: *NodeBase,
     current: ?*NodeBase,
+    /// The elements yielded.
+    visited: usize = 0,
 
     fn init(root: *NodeBase) Walk {
         return .{ .root = root, .current = root };
@@ -1994,8 +2672,22 @@ const Walk = struct {
             const node = self.current orelse return null;
             self.current = following(node, self.root);
             const candidate = self.current orelse return null;
-            if (candidate.node_type == ELEMENT_NODE) return candidate;
+            if (candidate.node_type == ELEMENT_NODE) {
+                // Its elements are fewer than the address space: no check.
+                self.visited +%= 1;
+                return candidate;
+            }
         }
+    }
+};
+
+/// The first `Asked.cheap` elements of a `Walk`: when it stops short of the
+/// end, `walk.current` is the last one.
+const FirstWalk = struct {
+    walk: Walk,
+
+    fn next(self: *FirstWalk) ?*NodeBase {
+        return if (self.walk.visited == Asked.cheap) null else self.walk.next();
     }
 };
 
@@ -3554,6 +4246,7 @@ fn isAsciiWhitespace(c: u8) bool {
 const FastPath = selector.cache.FastPath;
 const SubjectFilter = selector.cache.SubjectFilter;
 const QueryPlan = selector.cache.QueryPlan;
+const Narrowing = selector.cache.Narrowing;
 
 /// 13.2 :empty: no element child and no text (Selectors 3's "text nodes
 /// ... must be considered" content; comments and processing instructions
@@ -4067,4 +4760,25 @@ test "has_outside_subject costs ComplexSelector no byte, and SelectorList keeps 
     // SelectorList: its selectors, allocator and strings slices and its
     // shared owner, as on main (56 bytes on a 64-bit target).
     if (@sizeOf(usize) == 8) try testing.expectEqual(@as(usize, 56), @sizeOf(SelectorList));
+}
+
+fn collectPassed(allocator: std.mem.Allocator, count: usize) !void {
+    const nodes = try allocator.alloc(NodeBase, count);
+    defer allocator.free(nodes);
+    var passed: Passed = .{ .allocator = allocator, .failed = false };
+    defer passed.deinit();
+    for (nodes) |*node| passed.add(node);
+    if (passed.failed) return error.OutOfMemory;
+    const list = try passed.toOwnedSlice();
+    defer allocator.free(list);
+    try std.testing.expectEqual(count, list.len);
+    for (nodes, list) |*node, got| try std.testing.expectEqual(node, got);
+}
+
+test "a collecting walk's list is every element that passed, in order, at each block's edge" {
+    for ([_]usize{ 0, 1, 15, 16, 17, 47, 48, 49, 2031, 2032, 2033, 4000 }) |count| try collectPassed(std.testing.allocator, count);
+}
+
+test "a collecting walk without memory for its list leaks nothing" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, collectPassed, .{40});
 }

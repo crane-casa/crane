@@ -265,13 +265,21 @@ pub const SVGFESpotLightElement = struct {
         Meta.MixinTypes,
         struct {
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_z: ?*runtime.Instance = null,
+            cached_z_generation: u64 = 0,
             cached_pointsAtX: ?*runtime.Instance = null,
+            cached_pointsAtX_generation: u64 = 0,
             cached_pointsAtY: ?*runtime.Instance = null,
+            cached_pointsAtY_generation: u64 = 0,
             cached_pointsAtZ: ?*runtime.Instance = null,
+            cached_pointsAtZ_generation: u64 = 0,
             cached_specularExponent: ?*runtime.Instance = null,
+            cached_specularExponent_generation: u64 = 0,
             cached_limitingConeAngle: ?*runtime.Instance = null,
+            cached_limitingConeAngle_generation: u64 = 0,
             _internal: ?*SVGFESpotLightElementImpl.InternalState = null,
         },
     );
@@ -383,11 +391,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_x) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -397,11 +406,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_y) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -411,11 +421,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_z) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_z_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_z(instance);
         try @import("dom").same_object_cache.made(instance, value, "z", .per_miss);
         state.own.cached_z = value;
+        state.own.cached_z_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -425,11 +436,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_pointsAtX) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtX_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_pointsAtX(instance);
         try @import("dom").same_object_cache.made(instance, value, "pointsAtX", .per_miss);
         state.own.cached_pointsAtX = value;
+        state.own.cached_pointsAtX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -439,11 +451,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_pointsAtY) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtY_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_pointsAtY(instance);
         try @import("dom").same_object_cache.made(instance, value, "pointsAtY", .per_miss);
         state.own.cached_pointsAtY = value;
+        state.own.cached_pointsAtY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -453,11 +466,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_pointsAtZ) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtZ_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_pointsAtZ(instance);
         try @import("dom").same_object_cache.made(instance, value, "pointsAtZ", .per_miss);
         state.own.cached_pointsAtZ = value;
+        state.own.cached_pointsAtZ_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -467,11 +481,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_specularExponent) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_specularExponent_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_specularExponent(instance);
         try @import("dom").same_object_cache.made(instance, value, "specularExponent", .per_miss);
         state.own.cached_specularExponent = value;
+        state.own.cached_specularExponent_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -481,11 +496,12 @@ pub const SVGFESpotLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_limitingConeAngle) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limitingConeAngle_generation)) return cached;
         }
         const value = try SVGFESpotLightElementImpl.get_limitingConeAngle(instance);
         try @import("dom").same_object_cache.made(instance, value, "limitingConeAngle", .per_miss);
         state.own.cached_limitingConeAngle = value;
+        state.own.cached_limitingConeAngle_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

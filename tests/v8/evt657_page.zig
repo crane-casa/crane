@@ -90,6 +90,8 @@ pub const Page = struct {
     realm: runtime.Context,
     context: *dom.browser_state.BrowsingContext,
     frame: ?runtime.Context = null,
+    /// The realm that replaced the page's (`replace`).
+    next: ?runtime.Context = null,
 
     pub fn make() !Page {
         test_process.start();
@@ -104,7 +106,7 @@ pub const Page = struct {
         const hooks: *const engine.HostHooks = &.{};
         const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = hooks, .allocator = testing.allocator });
         errdefer engine.destroyAgent(agent);
-        const realm = try windowRealm(agent, browser);
+        const realm = try windowRealm(agent, browser, .{});
         errdefer engine.destroyWindowRealm(realm, .global_detached);
         const realm_record = realm.getRealm() orelse return error.NoWindow;
         const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
@@ -120,7 +122,12 @@ pub const Page = struct {
         return .{ .own_runtime = own_runtime, .browser = browser, .agent = agent, .realm = realm, .context = context };
     }
 
-    fn windowRealm(agent: *engine.Agent, browser: *runtime.BrowserScope) !runtime.Context {
+    const Place = struct {
+        parent: ?runtime.Context = null,
+        global_this: engine.GlobalThis = .new_window_proxy,
+    };
+
+    fn windowRealm(agent: *engine.Agent, browser: *runtime.BrowserScope, place: Place) !runtime.Context {
         return engine.createWindowRealm(&.{
             .agent_cluster_cross_origin_isolated = true,
             .agent = agent,
@@ -129,6 +136,8 @@ pub const Page = struct {
             .timer = null,
             .origin = "https://evt657.test",
             .browser_scope = browser,
+            .parent = place.parent,
+            .global_this = place.global_this,
             .create_global_object = Host.window,
         });
     }
@@ -138,6 +147,7 @@ pub const Page = struct {
         self.frame = null;
         self.context.releaseByOwner();
         engine.destroyWindowRealm(self.realm, .global_detached);
+        if (self.next) |next| engine.destroyWindowRealm(next, .global_detached);
         engine.destroyAgent(self.agent);
         self.browser.deinit();
         testing.allocator.destroy(self.browser);
@@ -154,9 +164,23 @@ pub const Page = struct {
     /// reaches `parent`'s.
     pub fn frameRealm(self: *Page) !runtime.Context {
         if (self.frame) |frame| return frame;
-        const frame = try windowRealm(self.agent, self.browser);
+        const frame = try windowRealm(self.agent, self.browser, .{});
         self.frame = frame;
         return frame;
+    }
+
+    /// A child realm of the page's, as an iframe's is: it ends with the page
+    /// if it has not ended before.
+    pub fn childRealm(self: *Page) !runtime.Context {
+        return windowRealm(self.agent, self.browser, .{ .parent = self.realm });
+    }
+
+    /// The realm a navigation of the page's navigable makes: its WindowProxy
+    /// is the page's, and the page's realm is its child from now on.
+    pub fn replace(self: *Page) !runtime.Context {
+        const next = try windowRealm(self.agent, self.browser, .{ .global_this = .{ .window_proxy_of = self.realm } });
+        self.next = next;
+        return next;
     }
 
     /// The agent's record (its read-path counts and locked answers).

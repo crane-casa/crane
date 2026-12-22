@@ -68,7 +68,9 @@ pub const RTCIceCandidatePair = struct {
         Meta.MixinTypes,
         struct {
             cached_local: ?*runtime.Instance = null,
+            cached_local_generation: u64 = 0,
             cached_remote: ?*runtime.Instance = null,
+            cached_remote_generation: u64 = 0,
             _internal: ?*RTCIceCandidatePairImpl.InternalState = null,
         },
     );
@@ -172,11 +174,12 @@ pub const RTCIceCandidatePair = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_local) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_local_generation)) return cached;
         }
         const value = try RTCIceCandidatePairImpl.get_local(instance);
         try @import("dom").same_object_cache.made(instance, value, "local", .impl_keeps);
         state.own.cached_local = value;
+        state.own.cached_local_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -186,11 +189,12 @@ pub const RTCIceCandidatePair = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_remote) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) return cached;
         }
         const value = try RTCIceCandidatePairImpl.get_remote(instance);
         try @import("dom").same_object_cache.made(instance, value, "remote", .impl_keeps);
         state.own.cached_remote = value;
+        state.own.cached_remote_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

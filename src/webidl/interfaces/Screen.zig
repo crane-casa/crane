@@ -90,6 +90,7 @@ pub const Screen = struct {
         Meta.MixinTypes,
         struct {
             cached_orientation: ?*runtime.Instance = null,
+            cached_orientation_generation: u64 = 0,
             _internal: ?*ScreenImpl.InternalState = null,
         },
     );
@@ -232,11 +233,12 @@ pub const Screen = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_orientation) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_orientation_generation)) return cached;
         }
         const value = try ScreenImpl.get_orientation(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientation", .per_miss);
         state.own.cached_orientation = value;
+        state.own.cached_orientation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

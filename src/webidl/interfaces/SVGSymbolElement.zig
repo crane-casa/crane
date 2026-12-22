@@ -260,7 +260,9 @@ pub const SVGSymbolElement = struct {
         Meta.MixinTypes,
         struct {
             cached_viewBox: ?*runtime.Instance = null,
+            cached_viewBox_generation: u64 = 0,
             cached_preserveAspectRatio: ?*runtime.Instance = null,
+            cached_preserveAspectRatio_generation: u64 = 0,
             _internal: ?*SVGSymbolElementImpl.InternalState = null,
         },
     );
@@ -365,11 +367,12 @@ pub const SVGSymbolElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_viewBox) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewBox_generation)) return cached;
         }
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
+        state.own.cached_viewBox_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -378,11 +381,12 @@ pub const SVGSymbolElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_preserveAspectRatio) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_preserveAspectRatio_generation)) return cached;
         }
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;
+        state.own.cached_preserveAspectRatio_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -115,6 +115,31 @@ pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.Sanitiz
     return null;
 }
 
+/// How the pinned toolchain's linker can optimize a program for `target` at
+/// link time - what a build that asks for it (build_mode.zig
+/// `RunnerModes.linkTimeOptimization`) gets there - or null: not at all. A
+/// list of the targets it works on: any other gets none until it is tried.
+///
+/// - x86_64 Linux: as one program.
+/// - arm64 Linux: null. LLVM's loop vectorizer stops the toolchain on an
+///   assertion of its own while it optimizes the linked program (LLVM 22,
+///   llvm/lib/Transforms/Vectorize/LoopVectorize.cpp, computeBestVF: "VPlan
+///   cost model and legacy cost model disagreed"): two of its cost models
+///   name different widths for one loop. GitHub #746 has the reduced case.
+/// - macOS: null. The toolchain optimizes at link time only through LLD
+///   ("LTO requires using LLD"), and does not link Mach-O with it ("using LLD
+///   to link macho files is unsupported").
+///
+/// Both to look at again when the pinned toolchain changes: remove the target
+/// from the test below, build the release crane for it, and run it.
+pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
+    if (target.ofmt != .elf) return null;
+    return switch (target.cpu.arch) {
+        .x86_64 => .full,
+        else => null,
+    };
+}
+
 /// -Dsystem-curl: the kit's system-library option, by name, and as a
 /// command-line flag (the root build's check-configure-cache configures with
 /// it).
@@ -603,6 +628,19 @@ test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped
     // every build that detects bugs keeps its build's.
     try testing.expectEqual(@as(?std.zig.SanitizeC, .off), expectedSanitizer("z", true));
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer("z", false));
+}
+
+test "the targets that are optimized at link time: x86_64 Linux, and no other the release is built for" {
+    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode };
+    for ([_]Expected{
+        .{ .target = "x86_64-linux-gnu.2.31", .lto = .full },
+        .{ .target = "aarch64-linux-gnu.2.31", .lto = null },
+        .{ .target = "aarch64-macos.13.0", .lto = null },
+        .{ .target = "x86_64-macos.13.0", .lto = null },
+    }) |expected| {
+        const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
+        try testing.expectEqual(expected.lto, linkTimeOptimization(target));
+    }
 }
 
 test "the linked-versions test is its directory's suite, named as the launcher names every tests/ directory's" {

@@ -320,7 +320,9 @@ pub const HTMLIFrameElement = struct {
         Meta.MixinTypes,
         struct {
             cached_sandbox: ?*runtime.Instance = null,
+            cached_sandbox_generation: u64 = 0,
             cached_permissionsPolicy: ?*runtime.Instance = null,
+            cached_permissionsPolicy_generation: u64 = 0,
             _internal: ?*HTMLIFrameElementImpl.InternalState = null,
         },
     );
@@ -542,11 +544,12 @@ pub const HTMLIFrameElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_sandbox) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sandbox_generation)) return cached;
         }
         const value = if (comptime @hasDecl(HTMLIFrameElementImpl, "get_sandbox")) try HTMLIFrameElementImpl.get_sandbox(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "sandbox" });
         try @import("dom").same_object_cache.made(instance, value, "sandbox", .per_miss);
         state.own.cached_sandbox = value;
+        state.own.cached_sandbox_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -811,11 +814,12 @@ pub const HTMLIFrameElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_permissionsPolicy) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissionsPolicy_generation)) return cached;
         }
         const value = try HTMLIFrameElementImpl.get_permissionsPolicy(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissionsPolicy", .impl_keeps);
         state.own.cached_permissionsPolicy = value;
+        state.own.cached_permissionsPolicy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

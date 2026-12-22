@@ -814,8 +814,7 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // same pointer where nothing could clear it.
     //
     // The Headers object's list IS this request's header list, by reference,
-    // so it keeps this request alive and clears `cached_headers` when it is
-    // collected - see Headers.InternalState.Owner.
+    // so it keeps this request alive - see Headers.InternalState.Owner.
     //
     // Its guard is "request", or "request-no-cors" for a no-cors request
     // (constructor step 32.2; the mode cannot change after).
@@ -824,7 +823,6 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
         .header_list = &internal.request.header_list,
         .guard = guard,
         .owner = instance,
-        .cache_slot = &state.own.cached_headers,
     });
 }
 

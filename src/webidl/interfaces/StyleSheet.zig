@@ -88,6 +88,7 @@ pub const StyleSheet = struct {
         Meta.MixinTypes,
         struct {
             cached_media: ?*runtime.Instance = null,
+            cached_media_generation: u64 = 0,
             _internal: ?*StyleSheetImpl.InternalState = null,
         },
     );
@@ -224,11 +225,12 @@ pub const StyleSheet = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_media) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_media_generation)) return cached;
         }
         const value = try StyleSheetImpl.get_media(instance);
         try @import("dom").same_object_cache.made(instance, value, "media", .per_miss);
         state.own.cached_media = value;
+        state.own.cached_media_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

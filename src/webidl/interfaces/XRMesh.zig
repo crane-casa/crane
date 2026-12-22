@@ -75,6 +75,7 @@ pub const XRMesh = struct {
         Meta.MixinTypes,
         struct {
             cached_meshSpace: ?*runtime.Instance = null,
+            cached_meshSpace_generation: u64 = 0,
             _internal: ?*XRMeshImpl.InternalState = null,
         },
     );
@@ -181,11 +182,12 @@ pub const XRMesh = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_meshSpace) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_meshSpace_generation)) return cached;
         }
         const value = try XRMeshImpl.get_meshSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "meshSpace", .impl_keeps);
         state.own.cached_meshSpace = value;
+        state.own.cached_meshSpace_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

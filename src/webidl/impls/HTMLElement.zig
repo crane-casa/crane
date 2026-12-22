@@ -125,7 +125,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         if (accessOf(instance)) |a| {
             const traced = rare_data.flag(a.holder.*, .internals_traced);
             if (traced) @import("engine").forgetTracedChild(instance, .{ .name = "elementInternals" });
-            if (!traced) if (rare_data.get(a.holder.*, .element_internals)) |internals| runtime.Instance.deinit(internals);
+            if (!traced) if (rare_data.keptGet(a.holder.*, .element_internals)) |internals| runtime.Instance.deinit(internals);
             rare_data.clear(a.holder, .element_internals);
             // element.style's edge, the same way: an element script never
             // wrapped - whose style editing read natively - left its style
@@ -678,11 +678,11 @@ pub fn call_attachInternals(instance: *runtime.Instance) anyerror!*runtime.Insta
 fn ensureInternals(instance: *runtime.Instance) !*runtime.Instance {
     _ = getInternalState(instance) orelse return error.InvalidStateError;
     const a = accessOf(instance) orelse return error.InvalidStateError;
-    if (rare_data.get(a.holder.*, .element_internals)) |internals| return internals;
+    if (rare_data.keptGet(a.holder.*, .element_internals)) |internals| return internals;
     // Kept in rare data (Blink's kElementInternals): its slot reserved (a
     // cleared field) before the object is made, so that nothing can fail
     // after it is.
-    try rare_data.reserve(rare_data.contextOf(instance), a.holder, .element_internals);
+    try rare_data.keptReserve(rare_data.contextOf(instance), a.holder, .element_internals);
     // Steps 7–8: the element and its internals trace one another. Either can
     // survive alone in script, and neither creates a persistent engine root.
     const internals = try interfaces.ElementInternals.init(instance.ctx.allocator, instance.ctx);
@@ -693,7 +693,7 @@ fn ensureInternals(instance: *runtime.Instance) !*runtime.Instance {
     const traced = instance.ctx.hasEngine();
     if (traced) try @import("engine").traceChildChecked(instance, internals, .{ .name = "elementInternals" });
     // In place, through the holder read now.
-    rare_data.putReserved(a.holder, .element_internals, internals);
+    rare_data.keptSet(a.holder, .element_internals, internals);
     if (traced) rare_data.setFlag(a.holder, .internals_traced, true);
     return internals;
 }
@@ -714,7 +714,7 @@ fn popoverShowing(instance: *runtime.Instance) bool {
 
 fn attachedInternals(instance: *runtime.Instance) ?*runtime.Instance {
     _ = getInternalState(instance) orelse return null;
-    return rare_data.get(rare_data.of(instance), .element_internals);
+    return rare_data.keptGet(rare_data.of(instance), .element_internals);
 }
 
 /// dom.teardown_sweeps: at its Browser's end, every HTMLElement state still in
