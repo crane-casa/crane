@@ -55,6 +55,19 @@ pub const RunnerModes = struct {
     /// The executable is optimized once more at link time, as one program
     /// (`linkTimeOptimization`): the release builds, no other.
     link_time_optimized: bool = false,
+    /// Whether the engine's own header code, compiled into the engine
+    /// adapter's C++, carries the C sanitizer's checks like the rest of that
+    /// C++ (engine_build_protocol.zig `LinkRequest.engine_headers_checked`).
+    /// The release builds leave them out, and nothing else does: the user's
+    /// decision of 2026-12-21 (GitHub #748), for the release crane - which the
+    /// performance suite times too - and the production WPT runner. It covers
+    /// the engine's header code alone. Crane's own C and C++ keeps every check
+    /// in every build, and any other library built without its checks is a new
+    /// decision for the user, as zlib's was (`kit_as_shipped`). In a release
+    /// build an empty handle that the engine's header code reads is then a
+    /// fault at address 0, not a trap; the bug-finding build still names the
+    /// check.
+    engine_headers_checked: bool = true,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -183,6 +196,37 @@ pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedE
         const want = executable.want orelse .none;
         if (has == want) continue;
         try w.print("{s} is linked with link-time optimization {s}; its modes say {s}\n", .{ executable.build, @tagName(has), @tagName(want) });
+        problems += 1;
+    }
+    return problems;
+}
+
+/// Whether one build's engine header code is compiled with the C sanitizer's
+/// checks, as build.zig finds it (what the build asked when it linked the
+/// engine, `Engine.linkRequest`; null: it links none), and what its modes say
+/// (`RunnerModes.engine_headers_checked`).
+pub const LinkedEngineHeaders = struct {
+    build: []const u8,
+    checked: ?bool,
+    want_checked: bool,
+};
+
+/// The builds whose engine header code is not checked as their modes say: one
+/// line each, naming the build. Returns how many.
+pub fn checkEngineHeaders(w: *std.Io.Writer, builds: []const LinkedEngineHeaders) std.Io.Writer.Error!usize {
+    var problems: usize = 0;
+    for (builds) |linked| {
+        const checked = linked.checked orelse {
+            try w.print("{s} links no engine\n", .{linked.build});
+            problems += 1;
+            continue;
+        };
+        if (checked == linked.want_checked) continue;
+        try w.print("{s} compiles the engine's header code {s} the C sanitizer's checks; its modes say {s}\n", .{
+            linked.build,
+            if (checked) "with" else "without",
+            if (linked.want_checked) "with" else "without",
+        });
         problems += 1;
     }
     return problems;
@@ -775,6 +819,45 @@ test "the link-time check names each executable that is not linked as its modes 
     try testing.expectEqualStrings(
         \\wpt_runner is linked with link-time optimization none; its modes say full
         \\wpt_runner_bug_finding is linked with link-time optimization thin; its modes say none
+        \\
+    , out.written());
+}
+
+test "the release crane and the production runner compile the engine's header code without the C sanitizer's checks, as one setting; no other build does" {
+    // The user's decision of 2026-12-21 (GitHub #748), one setting
+    // (`releaseRunner`) read for both executables.
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        try testing.expect(!releaseCrane(release orelse .safe).modes.engine_headers_checked);
+        try testing.expect(!runnerBuild(.production, release, null, .Debug, false).modes.engine_headers_checked);
+        try testing.expect(runnerBuild(.bug_finding, release, null, .Debug, false).modes.engine_headers_checked);
+    }
+    for ([_]Mode{ .Debug, .ReleaseSafe, .ReleaseFast, .ReleaseSmall }) |mode| {
+        try testing.expect(runnerModes(null, mode, true).engine_headers_checked);
+        try testing.expect(runnerModes(mode, .Debug, false).engine_headers_checked);
+    }
+    // What the setting is NOT: Crane's own C++ and the C libraries keep the
+    // sanitizer their mode has.
+    try testing.expectEqual(@as(?std.zig.SanitizeC, .trap), releaseCrane(.safe).modes.sanitize_c);
+}
+
+test "the engine-header check names each build whose engine header code is not checked as its modes say, in both directions" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(usize, 0), try checkEngineHeaders(&out.writer, &.{
+        .{ .build = "crane", .checked = false, .want_checked = false },
+        .{ .build = "wpt_runner_bug_finding", .checked = true, .want_checked = true },
+    }));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 3), try checkEngineHeaders(&out.writer, &.{
+        .{ .build = "crane", .checked = false, .want_checked = false },
+        .{ .build = "wpt_runner", .checked = true, .want_checked = false },
+        .{ .build = "wpt_runner_bug_finding", .checked = false, .want_checked = true },
+        .{ .build = "gc_bench", .checked = null, .want_checked = true },
+    }));
+    try testing.expectEqualStrings(
+        \\wpt_runner compiles the engine's header code with the C sanitizer's checks; its modes say without
+        \\wpt_runner_bug_finding compiles the engine's header code without the C sanitizer's checks; its modes say with
+        \\gc_bench links no engine
         \\
     , out.written());
 }

@@ -435,10 +435,35 @@ const wrapper_source = "src/runtime/engines/v8/v8_wrapper.cpp";
 /// (13.1.203's archive said none of it, and its seven defines were listed
 /// here by hand until the value -Dv8=13.1 was deleted.)
 ///
-/// `extra`: flags of the artifact's own.
+/// `extra`: flags of the artifact's own (`requestFlags`).
 fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const u8) []const []const u8 {
     const from_archive = [_][]const u8{ "-std=c++20", "-fno-exceptions", "-fno-rtti", "-DV8_GN_HEADER" };
     return std.mem.concat(b.allocator, []const u8, &.{ &from_archive, resolved.libcxx_flags, resolved.icu_flags, extra }) catch @panic("OOM");
+}
+
+/// V8's own header code, by its paths: the list clang reads under
+/// `-fsanitize-ignorelist` (`requestFlags`). The list's comment says whose
+/// decision it is and how far it goes.
+const unchecked_headers = "src/runtime/engines/v8/build/unchecked_headers.txt";
+
+/// The flags `request` adds to a compile of the adapter's C++:
+///   - `handle_accounting`: the live-handle counters;
+///   - `engine_headers_checked` false: clang puts no undefined-behaviour
+///     check into a function that V8's own headers define (`unchecked_headers`).
+///     clang decides it per function, by the file that defines the function,
+///     so v8_wrapper.cpp's functions keep every check, the ones that call
+///     V8's inline functions included, and so do Chromium's libc++ and ICU.
+///     (A pragma round the #includes would have named the lines instead: a
+///     standard header that V8's headers are the first to include would have
+///     lost its checks with them.) The path is relative to Crane's root, where
+///     `zig build` runs for every build that asks: from another directory
+///     clang stops at the missing file, never without the list. clang writes
+///     the list into the dependency file, so a change to it compiles again.
+fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []const u8 {
+    var flags: std.ArrayList([]const u8) = .empty;
+    if (request.handle_accounting) flags.append(b.allocator, "-DCRANE_TRACK_GLOBALS=1") catch @panic("OOM");
+    if (!request.engine_headers_checked) flags.append(b.allocator, "-fsanitize-ignorelist=" ++ unchecked_headers) catch @panic("OOM");
+    return flags.items;
 }
 
 /// Link V8 into `module`, one artifact's own root module (the protocol's
@@ -467,6 +492,8 @@ fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const
 ///   - `request.handle_accounting`: the wrapper counts live Global<T> handles
 ///     (-DCRANE_TRACK_GLOBALS=1). It runs on every handle creation, so only
 ///     the binary that reports the count pays for it, never a browser;
+///   - `request.engine_headers_checked` false: V8's header code compiled into
+///     the wrapper carries no C sanitizer check (`requestFlags`);
 ///   - `request.link` false: the wrapper is compiled and nothing is linked -
 ///     no V8 archive, no system library is read;
 ///   - `request.one_of_many` (the test executables): the wrapper is compiled
@@ -474,7 +501,7 @@ fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const
 ///     compile and one cache entry, where its source compiled into each root
 ///     module was compiled once per executable (GitHub #445, `addSource`).
 pub fn link(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, request: engine_build.LinkRequest) void {
-    const extra: []const []const u8 = if (request.handle_accounting) &.{"-DCRANE_TRACK_GLOBALS=1"} else &.{};
+    const extra = requestFlags(b, request);
     const apart: Apart = if (request.thread_sanitized) .thread_sanitized else if (request.one_of_many) .shared else .no;
     addSource(b, module, resolved, apart, extra);
     if (request.link) addLinkInputs(b, module, resolved);
@@ -537,7 +564,7 @@ const Apart = enum {
 /// the executable references the wrapper's symbols, so the linker takes the
 /// one object whole, as before.
 fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, apart: Apart, extra: []const []const u8) void {
-    if (apart == .no) return addSourceTo(b, module, resolved, extra);
+    if (apart == .no) return addSourceTo(b, module, resolved, wrapper_source, extra);
     const sanitized = apart == .thread_sanitized;
     const wrapper = b.addLibrary(.{
         .name = "v8_wrapper",
@@ -551,16 +578,18 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
     });
     if (!sanitized) wrapper.bundle_ubsan_rt = false;
     const flags = if (sanitized) std.mem.concat(b.allocator, []const u8, &.{ extra, &.{"-DCRANE_V8_WRAPPER_APART_FOR_TSAN=1"} }) catch @panic("OOM") else extra;
-    addSourceTo(b, wrapper.root_module, resolved, flags);
+    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, flags);
     module.linkLibrary(wrapper);
     module.link_libc = true;
 }
 
-/// `addSource`'s compile of v8_wrapper.cpp into `module`.
-fn addSourceTo(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, extra: []const []const u8) void {
+/// The compile of `source`, a C++ file of the adapter's, into `module`:
+/// v8_wrapper.cpp (`addSource`), and the test programs that show what such a
+/// compile checks (`addSanitizerTestPrograms`).
+fn addSourceTo(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, source: []const u8, extra: []const []const u8) void {
     const cwd_rel = resolved.archives.cwd_relative;
     module.addCSourceFile(.{
-        .file = b.path(wrapper_source),
+        .file = b.path(source),
         .flags = wrapperFlags(b, resolved, extra),
     });
     for (resolved.archives.chromium.libcxx_include) |dir| module.addIncludePath(archiveLazyPath(b, dir, cwd_rel));
@@ -856,6 +885,8 @@ const tests: engine_build.Tests = .{
         "url",
         // This build's snapshot, which the snapshot tests restore.
         "test_snapshot",
+        // The programs header_checks_test.zig runs (`addSanitizerTestPrograms`).
+        "header_check_programs",
     },
     .suite = .{ .batch = 1, .alone = &alone, .standalone_runtime = .process_start },
     .late_start = "*platform_start_once_test.*",
@@ -963,12 +994,36 @@ const process_count_subjects = [_]engine_build.DeclaredTest{
     .{ .name = "weak_callback_ownership_test.test.disposing a handle before its second pass cancels the finalizer and frees its record", .reason = weak_record_reason },
 };
 
+/// The test programs' source (tests/v8/header_checks_test.zig runs them).
+const header_checks_source = "src/runtime/engines/v8/build/header_checks_program.cpp";
+
+/// One program for each of `builds` (the protocol's
+/// `Engine.addSanitizerTestPrograms`): header_checks_program.cpp, compiled by
+/// the function that compiles v8_wrapper.cpp (`addSourceTo`), with the build's
+/// own flags, mode and C sanitizer. It calls inline functions of V8's headers
+/// alone, so it links nothing of V8.
+pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const engine_build.SanitizedBuild, programs: *std.Build.Step.Options) void {
+    for (builds) |sanitized| {
+        const program = b.addExecutable(.{
+            .name = b.fmt("header_checks_{s}", .{sanitized.name}),
+            .root_module = b.createModule(.{
+                .target = sanitized.target,
+                .optimize = sanitized.optimize,
+                .sanitize_c = sanitized.sanitize_c,
+            }),
+        });
+        addSourceTo(b, program.root_module, resolved, header_checks_source, requestFlags(b, sanitized.request));
+        programs.addOptionPath(sanitized.name, program.getEmittedBin());
+    }
+}
+
 /// What the neutral build asks about this adapter.
 pub const facts: engine_build.Facts = .{
     .words = &.{"v8"},
     .build_tests = &.{ "src/runtime/engines/v8/build/archives.zig", "src/runtime/engines/v8/build/snapshot_generator_mode.zig", "src/runtime/engines/v8/build/product_startup.zig", "src/runtime/engines/v8/snapshot_generator_log.zig" },
     .tests = tests,
     .startup = .{ .test_import = "test_snapshot" },
+    .sanitizer_test_import = "header_check_programs",
     // src/runtime/engines/v8/debug.zig: -Ddebug=true -Ddebug-scope=v8.
     .debug_scope = "v8",
     // What `resolve` reads at configure time under -Dv8-dir=<dir>: the
