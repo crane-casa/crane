@@ -1,5 +1,7 @@
 # Testing: cppgc's used bytes cannot show an explicit free between collections - count the objects
 
+**Status (2026-12-22, lane node650, GitHub #650)**: the counters it names are gone with the explicit frees: a dropped wrapper's anchor is reused (`node_anchors_made`, `node_anchors_reused`). Counting objects instead of reading the heap's total holds as before.
+
 **Date**: 2026-11-10
 **Lesson**: `CppHeap::CollectStatistics(kBrief).used_size_bytes` (the adapter's `cpp_heap_used_bytes`) counts a linear allocation buffer whole from the moment it is taken and an explicit free only at the next allocation's safepoint, so between full collections it cannot show memory that `FreeUnreferencedObject` gave back.
 
