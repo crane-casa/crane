@@ -9,12 +9,10 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const performance_timeline = @import("dom").performance_timeline;
 const engine = @import("engine");
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const ErrorEvent = interfaces.ErrorEvent;
@@ -146,8 +144,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.base.own.cancelBubble = false;
     state.base.own.returnValue = true;
     state.base.own.defaultPrevented = false;
-    // DOM inner event creation step 3: relative to the relevant global.
-    state.base.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
 
     // Initialize ErrorEvent-specific attributes from eventInitDict
     if (eventInitDict.was_passed) {
