@@ -1913,9 +1913,11 @@ pub const LayoutStyle = extern struct {
     /// margin, and the margins collapsed with them.
     margin_trim_block_start: bool = false,
     margin_trim_block_end: bool = false,
-    /// Size containment (CSS Contain 2 3.2, 3.3: `contain: size` or
-    /// `strict`, `inline-size`, or `content-visibility: hidden`): the box is
-    /// sized as if it had no contents, then by `contain-intrinsic-size`.
+    /// Size containment (CSS Contain 2 3.1, 3.2: `contain: size` or
+    /// `strict`, `inline-size`, `content-visibility: hidden`, or a size query
+    /// container's `container-type`), none on a box it has no effect on (a
+    /// table, an internal table box, an inline box): the box is sized as if
+    /// it had no contents, then by `contain-intrinsic-size`.
     size_containment: SizeContainment = .none,
     /// `contain-intrinsic-width` and `-height` (CSS Sizing 4 5.1) in px; a
     /// negative value is `none`. `auto <length>` gives its length (no
