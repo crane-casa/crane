@@ -160,18 +160,23 @@ test "a make-and-drop loop does not rebuild its map at each young collection" {
     const page = try Page.open();
     defer page.close();
     const cache = try page.cache();
+    // The loop leaves an array young beside each Event, as a page's listener or argument does: a young collection
+    // about every 23,000 Events, a burst the map holds below `map_shrink_floor`. An Event alone leaves 16 bytes, its
+    // wrapper (node650, GitHub #650: a construction made a string beside it, 40 bytes), so a loop of nothing else is
+    // cut every 65,536 Events of V8's first megabyte of new space - past the floor, where the map comes down at once.
     // Warm: whatever the realm makes once, and the map grown to the loop's burst.
-    try page.run("for (let i = 0; i < 60000; i++) void new Event('x'); 0");
+    try page.run("globalThis.last = null; for (let i = 0; i < 60000; i++) { last = [i]; void new Event('x'); } 0");
     const shrinks_before = cache.map_shrinks;
     const minor_before = page.minorCollections();
     // One task making and dropping Events: every young collection inside it takes the burst made since
     // the one before, and the records go back at the binding's return into script (the agent's safe
     // point), where the map is asked whether to shrink.
-    try page.run("for (let i = 0; i < 400000; i++) void new Event('x'); 0");
+    try page.run("for (let i = 0; i < 400000; i++) { last = [i]; void new Event('x'); } 0");
     const minors = page.minorCollections() - minor_before;
     const shrinks = cache.map_shrinks - shrinks_before;
     std.debug.print("the loop: {d} young collections, {d} map rebuilds, {d} slots\n", .{ minors, shrinks, cache.cache.capacity() });
     try testing.expect(minors >= 4);
+    try testing.expect(cache.cache.capacity() <= WrapperCache.map_shrink_floor);
     try testing.expectEqual(@as(u32, 0), shrinks);
 }
 

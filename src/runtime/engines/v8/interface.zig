@@ -50,6 +50,7 @@ const protocol_agents = @import("protocol_agents.zig");
 /// tests/v8/leak2_fresh_result_wrap_failure_test.zig to pin its guards.
 pub const releaseFailedFreshResult = binding_plumbing.releaseFailedFreshResult;
 const platform_anchor = @import("platform_anchor.zig");
+const realm_global = @import("realm_global.zig");
 const CallFrame = @import("call_frame.zig").CallFrame;
 const ArgumentRead = @import("call_frame.zig").ArgumentRead;
 
@@ -1175,6 +1176,10 @@ pub fn convertArgAt(
             var buffer: [conv.argument_buffer_len]u8 = undefined;
             v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
             if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, &buffer)) |fast| break :converted fast;
+        }
+        // A dictionary's members are read from the call's own object.
+        if (comptime conv.argumentIsDictionary(T)) {
+            break :converted try conv.dictionaryArgument(T, mode.interface, allocator, isolate, frame, info, index);
         }
         const raw = info.get(index);
         const arg = if (null_to_empty) nullToEmptyString(isolate, raw) else raw;
@@ -2870,7 +2875,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 ext_refs.registerCallbackRuntime(valuesCallback);
                 ext_refs.registerCallbackRuntime(forEachCallback);
                 // Also register iterator prototype callbacks (used by getOrCreateIteratorPrototype)
-                ext_refs.registerCallbackRuntime(iteratorSelfCallback);
                 ext_refs.registerCallbackRuntime(pairIteratorNextCallback);
                 ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
             }
@@ -2892,7 +2896,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
             // Register pair iterator callbacks
             if (@hasDecl(Meta, "pair_iterable")) {
-                ext_refs.registerCallbackRuntime(iteratorSelfCallback);
                 ext_refs.registerCallbackRuntime(pairIteratorNextCallback);
                 // Also register the unified iterator callback (used for shared iterator prototype)
                 ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
@@ -2900,7 +2903,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
             // Register value iterator callbacks
             if (@hasDecl(Meta, "value_iterable")) {
-                ext_refs.registerCallbackRuntime(iteratorSelfCallback);
                 ext_refs.registerCallbackRuntime(iteratorNextCallback);
                 // Also register the unified iterator callback (used for shared iterator prototype)
                 ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
@@ -3125,22 +3127,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 inline for (Meta.static_methods) |method| {
                     const method_name: []const u8 = method[0];
                     const zig_name: []const u8 = method[1];
-                    const arity: c_int = if (method.len >= 3) method[2] else 0;
-                    const static_callback = StaticMethodCallback(zig_name).callback;
-                    if (v8.v8_FunctionTemplate_New(isolate, static_callback, null)) |tmpl| {
-                        defer v8.v8_FunctionTemplate_Dispose(tmpl);
-                        v8.v8_FunctionTemplate_SetLength(tmpl, arity);
-                        if (v8.v8_FunctionTemplate_GetFunction(tmpl, context)) |func| {
-                            defer v8.v8_Function_Dispose(func);
-                            if (v8.v8_String_NewFromUtf8(isolate, method_name.ptr, @intCast(method_name.len))) |method_name_v8| {
-                                defer v8.v8_String_Dispose(method_name_v8);
-                                // Set the function's .name property per WebIDL spec
-                                v8.v8_Function_SetName(func, method_name_v8);
-                                // Static methods: writable=true, enumerable=true, configurable=true
-                                _ = v8.v8_Object_DefineProperty(@ptrCast(constructor), context, @ptrCast(method_name_v8), @ptrCast(func), true, true, true);
-                            }
-                        }
-                    }
+                    // Static methods: writable=true, enumerable=true, configurable=true
+                    _ = v8.v8_Object_DefineOperation(@ptrCast(constructor), context, v8.MemberFunction.of(.{
+                        .kind = .operation,
+                        .name = method_name,
+                        .callback = StaticMethodCallback(zig_name).callback,
+                        .length = if (method.len >= 3) method[2] else 0,
+                    }), v8.PropertyAttribute.None);
                 }
             }
 
@@ -3150,13 +3143,14 @@ pub fn V8Interface(comptime Interface: type) type {
             if (@hasDecl(Meta, "static_properties")) {
                 inline for (Meta.static_properties) |prop| {
                     const prop_name: []const u8 = prop[0];
-                    const setter_name: ?[]const u8 = prop[2];
-                    const getter_cb: v8.FunctionCallback = StaticMethodCallback(prop[1]).callback;
-                    const setter_cb: ?v8.FunctionCallback = if (setter_name) |s_name| StaticMethodCallback(s_name).callback else null;
-                    if (v8.v8_String_NewFromUtf8(isolate, prop_name.ptr, @intCast(prop_name.len))) |name_v8| {
-                        defer v8.v8_String_Dispose(name_v8);
-                        _ = v8.v8_Object_SetAccessorProperty(@ptrCast(constructor), context, name_v8, getter_cb, setter_cb);
-                    }
+                    const getter = v8.MemberFunction.of(.{ .kind = .getter, .name = prop_name, .callback = StaticMethodCallback(prop[1]).callback });
+                    const setter: ?*const v8.MemberFunction = comptime if (@as(?[]const u8, prop[2])) |setter_name| v8.MemberFunction.of(.{
+                        .kind = .setter,
+                        .name = prop_name,
+                        .callback = StaticMethodCallback(setter_name).callback,
+                        .length = 1,
+                    }) else null;
+                    _ = v8.v8_Object_DefineAccessor(@ptrCast(constructor), context, getter, setter, v8.PropertyAttribute.None);
                 }
             }
 
@@ -3240,25 +3234,29 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        /// A pair iterator's method: CreateBuiltinFunction(steps, length,
-        /// name, « », realm) - the function `callback` runs, named
-        /// `method_name`, in `context`. OWNED, or null.
-        fn pairIterationMethod(isolate: *v8.Isolate, context: *v8.Context, comptime method_name: []const u8, callback: v8.FunctionCallback, length: c_int) ?*v8.Function {
-            const tmpl = v8.v8_FunctionTemplate_New(isolate, callback, null) orelse return null;
-            defer v8.v8_FunctionTemplate_Dispose(tmpl);
-            v8.v8_FunctionTemplate_SetLength(tmpl, length);
-            const name_v8 = v8.v8_String_NewFromUtf8(isolate, method_name.ptr, @intCast(method_name.len)) orelse return null;
-            defer v8.v8_String_Dispose(name_v8);
-            v8.v8_FunctionTemplate_SetClassName(tmpl, name_v8);
-            return v8.v8_FunctionTemplate_GetFunction(tmpl, context);
+        /// Define the method an iterable, setlike, maplike or async iterable
+        /// declaration's iteration starts at on `proto`: `member`'s function,
+        /// one object under its own name (CreateDataPropertyOrThrow) and under
+        /// `symbol`, %Symbol.iterator% or %Symbol.asyncIterator%
+        /// (DefineMethodProperty: not enumerable). The symbol is BORROWED.
+        fn defineIterationStart(isolate: *v8.Isolate, context: *v8.Context, proto: *v8.Object, symbol: *v8.Symbol, member: *const v8.MemberFunction) void {
+            const function = v8.v8_Context_MemberFunction(context, member) orelse return;
+            defer v8.v8_Function_Dispose(function);
+            _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(symbol), @ptrCast(function), true, false, true);
+            const key = v8.v8_String_NewFromUtf8(isolate, member.name, member.name_length) orelse return;
+            defer v8.v8_String_Dispose(key);
+            _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(key), @ptrCast(function), true, true, true);
         }
 
-        /// CreateDataPropertyOrThrow(proto, name, func): writable, enumerable,
-        /// configurable.
-        fn definePairIterationMethod(isolate: *v8.Isolate, context: *v8.Context, proto: *v8.Object, comptime method_name: []const u8, func: *v8.Function) void {
-            const key = v8.v8_String_NewFromUtf8(isolate, method_name.ptr, @intCast(method_name.len)) orelse return;
-            defer v8.v8_String_Dispose(key);
-            _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(key), @ptrCast(func), true, true, true);
+        /// Define such a declaration's other methods: writable, enumerable,
+        /// configurable (CreateDataPropertyOrThrow).
+        fn defineIterationMethod(context: *v8.Context, proto: *v8.Object, comptime method_name: []const u8, comptime callback: v8.FunctionCallback, comptime length: i32) void {
+            _ = v8.v8_Object_DefineOperation(proto, context, v8.MemberFunction.of(.{
+                .kind = .operation,
+                .name = method_name,
+                .callback = callback,
+                .length = length,
+            }), v8.PropertyAttribute.None);
         }
 
         /// What WebIDL puts on the interface prototype object beyond the
@@ -3299,27 +3297,15 @@ pub fn V8Interface(comptime Interface: type) type {
                 // Step 2.1: F, named "entries", is both %Symbol.iterator%
                 // (DefineMethodProperty: not enumerable) and entries
                 // (CreateDataPropertyOrThrow) - one function object.
-                if (pairIterationMethod(isolate, context, "entries", entriesCallback, 0)) |entries| {
-                    defer v8.v8_Function_Dispose(entries);
-                    if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
-                        defer v8.v8_Symbol_Dispose(symbol);
-                        _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(symbol), @ptrCast(entries), true, false, true);
-                    }
-                    definePairIterationMethod(isolate, context, proto, "entries", entries);
+                if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
+                    defer v8.v8_Symbol_Dispose(symbol);
+                    defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "entries", .callback = entriesCallback }));
                 }
                 // Steps 2.2-2.4: keys, values and forEach, each named for
                 // itself; forEach's length is 1.
-                const others = [_]struct { name: []const u8, cb: v8.FunctionCallback, length: c_int }{
-                    .{ .name = "keys", .cb = keysCallback, .length = 0 },
-                    .{ .name = "values", .cb = valuesCallback, .length = 0 },
-                    .{ .name = "forEach", .cb = forEachCallback, .length = 1 },
-                };
-                inline for (others) |method| {
-                    if (pairIterationMethod(isolate, context, method.name, method.cb, method.length)) |func| {
-                        defer v8.v8_Function_Dispose(func);
-                        definePairIterationMethod(isolate, context, proto, method.name, func);
-                    }
-                }
+                defineIterationMethod(context, proto, "keys", keysCallback, 0);
+                defineIterationMethod(context, proto, "values", valuesCallback, 0);
+                defineIterationMethod(context, proto, "forEach", forEachCallback, 1);
             }
 
             // WebIDL 3.7.12: a setlike declaration's members.
@@ -3327,29 +3313,13 @@ pub fn V8Interface(comptime Interface: type) type {
             // WebIDL 3.7.11: a maplike declaration's members.
             if (has_maplike) defineMaplikeMembers(isolate, context, proto);
 
-            // Set Symbol.asyncIterator on prototype if interface is async iterable
+            // WebIDL 3.7.10: a value asynchronously iterable declaration's
+            // method, one function object named "values", is both
+            // %Symbol.asyncIterator% and values.
             if (@hasDecl(Meta, "async_iterable")) {
                 if (v8.v8_Symbol_GetAsyncIterator(isolate)) |symbol| {
                     defer v8.v8_Symbol_Dispose(symbol);
-                    // Create async iterator function that wraps call_values()
-                    if (v8.v8_FunctionTemplate_New(isolate, asyncIteratorCallback, null)) |tmpl| {
-                        defer v8.v8_FunctionTemplate_Dispose(tmpl);
-                        if (v8.v8_FunctionTemplate_GetFunction(tmpl, context)) |func| {
-                            defer v8.v8_Function_Dispose(func);
-                            // writable = true, enumerable = false, configurable = true
-                            _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(symbol), @ptrCast(func), true, false, true);
-                        }
-
-                        // Also register "values" method with the same callback
-                        // Per WebIDL async iterable spec, values() does the same thing as [Symbol.asyncIterator]()
-                        if (v8.v8_String_NewFromUtf8(isolate, "values", 6)) |name_str| {
-                            defer v8.v8_String_Dispose(name_str);
-                            if (v8.v8_FunctionTemplate_GetFunction(tmpl, context)) |func2| {
-                                defer v8.v8_Function_Dispose(func2);
-                                _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(name_str), @ptrCast(func2), true, false, true);
-                            }
-                        }
-                    }
+                    defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "values", .callback = asyncIteratorCallback }));
                 }
             }
 
@@ -3412,14 +3382,13 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Per WebIDL §3.8: For [Global] interfaces, the global object should have
         /// the interface's properties as own properties.
         pub fn registerPropertiesAsOwnOnObject(
-            isolate: *v8.Isolate,
             context: *v8.Context,
             target_object: *v8.Object,
         ) void {
-            installOwnProperties(isolate, context, target_object, false);
+            installOwnProperties(context, target_object, false);
         }
 
-        fn installOwnProperties(isolate: *v8.Isolate, context: *v8.Context, target_object: *v8.Object, comptime conditional_only: bool) void {
+        fn installOwnProperties(context: *v8.Context, target_object: *v8.Object, comptime conditional_only: bool) void {
             @setEvalBranchQuota(10000);
 
             // Register EAGER properties as accessor properties on the target object
@@ -3439,16 +3408,6 @@ pub fn V8Interface(comptime Interface: type) type {
                     // and `frames` are [Replaceable]: their setter defines an own
                     // data property in the accessor's place.
 
-                    const prop_name_str = v8.v8_String_NewFromUtf8(
-                        isolate,
-                        prop_name.ptr,
-                        @intCast(prop_name.len),
-                    ).?;
-                    defer v8.v8_String_Dispose(prop_name_str);
-
-                    // Use PropertyGetterCallback to generate the getter callback
-                    const getter_cb: v8.FunctionCallback = PropertyGetterCallback(interface_name, getter_name).callback;
-
                     // Check if this property has [PutForwards] extended attribute
                     const put_forwards_target: ?[]const u8 = comptime blk: {
                         if (!@hasDecl(Meta, "put_forwards_attributes")) break :blk null;
@@ -3461,7 +3420,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     };
 
                     // Generate setter callback
-                    const setter_cb: ?v8.FunctionCallback = if (put_forwards_target) |forward_prop|
+                    const setter_cb: ?v8.FunctionCallback = comptime if (put_forwards_target) |forward_prop|
                         PutForwardsSetterCallback(prop_name, forward_prop).callback
                     else if (setter_name) |s_name|
                         makeSetterCallback(interface_name, s_name)
@@ -3489,37 +3448,29 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Firefox and Safari report no access. A cross-origin
                     // read still reports (V8's access check sends it down the
                     // cross-origin path), and so does every other member.
-                    if (comptime std.mem.eql(u8, interface_name, "Window") and isWindowCachedAttribute(prop_name)) {
-                        const realm_global = @import("realm_global.zig");
-                        const cache_key = comptime if (std.mem.eql(u8, prop_name, "document")) realm_global.window_document_cache_key else realm_global.window_proxy_cache_key;
-                        _ = v8.v8_Object_SetCachedAccessorPropertyChecked(
-                            target_object,
-                            context,
-                            prop_name_str,
-                            getter_cb,
-                            setter_cb,
-                            comptime acceptsAnyReceiver(prop_name, .getter),
-                            comptime acceptsAnyReceiver(prop_name, .setter),
-                            comptime if (isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None,
-                            cache_key.ptr,
-                            @intCast(cache_key.len),
-                        );
-                        break :install_member;
-                    }
-                    // Set as accessor property on the target object
-                    // This creates an own property visible to Object.getOwnPropertyDescriptor.
-                    // Each function runs WebIDL's security check for a
-                    // cross-origin `this` unless HTML lists it (cross_origin.zig).
-                    _ = v8.v8_Object_SetAccessorPropertyChecked(
-                        target_object,
-                        context,
-                        prop_name_str,
-                        getter_cb,
-                        setter_cb,
-                        comptime acceptsAnyReceiver(prop_name, .getter),
-                        comptime acceptsAnyReceiver(prop_name, .setter),
-                        comptime if (isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None,
-                    );
+                    const cache_key: ?[]const u8 = comptime if (std.mem.eql(u8, interface_name, "Window") and isWindowCachedAttribute(prop_name))
+                        (if (std.mem.eql(u8, prop_name, "document")) realm_global.window_document_cache_key else realm_global.window_proxy_cache_key)
+                    else
+                        null;
+                    // An accessor property of the target's own, visible to
+                    // Object.getOwnPropertyDescriptor. Each function runs
+                    // WebIDL's security check for a cross-origin `this` unless
+                    // HTML lists it (cross_origin.zig).
+                    const getter = v8.MemberFunction.of(.{
+                        .kind = .getter,
+                        .name = prop_name,
+                        .callback = PropertyGetterCallback(interface_name, getter_name).callback,
+                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
+                        .cache_key = cache_key,
+                    });
+                    const setter: ?*const v8.MemberFunction = comptime if (setter_cb) |callback| v8.MemberFunction.of(.{
+                        .kind = .setter,
+                        .name = prop_name,
+                        .callback = callback,
+                        .length = 1,
+                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
+                    }) else null;
+                    _ = v8.v8_Object_DefineAccessor(target_object, context, getter, setter, comptime if (isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None);
                 }
             }
         }
@@ -3545,14 +3496,13 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Per WebIDL §3.8: For [Global] interfaces, the global object should have
         /// the interface's operations as own properties (callable functions).
         pub fn registerMethodsAsOwnOnObject(
-            isolate: *v8.Isolate,
             context: *v8.Context,
             target_object: *v8.Object,
         ) void {
-            installOwnMethods(isolate, context, target_object, false);
+            installOwnMethods(context, target_object, false);
         }
 
-        fn installOwnMethods(isolate: *v8.Isolate, context: *v8.Context, target_object: *v8.Object, comptime conditional_only: bool) void {
+        fn installOwnMethods(context: *v8.Context, target_object: *v8.Object, comptime conditional_only: bool) void {
             @setEvalBranchQuota(20000);
 
             // Register all methods as function properties on the target object
@@ -3569,64 +3519,20 @@ pub fn V8Interface(comptime Interface: type) type {
                     // `name` the operation's identifier - as on the prototype,
                     // where createTemplate sets both. Left out here, every
                     // window operation read `length` 0 and `name` "".
-                    const arity: c_int = if (method.len >= 3) method[2] else 0;
-
-                    // Create the method callback using FunctionTemplate
-                    const Callback = MethodCallback(zig_name);
-
-                    // Create FunctionTemplate for this method
-                    const method_tmpl = v8.v8_FunctionTemplate_New(
-                        isolate,
-                        Callback.callback,
-                        null,
-                    );
-
-                    // Every handle here is owned and released once the property is
-                    // set. The function lives in `context`, so one leaked handle
-                    // per method kept every context this ran for alive - every
-                    // page and every frame.
-                    if (method_tmpl) |tmpl| {
-                        defer v8.v8_FunctionTemplate_Dispose(tmpl);
-                        v8.v8_FunctionTemplate_SetLength(tmpl, arity);
-                        // Not a constructor: no `prototype` (as on the prototype).
-                        v8.v8_FunctionTemplate_RemovePrototype(tmpl);
+                    const operation = v8.MemberFunction.of(.{
+                        .kind = .operation,
+                        .name = method_name,
+                        .callback = MethodCallback(zig_name).callback,
+                        .length = if (method.len >= 3) method[2] else 0,
                         // WebIDL's security check for a cross-origin `this`,
                         // unless HTML lists the operation (cross_origin.zig).
-                        if (comptime engineChecksReceiver(method_name, zig_name)) v8.v8_FunctionTemplate_SetAcceptAnyReceiver(tmpl, false);
-                        // Get Function from template
-                        const method_fn = v8.v8_FunctionTemplate_GetFunction(
-                            tmpl,
-                            context,
-                        );
-
-                        if (method_fn) |func| {
-                            defer v8.v8_Function_Dispose(func);
-                            // Create string for method name
-                            const name_str = v8.v8_String_NewFromUtf8(
-                                isolate,
-                                method_name.ptr,
-                                @intCast(method_name.len),
-                            );
-
-                            if (name_str) |name_v8_str| {
-                                defer v8.v8_String_Dispose(name_v8_str);
-                                v8.v8_Function_SetName(func, name_v8_str);
-                                // Defined, never assigned (a [[Set]] runs whatever
-                                // the prototype chain has under the name):
-                                // { writable, enumerable, configurable }, WebIDL
-                                // 3.7.6 for a regular operation.
-                                _ = v8.v8_Object_DefineProperty(
-                                    target_object,
-                                    context,
-                                    @ptrCast(name_v8_str),
-                                    @ptrCast(func),
-                                    !isUnforgeableMember(method_name),
-                                    true,
-                                    !isUnforgeableMember(method_name),
-                                );
-                            }
-                        }
-                    }
+                        .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
+                    });
+                    // Defined, never assigned (a [[Set]] runs whatever the
+                    // prototype chain has under the name): { writable,
+                    // enumerable, configurable }, WebIDL 3.7.6 for a regular
+                    // operation.
+                    _ = v8.v8_Object_DefineOperation(target_object, context, operation, comptime if (isUnforgeableMember(method_name)) v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None);
                 }
             }
         }
@@ -3638,8 +3544,8 @@ pub fn V8Interface(comptime Interface: type) type {
             if (@hasDecl(Meta, "ParentInterface")) {
                 V8Interface(Meta.ParentInterface).installConditionalUnforgeables(isolate, context, object);
             }
-            installOwnProperties(isolate, context, object, true);
-            installOwnMethods(isolate, context, object, true);
+            installOwnProperties(context, object, true);
+            installOwnMethods(context, object, true);
         }
 
         /// Check if interface has a constructor (from Meta.has_constructor hint)
@@ -7792,38 +7698,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
         const IteratorKind = enum { entries, keys, values };
 
-        /// Get %IteratorPrototype% from the JavaScript realm. OWNED.
-        /// Per WebIDL §3.7.7, iterator prototypes must have %IteratorPrototype% in their chain.
-        /// We obtain %IteratorPrototype% via: Object.getPrototypeOf(Object.getPrototypeOf([].values()))
-        fn getIteratorPrototype(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Value {
-            // Create an empty array
-            const arr = v8.v8_Array_New(isolate, 0);
-            defer v8.v8_Array_Dispose(arr);
-
-            // Get the values() iterator from the array
-            const values_key = v8.v8_String_NewFromUtf8(isolate, "values", 6) orelse return null;
-            defer v8.v8_String_Dispose(values_key);
-            const values_fn_val = v8.v8_Object_Get(@ptrCast(arr), context, @ptrCast(values_key)) orelse return null;
-            defer v8.v8_Value_Dispose(values_fn_val);
-            if (!v8.v8_Value_IsFunction(values_fn_val)) return null;
-
-            // Call values() to get an array iterator
-            const values_fn: *v8.Function = @ptrCast(@alignCast(values_fn_val));
-            // For zero-argument calls, we still need a valid pointer (even though argc=0)
-            var dummy_args: [1]*v8.Value = undefined;
-            const array_iterator_val = v8.v8_Function_Call(values_fn, context, @ptrCast(arr), 0, &dummy_args) orelse return null;
-            defer v8.v8_Value_Dispose(array_iterator_val);
-
-            // Get Array Iterator's prototype (this is the Array Iterator prototype object)
-            const array_iterator_obj: *v8.Object = @ptrCast(@alignCast(array_iterator_val));
-            const array_iterator_proto = v8.v8_Object_GetPrototype(array_iterator_obj) orelse return null;
-            defer v8.v8_Value_Dispose(array_iterator_proto);
-
-            // Get %IteratorPrototype% (the prototype of Array Iterator prototype)
-            const array_iterator_proto_obj: *v8.Object = @ptrCast(@alignCast(array_iterator_proto));
-            return v8.v8_Object_GetPrototype(array_iterator_proto_obj);
-        }
-
         /// The isolate's template for this interface's iterator prototype
         /// (borrowed), kept in the isolate's template storage beside the
         /// interface templates - made for an isolate that has none yet, as the
@@ -7849,8 +7723,8 @@ pub fn V8Interface(comptime Interface: type) type {
         /// This realm's iterator prototype object for this interface - WebIDL
         /// §3.7.10 "%<Interface> Iterator Prototype%" (§3.7.8 for the iterator
         /// objects): one object per interface per realm, whose [[Prototype]] is
-        /// the realm's %IteratorPrototype%, with next(), @@iterator and
-        /// @@toStringTag. OWNED by the caller.
+        /// the realm's %Iterator.prototype% - its @@iterator with it - and
+        /// whose own are next() and @@toStringTag. OWNED by the caller.
         ///
         /// Made from `iteratorPrototypeTemplate`: V8 caches a template's
         /// instantiation per native context, so GetFunction(context).prototype
@@ -7892,8 +7766,9 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// Give this realm's iterator prototype its [[Prototype]] and members.
         fn setUpIteratorPrototype(isolate: *v8.Isolate, context: *v8.Context, prototype: *v8.Object) void {
-            // Set [[Prototype]] to %IteratorPrototype%
-            if (getIteratorPrototype(isolate, context)) |builtin_iter_proto| {
+            // WebIDL 3.7.9.2: its [[Prototype]] is %Iterator.prototype%, whose
+            // @@iterator makes the iterators iterable.
+            if (v8.v8_Context_IteratorPrototype(isolate, context)) |builtin_iter_proto| {
                 defer v8.v8_Value_Dispose(builtin_iter_proto);
                 _ = v8.v8_Object_SetPrototype(prototype, context, builtin_iter_proto);
             }
@@ -7917,34 +7792,11 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
             }
 
-            // Create unified next() method on the prototype
-            // The callback will check _entries vs _target to determine behavior
-            // (a setlike interface's iterators are its set iterators).
-            // (a setlike interface's iterators are its set iterators, a
-            // maplike interface's its map iterators).
-            if (v8.v8_FunctionTemplate_New(isolate, if (has_setlike) setlikeIteratorNextCallback else if (has_maplike) maplikeIteratorNextCallback else unifiedIteratorNextCallback, null)) |next_tmpl| {
-                defer v8.v8_FunctionTemplate_Dispose(next_tmpl);
-                if (v8.v8_FunctionTemplate_GetFunction(next_tmpl, context)) |next_func| {
-                    defer v8.v8_Function_Dispose(next_func);
-                    if (v8.v8_String_NewFromUtf8(isolate, "next", 4)) |next_key| {
-                        defer v8.v8_String_Dispose(next_key);
-                        _ = v8.v8_Object_Set(prototype, context, @ptrCast(next_key), @ptrCast(next_func));
-                    }
-                }
-            }
-
-            // Set Symbol.iterator on the prototype (returns this)
-            // This makes iterators iterable (required for for...of and spread)
-            if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
-                defer v8.v8_Symbol_Dispose(symbol);
-                if (v8.v8_FunctionTemplate_New(isolate, iteratorSelfCallback, null)) |self_iterator_tmpl| {
-                    defer v8.v8_FunctionTemplate_Dispose(self_iterator_tmpl);
-                    if (v8.v8_FunctionTemplate_GetFunction(self_iterator_tmpl, context)) |func| {
-                        defer v8.v8_Function_Dispose(func);
-                        _ = v8.v8_Object_Set(prototype, context, @ptrCast(symbol), @ptrCast(func));
-                    }
-                }
-            }
+            // WebIDL 3.7.9.2: `next`, writable, enumerable, configurable. Its
+            // callback checks _entries vs _target to determine behavior (a
+            // setlike interface's iterators are its set iterators, a maplike
+            // interface's its map iterators).
+            defineIterationMethod(context, prototype, "next", if (has_setlike) setlikeIteratorNextCallback else if (has_maplike) maplikeIteratorNextCallback else unifiedIteratorNextCallback, 0);
         }
 
         /// Unified next() callback that handles both pair and indexed iterators
@@ -8162,13 +8014,6 @@ pub fn V8Interface(comptime Interface: type) type {
             const key = v8.v8_String_NewFromUtf8(isolate, slot_name.ptr, @intCast(slot_name.len)) orelse return;
             defer v8.v8_String_Dispose(key);
             _ = v8.v8_Object_Set(iterator, context, @ptrCast(key), value);
-        }
-
-        /// Callback for [Symbol.iterator] on iterator objects - returns this
-        fn iteratorSelfCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            info.setReturnValue(@ptrCast(this_obj));
         }
 
         /// next() callback for pair iterator objects (uses LIVE entries from target)
@@ -8961,17 +8806,10 @@ pub fn V8Interface(comptime Interface: type) type {
         /// setlike interface's idlharness file runs against the browsers).
         fn defineSetlikeMembers(isolate: *v8.Isolate, context: *v8.Context, proto: *v8.Object) void {
             // 3.7.12.1: { [[Get]]: "get size", enumerable, configurable }.
-            if (v8.v8_String_NewFromUtf8(isolate, "size", 4)) |size_key| {
-                defer v8.v8_String_Dispose(size_key);
-                _ = v8.v8_Object_SetAccessorProperty(proto, context, size_key, setlikeSizeCallback, null);
-            }
-            if (pairIterationMethod(isolate, context, "values", setlikeValuesCallback, 0)) |values| {
-                defer v8.v8_Function_Dispose(values);
-                definePairIterationMethod(isolate, context, proto, "values", values);
-                if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
-                    defer v8.v8_Symbol_Dispose(symbol);
-                    _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(symbol), @ptrCast(values), true, false, true);
-                }
+            _ = v8.v8_Object_DefineAccessor(proto, context, v8.MemberFunction.of(.{ .kind = .getter, .name = "size", .callback = setlikeSizeCallback }), null, v8.PropertyAttribute.None);
+            if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
+                defer v8.v8_Symbol_Dispose(symbol);
+                defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "values", .callback = setlikeValuesCallback }));
             }
             const members = [_]struct { name: []const u8, cb: v8.FunctionCallback, length: c_int, mutation: bool }{
                 .{ .name = "keys", .cb = setlikeValuesCallback, .length = 0, .mutation = false },
@@ -8987,10 +8825,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 // the interface declares is its own operation.
                 const skip = comptime member.mutation and (Meta.setlike.readonly or declaresOperation(member.name));
                 if (!skip) {
-                    if (pairIterationMethod(isolate, context, member.name, member.cb, member.length)) |function| {
-                        defer v8.v8_Function_Dispose(function);
-                        definePairIterationMethod(isolate, context, proto, member.name, function);
-                    }
+                    defineIterationMethod(context, proto, member.name, member.cb, member.length);
                 }
             }
         }
@@ -9000,7 +8835,6 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (.{
                 setlikeSizeCallback,   setlikeHasCallback,     setlikeForEachCallback,
                 setlikeValuesCallback, setlikeEntriesCallback, setlikeIteratorNextCallback,
-                iteratorSelfCallback,
             }) |callback| ext_refs.registerCallbackRuntime(callback);
             if (comptime !(Meta.setlike.readonly or declaresOperation("add"))) ext_refs.registerCallbackRuntime(setlikeAddCallback);
             if (comptime !(Meta.setlike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(setlikeDeleteCallback);
@@ -9309,17 +9143,10 @@ pub fn V8Interface(comptime Interface: type) type {
         /// (3.7.11.2); keys and values are functions of their own.
         fn defineMaplikeMembers(isolate: *v8.Isolate, context: *v8.Context, proto: *v8.Object) void {
             // 3.7.11.1: { [[Get]]: "get size", enumerable, configurable }.
-            if (v8.v8_String_NewFromUtf8(isolate, "size", 4)) |size_key| {
-                defer v8.v8_String_Dispose(size_key);
-                _ = v8.v8_Object_SetAccessorProperty(proto, context, size_key, maplikeSizeCallback, null);
-            }
-            if (pairIterationMethod(isolate, context, "entries", maplikeEntriesCallback, 0)) |entries| {
-                defer v8.v8_Function_Dispose(entries);
-                definePairIterationMethod(isolate, context, proto, "entries", entries);
-                if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
-                    defer v8.v8_Symbol_Dispose(symbol);
-                    _ = v8.v8_Object_DefineProperty(proto, context, @ptrCast(symbol), @ptrCast(entries), true, false, true);
-                }
+            _ = v8.v8_Object_DefineAccessor(proto, context, v8.MemberFunction.of(.{ .kind = .getter, .name = "size", .callback = maplikeSizeCallback }), null, v8.PropertyAttribute.None);
+            if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
+                defer v8.v8_Symbol_Dispose(symbol);
+                defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "entries", .callback = maplikeEntriesCallback }));
             }
             const members = [_]struct { name: []const u8, cb: v8.FunctionCallback, length: c_int, mutation: bool }{
                 .{ .name = "forEach", .cb = maplikeForEachCallback, .length = 1, .mutation = false },
@@ -9336,10 +9163,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 // the interface declares is its own operation.
                 const skip = comptime member.mutation and (Meta.maplike.readonly or declaresOperation(member.name));
                 if (!skip) {
-                    if (pairIterationMethod(isolate, context, member.name, member.cb, member.length)) |function| {
-                        defer v8.v8_Function_Dispose(function);
-                        definePairIterationMethod(isolate, context, proto, member.name, function);
-                    }
+                    defineIterationMethod(context, proto, member.name, member.cb, member.length);
                 }
             }
         }
@@ -9349,7 +9173,7 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (.{
                 maplikeSizeCallback,    maplikeGetCallback,          maplikeHasCallback,
                 maplikeForEachCallback, maplikeEntriesCallback,      maplikeKeysCallback,
-                maplikeValuesCallback,  maplikeIteratorNextCallback, iteratorSelfCallback,
+                maplikeValuesCallback,  maplikeIteratorNextCallback,
             }) |callback| ext_refs.registerCallbackRuntime(callback);
             if (comptime !(Meta.maplike.readonly or declaresOperation("set"))) ext_refs.registerCallbackRuntime(maplikeSetCallback);
             if (comptime !(Meta.maplike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(maplikeDeleteCallback);
@@ -10468,18 +10292,6 @@ pub fn setInstanceInWorld(isolate: *v8.Isolate, object: *v8.Object, instance: *r
 // Cross-Realm Constructor Support
 // ============================================================================
 
-/// Handle NewTarget.prototype fallback per WebIDL §3.7.2
-///
-/// When NewTarget.prototype is not an object (e.g., a primitive like 7),
-/// V8 falls back to Object.prototype. We must detect this and fix it
-/// by setting the prototype to the interface's prototype object from
-/// GetFunctionRealm(NewTarget).
-///
-/// Per WebIDL spec:
-/// "The prototype of the newly created object will be the value of the
-/// 'prototype' property of NewTarget. If the prototype is not an object,
-/// the prototype will be the interface prototype object of the associated
-/// global object's relevant Realm."
 /// A constructor's instance that already has a wrapper - its construction
 /// wrapped it: an edge traced to it, a host step that handed it to script -
 /// keeps that wrapper. It is given `receiver`'s prototype (NewTarget's, or
@@ -10516,128 +10328,47 @@ pub fn adoptExistingWrapperIn(info: *const v8.FunctionCallbackInfo, receiver: *v
     return true;
 }
 
-pub fn handleNewTargetPrototypeFallback(
+/// The prototype of `receiver`, the object V8 made for the construct call
+/// `info` of `interface_name`'s constructor, as WebIDL 3.8 "internally
+/// create a new object implementing the interface" steps 3.2-3.3 give it:
+/// NewTarget's `prototype`, which V8 read when it made the receiver and which
+/// is not read again; where that was no object, the interface prototype object
+/// of GetFunctionRealm(NewTarget), set here. It is found through that realm's
+/// interface object, never through the global's property of its name, which is
+/// the page's to replace. False: an exception is pending, and the construction
+/// ends (`ReceiverPrototype.threw`).
+pub fn settleReceiverPrototype(
     info: *const v8.FunctionCallbackInfo,
-    this_obj: *v8.Object,
+    receiver: *v8.Object,
     isolate: *v8.Isolate,
-    v8_context: *v8.Context,
+    context: *v8.Context,
     interface_name: []const u8,
-) void {
-    // Get NewTarget - returns null for non-construct calls (already checked)
-    // Every handle below is owned. NewTarget is usually the constructor
-    // itself, so leaking it kept one handle per `new X()` on the page's
-    // interface object - and with it the page.
-    const new_target_val = info.getNewTarget() orelse return;
-    defer v8.v8_Value_Dispose(new_target_val);
-
-    // Get the "prototype" property of NewTarget
-    const prototype_key = v8.v8_String_NewFromUtf8(
-        isolate,
-        "prototype",
-        9,
-    ) orelse return;
-    defer v8.v8_String_Dispose(prototype_key);
-
-    const new_target_obj: *v8.Object = @ptrCast(new_target_val);
-    const proto_val = v8.v8_Object_Get(new_target_obj, v8_context, @ptrCast(prototype_key));
-    defer if (proto_val) |pv| v8.v8_Value_Dispose(pv);
-
-    // Check if prototype is a valid object
-    // If it IS an object, V8 already set the prototype correctly - nothing to do
-    if (proto_val) |pv| {
-        if (v8.v8_Value_IsObject(pv)) {
-            // NewTarget.prototype is a valid object - V8 handled it correctly
-            return;
-        }
+) bool {
+    var target_realm: ?*v8.Context = null;
+    switch (info.v8_FunctionCallbackInfo_ReceiverPrototype(&target_realm)) {
+        .from_new_target => return true,
+        .no_object => {},
+        .threw, _ => return false,
     }
-
-    // NewTarget.prototype is NOT an object (e.g., primitive like 7)
-    // We need to fall back to the interface prototype from GetFunctionRealm(NewTarget)
-
-    // Get the realm of NewTarget using GetFunctionRealm algorithm
-    // For bound functions: recurse to [[BoundTargetFunction]]
-    // For proxies: recurse to [[ProxyTarget]]
-    // Otherwise: function's creation context
-    const target_realm_owned = getFunctionRealm(new_target_val, isolate);
-    defer if (target_realm_owned) |r| v8.v8_Context_Dispose(r);
-    const target_realm = target_realm_owned orelse v8_context;
-
-    // Get the interface constructor from the target realm
-    // The constructor is available as a property on the global object
-    const global = v8.v8_Context_Global(target_realm) orelse return;
-    defer v8.v8_Object_Dispose(global);
-
-    const ctor_name = v8.v8_String_NewFromUtf8(
-        isolate,
-        interface_name.ptr,
-        @intCast(interface_name.len),
-    ) orelse return;
-    defer v8.v8_String_Dispose(ctor_name);
-
-    const ctor_val = v8.v8_Object_Get(global, target_realm, @ptrCast(ctor_name)) orelse return;
-    defer v8.v8_Value_Dispose(ctor_val);
-
-    if (!v8.v8_Value_IsFunction(ctor_val)) return;
-
-    // Get the constructor's prototype property
-    const ctor_obj: *v8.Object = @ptrCast(ctor_val);
-    const interface_proto = v8.v8_Object_Get(ctor_obj, target_realm, @ptrCast(prototype_key)) orelse return;
-    defer v8.v8_Value_Dispose(interface_proto);
-
-    if (!v8.v8_Value_IsObject(interface_proto)) return;
-
-    // Set the prototype on 'this' to the interface prototype
-    _ = v8.v8_Object_SetPrototype(this_obj, v8_context, interface_proto);
+    const realm = target_realm orelse return true;
+    defer v8.v8_Context_Dispose(realm);
+    // Null only out of memory: the receiver keeps V8's %Object.prototype%.
+    const prototype = interfacePrototypeObject(interface_name, isolate, realm) orelse return true;
+    defer v8.v8_Value_Dispose(prototype);
+    _ = v8.v8_Object_SetPrototypeV2(receiver, context, prototype);
+    return true;
 }
 
-/// Implement GetFunctionRealm algorithm per ECMA-262 §7.3.22
-///
-/// 1. If func is a bound function, return GetFunctionRealm(func.[[BoundTargetFunction]])
-/// 2. If func is a Proxy, return GetFunctionRealm(func.[[ProxyTarget]])
-/// 3. Return func.[[Realm]]
-pub fn getFunctionRealm(func: *v8.Value, isolate: *v8.Isolate) ?*v8.Context {
-    return getFunctionRealmWithDepth(func, isolate, 0);
-}
-
-fn getFunctionRealmWithDepth(func: *v8.Value, isolate: *v8.Isolate, depth: u32) ?*v8.Context {
-    // Limit recursion depth to prevent infinite loops
-    // (in case proxy target returns something unexpected)
-    if (depth > 10) {
-        // Fall back to creation context
-        if (v8.v8_Value_IsFunction(func)) {
-            const fn_obj: *v8.Function = @ptrCast(func);
-            return v8.v8_Function_GetCreationContext(fn_obj);
-        }
-        return null;
-    }
-
-    // Step 2: If func is a Proxy, recurse on [[ProxyTarget]]
-    if (v8.v8_Value_IsProxy(func)) {
-        const proxy_obj: *v8.Object = @ptrCast(func);
-        if (v8.v8_Proxy_GetTarget(proxy_obj)) |target| {
-            // OWNED (a Global per call): released once the recursion has
-            // its answer, a Context of its own. Kept, it was one leaked
-            // handle per proxy NewTarget whose prototype fell back
-            // (`leaks --atExit`: ROOT LEAK <malloc in v8_Proxy_GetTarget>).
-            defer v8.v8_Value_Dispose(target);
-            return getFunctionRealmWithDepth(target, isolate, depth + 1);
-        }
-        // Revoked proxy or error - fall through to function check
-    }
-
-    // Step 1: If func is a bound function, recurse on [[BoundTargetFunction]]
-    // NOTE: V8's public API doesn't fully expose [[BoundTargetFunction]].
-    // Our v8_BoundFunction_GetBoundTargetFunction can't reliably get the
-    // original function, so we just use the bound function's creation context.
-    // This works because the bound function was created in the target's realm.
-
-    // Step 3: Return func.[[Realm]] (creation context)
-    if (v8.v8_Value_IsFunction(func)) {
-        const fn_obj: *v8.Function = @ptrCast(func);
-        return v8.v8_Function_GetCreationContext(fn_obj);
-    }
-
-    return null;
+/// `interface_name`'s interface prototype object in `realm`: the `prototype`
+/// of its interface object there, made now if nothing asked for it yet. That
+/// property is non-writable and non-configurable (WebIDL 3.7.1), so the read
+/// runs no script. OWNED.
+fn interfacePrototypeObject(interface_name: []const u8, isolate: *v8.Isolate, realm: *v8.Context) ?*v8.Value {
+    const constructor = @import("interface_bindings.zig").materializeInterfaceObjectByName(interface_name, isolate, realm) orelse return null;
+    defer v8.v8_Function_Dispose(constructor);
+    const key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return null;
+    defer v8.v8_String_Dispose(key);
+    return v8.v8_Object_Get(@ptrCast(constructor), realm, @ptrCast(key));
 }
 
 // ============================================================================

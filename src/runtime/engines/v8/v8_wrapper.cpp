@@ -4018,6 +4018,214 @@ static_assert(sizeof(CraneWrapperCell) == 32 && offsetof(CraneWrapperCell, insta
                   offsetof(CraneWrapperCell, generation) == 16 && offsetof(CraneWrapperCell, bits) == 28,
               "CraneWrapperCell mirrors wrapper_cache.zig's Cell");
 
+/// ffi.DictionaryMember, field for field: one member of a dictionary type and
+/// how v8_Dictionary_Read reads it.
+struct DictionaryMember {
+    const char* name;
+    int32_t length;
+    uint8_t kind;
+    bool last;
+    bool required;
+};
+static constexpr uint8_t kDictionaryBoolean = 0;
+static constexpr uint8_t kDictionaryNumber = 1;
+static constexpr uint8_t kDictionaryValue = 2;
+
+/// ffi.Dictionary, field for field: a dictionary type, by the address of the
+/// binding's constant for it.
+struct Dictionary {
+    const DictionaryMember* members;
+    int32_t count;
+};
+
+extern "C++" {
+/// What an isolate made for constants of the binding's, each found by its
+/// constant's address: open-addressed, at most half full, nothing ever taken
+/// out. A value moves when the table grows.
+template <typename V>
+class AddressTable {
+ public:
+    V* find(const void* address) {
+        if (places_.empty()) return nullptr;
+        for (size_t at = first(address);; at = (at + 1) & (places_.size() - 1)) {
+            if (places_[at].address == address) return &places_[at].value;
+            if (!places_[at].address) return nullptr;
+        }
+    }
+
+    V* put(const void* address, V value) {
+        if ((used_ + 1) * 2 > places_.size()) grow();
+        return place(address, std::move(value));
+    }
+
+ private:
+    struct Place {
+        const void* address = nullptr;
+        V value;
+    };
+
+    size_t first(const void* address) const {
+        const uint64_t bits = reinterpret_cast<uintptr_t>(address);
+        return static_cast<size_t>((bits * 0x9E3779B97F4A7C15u) >> 32) & (places_.size() - 1);
+    }
+
+    V* place(const void* address, V value) {
+        size_t at = first(address);
+        while (places_[at].address) at = (at + 1) & (places_.size() - 1);
+        places_[at].address = address;
+        places_[at].value = std::move(value);
+        used_++;
+        return &places_[at].value;
+    }
+
+    void grow() {
+        std::vector<Place> old(places_.empty() ? 32 : places_.size() * 2);
+        old.swap(places_);
+        used_ = 0;
+        for (Place& kept : old) {
+            if (kept.address) place(kept.address, std::move(kept.value));
+        }
+    }
+
+    std::vector<Place> places_;
+    size_t used_ = 0;
+};
+}  // extern "C++"
+
+/// An isolate's dictionary member keys: one array for each dictionary type it
+/// has converted, in the order the members are read, found by the type's
+/// address - Blink's V8PerIsolateData::FindOrCreateEternalNameCache, which
+/// finds a dictionary's v8::Eternal<v8::Name> array by its static name array's
+/// address. A key is an internalized String, Eternal for the isolate's life: a
+/// bounded set, the members of the dictionary types the binding converts. An
+/// array never moves or goes while the isolate lives, so a reader keeps it
+/// across a getter that converts another dictionary.
+class DictionaryKeys {
+ public:
+    /// `dictionary`'s keys, or null when its first conversion could not make
+    /// them (an exception is pending).
+    const Eternal<String>* of(Isolate* isolate, const Dictionary* dictionary) {
+        if (const auto* kept = table_.find(dictionary)) return kept->get();
+        auto keys = std::make_unique<Eternal<String>[]>(static_cast<size_t>(dictionary->count));
+        for (int i = 0; i < dictionary->count; i++) {
+            const DictionaryMember& member = dictionary->members[i];
+            Local<String> key;
+            if (!String::NewFromUtf8(isolate, member.name, NewStringType::kInternalized, member.length).ToLocal(&key)) return nullptr;
+            keys[static_cast<size_t>(i)].Set(isolate, key);
+            made_++;
+        }
+        return table_.put(dictionary, std::move(keys))->get();
+    }
+
+    /// The keys made so far.
+    uint64_t made() const { return made_; }
+
+ private:
+    AddressTable<std::unique_ptr<Eternal<String>[]>> table_;
+    uint64_t made_ = 0;
+};
+
+/// ffi.MemberFunction, field for field: a function the binding installs on
+/// each realm's objects - an operation, an attribute's getter or setter - by
+/// the address of the binding's constant for it.
+struct MemberFunction {
+    FunctionCallback callback;
+    const char* name;
+    /// A getter's: the private property of the holder that answers it, which
+    /// V8 reads instead of calling it (FunctionTemplate::NewWithCache); null
+    /// for none.
+    const char* cache_key;
+    int32_t name_length;
+    int32_t cache_key_length;
+    int32_t length;
+    uint8_t kind;
+    bool accepts_any_receiver;
+};
+static constexpr uint8_t kMemberOperation = 0;
+static constexpr uint8_t kMemberGetter = 1;
+static constexpr uint8_t kMemberSetter = 2;
+static constexpr uint8_t kMemberConstructor = 3;
+
+/// What an isolate keeps for a MemberFunction (memberFunction).
+struct MemberTemplate {
+    Eternal<FunctionTemplate> function;
+    /// The property's name, internalized.
+    Eternal<String> name;
+};
+
+/// Strong handles for wrapper cache records, one place each in one array: the
+/// place of a held record is written in the record itself (`fresh`, whose own
+/// value - read only for a wrapper that has died, which a held one cannot -
+/// waits in the place), so neither end of a hold looks anything up.
+class StrongWrappers {
+ public:
+    /// Hold `cell`'s wrapper, `object`. Nothing for one that is held already.
+    void hold(Isolate* isolate, CraneWrapperCell* cell, Local<Object> object) {
+        if (placeOf(cell)) return;
+        uint32_t at = free_;
+        if (at == kNone) {
+            at = static_cast<uint32_t>(places_.size());
+            places_.emplace_back();
+        } else {
+            free_ = places_[at].word;
+        }
+        Place& place = places_[at];
+        place.handle.Reset(isolate, object);
+        place.cell = cell;
+        place.word = cell->fresh;
+        cell->fresh = at;
+        held_ += 1;
+    }
+
+    /// End `cell`'s hold, if it has one.
+    void letGo(CraneWrapperCell* cell) {
+        Place* place = placeOf(cell);
+        if (!place) return;
+        const uint32_t at = cell->fresh;
+        cell->fresh = place->word;
+        place->handle.Reset();
+        place->cell = nullptr;
+        place->word = free_;
+        free_ = at;
+        held_ -= 1;
+        // A burst's places go back with its last hold.
+        if (held_ == 0 && places_.size() > kKept) clear();
+    }
+
+    /// Every handle Reset and the memory given back; the records are not
+    /// read. The isolate lives.
+    void clear() {
+        std::vector<Place>().swap(places_);
+        free_ = kNone;
+        held_ = 0;
+    }
+
+    size_t held() const { return held_; }
+    size_t places() const { return places_.size(); }
+
+ private:
+    struct Place {
+        Global<Object> handle;
+        /// The record whose wrapper is held; null in a free place.
+        CraneWrapperCell* cell = nullptr;
+        /// The record's own `fresh`; in a free place, the next free one.
+        uint32_t word = 0;
+    };
+    static constexpr uint32_t kNone = UINT32_MAX;
+    static constexpr size_t kKept = 64;
+
+    /// `cell`'s place, or null: a record that is not held may have any number
+    /// in `fresh`, but no place names it.
+    Place* placeOf(CraneWrapperCell* cell) {
+        const uint32_t at = cell->fresh;
+        return at < places_.size() && places_[at].cell == cell ? &places_[at] : nullptr;
+    }
+
+    std::vector<Place> places_;
+    uint32_t free_ = kNone;
+    size_t held_ = 0;
+};
+
 /// What a non-node platform object's wrapper points at (lane wrap1 b2 and
 /// b3, tmp/plans/object-wrap-design.md 3.4): a cppgc object behind the
 /// wrapper's CppHeap pointer through which the binding reads the Zig instance
@@ -4914,10 +5122,13 @@ struct IsolateData {
     /// instance.
     void* platform_wrappers = nullptr;
     /// The strong handle of each wrapper cache record whose wrapper the cache
-    /// holds strongly now (v8_WrapperCell_SetStrong: pending activity, a
-    /// window's Location or History), beside the record's own traced
-    /// reference, which is no root. Few. Emptied by v8_Isolate_Dispose.
-    std::unordered_map<CraneWrapperCell*, Global<Object>> strong_wrappers;
+    /// holds strongly now (v8_WrapperCell_SetStrong: pending activity - an
+    /// observer from its first observe to its disconnect - a window's Location
+    /// or History), beside the record's own traced reference, which is no
+    /// root. Places are reused, and all given back when no wrapper is held
+    /// (lane node650: a hash map until then, a malloc'd node, two hash
+    /// look-ups and a free for every observe and disconnect).
+    StrongWrappers strong_wrappers;
     /// The private properties v8_Object_LinkSameObject has set: each
     /// [SameObject] edge it drew, either way (GitHub #620's count;
     /// v8_Isolate_GetSameObjectEdgeWrites).
@@ -4931,18 +5142,24 @@ struct IsolateData {
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
-    /// The dictionary member keys made in this isolate
-    /// (v8_Object_GetMember and its typed forms; v8_Debug_DictionaryKeysMade):
-    /// the tests' proof that a key is made once (node650, GitHub #650).
-    uint64_t dictionary_keys_made = 0;
-    /// The dictionary member keys made so far, each once (node650, GitHub
-    /// #650), by the address of the member's comptime name: Blink's
-    /// V8PerIsolateData::FindOrCreateEternalNameCache keys its per-dictionary
-    /// v8::Eternal<v8::Name> vectors by the static name array's address the
-    /// same way. A key is an internalized String, Eternal for the isolate's
-    /// life - one per member name the binding converts, a bounded set. The
-    /// isolate's thread only.
-    std::unordered_map<const char*, Eternal<String>> dictionary_keys;
+    /// Each dictionary type's member keys, made at its first conversion
+    /// (readDictionary; node650, GitHub #650). The isolate's thread only.
+    DictionaryKeys dictionary_keys;
+    /// The reads readDictionary made: the tests' proof that a dictionary's
+    /// members are read in one call (v8_Debug_DictionaryReads).
+    uint64_t dictionary_reads = 0;
+    /// The template of each function the binding has installed on a realm's
+    /// objects in this isolate, made once and used by every realm
+    /// (memberFunction; node650, GitHub #650). The isolate's thread only.
+    AddressTable<MemberTemplate> member_templates;
+    /// The template whose instance in a realm holds the realm's
+    /// %Iterator.prototype% (v8_Context_IteratorPrototype). The isolate's
+    /// thread only.
+    Eternal<ObjectTemplate> iterator_prototype_holder;
+    /// The FunctionTemplates the binding asked for: those of memberFunction
+    /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
+    /// tests: a second realm asks for none).
+    uint64_t function_templates_made = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -7806,7 +8023,7 @@ extern "C" void v8_WrapperCell_SetStrong(Isolate* isolate, CraneWrapperCell* cel
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     if (!strong) {
-        record->strong_wrappers.erase(cell);
+        record->strong_wrappers.letGo(cell);
         return;
     }
     if (cell->wrapper.IsEmpty()) return;
@@ -7814,9 +8031,18 @@ extern "C" void v8_WrapperCell_SetStrong(Isolate* isolate, CraneWrapperCell* cel
     if (enter) isolate->Enter();
     {
         HandleScope scope(isolate);
-        record->strong_wrappers[cell].Reset(isolate, cell->wrapper.Get(isolate));
+        record->strong_wrappers.hold(isolate, cell, cell->wrapper.Get(isolate));
     }
     if (enter) isolate->Exit();
+}
+
+/// The wrappers `isolate`'s caches hold strongly by a handle beside their
+/// record's reference, and (`places`, may be null) the places kept for them.
+/// For tests.
+extern "C" uint64_t v8_test_WrapperCells_Strong(Isolate* isolate, uint64_t* places) {
+    IsolateData* record = isolateData(isolate);
+    if (places) *places = record ? record->strong_wrappers.places() : 0;
+    return record ? record->strong_wrappers.held() : 0;
 }
 
 /// The wrapper caches' two steps inside `isolate`'s collections
@@ -10410,6 +10636,38 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     return new Global<Value>(isolate, intrinsic);
 }
 
+/// `context`'s %Iterator.prototype%, an intrinsic a template asks for as
+/// v8_Context_AsyncIteratorPrototype's does (kIteratorPrototype): the
+/// [[Prototype]] of an iterator prototype object (WebIDL 3.7.9.2). It was
+/// found by calling [].values() and reading two prototypes up, so a page that
+/// replaced Array.prototype.values had its function called, and its answer
+/// used. Asked once for each iterable interface in a realm, so the template is
+/// the isolate's (IsolateData::iterator_prototype_holder). OWNED by the
+/// caller; null on failure.
+Global<Value>* v8_Context_IteratorPrototype(Isolate* isolate, Global<Context>* context) {
+    HandleScope handle_scope(isolate);
+    Local<Context> realm = context->Get(isolate);
+    Context::Scope entered(realm);
+    // V8's own failure alone (out of memory) could throw here.
+    TryCatch failure(isolate);
+    Local<String> name = String::NewFromUtf8Literal(isolate, "intrinsic", NewStringType::kInternalized);
+    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
+    Local<ObjectTemplate> holder;
+    if (record && !record->iterator_prototype_holder.IsEmpty()) {
+        holder = record->iterator_prototype_holder.Get(isolate);
+    } else {
+        holder = ObjectTemplate::New(isolate);
+        holder->SetIntrinsicDataProperty(name, kIteratorPrototype);
+        if (record) record->iterator_prototype_holder.Set(isolate, holder);
+    }
+    Local<Object> instance;
+    if (!holder->NewInstance(realm).ToLocal(&instance)) return nullptr;
+    // An own data property of an object script has never seen.
+    Local<Value> intrinsic;
+    if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
+    return trackHandle(new Global<Value>(isolate, intrinsic));
+}
+
 Global<Object>* v8_Context_Global(Global<Context>* context) {
     g_obj_src[2].fetch_add(1, std::memory_order_relaxed);
     Isolate* isolate = Isolate::GetCurrent();
@@ -11703,96 +11961,136 @@ Global<Value>* v8_Object_Get(Global<Object>* object, Global<Context>* context, G
     return trackHandle(new Global<Value>(isolate, val));
 }
 
-/// WebIDL 3.2.18 step 4.1.4.1, "Let jsMemberValue be ? Get(jsDict, key)",
-/// for the member whose key is `name` (`length` bytes of UTF-8, the
-/// member's comptime name: its address is stable for the process), into
-/// `*out`: false when the Get threw (the exception pending).
-///
-/// The key is made ONCE per isolate (node650, GitHub #650): internalized and
-/// kept Eternal in IsolateData.dictionary_keys. Made for every read, it was
-/// about 1.4 k of the 2-3 k instructions a member cost (the UTF-8 decode,
-/// the hash, the string table's lookup, MakeThin) - Blink makes its keys
-/// once per isolate (GetV8OwnMemberNames -> FindOrCreateEternalNameCache),
-/// Gecko pins an atom per member per JSContext (<Dict>Atoms::InitIds).
-static bool getDictionaryMember(Isolate* isolate, Local<Context> ctx, Local<Object> obj, const char* name, int length, Local<Value>* out) {
-    Local<String> key;
-    IsolateData* record = isolateData(isolate);
-    if (record) {
-        auto found = record->dictionary_keys.find(name);
-        if (found != record->dictionary_keys.end()) key = found->second.Get(isolate);
-    }
-    if (key.IsEmpty()) {
-        if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, length).ToLocal(&key)) return false;
-        if (record) {
-            record->dictionary_keys_made++;
-            record->dictionary_keys[name].Set(isolate, key);
-        }
-    }
-    return obj->Get(ctx, key).ToLocal(out);
-}
-
-/// `object`'s dictionary member `name`, as v8_Object_Get answers it - an
-/// OWNED handle, or null when the Get threw (the exception pending).
-Global<Value>* v8_Object_GetMember(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length) {
-    HandleScope handle_scope(isolate);
-    Local<Value> value;
-    if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return nullptr;
-    return trackHandle(new Global<Value>(isolate, value));
-}
-
-/// ffi.MemberRead: how a typed member read ended.
-enum MemberRead : int {
-    kMemberThrew = -1,
-    kMemberUndefined = 0,
-    kMemberValue = 1,
-    kMemberNull = 2,
-    kMemberRefused = 3,
+/// ffi.MemberRead, field for field: what was read of one dictionary member.
+struct MemberRead {
+    union {
+        double number;
+        Global<Value>* handle;
+    };
+    int32_t state;
 };
+enum MemberState : int32_t {
+    kMemberUndefined = 0,
+    kMemberNull = 1,
+    kMemberFalse = 2,
+    kMemberTrue = 3,
+    kMemberNumber = 4,
+    kMemberValue = 5,
+    kMemberRefused = 6,
+    kMemberThrew = 7,
+};
+/// ffi.dictionary_is_*: the value is no object.
+static constexpr int kDictionaryIsUndefined = -1;
+static constexpr int kDictionaryIsNull = -2;
+static constexpr int kDictionaryIsRefused = -3;
 
-/// A boolean dictionary member (WebIDL 3.2.2: ToBoolean, which runs no
-/// script): the Get and ToBoolean of its value, with no handle. Undefined is
-/// reported as itself (not present), null as null with ToBoolean(null).
-int v8_Object_GetMemberBoolean(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length, bool* out) {
-    HandleScope handle_scope(isolate);
-    Local<Value> value;
-    if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return kMemberThrew;
-    if (value->IsUndefined()) return kMemberUndefined;
-    *out = value->BooleanValue(isolate);
-    return value->IsNull() ? kMemberNull : kMemberValue;
+/// sizeof and offsets of the three structs ffi.zig mirrors, for its test.
+void v8_Dictionary_Layout(size_t* out) {
+    out[0] = sizeof(DictionaryMember);
+    out[1] = offsetof(DictionaryMember, length);
+    out[2] = offsetof(DictionaryMember, kind);
+    out[3] = offsetof(DictionaryMember, last);
+    out[4] = offsetof(DictionaryMember, required);
+    out[5] = sizeof(Dictionary);
+    out[6] = sizeof(MemberRead);
+    out[7] = offsetof(MemberRead, state);
 }
 
-/// A numeric dictionary member: the Get and ToNumber of its value, with no
-/// handle - as conversions.zig's toNumber reads one: a Number is its own
-/// value; a Symbol or a BigInt is refused before anything runs (the caller's
-/// TypeError); any other primitive's ToNumber runs no script; an object's
-/// runs its @@toPrimitive / valueOf / toString, and what they throw is left
-/// pending with its own throw site (no TryCatch here). Undefined is reported
-/// as itself, null as null with ToNumber(null), 0.
-int v8_Object_GetMemberNumber(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length, double* out) {
-    HandleScope handle_scope(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    Local<Value> value;
-    if (!getDictionaryMember(isolate, ctx, object->Get(isolate), name, length, &value)) return kMemberThrew;
-    if (value->IsUndefined()) return kMemberUndefined;
-    if (value->IsNumber()) {
-        *out = value.As<Number>()->Value();
-        return kMemberValue;
+/// WebIDL 3.2.18 step 4 (ffi.v8_Dictionary_Read): `dictionary`'s members from
+/// `first` on, each step 4.1.4.1's "? Get(jsDict, key)" and, in the same step,
+/// the ECMAScript operation a boolean or a number begins its conversion with -
+/// ToBoolean (3.2.2; it runs no script), or ToNumber (3.2.4 step 1, 3.2.7-10
+/// step 1) as conversions.zig's toNumber reads one: a Number is its own value;
+/// a Symbol or a BigInt is refused before anything runs (the caller's
+/// TypeError); any other primitive's ToNumber runs no script; an object's runs
+/// its @@toPrimitive / valueOf / toString, and what they throw is left pending
+/// with its own throw site (no TryCatch here).
+///
+/// The next member's Get must not run before this one has converted, so the
+/// read goes on only past a member whose conversion is already certain, and
+/// returns the index after the last one it read.
+static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value> value, const Dictionary* dictionary, int first, MemberRead* reads) {
+    IsolateData* record = isolateData(isolate);
+    if (record) record->dictionary_reads++;
+    if (!value->IsObject()) {
+        if (value->IsUndefined()) return kDictionaryIsUndefined;
+        return value->IsNull() ? kDictionaryIsNull : kDictionaryIsRefused;
     }
-    if (value->IsNull()) {
-        *out = 0;
-        return kMemberNull;
+    Local<Object> object = value.As<Object>();
+    // An isolate this file did not make has no record: it makes each key for
+    // its read.
+    const Eternal<String>* keys = record ? record->dictionary_keys.of(isolate, dictionary) : nullptr;
+    for (int i = first; i < dictionary->count; i++) {
+        const DictionaryMember& member = dictionary->members[i];
+        MemberRead& read = reads[i];
+        Local<String> key;
+        if (keys) {
+            key = keys[i].Get(isolate);
+        } else if (record || !String::NewFromUtf8(isolate, member.name, NewStringType::kInternalized, member.length).ToLocal(&key)) {
+            read.state = kMemberThrew;
+            return i + 1;
+        }
+        Local<Value> got;
+        if (!object->Get(context, key).ToLocal(&got)) {
+            read.state = kMemberThrew;
+            return i + 1;
+        }
+        // Step 4.1.4.4: not present, or a required member's TypeError.
+        if (got->IsUndefined()) {
+            read.state = kMemberUndefined;
+            if (member.required) return i + 1;
+            continue;
+        }
+        const bool is_null = got->IsNull();
+        if (member.kind == kDictionaryBoolean) {
+            read.state = is_null ? kMemberNull : got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
+            continue;
+        }
+        if (member.kind == kDictionaryValue) {
+            read.handle = trackHandle(new Global<Value>(isolate, got));
+            read.state = is_null ? kMemberNull : kMemberValue;
+            return i + 1;
+        }
+        if (is_null) {
+            read.state = kMemberNull;
+            continue;
+        }
+        if (got->IsNumber()) {
+            read.number = got.As<Number>()->Value();
+        } else if (got->IsSymbol() || got->IsBigInt()) {
+            read.state = kMemberRefused;
+            return i + 1;
+        } else if (!got->NumberValue(context).To(&read.number)) {
+            read.state = kMemberThrew;
+            return i + 1;
+        }
+        read.state = kMemberNumber;
+        if (member.last) return i + 1;
     }
-    if (value->IsSymbol() || value->IsBigInt()) return kMemberRefused;
-    double number = 0;
-    if (!value->NumberValue(ctx).To(&number)) return kMemberThrew;
-    *out = number;
-    return kMemberValue;
+    return dictionary->count;
 }
 
-/// The dictionary member keys this isolate made (IsolateData.dictionary_keys_made).
+int v8_Dictionary_Read(Isolate* isolate, Global<Value>* value, Global<Context>* context, const Dictionary* dictionary, int first, MemberRead* reads) {
+    HandleScope handle_scope(isolate);
+    return readDictionary(isolate, context->Get(isolate), value->Get(isolate), dictionary, first, reads);
+}
+
+/// In the callback's own HandleScope (call_frame.zig): one Local a member.
+int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, int first, MemberRead* reads) {
+    Isolate* isolate = info->GetIsolate();
+    return readDictionary(isolate, isolate->GetCurrentContext(), (*info)[index], dictionary, first, reads);
+}
+
+/// The reads this isolate made of dictionaries (IsolateData.dictionary_reads).
+uint64_t v8_Debug_DictionaryReads(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_reads : 0;
+}
+
+/// The dictionary member keys this isolate made (DictionaryKeys::made).
 uint64_t v8_Debug_DictionaryKeysMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
-    return record ? record->dictionary_keys_made : 0;
+    return record ? record->dictionary_keys.made() : 0;
 }
 
 // Check if an object has an own property (not inherited)
@@ -13406,6 +13704,7 @@ Global<FunctionTemplate>* v8_FunctionTemplate_New(
     Global<Value>* data
 ) {
     HandleScope handle_scope(isolate);
+    if (IsolateData* record = isolateData(isolate)) record->function_templates_made++;
     Local<FunctionTemplate> tpl = FunctionTemplate::New(
         isolate,
         reinterpret_cast<FunctionCallback>(callback),
@@ -14641,6 +14940,9 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
     // Per WebIDL spec, getter.length should be 0
     getter_tpl->SetLength(0);
     getter_tpl->SetAcceptAnyReceiver(getter_accepts_any_receiver);
+    // A built-in function that is no constructor (WebIDL 3.7.6 "create an
+    // attribute getter"): no `prototype`, and no object and map for one.
+    getter_tpl->RemovePrototype();
 
     // Create FunctionTemplate for setter (if provided)
     Local<FunctionTemplate> setter_tpl;
@@ -14661,6 +14963,7 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
         // Per WebIDL spec, setter.length should be 1
         setter_tpl->SetLength(1);
         setter_tpl->SetAcceptAnyReceiver(setter_accepts_any_receiver);
+        setter_tpl->RemovePrototype();
     }
     
     // Set as accessor property with proper attributes
@@ -14714,10 +15017,12 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
         getter_tpl->SetLength(0);
+        getter_tpl->RemovePrototype();  // no constructor (v8_ObjectTemplate_SetAccessorPropertyChecked)
         Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setter, data);
         std::string setter_name = std::string("set ") + name;
         setter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(setter_name.data()), NewStringType::kNormal, static_cast<int>(setter_name.size())).ToLocalChecked());
         setter_tpl->SetLength(1);
+        setter_tpl->RemovePrototype();
         local_tpl->SetAccessorProperty(key.As<Name>(), getter_tpl, setter_tpl, PropertyAttribute::None);
     }
 }
@@ -15267,97 +15572,153 @@ bool v8_Object_DefineProperty(Global<Object>* object, Global<Context>* context, 
     return obj->DefineOwnProperty(ctx, name, val, attributes).FromMaybe(false);
 }
 
-// Set an accessor property (getter/setter) on an existing V8 Object
-// This is used to make Window properties own properties of the global object
-// so that Object.getOwnPropertyDescriptor(window, "name") returns { get: [Function], set: [Function] }
-bool v8_Object_SetAccessorPropertyChecked(
-    Global<Object>* object,
-    Global<Context>* context,
-    Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter,
-    bool getter_accepts_any_receiver,
-    bool setter_accepts_any_receiver,
-    int attributes
-);
-
-bool v8_Object_SetAccessorProperty(
-    Global<Object>* object,
-    Global<Context>* context,
-    Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter
-) {
-    return v8_Object_SetAccessorPropertyChecked(object, context, name, getter, setter, true, true, None);
+/// `member`'s template and property name, made in this isolate the first time
+/// a realm installs it and used by every realm from then on: a FunctionTemplate
+/// names no realm (FunctionTemplate::GetFunction makes the function for a
+/// context, one per context), and what differs between realms - an [Exposed]
+/// or [SecureContext] member a realm does not have - is the installer's to
+/// decide, realm by realm. Blink's templates are the isolate's the same way
+/// (V8PerIsolateData::FindV8Template), and so are WebKit's lookup tables.
+///
+/// Made for each realm, a page's window alone was 398 templates twice: V8
+/// numbers a template at its first instantiation and keeps only the first
+/// 1,024 of an isolate in each realm's array (TemplateInfo::
+/// kFastTemplateInstantiationsCacheSize), so the interfaces a page used next -
+/// Event among them - were hash table entries, 350 instructions more for every
+/// `new` (GitHub #650).
+///
+/// The function (WebIDL 3.7.6 "create an attribute getter / setter / operation
+/// function"): CreateBuiltinFunction with its name - "get <name>", "set
+/// <name>", or the identifier - and length, and no constructor, so no
+/// `prototype` (RemovePrototype). kMemberConstructor alone is one: a legacy
+/// factory function.
+static bool memberTemplate(Isolate* isolate, const MemberFunction* member, Local<FunctionTemplate>* function, Local<String>* name) {
+    // No Eternal while a snapshot is made (V8's CheckGlobalAndEternalHandles),
+    // and an isolate this file did not make has no record: a template a use.
+    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
+    if (record) {
+        if (const MemberTemplate* kept = record->member_templates.find(member)) {
+            *function = kept->function.Get(isolate);
+            *name = kept->name.Get(isolate);
+            return true;
+        }
+        record->function_templates_made++;
+    }
+    if (!String::NewFromUtf8(isolate, member->name, NewStringType::kInternalized, member->name_length).ToLocal(name)) return false;
+    Local<String> function_name = *name;
+    if (member->kind == kMemberGetter || member->kind == kMemberSetter) {
+        std::string prefixed(member->kind == kMemberGetter ? "get " : "set ");
+        prefixed.append(member->name, static_cast<size_t>(member->name_length));
+        if (!String::NewFromUtf8(isolate, prefixed.data(), NewStringType::kNormal, static_cast<int>(prefixed.size())).ToLocal(&function_name)) return false;
+    }
+    if (member->cache_key) {
+        Local<String> cache_name;
+        if (!String::NewFromUtf8(isolate, member->cache_key, NewStringType::kInternalized, member->cache_key_length).ToLocal(&cache_name)) return false;
+        *function = FunctionTemplate::NewWithCache(isolate, member->callback, Private::ForApi(isolate, cache_name));
+    } else {
+        *function = FunctionTemplate::New(isolate, member->callback);
+    }
+    (*function)->SetClassName(function_name);
+    (*function)->SetLength(member->length);
+    // False: V8 runs WebIDL's security check on the receiver first
+    // [cross_origin_objects].
+    (*function)->SetAcceptAnyReceiver(member->accepts_any_receiver);
+    if (member->kind != kMemberConstructor) (*function)->RemovePrototype();
+    if (record) {
+        MemberTemplate kept;
+        kept.function.Set(isolate, *function);
+        kept.name.Set(isolate, *name);
+        record->member_templates.put(member, kept);
+    }
+    return true;
 }
 
-/// v8_Object_SetAccessorProperty with v8_ObjectTemplate_SetAccessorPropertyChecked's
-/// receiver flags: a function that does not accept any receiver runs WebIDL's
-/// security check first [cross_origin_objects].
-bool v8_Object_SetAccessorPropertyChecked(
-    Global<Object>* object,
-    Global<Context>* context,
-    Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter,
-    bool getter_accepts_any_receiver,
-    bool setter_accepts_any_receiver,
-    int attributes
-) {
+/// `context`'s function for `member` - one a context, whichever object it is
+/// installed on - and the property's name.
+static MaybeLocal<Function> memberFunction(Isolate* isolate, Local<Context> context, const MemberFunction* member, Local<String>* name) {
+    Local<FunctionTemplate> function;
+    if (!memberTemplate(isolate, member, &function, name)) return {};
+    return function->GetFunction(context);
+}
+
+/// `context`'s function for `member`, a Global the caller owns; null on
+/// failure.
+Global<Function>* v8_Context_MemberFunction(Global<Context>* context, const MemberFunction* member) {
     Isolate* isolate = Isolate::GetCurrent();
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
-    
-    Local<Object> obj = object->Get(isolate);
     Local<Context> ctx = context->Get(isolate);
-    Local<String> key = name->Get(isolate);
     Context::Scope context_scope(ctx);
-    
-    // Get property name as UTF-8 for building "get <name>" / "set <name>"
-    String::Utf8Value prop_name_utf8(isolate, key);
-    const char* prop_name = *prop_name_utf8;
-    
-    // Create getter function
-    Local<Function> getter_func;
-    if (getter != nullptr) {
-        Local<FunctionTemplate> getter_tpl = FunctionTemplate::New(isolate, getter);
-        std::string getter_name = std::string("get ") + prop_name;
-        Local<String> getter_name_str = String::NewFromUtf8(
-            isolate, getter_name.c_str(), NewStringType::kNormal
-        ).ToLocalChecked();
-        getter_tpl->SetClassName(getter_name_str);
-        // Per WebIDL spec, getter.length should be 0
-        getter_tpl->SetLength(0);
-        getter_tpl->SetAcceptAnyReceiver(getter_accepts_any_receiver);
-        getter_func = getter_tpl->GetFunction(ctx).ToLocalChecked();
-    }
+    Local<String> name;
+    Local<Function> function;
+    if (!memberFunction(isolate, ctx, member, &name).ToLocal(&function)) return nullptr;
+    return trackHandle(new Global<Function>(isolate, function));
+}
 
-    // Create setter function
-    Local<Function> setter_func;
-    if (setter != nullptr) {
-        Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setter);
-        std::string setter_name = std::string("set ") + prop_name;
-        Local<String> setter_name_str = String::NewFromUtf8(
-            isolate, setter_name.c_str(), NewStringType::kNormal
-        ).ToLocalChecked();
-        setter_tpl->SetClassName(setter_name_str);
-        // Per WebIDL spec, setter.length should be 1
-        setter_tpl->SetLength(1);
-        setter_tpl->SetAcceptAnyReceiver(setter_accepts_any_receiver);
-        setter_func = setter_tpl->GetFunction(ctx).ToLocalChecked();
-    }
-    
+/// Define operation `member` on `object`: a data property of its name holding
+/// `context`'s function for it - defined, never assigned (a [[Set]] would run
+/// whatever the prototype chain has under the name).
+bool v8_Object_DefineOperation(Global<Object>* object, Global<Context>* context, const MemberFunction* member, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<String> name;
+    Local<Function> function;
+    if (!memberFunction(isolate, ctx, member, &name).ToLocal(&function)) return false;
+    return object->Get(isolate)->DefineOwnProperty(ctx, name, function, static_cast<PropertyAttribute>(attributes)).FromMaybe(false);
+}
+
+/// Define an attribute on `object`: an accessor property of `getter`'s name,
+/// its functions `context`'s for `getter` and `setter` (null: undefined) -
+/// own, so that Object.getOwnPropertyDescriptor(window, "name") returns
+/// { get: [Function], set: [Function] }. A getter with a `cache_key` is one V8
+/// never calls for a property read: the holder must have that private from
+/// before any script can read the property - V8 CHECKs that the restarted
+/// lookup finds it (lookup.cc LookupCachedProperty) - so its caller sets it
+/// first.
+bool v8_Object_DefineAccessor(Global<Object>* object, Global<Context>* context, const MemberFunction* getter, const MemberFunction* setter, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<String> name;
+    Local<Function> getter_function;
+    if (!memberFunction(isolate, ctx, getter, &name).ToLocal(&getter_function)) return false;
     // For accessor properties, V8 PropertyDescriptor requires getter/setter to be
     // either a function OR undefined (not empty). For missing setter, use Undefined.
-    Local<Value> getter_value = getter ? Local<Value>(getter_func) : Undefined(isolate).As<Value>();
-    Local<Value> setter_value = setter ? Local<Value>(setter_func) : Undefined(isolate).As<Value>();
-
-    PropertyDescriptor desc(getter_value, setter_value);
+    Local<Value> setter_value = Undefined(isolate).As<Value>();
+    if (setter) {
+        Local<String> setter_name;
+        Local<Function> setter_function;
+        if (!memberFunction(isolate, ctx, setter, &setter_name).ToLocal(&setter_function)) return false;
+        setter_value = setter_function;
+    }
+    PropertyDescriptor desc(Local<Value>(getter_function), setter_value);
     desc.set_enumerable((attributes & DontEnum) == 0);
     desc.set_configurable((attributes & DontDelete) == 0);
+    return object->Get(isolate)->DefineProperty(ctx, name, desc).FromMaybe(false);
+}
 
-    // Define the property on the object
-    return obj->DefineProperty(ctx, key.As<Name>(), desc).FromMaybe(false);
+/// sizeof and offsets of MemberFunction, which ffi.zig mirrors, for its test.
+void v8_MemberFunction_Layout(size_t* out) {
+    out[0] = sizeof(MemberFunction);
+    out[1] = offsetof(MemberFunction, name);
+    out[2] = offsetof(MemberFunction, cache_key);
+    out[3] = offsetof(MemberFunction, name_length);
+    out[4] = offsetof(MemberFunction, cache_key_length);
+    out[5] = offsetof(MemberFunction, length);
+    out[6] = offsetof(MemberFunction, kind);
+    out[7] = offsetof(MemberFunction, accepts_any_receiver);
+}
+
+/// The FunctionTemplates the binding asked this isolate for
+/// (IsolateData.function_templates_made).
+uint64_t v8_Debug_FunctionTemplatesMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->function_templates_made : 0;
 }
 
 // Create a property descriptor object for Object.getOwnPropertyDescriptor callbacks
@@ -18743,25 +19104,6 @@ bool v8_Value_IsProxy(Global<Value>* value) {
     Local<Value> val = value->Get(isolate);
     
     return val->IsProxy();
-}
-
-/// Get the target of a Proxy
-///
-/// @param proxy - The Proxy object
-/// @return Global handle to the target, or nullptr if not a Proxy
-Global<Value>* v8_Proxy_GetTarget(Global<Object>* proxy) {
-    if (!proxy) return nullptr;
-    
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<Object> obj = proxy->Get(isolate);
-    
-    if (!obj->IsProxy()) return nullptr;
-    
-    Local<Proxy> proxy_obj = obj.As<Proxy>();
-    Local<Value> target = proxy_obj->GetTarget();
-    
-    return trackHandle(new Global<Value>(isolate, target));
 }
 
 /// Get the handler of a Proxy
@@ -23748,7 +24090,7 @@ static void WasmExceptionStackGet(const FunctionCallbackInfo<Value>& info) {
 // ECMAScript GetFunctionRealm, following V8 13.1.203's iterative walk in
 // src/objects/js-objects.cc:647-685, through public APIs only. No Global is
 // acquired: these handles live only for the native construct trap.
-static MaybeLocal<Context> wasmConstructorRealm(Isolate* isolate, Local<Value> target) {
+static MaybeLocal<Context> constructorFunctionRealm(Isolate* isolate, Local<Value> target) {
     for (;;) {
         if (target->IsProxy()) {
             Local<Proxy> proxy = target.As<Proxy>();
@@ -23775,6 +24117,89 @@ static MaybeLocal<Context> wasmConstructorRealm(Isolate* isolate, Local<Value> t
     }
 }
 
+/// Whether `value` is what V8 put as a receiver's prototype because
+/// NewTarget's `prototype` was no object: %Object.prototype% of `realm`,
+/// GetFunctionRealm(NewTarget) (JSFunction::GetDerivedMap, for a constructor
+/// that names no intrinsic - every API function). An ordinary object made
+/// there has it.
+static bool isObjectPrototypeOf(Isolate* isolate, Local<Context> realm, Local<Value> value) {
+    Context::Scope in_realm(realm);
+    return Object::New(isolate)->GetPrototype()->StrictEquals(value);
+}
+
+/// NewTarget's `prototype`, when the receiver has %Object.prototype%
+/// (`stand_in`): kReceiverPrototypeFromNewTarget if it is that very object,
+/// kReceiverPrototypeNoObject if it is no object. Found without running script
+/// where it is a data property, or missing, on NewTarget and the ordinary
+/// objects above it. An accessor or a Proxy is asked again: V8 does not say
+/// which of the two its one Get answered, and the public API gives no other
+/// way to know. That second read is Crane's departure from 10.1.14 step 2
+/// (docs/deviations.md, GitHub #747); what it throws is not the
+/// construction's, whose own read ended well, so an answer other than
+/// `stand_in` is kReceiverPrototypeNoObject.
+enum : int { kReceiverPrototypeFromNewTarget = 0, kReceiverPrototypeNoObject = 1, kReceiverPrototypeThrew = 2 };
+static int newTargetPrototypeAgain(Isolate* isolate, Local<Context> context, Local<Object> new_target, Local<Value> stand_in) {
+    const Local<String> key = String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized);
+    const Local<String> value_key = String::NewFromUtf8Literal(isolate, "value", NewStringType::kInternalized);
+    TryCatch try_catch(isolate);
+    Local<Value> at = new_target;
+    while (at->IsObject() && !at->IsProxy()) {
+        Local<Object> object = at.As<Object>();
+        Local<Value> descriptor;
+        if (!object->GetOwnPropertyDescriptor(context, key).ToLocal(&descriptor)) break;
+        if (!descriptor->IsObject()) {
+            at = object->GetPrototype();
+            if (at->IsNull()) return kReceiverPrototypeNoObject;
+            continue;
+        }
+        if (!descriptor.As<Object>()->HasOwnProperty(context, value_key).FromMaybe(false)) break;  // an accessor
+        Local<Value> value;
+        if (!descriptor.As<Object>()->Get(context, value_key).ToLocal(&value)) break;
+        return value->IsObject() ? kReceiverPrototypeFromNewTarget : kReceiverPrototypeNoObject;
+    }
+    Local<Value> answer;
+    if (!try_catch.HasCaught() && new_target->Get(context, key).ToLocal(&answer))
+        return answer->StrictEquals(stand_in) ? kReceiverPrototypeFromNewTarget : kReceiverPrototypeNoObject;
+    if (try_catch.HasTerminated()) {
+        try_catch.ReThrow();
+        return kReceiverPrototypeThrew;
+    }
+    return kReceiverPrototypeNoObject;
+}
+
+/// ECMA-262 10.1.14 GetPrototypeFromConstructor for the construct call
+/// `info`, after V8 made its receiver: whether the receiver has NewTarget's
+/// `prototype`, or V8's stand-in for one that was no object. V8 performed
+/// step 2's Get then; it is not performed again (but for
+/// newTargetPrototypeAgain's case). kReceiverPrototypeNoObject: the caller
+/// gives the receiver the interface prototype object of `*realm`, which is
+/// GetFunctionRealm(NewTarget) (WebIDL 3.8 "internally create a new object
+/// implementing the interface"), a Global it owns. Threw: an exception is
+/// pending (a revoked Proxy, a script being ended). Blink has no such step:
+/// V8's %Object.prototype% stays. Gecko (dom/bindings/BindingUtils.cpp
+/// GetDesiredProto) and WebKit (runtime/InternalFunction.cpp
+/// createSubclassStructure) make the one Get themselves and fall back to the
+/// interface prototype object kept in the realm.
+extern "C" int v8_FunctionCallbackInfo_ReceiverPrototype(const FunctionCallbackInfo<Value>* info, Global<Context>** realm) {
+    *realm = nullptr;
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    Local<Value> given = info->This()->GetPrototype();
+    // %Object.prototype% has no [[Prototype]]; what a NewTarget is given
+    // almost always has one.
+    if (!given->IsObject() || !given.As<Object>()->GetPrototype()->IsNull()) return kReceiverPrototypeFromNewTarget;
+    Local<Object> new_target = info->NewTarget().As<Object>();
+    Local<Context> target_realm;
+    if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return kReceiverPrototypeThrew;
+    if (!isObjectPrototypeOf(isolate, target_realm, given)) return kReceiverPrototypeFromNewTarget;
+    const int answer = newTargetPrototypeAgain(isolate, isolate->GetCurrentContext(), new_target, given);
+    if (answer == kReceiverPrototypeNoObject) {
+        countContextGlobal();
+        *realm = trackHandle(new Global<Context>(isolate, target_realm));
+    }
+    return answer;
+}
+
 // WebIDL "internally create a new object" steps 3.2-3.3: exactly one
 // Get(NewTarget, "prototype"); a primitive value selects the original
 // interface prototype in GetFunctionRealm(NewTarget). `index` is the
@@ -23784,7 +24209,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     if (!new_target->Get(context, String::NewFromUtf8Literal(isolate, "prototype")).ToLocal(&prototype)) return {};
     if (prototype->IsObject()) return prototype;
     Local<Context> target_realm;
-    if (!wasmConstructorRealm(isolate, new_target).ToLocal(&target_realm)) return {};
+    if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
     Local<Value> intrinsics;
     if (!target_realm->Global()->GetPrivate(target_realm, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics)) return {};
@@ -27074,70 +27499,6 @@ static void DocumentNamedShadowSetter(Local<Name> property, Local<Value> value, 
 
 extern "C" {
 
-/// v8_Object_SetAccessorPropertyChecked, with a getter V8 never calls for a
-/// property read: the private property `cache_key` (Private::ForApi) of the
-/// holder answers it. The holder must have that private from before any
-/// script can read the property - V8 CHECKs that the restarted lookup finds
-/// it (lookup.cc LookupCachedProperty) - so its caller sets it first.
-bool v8_Object_SetCachedAccessorPropertyChecked(
-    Global<Object>* object,
-    Global<Context>* context,
-    Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter,
-    bool getter_accepts_any_receiver,
-    bool setter_accepts_any_receiver,
-    int attributes,
-    const char* cache_key,
-    int cache_key_len
-) {
-    Isolate* isolate = Isolate::GetCurrent();
-    NativeStepScope native_step(isolate);
-    HandleScope handle_scope(isolate);
-    if (!object || !context || !name || !getter || !cache_key) return false;
-    Local<Object> obj = object->Get(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    Local<String> key = name->Get(isolate);
-    Context::Scope context_scope(ctx);
-    Local<String> cache_name;
-    if (!String::NewFromUtf8(isolate, cache_key, NewStringType::kInternalized, cache_key_len).ToLocal(&cache_name)) return false;
-    Local<Private> cache = Private::ForApi(isolate, cache_name);
-
-    String::Utf8Value prop_name_utf8(isolate, key);
-    const char* prop_name = *prop_name_utf8;
-
-    // The getter: "get <name>", length 0 (WebIDL 3.7.6), backed by the cache.
-    Local<FunctionTemplate> getter_tpl = FunctionTemplate::NewWithCache(isolate, getter, cache);
-    std::string getter_name = std::string("get ") + prop_name;
-    Local<String> getter_name_str;
-    if (!String::NewFromUtf8(isolate, getter_name.c_str(), NewStringType::kNormal).ToLocal(&getter_name_str)) return false;
-    getter_tpl->SetClassName(getter_name_str);
-    getter_tpl->SetLength(0);
-    getter_tpl->SetAcceptAnyReceiver(getter_accepts_any_receiver);
-    Local<Function> getter_func;
-    if (!getter_tpl->GetFunction(ctx).ToLocal(&getter_func)) return false;
-
-    // The setter, as v8_Object_SetAccessorPropertyChecked makes it.
-    Local<Value> setter_value = Undefined(isolate).As<Value>();
-    if (setter != nullptr) {
-        Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setter);
-        std::string setter_name = std::string("set ") + prop_name;
-        Local<String> setter_name_str;
-        if (!String::NewFromUtf8(isolate, setter_name.c_str(), NewStringType::kNormal).ToLocal(&setter_name_str)) return false;
-        setter_tpl->SetClassName(setter_name_str);
-        setter_tpl->SetLength(1);
-        setter_tpl->SetAcceptAnyReceiver(setter_accepts_any_receiver);
-        Local<Function> setter_func;
-        if (!setter_tpl->GetFunction(ctx).ToLocal(&setter_func)) return false;
-        setter_value = setter_func;
-    }
-
-    PropertyDescriptor desc(Local<Value>(getter_func), setter_value);
-    desc.set_enumerable((attributes & DontEnum) == 0);
-    desc.set_configurable((attributes & DontDelete) == 0);
-    return obj->DefineProperty(ctx, key.As<Name>(), desc).FromMaybe(false);
-}
-
 /// Whether `context`'s global proxy is attached to `context`'s own global
 /// object - its creation context is `context` (JSReceiver::GetCreationContext
 /// reads the proxy map's meta map, src/objects/js-objects-inl.h at
@@ -27165,7 +27526,7 @@ bool v8_Context_GlobalIsAttached(Global<Context>* context) {
 /// Set the private property `key` (Private::ForApi) of `context`'s global
 /// object - through its proxy, the only path V8 >= 14 leaves an embedder to a
 /// JSGlobalObject - to `value`, or to undefined when `value` is null: what a
-/// cached Window accessor answers (v8_Object_SetCachedAccessorPropertyChecked).
+/// cached Window accessor answers (v8_Object_DefineAccessor's cache_key).
 /// 1: set. 0: nothing set, because the proxy is not attached to `context`'s
 /// global object (GlobalIsAttachedTo). V8 stores a property set through a
 /// JSGlobalProxy on whatever global object the proxy is attached to NOW

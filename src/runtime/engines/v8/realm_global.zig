@@ -98,9 +98,8 @@ pub fn retainedStore(realm: runtime.Context) ?*ffi.Value {
 
 /// The private property of a Window realm's global object that its `document`
 /// accessor's value is read from (interface.zig `isWindowCachedAttribute`,
-/// v8_wrapper.cpp v8_Object_SetCachedAccessorPropertyChecked): the Window's
-/// associated Document's wrapper in that realm - Blink's
-/// V8PrivateProperty::GetWindowDocumentCachedAccessor.
+/// ffi.MemberFunction.cache_key): the Window's associated Document's wrapper
+/// in that realm - Blink's V8PrivateProperty::GetWindowDocumentCachedAccessor.
 pub const window_document_cache_key = "crane:window.document";
 
 /// The private property `window`, `self` and `frames` are read from: the

@@ -399,9 +399,9 @@ pub fn V8Namespace(comptime Namespace: type) type {
             // Register all methods at compile time
             inline for (all_methods) |method| {
                 if (comptime !@hasDecl(Namespace, "Meta") or !@hasDecl(Namespace.Meta, "exposed_members")) {
-                    registerMethod(isolate, object, method);
+                    defineMethod(context, object, method);
                 } else if (interface.memberIsExposed(Namespace, method.name, false, interface.realmExposureScope(context))) {
-                    registerMethod(isolate, object, method);
+                    defineMethod(context, object, method);
                 }
             }
             // WebIDL 3.13.1: each regular attribute an accessor property -
@@ -412,10 +412,11 @@ pub fn V8Namespace(comptime Namespace: type) type {
                     if (comptime @hasDecl(Namespace.Meta, "exposed_members")) {
                         if (!interface.memberIsExposed(Namespace, attribute.name, false, interface.realmExposureScope(context))) break :install_attribute;
                     }
-                    if (v8.v8_String_NewFromUtf8(isolate, attribute.name.ptr, @intCast(attribute.name.len))) |name_str| {
-                        defer v8.v8_String_Dispose(name_str);
-                        _ = v8.v8_Object_SetAccessorProperty(object, context, name_str, comptime generateGetter(attribute), null);
-                    }
+                    _ = v8.v8_Object_DefineAccessor(object, context, v8.MemberFunction.of(.{
+                        .kind = .getter,
+                        .name = attribute.name,
+                        .callback = generateGetter(attribute),
+                    }), null, v8.PropertyAttribute.None);
                 }
             }
             // WebIDL 3.13.1: "The class string of a namespace object is the
@@ -480,44 +481,17 @@ pub fn V8Namespace(comptime Namespace: type) type {
             return Wrapper.callback;
         }
 
-        /// Register a single method on the namespace object
-        fn registerMethod(
-            isolate: *v8.Isolate,
-            object: *v8.Object,
-            comptime method: MethodInfo,
-        ) void {
-            // Create V8 function template for this method
-            const callback = comptime generateCallback(method);
-            const fn_template = v8.v8_FunctionTemplate_New(isolate, callback, null) orelse return;
-            defer v8.v8_FunctionTemplate_Dispose(fn_template);
-            // The function's `length` (WebIDL 3.7.6), as interface
-            // operations set theirs (interface.zig, Meta.methods' arity):
-            // left unset, every namespace operation's was 0.
-            v8.v8_FunctionTemplate_SetLength(fn_template, method.length);
-            const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            // Released once set: the function lives in the context, and one
-            // leaked per method kept every context alive.
-            const fn_obj = v8.v8_FunctionTemplate_GetFunction(
-                fn_template,
-                context,
-            ) orelse return;
-            defer v8.v8_Function_Dispose(fn_obj);
-
-            // Add function to object
-            const name_str = v8.v8_String_NewFromUtf8(
-                isolate,
-                method.name.ptr,
-                @intCast(method.name.len),
-            ) orelse return;
-            defer v8.v8_String_Dispose(name_str);
-
-            _ = v8.v8_Object_Set(
-                object,
-                context,
-                @ptrCast(name_str),
-                @ptrCast(fn_obj),
-            );
+        /// Define a regular operation of the namespace on its object (WebIDL
+        /// 3.13.1, "define the regular operations"): `context`'s function for
+        /// it, named and with its `length`, no constructor (3.7.6 "create an
+        /// operation function").
+        fn defineMethod(context: *v8.Context, object: *v8.Object, comptime method: MethodInfo) void {
+            _ = v8.v8_Object_DefineOperation(object, context, v8.MemberFunction.of(.{
+                .kind = .operation,
+                .name = method.name,
+                .callback = generateCallback(method),
+                .length = method.length,
+            }), v8.PropertyAttribute.None);
         }
 
         /// Generate V8 callback wrapper for a namespace method

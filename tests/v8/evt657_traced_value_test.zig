@@ -1,5 +1,5 @@
 //! Lane evt657 (GitHub #657): a value an instance keeps on a traced edge from
-//! its wrapper - CustomEvent's detail, and every other engine.TracedSlot - is
+//! its wrapper - ErrorEvent's error, and every other engine.TracedSlot - is
 //! read straight off the owner's wrapper when the owner's agent is the
 //! thread's: its private key the agent's own, made once per slot (one
 //! v8::Private per slot kind for the agent's life), no realm entered and no
@@ -29,7 +29,25 @@ fn directReads(page: *fixture.Page) !u64 {
     return (try page.record()).read_path_counts.traced_value_direct_reads;
 }
 
-test "evt657: a CustomEvent's detail read from its own realm takes the direct read, and is the object stored" {
+test "evt657: a value on a wrapper's slot read from its own realm takes the direct read, and is the object stored" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    const before = if (builtin.mode == .debug) try directReads(&page) else 0;
+    // ErrorEvent's error is on its wrapper's slot (CustomEvent's detail was,
+    // until lane node650 kept it in the event).
+    try fixture.expect(page.realm,
+        \\const d = { n: 5 };
+        \\const e = new ErrorEvent('x', { error: d });
+        \\let sum = 0;
+        \\for (let i = 0; i < 10; i++) sum += e.error.n;
+        \\const none = new ErrorEvent('y');
+        \\const prim = new ErrorEvent('z', { error: 'text' });
+        \\[sum, e.error === d, String(none.error), prim.error, typeof e.error].join(' ')
+    , "50 true undefined text object");
+    if (builtin.mode == .debug) try testing.expect(try directReads(&page) >= before + 10);
+}
+
+test "evt657: a CustomEvent's detail read from its own realm is the object stored, and no read of its wrapper" {
     var page = try fixture.Page.make();
     defer page.end();
     const before = if (builtin.mode == .debug) try directReads(&page) else 0;
@@ -42,7 +60,7 @@ test "evt657: a CustomEvent's detail read from its own realm takes the direct re
         \\const prim = new CustomEvent('z', { detail: 'text' });
         \\[sum, e.detail === d, String(none.detail), prim.detail, typeof e.detail].join(' ')
     , "50 true null text object");
-    if (builtin.mode == .debug) try testing.expect(try directReads(&page) >= before + 10);
+    if (builtin.mode == .debug) try testing.expectEqual(before, try directReads(&page));
 }
 
 test "evt657: a detail read in an isolated world answers as before - a clone, the world's wrapper, or null" {
@@ -168,13 +186,13 @@ fn apiPrivateSymbols(page: *fixture.Page) !i64 {
 // once per slot for the agent (TracedKeys). 1,000 reads, in the page's realm,
 // in a same-origin frame's realm and of the page's events from the frame,
 // must add no name to the registry.
-test "evt657: 1,000 detail reads in two realms add no name to V8's private-symbol registry" {
+test "evt657: 1,000 slot reads in two realms add no name to V8's private-symbol registry" {
     var page = try fixture.Page.make();
     defer page.end();
     const frame = try page.frameRealm();
     const reader =
-        \\globalThis.makeEvent = (n) => new CustomEvent('x', { detail: { n } });
-        \\globalThis.readDetails = (make, count) => { let sum = 0; for (let i = 0; i < count; i++) sum += make(1).detail.n; return String(sum); };
+        \\globalThis.makeEvent = (n) => new ErrorEvent('x', { error: { n } });
+        \\globalThis.readDetails = (make, count) => { let sum = 0; for (let i = 0; i < count; i++) sum += make(1).error.n; return String(sum); };
         \\'ok'
     ;
     try fixture.ok(page.realm, reader);
@@ -191,7 +209,7 @@ test "evt657: 1,000 detail reads in two realms add no name to V8's private-symbo
     try fixture.expect(frame, "readDetails(makeEvent, 400)", "400");
     try fixture.expect(frame, "readDetails(parentMakeEvent, 200)", "200");
     const after = try apiPrivateSymbols(&page);
-    std.debug.print("V8's API private symbols: {d} before, {d} after 1,000 detail reads\n", .{ before, after });
+    std.debug.print("V8's API private symbols: {d} before, {d} after 1,000 slot reads\n", .{ before, after });
     // The count is V8's own: its heap snapshot names the registry.
     try testing.expect(before >= 0);
     try testing.expectEqual(before, after);

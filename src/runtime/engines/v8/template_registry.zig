@@ -170,6 +170,13 @@ pub fn getRegisteredForIsolate(interface_name: []const u8, isolate: ?*v8.Isolate
     return storage.registered.get(interface_name);
 }
 
+/// `getRegisteredForIsolate` for an instance's own interface, found by its
+/// vtable's key.
+fn registeredOf(instance: *const runtime.Instance, isolate: ?*v8.Isolate) ?isolate_templates.Registered {
+    const storage = isolate_templates.getTemplateStorage(isolate orelse return null) orelse return null;
+    return isolate_templates.registeredFor(storage, instance.vtable);
+}
+
 /// [interface_prototypes] A realm builds its interface objects on first read
 /// (context_manager.InterfaceObjects): build `interface_name`'s
 /// before the realm's first wrapper of it - the lazy global's getter does
@@ -390,7 +397,8 @@ pub fn wrapInstanceAsV8Object(
     // The registry's entry carries the interface's registration index, which
     // the realm's built-interface-object check below reads (no hash).
     const current_isolate = v8.v8_Isolate_GetCurrent();
-    const registered = getRegisteredForIsolate(interface_name, current_isolate) orelse blk: {
+    const own_interface = interface_name.ptr == instance.vtable.name.ptr;
+    const registered = (if (own_interface) registeredOf(instance, current_isolate) else getRegisteredForIsolate(interface_name, current_isolate)) orelse blk: {
         // Template not registered for this isolate - try on-demand creation
         // This handles multi-isolate scenarios (Workers) where templates are isolate-specific
         const interface_bindings = @import("interface_bindings.zig");
