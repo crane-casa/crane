@@ -92,7 +92,7 @@ test "an isolated world's wrapper is in its own table, and the object's word sta
     try page_mod.ok(page.realm, "document.implementation.mark = 'main'; globalThis.held = document.implementation; 'ok'");
     const object = try page_mod.platformObject(page.realm, "held");
     const record = mainRecordOf(object).?;
-    const world = try page.world(@enumFromInt(7));
+    const world = try page.world(7);
     const cache = try cacheOf(world);
     try testing.expect(cache.world);
     try page_mod.ok(world, "globalThis.held = document.implementation; held.mark === undefined && held === document.implementation ? 'ok' : 'the main world\\'s object'");
