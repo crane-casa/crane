@@ -202,3 +202,42 @@ test "the covered-rules counter is compiled out of every build but Debug" {
     try std.testing.expect(Counter == (if (builtin.mode == .debug) usize else void));
     if (builtin.mode != .debug) try std.testing.expectEqual(@as(usize, 0), @sizeOf(Counter));
 }
+
+/// The kept class look-ups of `page`'s Browser's values table whose name
+/// has `len` bytes and was found (attribute_values.Table.findForStyle).
+fn keptLookups(page: helpers.Page, len: usize) !usize {
+    const document = page.browser.current_context.?.document_instance.?;
+    const scope = document.ctx.browser_scope orelse return error.NoBrowserScope;
+    const table = dom.attribute_values.classTable(scope) orelse return error.NoValuesTable;
+    var found: usize = 0;
+    var it = table.style_lookups.valueIterator();
+    while (it.next()) |kept| {
+        if (kept.len == len and kept.id != null) found += 1;
+    }
+    return found;
+}
+
+fn readScopeKeepsClassLookups() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // One run, ending at the read: no style update between the sheet and
+    // the read, nor after it, so a kept look-up of the 18-byte name can only
+    // be the walk's own.
+    try page.run(
+        \\document.head.innerHTML = '<style>.sel667-kept-lookup span { color: rgb(1, 2, 3) }</style>';
+        \\let html = '<div class="sel667-kept-lookup other">';
+        \\for (let i = 0; i < 50; i++) html += '<p class="a b"><span class="c">' + i + '</span></p>';
+        \\document.body.innerHTML = html + '</div>';
+        \\const text = document.body.innerText;
+        \\if (!text.includes('49')) throw new Error('innerText: ' + text.slice(0, 40));
+    );
+    // R3-2: innerText reads every element's style through the document's
+    // tree reader; its scope keeps each selector class name's look-up in the
+    // values table, as a style update does (beginClassLookups), instead of
+    // hashing the name again at every check.
+    try std.testing.expect(try keptLookups(page, "sel667-kept-lookup".len) >= 1);
+}
+
+test "a whole-tree read keeps its class look-ups for the walk, as a style update does" {
+    try helpers.onFreshThread(readScopeKeepsClassLookups);
+}

@@ -23,6 +23,16 @@
 //!   any other case every slot of the tree already has the assigned nodes it
 //!   would get, and the run would change and signal nothing.
 //!
+//! - A child joining, leaving or renamed in a shadow host changes one slot's
+//!   list by that one node (`assignOne`, `unassignOne`; lane ins653 D13).
+//!   "Assign slottables" writes the list again from every child of the host,
+//!   so a host given its children one at a time paid the square of their
+//!   number; the list the one-node step leaves is the list the standard's
+//!   would (a Debug build runs both: `auditAssigned`). Gecko does the same
+//!   (ShadowRoot::MaybeSlotHostChild inserts one node into the slot's assigned
+//!   nodes at SlotInsertionPointFor, MaybeUnslotHostChild takes one out);
+//!   Blink and WebKit recompute the whole assignment, later and once.
+//!
 //! Every reference between nodes is a weak `slot_helpers.NodeRef`; see that
 //! file for why none of them can be read once its target is gone.
 //!
@@ -31,7 +41,9 @@
 //! reach slot state through the slot_helpers hook.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const enums = @import("enums");
@@ -198,9 +210,8 @@ pub fn findSlottables(allocator: Allocator, slot: *NodeBase, result: *std.ArrayL
     if (firstSlotNamed(root, state.name) != slot) return;
     var child = host.firstChild();
     while (child) |c| : (child = c.next_sibling) {
-        if (!slot_helpers.isSlottable(c)) continue;
-        const slottable = slot_helpers.slottable(c) orelse continue;
-        if (!std.mem.eql(u8, slottable.name, state.name)) continue;
+        const name = slot_helpers.nameOf(c) orelse continue;
+        if (!std.mem.eql(u8, name, state.name)) continue;
         const ref = NodeRef.to(c) orelse continue;
         try result.append(allocator, ref);
     }
@@ -262,6 +273,9 @@ fn identical(a: []const NodeRef, b: []const NodeRef) bool {
 /// Spec: https://dom.spec.whatwg.org/#assign-slotables
 pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     const state = slot_helpers.slotState(slot) orelse return;
+    // Out of memory below changes nothing, and leaves a list that may no
+    // longer be the one "find slottables" finds.
+    errdefer state.exact = false;
     // Step 1: "Let slottables be the result of finding slottables for slot."
     // A scratch list: most slots hold a handful of nodes.
     var scratch_buffer: [16 * @sizeOf(NodeRef)]u8 = undefined;
@@ -274,11 +288,16 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // Step 2: "If slottables and slot's assigned nodes are not identical,
     // then run signal a slot change for slot." Identical lists leave steps 3
     // and 4 nothing to change: each of those slottables already names slot.
-    if (identical(slottables.items, state.assigned_nodes.items)) return;
-    // Step 4 writes each slottable's state, which an element keeps in its
-    // rare data (dom.slot_helpers' writers' path, lane perf3 E1): made here,
-    // before anything changes, so that running out of memory changes
-    // nothing; step 4 then finds it made.
+    if (identical(slottables.items, state.assigned_nodes.items)) {
+        state.exact = true;
+        return;
+    }
+    const slot_ref = NodeRef.to(slot) orelse return;
+    // Step 4 writes each slottable's state, which a node keeps in its rare
+    // data (dom.slot_helpers' writers' path, lane perf3 E1), and step 3 the
+    // slot's list: both made here, before anything changes, so that running
+    // out of memory changes nothing.
+    try state.assigned_nodes.ensureTotalCapacity(state.satellite, slottables.items.len);
     for (slottables.items) |ref| {
         const node = ref.get() orelse continue;
         _ = try slot_helpers.ensureSlottable(node);
@@ -297,27 +316,26 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // HTMLSlotElement::RemoveAssignedNode and WebKit's assignSlots reset it.
     // Clear the old ones that still name slot; step 4 sets the new ones, so a
     // slottable in both lists ends up assigned to slot again.
-    const slot_ref = NodeRef.to(slot) orelse return;
     for (state.assigned_nodes.items) |ref| {
         const node = ref.get() orelse continue;
-        const old = slot_helpers.slottable(node) orelse continue;
-        const assigned = old.state.assigned_slot orelse continue;
-        // A state that names a slot is the node's own: the writers' path
-        // finds it, making nothing.
-        if (assigned.eql(slot_ref)) if (try slot_helpers.ensureSlottable(node)) |own| {
-            own.assigned_slot = null;
-        };
+        // A node that names a slot has a state of its own.
+        const own = slot_helpers.stateOf(node) orelse continue;
+        const assigned = own.assigned_slot orelse continue;
+        if (assigned.eql(slot_ref)) own.assigned_slot = null;
     }
 
     // Step 3: "Set slot's assigned nodes to slottables."
-    try state.setAssignedNodes(slottables.items);
+    state.assigned_nodes.clearRetainingCapacity();
+    state.assigned_nodes.appendSliceAssumeCapacity(slottables.items);
+    state.exact = true;
 
     // Step 4: "For each slottable of slottables: set slottable's assigned
     // slot to slot."
     for (state.assigned_nodes.items) |ref| {
         const node = ref.get() orelse continue;
-        const slottable = (try slot_helpers.ensureSlottable(node)) orelse continue;
-        slottable.assigned_slot = slot_ref;
+        // Made above, before anything changed.
+        const own = slot_helpers.stateOf(node) orelse continue;
+        own.assigned_slot = slot_ref;
     }
 
     // CDP's DOM agents (dom.inspector_probes; one load while none is
@@ -326,15 +344,131 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     if (inspector_probes.active()) inspector_probes.slotAssignmentChanged(slot);
 }
 
+// ----------------------------------------------------------------------------
+// "Assign slottables" where one node changed (lane ins653 D13)
+// ----------------------------------------------------------------------------
+//
+// A slot of a shadow root whose slot assignment is "named" is assigned, in
+// tree order, the children of the host that have its name. So a child that
+// joins the host, leaves it or takes another name changes that list by itself
+// alone, and "find slottables" over the other children finds each where it
+// was. The two steps below write that one change: step 2's signal (the lists
+// differ, by that node), step 3 at the node's place in tree order, and step 4
+// for the node. A slot whose list is not known to be exact, or that HTML's
+// assign() ever filled - its order is assign()'s, not the tree's - is given
+// the standard's steps.
+
+/// Whether `state`'s slot is changed one node at a time.
+fn changesByOne(state: *const slot_helpers.SlotState) bool {
+    return state.exact and state.manually_assigned_nodes.items.len == 0;
+}
+
+/// Where `node`, a child of the shadow host, stands among `state`'s assigned
+/// nodes in tree order: before its nearest later sibling that is there, or
+/// last. An append looks at no sibling.
+fn assignedIndexFor(state: *const slot_helpers.SlotState, slot_ref: NodeRef, node: *NodeBase) usize {
+    const items = state.assigned_nodes.items;
+    var next = if (items.len == 0) null else node.next_sibling;
+    while (next) |sibling| : (next = sibling.next_sibling) {
+        const own = slot_helpers.stateOf(sibling) orelse continue;
+        const assigned = own.assigned_slot orelse continue;
+        if (!assigned.eql(slot_ref)) continue;
+        for (items, 0..) |ref, i| if (ref.is(sibling)) return i;
+    }
+    return items.len;
+}
+
+/// "Assign slottables" for `slot`, the slot "find a slot" finds for `node`,
+/// where the assignment changed by `node` alone: it joined the host, or took
+/// the slot's name.
+fn assignOne(allocator: Allocator, slot: *NodeBase, state: *slot_helpers.SlotState, node: *NodeBase) Error!void {
+    if (!changesByOne(state)) return assignSlottables(allocator, slot);
+    errdefer state.exact = false;
+    const slot_ref = NodeRef.to(slot) orelse return;
+    const ref = NodeRef.to(node) orelse return;
+    // Everything the change needs, before anything changes.
+    const own = (try slot_helpers.ensureSlottable(node)) orelse return;
+    // Step 2 with nothing to change: the node is there already.
+    if (own.assigned_slot) |assigned| if (assigned.eql(slot_ref)) return;
+    try state.assigned_nodes.ensureUnusedCapacity(state.satellite, 1);
+    // Step 2: "... then run signal a slot change for slot."
+    signalSlotChange(slot);
+    @import("style/root.zig").slotAssignmentChanged(slot, &.{}, &.{ref});
+    // Steps 3 and 4.
+    state.assigned_nodes.insertAssumeCapacity(assignedIndexFor(state, slot_ref, node), ref);
+    own.assigned_slot = slot_ref;
+    if (inspector_probes.active()) inspector_probes.slotAssignmentChanged(slot);
+    if (audits) auditAssigned(slot, state);
+}
+
+/// "Assign slottables" for `slot`, where the assignment changed by `node`
+/// alone, which `own` says is assigned to it: it left the host, or took
+/// another name.
+fn unassignOne(allocator: Allocator, slot: *NodeBase, node: *NodeBase, own: *slot_helpers.SlottableState) Error!void {
+    const state = slot_helpers.slotState(slot) orelse return;
+    if (!changesByOne(state)) return assignSlottables(allocator, slot);
+    const ref = NodeRef.to(node) orelse return;
+    const index = for (state.assigned_nodes.items, 0..) |assigned, i| {
+        if (assigned.eql(ref)) break i;
+    } else return assignSlottables(allocator, slot);
+    // Step 2: "... then run signal a slot change for slot."
+    signalSlotChange(slot);
+    @import("style/root.zig").slotAssignmentChanged(slot, &.{ref}, &.{});
+    // Step 3, and the node stops being assigned (assignSlottables says why).
+    _ = state.assigned_nodes.orderedRemove(index);
+    own.assigned_slot = null;
+    if (inspector_probes.active()) inspector_probes.slotAssignmentChanged(slot);
+    if (audits) auditAssigned(slot, state);
+}
+
+/// Whether this build runs the standard's "find slottables" after every
+/// one-node change: Debug, the unit tests and the bug-finding runner.
+const audits = builtin.mode == .debug;
+
+/// `slot`'s assigned nodes are what "find slottables" finds: its steps 2 to 6,
+/// each slottable compared with the list where it would be appended, so that
+/// the audit allocates nothing. A list that differs is an error of the
+/// one-node steps.
+fn auditAssigned(slot: *NodeBase, state: *const slot_helpers.SlotState) void {
+    const assigned = state.assigned_nodes.items;
+    var index: usize = 0;
+    const root = rootOf(slot);
+    if (isShadowRoot(root) and firstSlotNamed(root, state.name) == slot) {
+        var child = if (hostOf(root)) |host| host.firstChild() else null;
+        while (child) |c| : (child = c.next_sibling) {
+            const name = slot_helpers.nameOf(c) orelse continue;
+            if (!std.mem.eql(u8, name, state.name)) continue;
+            index = nextLive(assigned, index);
+            if (index == assigned.len or !assigned[index].is(c)) invariant.fail(@src(), "a slottable found for a slot is not at its place among the slot's assigned nodes");
+            index += 1;
+        }
+    }
+    if (nextLive(assigned, index) != assigned.len) invariant.fail(@src(), "a node among a slot's assigned nodes is no slottable found for it");
+}
+
+/// The first index from `from` whose node is alive: a node a teardown freed
+/// stays in the list until the list next changes.
+fn nextLive(refs: []const NodeRef, from: usize) usize {
+    var index = from;
+    while (index < refs.len and refs[index].get() == null) index += 1;
+    return index;
+}
+
 /// DOM "assign slottables for a tree", given `root`: "run assign slottables
 /// for each slot of root's inclusive descendants, in tree order".
 ///
 /// Spec: https://dom.spec.whatwg.org/#assign-slotables-for-a-tree
 pub fn assignSlottablesForTree(allocator: Allocator, root: *NodeBase) Error!void {
+    // The steps cannot fail in the standard: a slot that runs out of memory
+    // leaves the slots after it assigned, and the error is returned last.
+    var failure: ?Error = null;
     var current: ?*NodeBase = root;
     while (current) |node| : (current = nextInTree(node, root)) {
-        if (slot_helpers.isSlot(node)) try assignSlottables(allocator, node);
+        if (slot_helpers.isSlot(node)) assignSlottables(allocator, node) catch |err| {
+            failure = err;
+        };
     }
+    if (failure) |err| return err;
 }
 
 /// "Assign slottables for a tree" with `root`, where only a shadow tree can
@@ -345,14 +479,25 @@ fn assignSlottablesForShadowTree(allocator: Allocator, root: *NodeBase) Error!vo
     try assignSlottablesForTree(allocator, root);
 }
 
-/// DOM "assign a slot", given `slottable`.
+/// DOM "assign a slot", given `slottable`: it joined its shadow host, or its
+/// name changed and the slot of its old name no longer has it.
 ///
 /// Spec: https://dom.spec.whatwg.org/#assign-a-slot
 pub fn assignSlot(allocator: Allocator, slottable: *NodeBase) Error!void {
+    const name = slot_helpers.nameOf(slottable) orelse return;
     // Step 1: "Let slot be the result of finding a slot with slottable."
+    // A sibling with this name that has a slot has the slot this finds: the
+    // first of the shadow tree with the name (find a slot, step 6). So a run
+    // of appended children searches the tree once.
+    if (slottable.previousSibling()) |sibling| if (slot_helpers.stateOf(sibling)) |own| if (own.assignedSlot()) |slot| {
+        if (slot_helpers.slotState(slot)) |state| {
+            if (changesByOne(state) and std.mem.eql(u8, state.name, name)) return assignOne(allocator, slot, state, slottable);
+        }
+    };
     const slot = findSlot(slottable, false) orelse return;
     // Step 2: "If slot is non-null, then run assign slottables for slot."
-    try assignSlottables(allocator, slot);
+    const state = slot_helpers.slotState(slot) orelse return;
+    try assignOne(allocator, slot, state, slottable);
 }
 
 // ============================================================================
@@ -438,8 +583,8 @@ pub fn runRemovingSlotSteps(allocator: Allocator, node: *NodeBase, parent: *Node
     // slot's shadow host (assign slottables unassigns it otherwise), so a
     // parent that is no host means a node that is not assigned.
     if (parent.is_shadow_host and slot_helpers.isSlottable(node)) {
-        if (slot_helpers.slottable(node)) |slottable| {
-            if (slottable.state.assignedSlot()) |slot| try assignSlottables(allocator, slot);
+        if (slot_helpers.stateOf(node)) |own| {
+            if (own.assignedSlot()) |slot| try unassignOne(allocator, slot, node, own);
         }
     }
 
@@ -466,9 +611,11 @@ pub fn runRemovingSlotSteps(allocator: Allocator, node: *NodeBase, parent: *Node
     // Step 10: "If node has an inclusive descendant that is a slot":
     if (leaf_takes_slot orelse hasInclusiveDescendantSlot(node)) {
         // Step 10.1: "Run assign slottables for a tree with parent's root."
-        try assignSlottablesForTree(allocator, root);
-        // Step 10.2: "Run assign slottables for a tree with node."
+        const of_root = assignSlottablesForTree(allocator, root);
+        // Step 10.2: "Run assign slottables for a tree with node." Also when
+        // step 10.1 ran out of memory (assignSlottablesForTree).
         try assignSlottablesForTree(allocator, node);
+        try of_root;
     }
 }
 
@@ -494,11 +641,12 @@ pub fn slottableNameChanged(element: *runtime.Instance, old_value: ?[]const u8, 
     if (sameValue(old_value, value)) return;
     const node = nodeOf(element) orelse return;
     const allocator = element.ctx.allocator;
-    if (slot_helpers.slottable(node)) |slottable| {
-        // Step 1.6: "If element is assigned, then run assign slottables for
-        // element's assigned slot."
-        if (slottable.state.assignedSlot()) |slot| assignSlottables(allocator, slot) catch {};
-    }
+    // Step 1.6: "If element is assigned, then run assign slottables for
+    // element's assigned slot." With a "named" slot assignment it was assigned
+    // there by the name it no longer has.
+    if (slot_helpers.stateOf(node)) |own| if (own.assignedSlot()) |slot| {
+        unassignOne(allocator, slot, node, own) catch {};
+    };
     // Step 1.7: "Run assign a slot for element."
     assignSlot(allocator, node) catch {};
 }

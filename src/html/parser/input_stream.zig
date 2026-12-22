@@ -235,14 +235,8 @@ pub const InputStream = struct {
     /// Current byte position in the input.
     position: usize,
 
-    /// Current line number (1-based).
-    line: u32,
-
-    /// Current column number (1-based).
-    column: u32,
-
-    /// Whether we just saw a CR (for CRLF handling).
-    last_was_cr: bool,
+    /// The last place whose line and column were asked for (`locationAt`).
+    located: Location = .{},
 
     /// Error callback for reporting parse errors.
     error_callback: ?ParseErrorCallback,
@@ -250,14 +244,15 @@ pub const InputStream = struct {
     /// Context for error callback.
     error_context: ?*anyopaque,
 
+    /// A place in the input: a byte offset, and the line and column of the character there,
+    /// both 1-based, counted in the characters `consume` gives.
+    pub const Location = struct { offset: usize = 0, line: u32 = 1, column: u32 = 1 };
+
     /// Initialize an input stream from UTF-8 data.
     pub fn init(data: []const u8) InputStream {
         return InputStream{
             .data = data,
             .position = 0,
-            .line = 1,
-            .column = 1,
-            .last_was_cr = false,
             .error_callback = null,
             .error_context = null,
         };
@@ -269,16 +264,78 @@ pub const InputStream = struct {
         self.error_context = context;
     }
 
-    /// Report a parse error.
+    /// Report a parse error at the current position.
     pub fn reportError(self: *InputStream, code: ParseErrorCode) void {
-        if (self.error_callback) |callback| {
-            callback(ParseError{
-                .code = code,
-                .line = self.line,
-                .column = self.column,
-                .offset = self.position,
-            }, self.error_context);
+        self.reportErrorAt(code, self.position);
+    }
+
+    /// Report a parse error with the line and column of the character at `at`.
+    fn reportErrorAt(self: *InputStream, code: ParseErrorCode, at: usize) void {
+        const callback = self.error_callback orelse return;
+        const place = self.locationAt(at);
+        callback(ParseError{
+            .code = code,
+            .line = place.line,
+            .column = place.column,
+            .offset = self.position,
+        }, self.error_context);
+    }
+
+    /// The line and column of the next input character.
+    ///
+    /// Counted when asked for, from the input itself: a script's or a style sheet's start and
+    /// a parse error someone hears are all that ask, a few times a document, while every
+    /// character consumed would keep them. Blink and WebKit count lines as they consume
+    /// (SegmentedString), Gecko in each bulk step (nsHtml5Tokenizer's line and column).
+    pub fn location(self: *InputStream) Location {
+        return self.locationAt(self.position);
+    }
+
+    /// The line and column of the character at `offset`, no further than the position has
+    /// been: counted on from the last place asked for, so asking in input order reads the
+    /// input once. What is before the position never changes: document.write() inserts at or
+    /// after it.
+    pub fn locationAt(self: *InputStream, offset: usize) Location {
+        var place = if (offset >= self.located.offset) self.located else Location{};
+        const data = self.data[0..offset];
+        while (place.offset < offset) {
+            if (place.offset + 16 <= offset) {
+                const block: @Vector(16, u8) = data[place.offset..][0..16].*;
+                const apart: u16 = @bitCast((block >= @as(@Vector(16, u8), @splat(0x80))) | (block == @as(@Vector(16, u8), @splat('\r'))));
+                const newlines: u16 = @bitCast(block == @as(@Vector(16, u8), @splat('\n')));
+                // ASCII with no CR in it or before it: a character a byte.
+                if (apart == 0 and !(newlines & 1 != 0 and place.offset > 0 and data[place.offset - 1] == '\r')) {
+                    place.offset += 16;
+                    if (newlines == 0) {
+                        place.column += 16;
+                    } else {
+                        place.line += @popCount(newlines);
+                        place.column = 1 + @as(u32, @clz(newlines));
+                    }
+                    continue;
+                }
+            }
+            const byte = data[place.offset];
+            if (byte == '\r' or byte == '\n') {
+                // The LF of a CRLF is no character of its own: its CR became the LF.
+                if (byte == '\r' or place.offset == 0 or data[place.offset - 1] != '\r') {
+                    place.line += 1;
+                    place.column = 1;
+                }
+                place.offset += 1;
+                continue;
+            }
+            place.offset += decode(self.data, place.offset).bytes_consumed;
+            place.column += 1;
         }
+        self.located = place;
+        return place;
+    }
+
+    /// Whether the last character consumed was a CR: an LF next to it is no character of its
+    /// own (CRLF is one LF).
+    pub fn afterCr(self: *const InputStream) bool {
+        return self.position > 0 and self.data[self.position - 1] == '\r';
     }
 
     /// Consume the next input character.
@@ -294,73 +351,43 @@ pub const InputStream = struct {
         }
 
         // Printable ASCII - most of any document: one byte, one code point, no newline to
-        // normalize, nothing to report (lane parse2). The steps below, for it, only add one
-        // to the column and forget a CR.
+        // normalize, nothing to report (lane parse2).
         const byte = self.data[self.position];
         if (byte >= 0x20 and byte < 0x7F) {
             self.position += 1;
-            self.column += 1;
-            self.last_was_cr = false;
             return .{ .codepoint = byte };
         }
 
-        // Decode UTF-8
-        const result = self.decodeUtf8();
-        if (result.codepoint) |cp| {
-            self.position += result.bytes_consumed;
-
-            // Preprocess: normalize newlines
-            // CR (0x0D) -> LF (0x0A)
-            // CRLF -> LF (CR followed by LF becomes single LF)
-            if (cp == 0x0D) {
-                // CR - emit LF, mark that we saw CR
-                self.last_was_cr = true;
-                self.line += 1;
-                self.column = 1;
-                return InputCharacter{ .codepoint = 0x0A };
-            } else if (cp == 0x0A) {
-                if (self.last_was_cr) {
-                    // LF after CR - skip it (CRLF already emitted as single LF)
-                    self.last_was_cr = false;
-                    return self.consume(); // Recurse to get next char
-                } else {
-                    // Standalone LF
-                    self.line += 1;
-                    self.column = 1;
-                    self.last_was_cr = false;
-                    return InputCharacter{ .codepoint = cp };
-                }
-            } else {
-                self.last_was_cr = false;
-
-                // Check for parse errors in input stream
-                self.checkInputStreamErrors(cp);
-
-                // Update column
-                self.column += 1;
-
-                return InputCharacter{ .codepoint = cp };
-            }
-        } else {
-            // Invalid UTF-8 - emit replacement character
-            self.position += result.bytes_consumed;
-            self.column += 1;
-            self.last_was_cr = false;
-            return InputCharacter{ .codepoint = 0xFFFD };
+        // An LF after a CR is dropped: the CR became the LF.
+        if (byte == 0x0A and self.afterCr()) {
+            self.position += 1;
+            return self.consume();
         }
+
+        // Decode UTF-8
+        const at = self.position;
+        const result = decode(self.data, at);
+        self.position += result.bytes_consumed;
+        // Invalid UTF-8: a replacement character.
+        const cp = result.codepoint orelse return .{ .codepoint = 0xFFFD };
+        // Preprocess: a CR, alone or before an LF, becomes an LF.
+        if (cp == 0x0D) return .{ .codepoint = 0x0A };
+        // Check for parse errors in input stream
+        self.checkInputStreamErrors(cp, at);
+        return .{ .codepoint = cp };
     }
 
-    /// Check for parse errors in the input stream.
-    fn checkInputStreamErrors(self: *InputStream, cp: u21) void {
+    /// Check for parse errors in the input stream: the character `cp`, consumed at `at`.
+    fn checkInputStreamErrors(self: *InputStream, cp: u21, at: usize) void {
         // Surrogate check (should not appear in valid UTF-8, but check anyway)
         if (cp >= 0xD800 and cp <= 0xDFFF) {
-            self.reportError(.surrogate_in_input_stream);
+            self.reportErrorAt(.surrogate_in_input_stream, at);
         }
         // Noncharacter check
         else if ((cp >= 0xFDD0 and cp <= 0xFDEF) or
             (cp & 0xFFFF == 0xFFFE) or (cp & 0xFFFF == 0xFFFF))
         {
-            self.reportError(.noncharacter_in_input_stream);
+            self.reportErrorAt(.noncharacter_in_input_stream, at);
         }
         // Control character check (except ASCII whitespace and NULL)
         else if (cp != 0x00 and cp != 0x09 and cp != 0x0A and cp != 0x0C and cp != 0x0D and cp != 0x20) {
@@ -368,18 +395,16 @@ pub const InputStream = struct {
                 (cp >= 0x0E and cp <= 0x1F) or
                 (cp >= 0x7F and cp <= 0x9F))
             {
-                self.reportError(.control_character_in_input_stream);
+                self.reportErrorAt(.control_character_in_input_stream, at);
             }
         }
     }
 
-    /// Decode a UTF-8 code point at the current position.
-    fn decodeUtf8(self: *InputStream) struct { codepoint: ?u21, bytes_consumed: usize } {
-        if (self.position >= self.data.len) {
-            return .{ .codepoint = null, .bytes_consumed = 0 };
-        }
+    const Decoded = struct { codepoint: ?u21, bytes_consumed: usize };
 
-        const first = self.data[self.position];
+    /// The UTF-8 character at `data[at]`: its code point, or null for bad UTF-8, and its bytes.
+    fn decode(data: []const u8, at: usize) Decoded {
+        const first = data[at];
 
         // Single byte (ASCII)
         if (first & 0x80 == 0) {
@@ -397,7 +422,7 @@ pub const InputStream = struct {
             // Invalid leading byte
             return .{ .codepoint = null, .bytes_consumed = 1 };
 
-        if (self.position + len > self.data.len) {
+        if (at + len > data.len) {
             // Not enough bytes
             return .{ .codepoint = null, .bytes_consumed = 1 };
         }
@@ -411,7 +436,7 @@ pub const InputStream = struct {
         };
 
         for (1..len) |i| {
-            const byte = self.data[self.position + i];
+            const byte = data[at + i];
             if (byte & 0xC0 != 0x80) {
                 // Invalid continuation byte
                 return .{ .codepoint = null, .bytes_consumed = 1 };
@@ -437,16 +462,10 @@ pub const InputStream = struct {
     /// Peek at the next character without consuming it.
     pub fn peek(self: *InputStream) InputCharacter {
         const saved_pos = self.position;
-        const saved_line = self.line;
-        const saved_col = self.column;
-        const saved_cr = self.last_was_cr;
 
         const char = self.consume();
 
         self.position = saved_pos;
-        self.line = saved_line;
-        self.column = saved_col;
-        self.last_was_cr = saved_cr;
 
         return char;
     }
@@ -454,9 +473,6 @@ pub const InputStream = struct {
     /// Peek at N characters ahead without consuming.
     pub fn peekAhead(self: *InputStream, n: usize) InputCharacter {
         const saved_pos = self.position;
-        const saved_line = self.line;
-        const saved_col = self.column;
-        const saved_cr = self.last_was_cr;
 
         var char: InputCharacter = .eof;
         var i: usize = 0;
@@ -466,9 +482,6 @@ pub const InputStream = struct {
         }
 
         self.position = saved_pos;
-        self.line = saved_line;
-        self.column = saved_col;
-        self.last_was_cr = saved_cr;
 
         return char;
     }
@@ -476,9 +489,6 @@ pub const InputStream = struct {
     /// Check if the next characters match a string (case-insensitive).
     pub fn matchesAsciiCaseInsensitive(self: *InputStream, expected: []const u8) bool {
         const saved_pos = self.position;
-        const saved_line = self.line;
-        const saved_col = self.column;
-        const saved_cr = self.last_was_cr;
 
         var matches = true;
         for (expected) |expected_char| {
@@ -505,9 +515,6 @@ pub const InputStream = struct {
         }
 
         self.position = saved_pos;
-        self.line = saved_line;
-        self.column = saved_col;
-        self.last_was_cr = saved_cr;
 
         return matches;
     }
@@ -515,14 +522,8 @@ pub const InputStream = struct {
     /// Check if the next characters match a string exactly (case-sensitive).
     pub fn matchesCaseSensitive(self: *InputStream, expected: []const u8) bool {
         const saved_pos = self.position;
-        const saved_line = self.line;
-        const saved_col = self.column;
-        const saved_cr = self.last_was_cr;
         defer {
             self.position = saved_pos;
-            self.line = saved_line;
-            self.column = saved_col;
-            self.last_was_cr = saved_cr;
         }
 
         for (expected) |expected_char| {
@@ -545,15 +546,6 @@ pub const InputStream = struct {
         }
 
         return true;
-    }
-
-    /// Get current position info for error reporting.
-    pub fn getPosition(self: *const InputStream) struct { line: u32, column: u32, offset: usize } {
-        return .{
-            .line = self.line,
-            .column = self.column,
-            .offset = self.position,
-        };
     }
 
     /// Check if at end of input.

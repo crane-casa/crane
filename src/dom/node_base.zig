@@ -357,8 +357,48 @@ pub const NodeBase = extern struct {
         /// returns at this bit with no call (dom/style/invalidation.zig
         /// readEngine; tests/perf's dom.* rows mutate documents never read).
         styles_read: bool = false,
-        _unused: u5 = 0,
+        /// Whether a MutationObserver was ever registered on a node of the
+        /// document, a transient registration included (sticky, carried on
+        /// adopt): set by `appendRegisteredObserver`, which every
+        /// registration passes through. Until it is, a mutation's record
+        /// and transient-observer steps ask no observer list (dom.mutation,
+        /// mutation_observer_algorithms.hasInterestedObservers; Blink's and
+        /// WebKit's Document::hasMutationObserversOfType; lane ins653 D6).
+        mutation_observers_seen: bool = false,
+        /// Whether a live range was ever registered with the document
+        /// (document_internals.registerRange; sticky, carried on adopt):
+        /// until it is, insert and remove run no live range steps.
+        live_ranges_seen: bool = false,
+        /// Whether a NodeIterator was ever registered with the document
+        /// (document_internals.registerNodeIterator; sticky, carried on
+        /// adopt): until it is, remove runs no NodeIterator pre-removing steps.
+        node_iterators_seen: bool = false,
+        /// Whether the document's top-layer state was ever made - what an
+        /// element entering its top layer (a modal dialog, a popover, a
+        /// fullscreen element) makes first (dom.top_layer.ofDocument with
+        /// `create`; sticky, carried on adopt). Until it is, the fullscreen
+        /// removing steps look up no top-layer state ([ruling ins653-10]).
+        top_layer_seen: bool = false,
+        /// Whether a pointer state (:hover, :active, the pointed element) or
+        /// the focused area ever named an element of the document
+        /// (dom.pointer_states.set, dom.focused_area.set; sticky, carried on
+        /// adopt). Until one has, the pointer-state and focus removing steps
+        /// look up no designation ([ruling ins653-16]).
+        designations_seen: bool = false,
     };
+
+    // FULL since [ruling ins653-16]: every bit of the byte is named. A ninth
+    // bit widens the word - ask main. The assert pins the width and the names,
+    // so the next lane that wants a bit meets the limit by name.
+    comptime {
+        if (@bitSizeOf(DocumentBits) != 8) @compileError("NodeBase.DocumentBits is one byte (it overlays `element`); full since [ruling ins653-16] - a ninth bit widens the word, ask main");
+        const names = [_][]const u8{ "heading_offsets_seen", "use_trees_seen", "styles_read", "mutation_observers_seen", "live_ranges_seen", "node_iterators_seen", "top_layer_seen", "designations_seen" };
+        const fields = @typeInfo(DocumentBits).@"struct".field_names;
+        if (fields.len != names.len) @compileError("NodeBase.DocumentBits: full since [ruling ins653-16] - a ninth bit widens the word, ask main");
+        for (fields, names) |field, name| {
+            if (!std.mem.eql(u8, field, name)) @compileError("NodeBase.DocumentBits: its eight named bits changed - full since [ruling ins653-16], ask main");
+        }
+    }
 
     /// A Document's flags (`DocumentBits`), in this node's `element` byte.
     /// The check is Debug only, as `leafWord`'s.
@@ -830,6 +870,10 @@ pub const NodeBase = extern struct {
     /// head is a block of its own that the rare block points at, made with
     /// the node's first registration and kept until its teardown.
     pub fn appendRegisteredObserver(self: *NodeBase, registered: RegisteredObserverType) error{OutOfMemory}!*RegisteredObserverType {
+        // Every registration - observe()'s and a removal's transient copy -
+        // tells its node document that observers may be asked for
+        // (DocumentBits.mutation_observers_seen; never cleared).
+        if (if (self.node_type == DOCUMENT_NODE) self else self.documentBase()) |document| document.documentBits().mutation_observers_seen = true;
         const list = try rare_data.ensureOwn(self.rareContext(), &self.rare, .registered_observers);
         const record = try self.satelliteAllocator().create(ObserverRegistration);
         record.* = .{ .registered = registered };

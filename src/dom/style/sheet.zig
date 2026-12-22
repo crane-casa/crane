@@ -47,6 +47,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
@@ -726,6 +727,14 @@ pub const Contents = struct {
         /// (Blink's RuleSet buckets a pseudo-element rule by its subject
         /// compound, rule_set.cc ExtractBestSelectorValues).
         generated: Keyed = .{},
+        /// GitHub #667 ([ruling sel667-9] R3-6): a two-bit Bloom filter of
+        /// each keyed map's keys, by the hash the maps probe with, made once
+        /// the sheet is compiled (`Contents.compile`): an element key no
+        /// filter holds skips its map's probe - most of an element's class,
+        /// tag and attribute keys are in none of the user agent's maps, and
+        /// an author sheet holds only its own class names. A sheet's contents
+        /// never change after it is compiled.
+        filters: KeyFilters = .{},
         /// Debug builds: the rules filed under a key their subject
         /// compound's :is() or :where() arguments share (`sharedArgumentKey`),
         /// which style resolution checks match no element without that key
@@ -746,6 +755,8 @@ pub const Contents = struct {
             /// ::before/::after/::marker question is asked of every sheet for
             /// every element, and most author sheets have no such rule).
             filed: u32 = 0,
+            /// Its maps' key filters (`KeyFilters`, R3-6), made at compile.
+            filters: KeyFilters = .{},
 
             fn deinit(self: *Keyed, allocator: Allocator) void {
                 inline for (.{ &self.id, &self.class, &self.tag, &self.attribute }) |map| {
@@ -759,7 +770,7 @@ pub const Contents = struct {
             /// Every rule a key of `element` selects, the universal ones
             /// first; in quirks mode every ID and class rule, which match
             /// ASCII case-insensitively.
-            pub fn collect(self: *const Keyed, element: ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+            pub fn collect(self: *const Keyed, element: *const ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
                 if (self.filed == 0) return;
                 try out.appendSlice(allocator, self.universal.items);
                 if (quirks) {
@@ -768,11 +779,11 @@ pub const Contents = struct {
                         while (it.next()) |list| try out.appendSlice(allocator, list.items);
                     }
                 } else {
-                    if (element.id.len != 0) if (getHashed(&self.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
-                    try element.collectClasses(&self.class, out, allocator);
+                    if (element.id.len != 0) if (getFiltered(&self.id, &self.filters.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
+                    try element.collectClasses(&self.class, &self.filters.class, out, allocator);
                 }
-                if (getHashed(&self.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
-                try element.collectAttributes(&self.attribute, out, allocator);
+                if (getFiltered(&self.tag, &self.filters.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
+                try element.collectAttributes(&self.attribute, &self.filters.attribute, out, allocator);
             }
         };
 
@@ -818,6 +829,8 @@ pub const Contents = struct {
         errdefer self.destroy();
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
+        self.buckets.filters = .of(&self.buckets);
+        self.buckets.generated.filters = .of(&self.buckets.generated);
         return self;
     }
 
@@ -901,33 +914,34 @@ pub const Contents = struct {
     /// `collectCandidates` for an element (no pseudo-element) in a no-quirks
     /// document, as the bucket lists themselves (`CandidateLists`); false
     /// when they do not fit, and `out` holds some of them.
-    pub fn candidateLists(self: *const Contents, element: ElementKeys, out: *CandidateLists) bool {
+    pub fn candidateLists(self: *const Contents, element: *const ElementKeys, out: *CandidateLists) bool {
         if (!out.add(self.buckets.universal.items)) return false;
         if (element.is_autofilled and !out.add(self.buckets.autofill.items)) return false;
         if (element.is_focused and !out.add(self.buckets.focus.items)) return false;
         if (element.is_root and !out.add(self.buckets.root.items)) return false;
         if (element.is_link and !out.add(self.buckets.link.items)) return false;
         if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
-        if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
+        const f = &self.buckets.filters;
+        if (element.id.len != 0) if (getFiltered(&self.buckets.id, &f.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.class.count() != 0) {
             const tokens = element.classes orelse return false;
             for (tokens, 0..) |class, i| {
                 const hash = if (element.class_hashes) |hashes| hashes[i] else null;
-                if (getHashed(&self.buckets.class, class, hash)) |list| if (!out.add(list.items)) return false;
+                if (getFiltered(&self.buckets.class, &f.class, class, hash)) |list| if (!out.add(list.items)) return false;
             }
         }
-        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| if (!out.add(list.items)) return false;
+        if (getFiltered(&self.buckets.tag, &f.tag, element.local_name_lower, element.local_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.attribute.count() != 0) {
             if (!element.all_attribute_names) return false;
             for (element.attribute_names, 0..) |name, i| {
                 const hash = if (element.attribute_hashes) |hashes| hashes[i] else null;
-                if (getHashed(&self.buckets.attribute, name, hash)) |list| if (!out.add(list.items)) return false;
+                if (getFiltered(&self.buckets.attribute, &f.attribute, name, hash)) |list| if (!out.add(list.items)) return false;
             }
         }
         return true;
     }
 
-    pub fn collectCandidates(self: *const Contents, element: ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    pub fn collectCandidates(self: *const Contents, element: *const ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, quirks, out, allocator);
             return out.appendSlice(allocator, self.buckets.pseudo.items);
@@ -949,11 +963,11 @@ pub const Contents = struct {
                 while (it.next()) |list| try out.appendSlice(allocator, list.items);
             }
         } else {
-            if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
-            try element.collectClasses(&self.buckets.class, out, allocator);
+            if (element.id.len != 0) if (getFiltered(&self.buckets.id, &self.buckets.filters.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
+            try element.collectClasses(&self.buckets.class, &self.buckets.filters.class, out, allocator);
         }
-        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
-        try element.collectAttributes(&self.buckets.attribute, out, allocator);
+        if (getFiltered(&self.buckets.tag, &self.buckets.filters.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
+        try element.collectAttributes(&self.buckets.attribute, &self.buckets.filters.attribute, out, allocator);
     }
 };
 
@@ -1000,12 +1014,61 @@ const HashedContext = struct {
 
 /// `map.get(bytes)`, with `bytes`'s hash when the caller made it (null:
 /// hashed here). An empty map is answered without a hash.
-inline fn getHashed(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
+/// GitHub #667 ([ruling sel667-9] R3-6): the keys of a sheet's four keyed
+/// maps (Buckets.id, class, tag, attribute) as two-bit Bloom filters of 256
+/// bits each, by `keyHash`: a key a filter does not hold is in no list of
+/// its map, and is answered without a probe. Two bits from the hash's top
+/// bytes, which the map's slot index (its low bits) does not use.
+pub const KeyFilters = struct {
+    id: KeyFilter = .{},
+    class: KeyFilter = .{},
+    tag: KeyFilter = .{},
+    attribute: KeyFilter = .{},
+
+    fn of(maps: anytype) KeyFilters {
+        return .{ .id = .of(&maps.id), .class = .of(&maps.class), .tag = .of(&maps.tag), .attribute = .of(&maps.attribute) };
+    }
+};
+
+pub const KeyFilter = struct {
+    bits: [4]u64 = @splat(0),
+
+    fn of(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32))) KeyFilter {
+        var filter: KeyFilter = .{};
+        var it = map.keyIterator();
+        while (it.next()) |key| filter.add(keyHash(key.*));
+        return filter;
+    }
+
+    fn add(self: *KeyFilter, hash: u64) void {
+        const a: u8 = @truncate(hash >> 56);
+        const b: u8 = @truncate(hash >> 48);
+        self.bits[a >> 6] |= @as(u64, 1) << @as(u6, @truncate(a));
+        self.bits[b >> 6] |= @as(u64, 1) << @as(u6, @truncate(b));
+    }
+
+    pub inline fn mayHold(self: *const KeyFilter, hash: u64) bool {
+        const a: u8 = @truncate(hash >> 56);
+        const b: u8 = @truncate(hash >> 48);
+        return (self.bits[a >> 6] >> @as(u6, @truncate(a))) & (self.bits[b >> 6] >> @as(u6, @truncate(b))) & 1 != 0;
+    }
+};
+
+/// A probe of `map` for `bytes` by its hash (`keyHash`, given or made here)
+/// after `filter`: a key the filter does not hold is in no list.
+inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
     if (map.count() == 0) return null;
-    return map.getAdapted(Hashed{ .bytes = bytes, .hash = hash orelse std.hash_map.hashString(bytes) }, HashedContext{});
+    const h = hash orelse std.hash_map.hashString(bytes);
+    if (!filter.mayHold(h)) {
+        // Debug builds: a key the filter turns away is in no list.
+        if (builtin.mode == .debug and map.getAdapted(Hashed{ .bytes = bytes, .hash = h }, HashedContext{}) != null)
+            invariant.fail(@src(), "a sheet's key filter turned away a key its map holds");
+        return null;
+    }
+    return map.getAdapted(Hashed{ .bytes = bytes, .hash = h }, HashedContext{});
 }
 
-/// The hash `getHashed` probes with: std's StringContext's.
+/// The hash `getFiltered` probes with: std's StringContext's.
 pub inline fn keyHash(bytes: []const u8) u64 {
     return std.hash_map.hashString(bytes);
 }
@@ -1060,7 +1123,7 @@ pub const ElementKeys = struct {
     /// Null in every other build.
     class_scans: ?*usize = null,
 
-    fn noteClassSplit(self: ElementKeys) void {
+    fn noteClassSplit(self: *const ElementKeys) void {
         if (self.class_name.len == 0) return;
         if (self.class_scans) |count| count.* += 1;
     }
@@ -1069,7 +1132,7 @@ pub const ElementKeys = struct {
     /// in quirks mode every ID and class rule is a candidate. Debug builds'
     /// check of the rules filed by their :is() arguments' shared key
     /// (engine.checkArgumentKeyed).
-    pub fn carries(self: ElementKeys, key: BucketKey, quirks: bool) bool {
+    pub fn carries(self: *const ElementKeys, key: BucketKey, quirks: bool) bool {
         switch (key.kind) {
             .id => return quirks or std.mem.eql(u8, self.id, key.value),
             .class => {
@@ -1093,7 +1156,7 @@ pub const ElementKeys = struct {
 
     /// Append the rules `attributes` files under the element's attribute
     /// names - all of them when the element's list is not complete.
-    fn collectAttributes(self: ElementKeys, attributes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    fn collectAttributes(self: *const ElementKeys, attributes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (!self.all_attribute_names) {
             var it = attributes.valueIterator();
             while (it.next()) |list| try out.appendSlice(allocator, list.items);
@@ -1102,17 +1165,17 @@ pub const ElementKeys = struct {
         if (attributes.count() == 0) return;
         for (self.attribute_names, 0..) |name, i| {
             const hash = if (self.attribute_hashes) |hashes| hashes[i] else null;
-            if (getHashed(attributes, name, hash)) |list| try out.appendSlice(allocator, list.items);
+            if (getFiltered(attributes, filter, name, hash)) |list| try out.appendSlice(allocator, list.items);
         }
     }
     /// Append the rules `classes` files under each of the element's class
     /// tokens - its token list, or `class_name` split here.
-    fn collectClasses(self: ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    fn collectClasses(self: *const ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (classes.count() == 0) return;
         if (self.classes) |tokens| {
             for (tokens, 0..) |class, i| {
                 const hash = if (self.class_hashes) |hashes| hashes[i] else null;
-                if (getHashed(classes, class, hash)) |list| try out.appendSlice(allocator, list.items);
+                if (getFiltered(classes, filter, class, hash)) |list| try out.appendSlice(allocator, list.items);
             }
             return;
         }
@@ -1661,23 +1724,23 @@ test "::before, ::after and ::marker rules are filed by their subject's key; oth
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(testing.allocator);
     // An element with class a: the universal rule and .a's.
-    try contents.collectCandidates(.{ .id = "", .class_name = "b a", .local_name_lower = "div", .attribute_names = &.{} }, "before", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "b a", .local_name_lower = "div", .attribute_names = &.{} }, "before", false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{ 3, 0 }, out.items);
     // An element with none of the keys: the universal rule alone.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "y", .class_name = "", .local_name_lower = "span", .attribute_names = &.{} }, "after", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "y", .class_name = "", .local_name_lower = "span", .attribute_names = &.{} }, "after", false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{3}, out.items);
     // ID, type and attribute keys.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "x", .class_name = "", .local_name_lower = "li", .attribute_names = &.{"data-k"} }, "after", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "x", .class_name = "", .local_name_lower = "li", .attribute_names = &.{"data-k"} }, "after", false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{ 3, 1, 2, 5 }, out.items);
     // Quirks mode: every ID and class rule (they match case-insensitively).
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "A", .local_name_lower = "div", .attribute_names = &.{} }, "before", true, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "A", .local_name_lower = "div", .attribute_names = &.{} }, "before", true, &out, testing.allocator);
     try testing.expect(std.mem.indexOfScalar(u32, out.items, 0) != null);
     // Any other pseudo-element: the whole list.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "", .local_name_lower = "input", .attribute_names = &.{} }, "placeholder", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "input", .attribute_names = &.{} }, "placeholder", false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 6), out.items.len);
 }
 
@@ -1721,23 +1784,23 @@ test "dedicated pseudo-class buckets keep :autofill, :focus/:focus-visible, :roo
     // An ordinary unfocused non-root non-link input gets only universal (1 rule).
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(testing.allocator);
-    try contents.collectCandidates(.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{} }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{} }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 1), out.items.len);
     // Focusing it adds the 2 focus bucket rules.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_focused = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_focused = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 3), out.items.len);
     // Root element gets root bucket; link element gets link bucket.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "", .local_name_lower = "html", .attribute_names = &.{}, .is_root = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "html", .attribute_names = &.{}, .is_root = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 2), out.items.len);
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "", .local_name_lower = "a", .attribute_names = &.{"href"}, .is_link = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "a", .attribute_names = &.{"href"}, .is_link = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 3), out.items.len);
     // An autofilled input gets the 2 autofill bucket rules (lane smalls3
     // item 1c: the bucket was filled and never read).
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_autofilled = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_autofilled = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 3), out.items.len);
 }
 
@@ -1862,4 +1925,31 @@ test "a record a second holder keeps outlives its owner's hold, its rules readab
     try testing.expectEqual(@as(usize, 1), record.rules.?.items.len);
     try testing.expect(record.rules.?.items[0].parent_sheet == record);
     record.unref();
+}
+
+test "a sheet's key filter holds every key of its map and turns most others away (lane sel667 R3-6)" {
+    const a = std.testing.allocator;
+    var map: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty;
+    defer {
+        var it = map.valueIterator();
+        while (it.next()) |list| list.deinit(a);
+        map.deinit(a);
+    }
+    var names: [24][8]u8 = undefined;
+    for (&names, 0..) |*name, i| {
+        const text = try std.fmt.bufPrint(name, "k{d}", .{i});
+        try map.put(a, text, .empty);
+    }
+    const filter: KeyFilter = .of(&map);
+    // Every key the map holds passes: a filter never turns a rule away.
+    var it = map.keyIterator();
+    while (it.next()) |key| try std.testing.expect(filter.mayHold(keyHash(key.*)));
+    // Most keys it does not hold are turned away without a probe.
+    var turned: usize = 0;
+    for (0..1000) |i| {
+        var buffer: [16]u8 = undefined;
+        const other = try std.fmt.bufPrint(&buffer, "other-{d}", .{i});
+        if (!filter.mayHold(keyHash(other))) turned += 1;
+    }
+    try std.testing.expect(turned >= 900);
 }

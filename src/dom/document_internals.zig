@@ -324,6 +324,14 @@ pub const LiveObjects = @import("live_range_list.zig").LiveList(*runtime.Instanc
 pub fn registerRange(instance: *runtime.Instance, range: *runtime.Instance) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     try internal.ranges.add(internal.allocator, range);
+    // From now on insert and remove look for live ranges (lane ins653 D6; never cleared).
+    documentBits(instance).live_ranges_seen = true;
+}
+
+/// The document's own flags, in its NodeBase (NodeBase.DocumentBits): `instance` is a Document,
+/// since its Document state was found.
+fn documentBits(instance: *runtime.Instance) *@import("node_base.zig").NodeBase.DocumentBits {
+    return @import("node_base.zig").ofState(instance.state).documentBits();
 }
 
 /// Unregister a live range from this document: the range's teardown, or its
@@ -345,6 +353,8 @@ pub fn liveRanges(instance: *runtime.Instance) ?*LiveObjects {
 pub fn registerNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     try internal.node_iterators.add(internal.allocator, iterator);
+    // From now on remove runs the NodeIterator pre-removing steps (lane ins653 D6; never cleared).
+    documentBits(instance).node_iterators_seen = true;
 }
 
 /// Unregister a node iterator from this document (its teardown), during a

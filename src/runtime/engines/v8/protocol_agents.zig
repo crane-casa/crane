@@ -9,6 +9,7 @@
 //! Agents live on different threads (a worker's is its own), hence the lock.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -225,15 +226,40 @@ pub const ReadPathCounts = struct {
     callback_one_call_invokes: u64 = 0,
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
-    direct_member_calls: u64 = 0,
+    direct_member_calls: DebugCount = debug_zero,
     /// GitHub #621: the Window members' receivers found in their own context
     /// (context_manager.currentGlobal), with no handle and no lookup.
-    current_global_calls: u64 = 0,
+    current_global_calls: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
-    argument_string_hits: u64 = 0,
-    result_string_hits: u64 = 0,
+    argument_string_hits: DebugCount = debug_zero,
+    result_string_hits: DebugCount = debug_zero,
+    /// Lane evt657 round 3: one-call invokes whose callback realm was the
+    /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
+    /// own frame - no realm id read and no context lookup of their own.
+    callback_realm_hints: DebugCount = debug_zero,
+    /// Lane evt657 round 3: Long Animation Frames' "record timing info for
+    /// user callback" left out because the caller recorded the event listener
+    /// entry point for the same realm (engine.CallbackInterface.timing_recorded).
+    callback_timing_skips: DebugCount = debug_zero,
+    /// Lane evt657 round 3: one-call invokes made with the callback's context
+    /// already the entered and current one - no Context::Scope of their own.
+    callback_context_reentries_skipped: DebugCount = debug_zero,
+
+    /// Round 3's counters are nothing outside Debug ([ruling evt657-11]):
+    /// every count of them is under a comptime `builtin.mode == .debug`.
+    pub const DebugCount = if (builtin.mode == .debug) u64 else void;
+    const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};
+
+    /// A Debug count as a diagnostics counter's value: 0 outside Debug.
+    pub fn valueOf(count: DebugCount) i64 {
+        return if (builtin.mode == .debug) @intCast(count) else 0;
+    }
 };
+
+comptime {
+    if (builtin.mode != .debug and @sizeOf(ReadPathCounts.DebugCount) != 0) @compileError("round 3's read-path counters must be empty outside Debug");
+}
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
 /// builds; nothing at all in the others.

@@ -461,10 +461,7 @@ fn getLiveItem(internal: *InternalState, index: u32) ?*runtime.Instance {
         },
         .children => {
             if (!prepareCache(internal)) return null;
-            if (internal.cache.version != null) {
-                var walk = ChildrenWalk{ .root = root };
-                return internal.cache.item(&walk, index);
-            }
+            if (internal.cache.version != null) return childAt(&internal.cache, root, index);
             // Keep the existing null-version traversal until the counter is wired.
             // Walk children to find the nth one
             var child = interfaces.Node.get_firstChild(root) catch null;
@@ -508,14 +505,67 @@ fn dropItems(internal: *InternalState) void {
     if (internal.named) |named| named.items.drop();
 }
 
+/// `cache.item` (live_collections.IndexCache) for a childNodes list, walked
+/// along the NodeBase sibling links: the cursor and the length it remembers
+/// are the generic walk's, read and written the same way, and only the node
+/// it stops at is made an Instance. The generic walk turned every child into
+/// an Instance and back - about 20 instructions a step, and childNodes[i]
+/// walks from the first child after every change to the tree (lane ins653
+/// D3, measure/r2b-split-77e0ec0ae.log).
+fn childAt(cache: *live_collections.IndexCache, root: *runtime.Instance, index: u32) ?*runtime.Instance {
+    if (cache.length) |length| if (index >= length) return null;
+    var offset: u32 = 0;
+    var node: ?*dom.NodeBase = null;
+    if (cache.last) |link| {
+        if (index >= cache.last_index) {
+            // A cursor `begin` or `fresh` validated against an unmoved tree
+            // version for this read; its Link checks the slot.
+            if (link.get()) |kept| if (dom.node_base.ofLiveNode(kept)) |base| {
+                node = base;
+                offset = cache.last_index;
+            };
+        }
+    }
+    if (node == null) node = (dom.instance_bridge.getNodeBase(root) orelse return null).firstChild();
+    var previous: ?*dom.NodeBase = null;
+    while (node) |current| : (offset += 1) {
+        if (offset == index) {
+            const instance = current.registeredInstance() orelse return null;
+            cache.remember(offset, instance);
+            return instance;
+        }
+        previous = current;
+        node = current.next_sibling;
+    }
+    if (previous) |last| if (last.registeredInstance()) |instance| cache.remember(offset - 1, instance);
+    cache.length = offset;
+    return null;
+}
+
+/// A childNodes list's walk: the root's children, over the tree's own links (NodeBase
+/// firstChild / next_sibling) - a load a step, where a call through Node's generated getters
+/// cost about 45 instructions a child, and childNodes[i] walks from the first child after every
+/// change to the tree (lane ins653, GitHub #653: 2,700 of dom.insert-remove's 17,000). Blink's
+/// ChildNodeList and WebKit's walk the links the same way (NodeTraversal::NextSibling).
 const ChildrenWalk = struct {
     root: *runtime.Instance,
 
     pub fn first(self: *@This()) ?*runtime.Instance {
-        return interfaces.Node.get_firstChild(self.root) catch null;
+        const base = dom.instance_bridge.getNodeBase(self.root) orelse return null;
+        return instanceOf(base.firstChild());
     }
+    /// A child the walk returned (or the cursor kept, its slot checked by its
+    /// Link) is a node in a live slot: its NodeBase is read at its State's
+    /// fixed offset (dom.node_base.ofLiveNode), not through Node's hook and its
+    /// brand check - which cost about 50 instructions a step, more than the
+    /// generated getter it replaced (lane ins653 D3, measure/r2-split).
     pub fn next(_: *@This(), node: *runtime.Instance) ?*runtime.Instance {
-        return interfaces.Node.get_nextSibling(node) catch null;
+        const base = dom.node_base.ofLiveNode(node) orelse return null;
+        return instanceOf(base.next_sibling);
+    }
+
+    fn instanceOf(base: ?*dom.NodeBase) ?*runtime.Instance {
+        return (base orelse return null).registeredInstance();
     }
 };
 

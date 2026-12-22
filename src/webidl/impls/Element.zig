@@ -256,11 +256,15 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     dom.style.engine.resource_loading.installHooks();
-    dom.mutation.registerInsertionStepsCallback(&dom.style.engine.resource_loading.insertionSteps) catch @panic("failed to install style resource insertion steps");
-    dom.mutation.registerChildrenChangedCallback(&dom.style.engine.resource_loading.childrenChanged) catch @panic("failed to install style resource children changed steps");
+    // The insertion steps every element shares that read its attributes, and do nothing for one
+    // that has none (lane ins653 D14, [ruling ins653-20]): style resources act on a `style` or
+    // `background` attribute or an SVG presentation attribute (resource_loading.canCarryResource),
+    // autofocus on an `autofocus` attribute.
+    dom.node_steps.registerInsertion(.{ .run = &dom.style.engine.resource_loading.insertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .before_kind });
+    dom.node_steps.registerInsertion(.{ .run = &autofocusInsertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .before_kind });
+    dom.node_steps.registerChildrenChanged(.{ .run = &dom.style.engine.resource_loading.childrenChanged, .filter = .{ .connected = true }, .phase = .before_kind });
     // A moved style sheet owner takes its new place in the sheets' tree order.
-    dom.mutation.registerMovingStepsCallback(&dom.style.engine.movingSteps) catch @panic("failed to install style sheet moving steps");
-    dom.mutation.registerInsertionStepsCallback(&autofocusInsertionSteps) catch @panic("failed to install autofocus insertion steps");
+    dom.node_steps.registerMoving(.{ .run = &dom.style.engine.movingSteps, .phase = .before_kind });
     // Its states left at its Browser's end (Browser.deinit).
     @import("dom").teardown_sweeps.install(.elements, &sweepRemaining);
     // The attribute list's hook, for its ancestors' use (cloning). Installed
@@ -299,9 +303,6 @@ pub fn installHooks() void {
     // An event handler content attribute's raw uncompiled handler, compiled
     // when its value is first needed (HTML 8.1.8.1).
     dom.event_handlers.installRawCompiler(&compileRawEventHandler);
-    // The slot algorithms read an element's slottable state through
-    // `dom.slot_helpers`, and write it through its ensure path.
-    dom.slot_helpers.install(.{ .element_slottable = &slottableOf, .element_ensure_slottable = &ensureSlottableOf });
     dom.custom_elements.installElement(.{
         .get = &customElementData,
         .initialize = &initializeCustomElement,
@@ -315,14 +316,16 @@ pub fn installHooks() void {
     });
 }
 
-fn autofocusInsertionSteps(node: *dom.NodeBase) void {
-    if (node.node_type != 1) return;
-    const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    const internal = getInternal(element) orelse return;
-    // Every insertion visits this callback; allocate and wrap nothing unless
-    // the element actually has the autofocus content attribute.
-    if (!dom.element_data.hasAttribute(attrsOf(element, internal), "autofocus")) return;
+/// HTML 6.6.6 "autofocus": "When an element with the autofocus attribute specified is inserted
+/// into a document". Every connected element with an attribute comes here (dom.node_steps
+/// `Filter.attributes`); nothing is allocated or wrapped unless it has that one.
+fn autofocusInsertionSteps(node: *dom.NodeBase) bool {
+    if (node.node_type != 1 or !node.is_connected) return false;
+    const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    const internal = getInternal(element) orelse return false;
+    if (!dom.element_data.hasAttribute(attrsOf(element, internal), "autofocus")) return false;
     @import("html").autofocus.inserted(element);
+    return true;
 }
 
 fn isValueHook(instance: *runtime.Instance) ?[]const u8 {
@@ -371,25 +374,6 @@ fn namesHook(instance: *runtime.Instance) ?dom.node_creation.ElementNames {
 
 fn shadowRootOf(instance: *runtime.Instance) ?*runtime.Instance {
     return rare_data.keptGet((getInternal(instance) orelse return null).rareHolder().*, .shadow_root);
-}
-
-/// `dom.slot_helpers`' readers' path: the element as a slottable - its state
-/// and its name, which is its slot attribute's value (DOM 4.2.2.2). Its state
-/// (its assigned slot and manual slot assignment) is rare data (lane perf3
-/// E1): an element with none reads the shared `unassigned` state, so the
-/// read paths that visit every element (an event's path, innerText, the
-/// style engine) make nothing.
-fn slottableOf(instance: *runtime.Instance) ?dom.slot_helpers.Slottable {
-    const internal = getInternal(instance) orelse return null;
-    const state: *const dom.slot_helpers.SlottableState = rare_data.get(internal.rareHolder().*, .slottable) orelse &dom.slot_helpers.unassigned;
-    return .{ .state = state, .name = slotName(instance, internal) };
-}
-
-/// `dom.slot_helpers`' writers' path: the element's slottable state, its rare
-/// data made now if it has none - only for an element a slot assigns.
-fn ensureSlottableOf(instance: *runtime.Instance) error{OutOfMemory}!?*dom.slot_helpers.SlottableState {
-    const internal = getInternal(instance) orelse return null;
-    return try rare_data.ensureOwn(rare_data.contextOf(instance), internal.rareHolder(), .slottable);
 }
 
 fn markCustomElementEnqueued(instance: *runtime.Instance) void {
