@@ -505,6 +505,7 @@ fn carryWindowAgent(instance: *runtime.Instance, internal: *InternalState) void 
     internal.window_agent_key = key;
     // Found from the realm in one load while held (ContextData.window_agent_state).
     instance.ctx.window_agent_state = window_agent;
+    instance.ctx.reaction_scopes = &window_agent.custom_elements.queues.scopes;
 }
 
 /// The Window ends: it holds its window agent's state no more
@@ -514,6 +515,7 @@ fn dropWindowAgent(instance: *runtime.Instance, internal: *InternalState) void {
     const host = internal.window_agent_host orelse return;
     internal.window_agent_host = null;
     instance.ctx.window_agent_state = null;
+    instance.ctx.reaction_scopes = null;
     host.releaseWindow(internal.window_agent_key);
 }
 

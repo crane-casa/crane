@@ -80,7 +80,7 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
         /// remains valid until AgentHost.deinit; queued microtasks only borrow
         /// that storage. Drop handles even if their realms have already ended.
         pub fn releasePending(self: *Self) void {
-            invariant.assert(self.invoking == 0 and self.queues.depth == 0, @src());
+            invariant.assert(self.invoking == 0 and self.queues.scopes.depth == 0, @src());
             self.queues.deinit();
             self.queues = Reactions(*Record, Payload).init(self.allocator);
             self.releaseRecords();
@@ -98,7 +98,7 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
         /// be freed and made again with nothing lost - a window agent's
         /// (html AgentHost.WindowAgent) whose last Window ended.
         pub fn isIdle(self: *const Self) bool {
-            return self.invoking == 0 and self.queues.depth == 0 and !self.queues.processing_backup and
+            return self.invoking == 0 and self.queues.scopes.depth == 0 and !self.queues.processing_backup and
                 self.queues.backup.len == 0 and self.queues.frames.len == 0 and self.records == null and
                 self.definition_count == 0 and self.form_definition_count == 0 and
                 self.active_constructors.len == 0 and !self.returns.scheduled and self.form_id_observers.count() == 0;
@@ -126,6 +126,7 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             const schedule = try self.queues.enqueue(record, payload);
             record.next = self.records;
             self.records = record;
+            self.queues.scopes.has_records = true;
             return schedule;
         }
 
@@ -229,7 +230,7 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
         }
 
         fn collectQuiescent(self: *Self) void {
-            if (self.invoking != 0 or self.queues.depth != 0 or self.queues.processing_backup) return;
+            if (self.invoking != 0 or self.queues.scopes.depth != 0 or self.queues.processing_backup) return;
             self.releaseRecords();
         }
 
@@ -244,6 +245,7 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             if (self.records == null) return;
             var current = self.records;
             self.records = null;
+            self.queues.scopes.has_records = false;
             self.elements.clearRetainingCapacity();
             while (current) |record| {
                 current = record.next;
