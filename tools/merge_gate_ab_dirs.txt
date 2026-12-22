@@ -397,7 +397,6 @@ src/dom/policy_containers.zig	*	policy containers
 src/dom/cross_origin.zig	*	cross-origin objects
 src/dom/script_elements.zig	*	script elements: testharness.js
 src/dom/finish_parsing_children.zig	*	the parser's steps
-src/dom/cloning_steps.zig	*	cloning
 src/dom/adopting_steps.zig	*	adoption
 src/dom/live_collections.zig	*	collections
 src/dom/names.zig	*	names
