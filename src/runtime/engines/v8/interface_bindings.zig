@@ -1739,7 +1739,9 @@ const facts_table = blk: {
     // An interface with no facts of its own must find none.
     for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
         const InterfaceType = @field(interfaces, decl_name);
+        // hasdecl: every generated interface (src/webidl/interfaces/) declares `pub const Meta`; the root's other declarations have none
         if (@typeInfo(InterfaceType) != .@"struct" or !@hasDecl(InterfaceType, "Meta")) continue;
+        // hasdecl: every generated interface's Meta declares `pub const name`
         if (!@hasDecl(InterfaceType.Meta, "name")) continue;
         const name: []const u8 = InterfaceType.Meta.name;
         const key = runtime.interfaceKey(name);

@@ -19,7 +19,9 @@ test "node650: an interface's wrapper facts by its vtable's key are those by its
     var born_changed: usize = 0;
     inline for (comptime @typeInfo(interfaces).@"struct".decl_names) |decl_name| {
         const Interface = @field(interfaces, decl_name);
+        // hasdecl: every generated interface (src/webidl/interfaces/) declares `pub const Meta` and, unless it is a mixin, `pub const vtable`; the root's other declarations are none
         if (@typeInfo(Interface) != .@"struct" or !@hasDecl(Interface, "Meta") or !@hasDecl(Interface, "vtable")) continue;
+        // hasdecl: every generated interface's Meta declares `pub const name`
         if (comptime !@hasDecl(Interface.Meta, "name")) continue;
         const vtable: *const runtime.VTable = &Interface.vtable;
         try testing.expectEqualStrings(Interface.Meta.name, vtable.name);
