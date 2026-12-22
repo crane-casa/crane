@@ -243,8 +243,11 @@ test "a hold recorded for a freed instance is not inherited by its slot's next o
     try setup();
     const first = try unwrapped();
     try v8.worker_realm.keepPlatformObjectAlive(first.instance);
-    // The instance goes without ever being wrapped, and its slot is reissued.
-    runtime.BrowserScope.standalone().?.slab.free(first.instance);
+    // The instance goes without ever being wrapped, and its slot is reissued:
+    // the slots its bucket had claimed go back, so the next is the freed one.
+    const scope = runtime.BrowserScope.standalone().?;
+    scope.slab.free(first.instance);
+    (try scope.heapEngine()).returnClaims();
     const second = try unwrapped();
     try std.testing.expectEqual(first.instance, second.instance);
     try wrap(second);

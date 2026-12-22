@@ -28,7 +28,11 @@ const Fixture = struct {
         const address = @intFromPtr(self.doomed);
         const generation = runtime.SlabAllocator.generationOf(self.doomed);
         _ = try interfaces.Node.call_removeChild(self.host, self.doomed);
+        const heap = try runtime.BrowserScope.ofInstance(self.doomed).heapEngine();
         runtime.Instance.deinit(self.doomed);
+        // The slots the bucket had claimed go back, so that the next element
+        // takes the lowest free one: the slot just freed.
+        heap.returnClaims();
         const fresh = try makeElement(self.document, "u");
         errdefer runtime.Instance.deinit(fresh);
         try testing.expectEqual(address, @intFromPtr(fresh));
