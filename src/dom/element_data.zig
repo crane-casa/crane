@@ -1483,8 +1483,18 @@ pub const NodeReader = struct {
     /// The reader for elements of `scope`'s Browser; null when Element or
     /// Node installed nothing.
     pub fn of(scope: *runtime.BrowserScope) ?NodeReader {
-        const layout = implementation.get() orelse return null;
-        return .{ .delta = layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset(), .scope = scope };
+        const delta = installedDelta();
+        if (delta == 0) return null;
+        return .{ .delta = delta, .scope = scope };
+    }
+
+    /// `delta` in this process, 0 when Element or Node installed nothing: an
+    /// element's data and its node are two fields. One word, for a call that
+    /// keeps what it read of its page in registers (dom.selector_matching
+    /// DomCall).
+    pub inline fn installedDelta() usize {
+        const layout = implementation.get() orelse return 0;
+        return layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset();
     }
 
     /// `node`'s view; null for a node that is no element.

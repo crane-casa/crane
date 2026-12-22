@@ -28,6 +28,9 @@ fn long(comptime letter: u8) []const u8 {
     }.text;
 }
 
+/// A text as a direct member is given it, with room for `long`'s.
+const Kept = dom.CallText.Kept(300);
+
 const Page = struct {
     ctx: runtime.ContextData,
     document: *runtime.Instance,
@@ -71,7 +74,7 @@ const Page = struct {
     }
 
     /// What a direct member answers of `text` (NonElementParentNode's direct_getElementById).
-    fn known(self: *Page, text: dom.CallText) !?*runtime.Instance {
+    fn known(self: *Page, text: *dom.CallText) !?*runtime.Instance {
         const node = try map.knownElementById(dom.instance_bridge.getNodeBase(self.document).?, text) orelse return null;
         return node.instance();
     }
@@ -152,8 +155,8 @@ test "a text and a selector asked for again are looked up by their bytes once" {
     defer page.deinit();
     const element = try page.add("div");
     try set(element, "id", "app");
-    var kept: dom.CallText.Known = .{};
-    const text: dom.CallText = .{ .bytes = "app", .known = &kept };
+    var kept: Kept = .of("app");
+    const text = &kept.text;
     const before = page.values().finds;
     for (0..5) |_| try testing.expectEqual(element, try page.known(text));
     try testing.expectEqual(1, page.values().finds - before);
@@ -178,8 +181,8 @@ test "a number given to another value between two look-ups answers for the value
     const was = number(a, "id");
 
     // A String's kept number, a selector's, and the map's own key: each has it now.
-    var kept: dom.CallText.Known = .{};
-    const text: dom.CallText = .{ .bytes = long('a'), .known = &kept };
+    var kept: Kept = .of(long('a'));
+    const text = &kept.text;
     try testing.expectEqual(a, try page.known(text));
     const selector = comptime "#" ++ long('a');
     try testing.expectEqual(a, try interfaces.Document.call_querySelector(page.document, str(selector)));
@@ -243,7 +246,8 @@ fn randomized(seed: u64) !void {
     try page.init();
     defer page.deinit();
     const texts = [_][]const u8{ long('a'), long('b'), long('c'), long('d'), "short" };
-    var known: [texts.len]dom.CallText.Known = @splat(.{});
+    var known: [texts.len]Kept = undefined;
+    for (&known, texts) |*kept, text| kept.* = .of(text);
     var elements: [3]*runtime.Instance = undefined;
     for (&elements) |*element| element.* = try page.add("div");
     var has: [elements.len]?usize = @splat(null);
@@ -264,7 +268,7 @@ fn randomized(seed: u64) !void {
                 if (id == value) break element;
             } else null;
             // A direct member asks the generic one for a first element nobody has looked for yet.
-            const direct = page.known(.{ .bytes = text, .known = kept }) catch wanted;
+            const direct = page.known(&kept.text) catch wanted;
             const generic = try page.byId(text);
             if (direct != wanted or generic != wanted) {
                 std.debug.print("step {d}, value {d} (seed {d}): direct {?*}, generic {?*}, wanted {?*}\n", .{ step, value, seed, direct, generic, wanted });

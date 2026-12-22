@@ -85,40 +85,32 @@ pub const Error = error{ SyntaxError, OutOfMemory };
 /// The selector comes parsed from the document's cache (`Selectors`), and
 /// one with an ID selector finds its candidates through the tree scope's ID
 /// map (`forEachById`): the general walk's answer, without walking the tree.
-///
-/// This function declares the buffer of the query's attribute operands and
-/// nothing else, and so do `querySelectorAll` and `closest`. ReleaseSafe
-/// writes 0xAA over an `undefined` buffer where it is declared: 576 bytes on
-/// every query, and few have an attribute selector. Runtime safety is off
-/// for the declaration only - the user's approval, 2026-11-06 ("ok to turn
-/// off ReleaseSafe's safety around the buffer"): the function that uses the
-/// buffer keeps every check (dom/mutation.zig `insert`).
 pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorGeneral(scope, selectors);
-    return instanceOf(try firstMatch(scope_node, scope, selectors) orelse return null);
-}
-
-/// `querySelector` for a direct member, as `matchesText` is `matches`.
-pub fn querySelectorText(scope: *const NodeBase, selectors: CallText) Error!?*const NodeBase {
-    return firstMatch(@constCast(scope), scope.instance(), selectors);
-}
-
-inline fn firstMatch(scope_node: *NodeBase, scope: *runtime.Instance, selectors: anytype) Error!?*NodeBase {
-    @setRuntimeSafety(false);
-    var operands: AttributeOperands = undefined;
-    return firstMatchWith(&operands, scope_node, scope, selectors);
-}
-
-inline fn firstMatchWith(operands: *AttributeOperands, scope_node: *NodeBase, scope: *runtime.Instance, selectors: anytype) Error!?*NodeBase {
-    const call = DomCall.of(scope_node, scope);
-    var matcher = call.matcher(scope_node);
+    const call: DomCall = .of(scope_node, scope);
     // DOM "scope-match a selectors string" steps 1-2: parse, or throw.
     const parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
-    const list = parsed.list;
-    const plan = parsed.plan;
-    var in_quirks: Narrowing = undefined;
-    const narrowing = plan.narrowingIn(matcher.quirks, list, &in_quirks);
+    const found = call.first(scope_node, scope, parsed.list, parsed.plan);
+    // The query's one failure.
+    if (found == .ask) return error.OutOfMemory;
+    return instanceOf(@constCast(found.node() orelse return null));
+}
+
+/// `querySelector` for a direct member, as `matchesText` is `matches`.
+pub fn querySelectorText(scope: *const NodeBase, selectors: *CallText) FoundNode {
+    const scope_node: *NodeBase = @constCast(scope);
+    const instance = scope.instance();
+    const call: DomCall = .of(scope_node, instance);
+    const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
+    return call.first(scope_node, instance, &entry.list, &entry.plan);
+}
+
+/// `DomCall.first` with its buffers: the first match into `first`, which is
+/// null.
+inline fn findFirst(operands: *AttributeOperands, in_quirks: *Narrowing, call: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, first: *?*NodeBase) error{OutOfMemory}!void {
+    var matcher = call.matcher(scope_node);
+    const narrowing = plan.narrowingIn(matcher.quirks, list, in_quirks);
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
@@ -130,60 +122,59 @@ inline fn firstMatchWith(operands: *AttributeOperands, scope_node: *NodeBase, sc
     QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
     const fast = plan.fast;
-    var first: ?*NodeBase = null;
     const Sink = struct {
         fn take(out: *?*NodeBase, node: *NodeBase) error{OutOfMemory}!bool {
             out.* = node;
             return false;
         }
     };
-    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &first, Sink.take)) return first;
+    if (try forEachById(&matcher, scope_node, list, fast, narrowing, first, Sink.take)) return;
     // A query of this text ended at the first elements it met: so does this
     // one, most often, and nothing it could look up costs less.
     if (plan.ends_early) {
-        if (try walkFirst(&matcher, scope_node, list, fast, &first, Sink.take)) return first;
+        if (try walkFirst(&matcher, scope_node, list, fast, first, Sink.take)) return;
         plan.ends_early = false;
     }
     var asked: Asked = .{};
-    if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, call.caches(), &first, Sink.take)) |read| {
+    if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, call.caches(), first, Sink.take)) |read| {
         asked.pay(&matcher, scope_node, read);
-        return first;
+        return;
     };
     asked.tag = narrowing.tagOf(fast);
-    const read = try forEachByTagOrRoots(false, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), &first, Sink.take);
+    const read = try forEachByTagOrRoots(false, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), first, Sink.take);
     if (read == .none) {
-        const visited = try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
+        const visited = try walkMatches(&matcher, scope_node, list, fast, first, Sink.take);
         plan.ends_early = visited <= Asked.cheap;
         asked.pay(&matcher, scope_node, visited);
-        return first;
+        return;
     }
     const visited = switch (read) {
         .roots, .tag => |visited| visited,
         .none, .nothing => 0,
     };
     asked.pay(&matcher, scope_node, visited);
-    return first;
 }
 
 /// DOM querySelectorAll(selectors): every element among `scope`'s
 /// descendants that scope-matches `selectors`, in tree order, appended to
-/// `out` as tree nodes. Parsed and searched as `querySelector` is.
+/// `out` as tree nodes. Parsed and searched as `querySelector` is; it declares
+/// the query's buffers as `DomCall.first` does.
 pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     @setRuntimeSafety(false);
     var operands: AttributeOperands = undefined;
-    return querySelectorAllWith(&operands, allocator, scope, selectors, out);
+    var in_quirks: Narrowing = undefined;
+    return querySelectorAllWith(&operands, &in_quirks, allocator, scope, selectors, out);
 }
 
-inline fn querySelectorAllWith(operands: *AttributeOperands, allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
+inline fn querySelectorAllWith(operands: *AttributeOperands, in_quirks: *Narrowing, allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorAllGeneral(allocator, scope, selectors, out);
-    const call = DomCall.of(scope_node, scope);
+    const call: DomCall = .of(scope_node, scope);
     var matcher = call.matcher(scope_node);
     const parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
     const list = parsed.list;
     const plan = parsed.plan;
-    var in_quirks: Narrowing = undefined;
-    const narrowing = plan.narrowingIn(matcher.quirks, list, &in_quirks);
+    const narrowing = plan.narrowingIn(matcher.quirks, list, in_quirks);
     var nth_cache = NthIndexCache{ .allocator = allocator };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
@@ -430,16 +421,16 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
 
 /// A walk's subject filter, read once for the walk. A class is its id in the
 /// Browser's values table, compared with each element's class ids where
-/// `Matcher.hasClass` finds the table and the id for every element
-/// (`ClassProbe`, for closest(); a walk of `.card` read about 100
-/// instructions an element). The id stays the class's for the walk: reading
+/// `Matcher.hasClass` finds the table and the id for every element (a walk of
+/// `.card` read about 100 instructions an element). The id stays the class's for the walk: reading
 /// another selector's id can free a parked record (`operand_frees`), but
 /// until an element passes nothing else is read, and once one did its own
 /// class value holds the record.
 fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
     return struct {
         payload: Payload,
-        token: if (kind == .class) ?attribute_values.ValueId else void,
+        /// `by_bytes`: the matcher is asked, of each element.
+        token: if (kind == .class) attribute_values.ValueId else void,
         table: if (kind == .class) ?*attribute_values.Table else void,
 
         const Payload = @FieldType(SubjectFilter, @tagName(kind));
@@ -447,13 +438,16 @@ fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
 
         inline fn of(matcher: *const Matcher, payload: Payload, reader: element_data.NodeReader) Self {
             if (kind != .class) return .{ .payload = payload, .token = {}, .table = {} };
-            const probe = ClassProbe.of(matcher.quirks, payload, reader.scope);
-            return .{ .payload = payload, .token = probe.oneToken(), .table = probe.table };
+            // Not in quirks mode, whose tokens are folded, nor for a name
+            // kept as bytes, or one no token can be.
+            const table: ?*attribute_values.Table = if (matcher.quirks) null else attribute_values.classTable(reader.scope);
+            const operand = if (table) |values| classOperand(false, values, payload) else by_bytes;
+            return .{ .payload = payload, .token = if (operand == .empty) by_bytes else operand, .table = table };
         }
 
         inline fn passes(self: *const Self, matcher: *const Matcher, reader: element_data.NodeReader, node: *NodeBase) bool {
             const data = reader.viewOf(node);
-            if (kind == .class) if (self.token) |token| return hasOperand(self.table.?, data.classId(), token) catch classBytesHave(false, data, self.payload.class_name);
+            if (kind == .class) if (self.token != by_bytes) return hasOperand(self.table.?, data.classId(), self.token) catch classBytesHave(false, data, self.payload.class_name);
             return matcher.passesFilter(data, @unionInit(SubjectFilter, @tagName(kind), self.payload));
         }
     };
@@ -607,8 +601,8 @@ const QueryChain = struct {
             .Class => |*class| {
                 // Quirks mode compares folded tokens, a long name its bytes,
                 // and a name that is no token matches nothing: the matcher's.
-                const operand: ?attribute_values.ValueId = if (self.matcher.quirks or step.class != .empty) null else if (self.table) |table| classOperand(self.matcher.quirks, table, class) else null;
-                if (operand != null and operand.? != .empty) step.class = operand.? else step.whole = false;
+                const operand = if (self.matcher.quirks or step.class != .empty) by_bytes else if (self.table) |table| classOperand(self.matcher.quirks, table, class) else by_bytes;
+                if (operand != by_bytes and operand != .empty) step.class = operand else step.whole = false;
             },
             else => step.whole = false,
         };
@@ -712,48 +706,55 @@ const QueryChain = struct {
     }
 };
 
+/// What `matchesText` answers. `.ask`: the generic callback runs the call from
+/// its first step - for a text that is no selector, which it throws for, and
+/// a document that keeps no parses. One byte, where an error union and its
+/// boolean were written apart and read back together (tests/dom/
+/// sel667_one_word_test.zig).
+pub const Answer = enum(u8) { no, yes, ask };
+
+/// What `closestText` and `querySelectorText` found: an element's address,
+/// none, or `.ask`, as `Answer`'s.
+pub const FoundNode = enum(usize) {
+    none = 0,
+    ask = 1,
+    _,
+
+    comptime {
+        if (@alignOf(NodeBase) == 1) @compileError("no node's address is `ask`");
+    }
+
+    inline fn of(found: ?*const NodeBase) FoundNode {
+        return @fromBackingInt(@intFromPtr(found));
+    }
+
+    /// The element, null for none: not of `.ask`.
+    pub inline fn node(self: FoundNode) ?*const NodeBase {
+        return @ptrFromInt(@backingInt(self));
+    }
+};
+
 /// DOM matches(selectors) / webkitMatchesSelector(selectors): whether
 /// `element` matches, with `element` the scoping root. Parsed through the
 /// document's cache.
 pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return matchesGeneral(element, selectors);
-    return matchesNode(node, element, selectors);
-}
-
-/// `matches` for a direct member: the receiver is a node already, and the
-/// argument a text whose parse is kept beside it.
-pub fn matchesText(element: *const NodeBase, selectors: CallText) Error!bool {
-    return matchesNode(@constCast(element), element.instance(), selectors);
-}
-
-inline fn matchesNode(node: *NodeBase, element: *runtime.Instance, selectors: anytype) Error!bool {
-    const call = DomCall.of(node, element);
+    const call: DomCall = .of(node, element);
     // Steps 1-2: parse, or throw a SyntaxError.
     const parsed = try Selectors.get(call.caches(), element, selectors);
     defer parsed.deinit();
-    const reader = call.reader orelse return matchesGeneral(element, bytesOf(selectors));
-    if (node.node_type != ELEMENT_NODE) return false;
-    // Step 3: match against this, with scoping root this - by the plan's
-    // fast path, and with a matcher (20 stores) only for what the compiled
-    // selector's subject filter lets through.
-    // No attribute operands: for one element, looking each name and value
-    // up costs more than reading the element's few attributes as bytes
-    // (query.matches-attr read 6% more instructions with them).
-    const list = parsed.list;
-    const data = reader.viewOf(node);
-    const answer = switch (parsed.plan.fast) {
-        .none => call.matchesWhole(node, list),
-        .all => true,
-        .tag => |tag| typeIs(call.context.html_document, data, tag.name, tag.lower_name),
-        .class => |class| classIs(call.context.quirks, data, class),
-        .id => |id| idIs(call.context.quirks, data, id),
-        .attribute => |attribute| if (parsed.plan.attribute.selector == attribute) attributeIs(&call, &parsed.plan.attribute, data) else call.matchesAttribute(node, attribute, data),
-        .filtered => |filter| call.passes(data, filter) and (call.restIs(parsed.plan, &list.selectors[0], data) orelse call.matchesRest(node, list, data)),
-    };
-    if (debug_checks) switch (parsed.plan.fast) {
-        inline else => |_, kind| call.check(node, node, list, kind, answer),
-    };
-    return answer;
+    if (!call.readsData()) return matchesGeneral(element, selectors);
+    return call.matches(node, parsed.list, parsed.plan);
+}
+
+/// `matches` for a direct member: the receiver is a node already, and the
+/// parse of the argument is kept with its text.
+pub fn matchesText(element: *const NodeBase, selectors: *CallText) Answer {
+    const node: *NodeBase = @constCast(element);
+    const call: DomCall = .of(node, element.instance());
+    const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
+    if (!call.readsData()) return .ask;
+    return if (call.matches(node, &entry.list, &entry.plan)) .yes else .no;
 }
 
 /// DOM closest(selectors): the first of `element`'s inclusive ancestor
@@ -761,135 +762,34 @@ inline fn matchesNode(node: *NodeBase, element: *runtime.Instance, selectors: an
 /// Parsed through the document's cache.
 pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const node = instance_bridge.getNodeBase(element) orelse return closestGeneral(element, selectors);
-    const found = try closestNode(node, element, selectors) orelse return null;
-    return instanceOf(found);
+    const call: DomCall = .of(node, element);
+    const parsed = try Selectors.get(call.caches(), element, selectors);
+    defer parsed.deinit();
+    // Element installed no element data at all: the matcher reads each.
+    if (!call.readsData()) return instanceOf(try closestByMatcher(node, element, selectors) orelse return null);
+    return instanceOf(call.closest(node, parsed.list, parsed.plan) orelse return null);
 }
 
 /// `closest` for a direct member, as `matchesText` is `matches`.
-pub fn closestText(element: *const NodeBase, selectors: CallText) Error!?*const NodeBase {
-    return closestNode(@constCast(element), element.instance(), selectors);
+pub fn closestText(element: *const NodeBase, selectors: *CallText) FoundNode {
+    const node: *NodeBase = @constCast(element);
+    const call: DomCall = .of(node, element.instance());
+    const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
+    if (!call.readsData()) return .ask;
+    return .of(call.closest(node, &entry.list, &entry.plan));
 }
 
-/// Steps 3-4: "this's inclusive ancestors that are elements, in reverse tree
-/// order", the first that matches - each by the plan's fast path, one loop
-/// per kind. A type or a class needs no matcher, and a longer selector none
-/// before an ancestor passes its subject filter (`closestFrom`).
-inline fn closestNode(node: *NodeBase, element: *runtime.Instance, selectors: anytype) Error!?*NodeBase {
-    const call = DomCall.of(node, element);
-    const parsed = try Selectors.get(call.caches(), element, selectors);
-    defer parsed.deinit();
-    const list = parsed.list;
-    // No reader: Element installed no element data at all.
-    const reader = call.reader orelse return closestByMatcher(node, element, bytesOf(selectors));
-    return switch (parsed.plan.fast) {
-        .tag => |tag| {
-            const found = nextPassing(&call, reader, node, node, .{ .tag = tag }, list, .tag);
-            if (debug_checks) if (found) |it| call.check(node, it, list, .tag, true);
-            return found;
-        },
-        .class => |class| {
-            const found = nextPassing(&call, reader, node, node, .{ .class = class }, list, .class);
-            if (debug_checks) if (found) |it| call.check(node, it, list, .class, true);
-            return found;
-        },
-        .filtered => |filter| {
-            var from = node;
-            while (true) {
-                const found = nextPassing(&call, reader, node, from, filter, list, .filtered) orelse return null;
-                const answer = call.restIs(parsed.plan, &list.selectors[0], reader.viewOf(found)) orelse return closestFrom(&call, node, found, list, parsed.plan);
-                if (debug_checks) call.check(node, found, list, .filtered, answer);
-                if (answer) return found;
-                from = found.parent_node orelse return null;
-            }
-        },
-        .none, .all, .id, .attribute => closestFrom(&call, node, node, list, parsed.plan),
-    };
-}
-
-/// The first of `from`'s inclusive ancestor elements that passes `filter`,
-/// or null. Debug: each one passed over is checked, and counted, as an
-/// answer of path `kind` (`scope`: the element closest() was called on).
-inline fn nextPassing(call: *const DomCall, reader: element_data.NodeReader, scope: *NodeBase, from: *NodeBase, filter: SubjectFilter, list: *const SelectorList, comptime kind: Matcher.FastKind) ?*NodeBase {
-    var current: ?*NodeBase = from;
-    switch (filter) {
-        .tag => |tag| {
-            // Elements of one name share its record (element_name): the last
-            // one that was another name's answers for the next of it.
-            var other: ?@FieldType(ElementData, "name") = null;
-            while (current) |candidate| : (current = candidate.parent_node) {
-                if (candidate.node_type != ELEMENT_NODE) continue;
-                const data = reader.viewOf(candidate);
-                if (data.name != other) {
-                    if (typeIs(call.context.html_document, data, tag.name, tag.lower_name)) return candidate;
-                    other = data.name;
-                }
-                if (debug_checks) call.check(scope, candidate, list, kind, false);
-            }
-        },
-        .class => |class| {
-            // The class as an id of the table, read once for the walk
-            // (ClassProbe): a load, an index and a compare or two an ancestor
-            // (lane sel667 rounds 5 and 6, GitHub #689).
-            const quirks = call.context.quirks;
-            // No table: no element has a class.
-            const table = attribute_values.classTable(call.browser) orelse {
-                if (debug_checks) assertNonePass(call, scope, from, list, kind);
-                return null;
-            };
-            if (if (quirks) null else classOperand(false, table, class)) |operand| {
-                // No token: the class of no element.
-                if (operand == .empty) {
-                    if (debug_checks) assertNonePass(call, scope, from, list, kind);
-                    return null;
-                }
-                // Ancestors that share a class value - a list's items, the
-                // wrappers of a component - ask the table once.
-                var other: attribute_values.ValueId = .empty;
-                while (current) |candidate| : (current = candidate.parent_node) {
-                    if (candidate.node_type != ELEMENT_NODE) continue;
-                    const id = reader.classIdOf(candidate);
-                    if (id != other) {
-                        if (hasOperand(table, id, operand) catch classBytesHave(false, reader.viewOf(candidate), class.class_name)) return candidate;
-                        other = id;
-                    }
-                    if (debug_checks) call.check(scope, candidate, list, kind, false);
-                }
-                return null;
-            }
-            const probe = ClassProbe.of(quirks, class, call.browser);
-            while (current) |candidate| : (current = candidate.parent_node) {
-                if (candidate.node_type != ELEMENT_NODE) continue;
-                if (probe.matches(reader.viewOf(candidate))) return candidate;
-                if (debug_checks) call.check(scope, candidate, list, kind, false);
-            }
-        },
-        .id => |id| while (current) |candidate| : (current = candidate.parent_node) {
-            if (candidate.node_type != ELEMENT_NODE) continue;
-            if (idIs(call.context.quirks, reader.viewOf(candidate), id)) return candidate;
-            if (debug_checks) call.check(scope, candidate, list, kind, false);
-        },
-    }
-    return null;
-}
-
-/// Debug: no inclusive ancestor element of `from` passes, each checked and counted as `nextPassing` does.
-fn assertNonePass(call: *const DomCall, scope: *NodeBase, from: *NodeBase, list: *const SelectorList, comptime kind: Matcher.FastKind) void {
-    var current: ?*NodeBase = from;
-    while (current) |candidate| : (current = candidate.parent_node) {
-        if (candidate.node_type == ELEMENT_NODE) call.check(scope, candidate, list, kind, false);
-    }
-}
-
-/// `closestNode` from `first`, an inclusive ancestor of `scope`, with a
+/// `DomCall.closest` from `first`, an inclusive ancestor of `scope`, with a
 /// matcher: whatever is left of a selector once `first` passed its subject
-/// filter, and a selector no filter answers for.
-noinline fn closestFrom(call: *const DomCall, scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *const QueryPlan) ?*NodeBase {
+/// filter, and a selector no filter answers for. The call comes in its words
+/// (`DomCall`).
+noinline fn closestFrom(scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *const QueryPlan, document: ?*runtime.Instance, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) ?*NodeBase {
     @setRuntimeSafety(false);
     var operands: AttributeOperands = undefined;
-    return closestFromWith(&operands, call, scope, first, list, plan);
+    return closestFromWith(&operands, .{ .document = document, .browser = browser, .context = context, .delta = delta }, scope, first, list, plan);
 }
 
-inline fn closestFromWith(operands: *AttributeOperands, call: *const DomCall, scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *const QueryPlan) ?*NodeBase {
+inline fn closestFromWith(operands: *AttributeOperands, call: DomCall, scope: *NodeBase, first: *NodeBase, list: *const SelectorList, plan: *const QueryPlan) ?*NodeBase {
     call.count("matchers");
     var matcher = call.matcher(scope);
     if (plan.attribute_operands) {
@@ -901,14 +801,13 @@ inline fn closestFromWith(operands: *AttributeOperands, call: *const DomCall, sc
     defer QueryHas.end(&matcher);
     var current: ?*NodeBase = first;
     switch (plan.fast) {
-        .filtered => |filter| {
-            const reader = call.reader.?;
-            while (current) |candidate| {
-                const answer = matcher.matchesFiltered(candidate, &list.selectors[0], reader.viewOf(candidate));
+        .filtered => |*filter| switch (filter.*) {
+            inline else => |*payload, by| while (current) |candidate| {
+                const answer = matcher.matchesFiltered(candidate, &list.selectors[0], call.viewOf(candidate));
                 if (debug_checks) matcher.checkForCall(candidate, list, .filtered, answer);
                 if (answer) return candidate;
-                current = nextPassing(call, reader, scope, candidate.parent_node orelse return null, filter, list, .filtered);
-            }
+                current = call.nextPassing(scope, candidate.parent_node orelse return null, by, payload, list, .filtered);
+            },
         },
         inline else => |payload, kind| while (current) |candidate| : (current = candidate.parent_node) {
             if (candidate.node_type != ELEMENT_NODE) continue;
@@ -917,45 +816,6 @@ inline fn closestFromWith(operands: *AttributeOperands, call: *const DomCall, sc
     }
     return null;
 }
-
-/// A class selector's operand for a walk over many elements of one Browser
-/// (closest()'s ancestors; lane match1, M4): its values table and its id in
-/// it, read once for the walk where `hasClass` read both for every element
-/// - the operand cell is valid for the whole walk, since a record is freed
-/// (`Table.operand_frees`) only when an attribute changes, and matching runs
-/// no script. Each element then costs its class value's id and a scan of
-/// its tokens, as `hasClass` answers.
-const ClassProbe = struct {
-    class: *const selector.ClassSelector,
-    table: ?*attribute_values.Table,
-    /// The class's id; null to compare bytes (`classBytesHave`).
-    operand: ?attribute_values.ValueId,
-    quirks: bool,
-
-    inline fn of(quirks: bool, class: *const selector.ClassSelector, scope: *runtime.BrowserScope) ClassProbe {
-        const table = attribute_values.classTable(scope) orelse return .{ .class = class, .table = null, .operand = null, .quirks = quirks };
-        return .{ .class = class, .table = table, .operand = classOperand(quirks, table, class), .quirks = quirks };
-    }
-
-    /// The operand when an element's class ids can be compared with it as
-    /// they are (`hasOperand`): not in quirks mode, whose tokens are folded,
-    /// nor for a name kept as bytes, or one no token can be.
-    fn oneToken(self: *const ClassProbe) ?attribute_values.ValueId {
-        if (self.quirks or self.table == null) return null;
-        const operand = self.operand orelse return null;
-        return if (operand == .empty) null else operand;
-    }
-
-    fn matches(self: *const ClassProbe, data: ElementData) bool {
-        const id = data.classId();
-        if (id == .empty) return false;
-        // A class value means its Browser made its values table.
-        const table = self.table orelse return false;
-        const operand = self.operand orelse return classBytesHave(self.quirks, data, self.class.class_name);
-        const found = if (self.quirks) table.hasFoldedToken(id, operand) else table.hasToken(id, operand);
-        return found catch classBytesHave(self.quirks, data, self.class.class_name);
-    }
-};
 
 /// Table.hasToken in line, for a class operand that is a token: whether the
 /// class value `id` includes it (a class value holds a handful). `operand`
@@ -979,6 +839,12 @@ inline fn hasOperand(table: *attribute_values.Table, id: attribute_values.ValueI
 /// generated Node.ownerDocument getter and three lookups of the state,
 /// about 340-400 instructions of each matches() and closest() call with
 /// the walk to the root below (Matcher.initForCall).
+///
+/// FOUR WORDS, EACH IN A REGISTER (lane sel667, GitHub #689). Its address goes
+/// to no function that is not inline: one that is not takes the words
+/// themselves. A struct whose address goes to another function on any path,
+/// however rare, is in memory on all of them, and what is written there a
+/// piece at a time and read back whole waits for its own stores.
 const DomCall = struct {
     document: ?*runtime.Instance,
     /// All unset with no document state: no HTML document, no quirks mode,
@@ -987,24 +853,35 @@ const DomCall = struct {
     /// The scope's Browser: every element the call visits is of it.
     browser: *runtime.BrowserScope,
     /// Reads the elements the call visits by field (element_data.NodeReader);
-    /// null when Element installed no element data, for the general paths.
-    reader: ?element_data.NodeReader,
+    /// 0 when Element installed no element data, for the general paths.
+    delta: usize,
 
     inline fn of(scope: *NodeBase, scope_instance: *runtime.Instance) DomCall {
         const document = nodeDocumentOf(scope, scope_instance);
-        const browser = runtime.BrowserScope.ofInstance(scope_instance);
         return .{
             .document = document,
             .context = if (document) |doc| tree_ordered_map.queryContext(doc) else .{},
-            .browser = browser,
-            .reader = .of(browser),
+            .browser = runtime.BrowserScope.ofInstance(scope_instance),
+            .delta = element_data.NodeReader.installedDelta(),
         };
     }
 
     /// The document's query caches: none for no document state, a document
     /// whose teardown began, or no memory (the query parses for itself).
     inline fn caches(self: *const DomCall) ?*tree_ordered_map.QueryCaches {
-        return self.context.caches;
+        return self.context.caches();
+    }
+
+    inline fn readsData(self: *const DomCall) bool {
+        return self.delta != 0;
+    }
+
+    inline fn reader(self: *const DomCall) element_data.NodeReader {
+        return .{ .delta = self.delta, .scope = self.browser };
+    }
+
+    inline fn viewOf(self: *const DomCall, node: *const NodeBase) ElementData {
+        return self.reader().viewOf(node);
     }
 
     /// The call's matcher, scoped at `scope`.
@@ -1012,51 +889,217 @@ const DomCall = struct {
         return Matcher.initForCall(scope, self);
     }
 
+    /// DOM querySelector's search below `scope_node`: the first match, none, or
+    /// `.ask` for no memory.
+    ///
+    /// This function declares the query's buffers - its attribute operands and,
+    /// for a quirks mode document, what narrows it - and nothing else, and so
+    /// do `querySelectorAll` and `closestFrom`. ReleaseSafe writes 0xAA over an
+    /// `undefined` buffer where it is declared: 576 bytes and more on every
+    /// query, and few use either. Runtime safety is off for the declarations
+    /// only - the user's approval, 2026-11-06 ("ok to turn off ReleaseSafe's
+    /// safety around the buffer"): the function that uses them keeps every
+    /// check (dom/mutation.zig `insert`).
+    inline fn first(self: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan) FoundNode {
+        @setRuntimeSafety(false);
+        var operands: AttributeOperands = undefined;
+        var in_quirks: Narrowing = undefined;
+        var found: ?*NodeBase = null;
+        findFirst(&operands, &in_quirks, self, scope_node, scope, list, plan, &found) catch return .ask;
+        return .of(found);
+    }
+
+    /// Step 3 of matches(): "match a selector against an element", `node`, with
+    /// scoping root `node` - by the plan's fast path, and with a matcher (20
+    /// stores) only for what the compiled selector's subject filter lets
+    /// through.
+    ///
+    /// No attribute operands: for one element, looking each name and value up
+    /// costs more than reading the element's few attributes as bytes
+    /// (query.matches-attr read 6% more instructions with them).
+    inline fn matches(self: *const DomCall, node: *NodeBase, list: *const SelectorList, plan: *QueryPlan) bool {
+        if (node.node_type != ELEMENT_NODE) return false;
+        const data = self.viewOf(node);
+        const answer = switch (plan.fast) {
+            .none => matchesWhole(node, list, self.document, self.browser, self.context, self.delta),
+            .all => true,
+            .tag => |*tag| typeIs(self.context.html_document, data, tag.name, tag.lower_name),
+            .class => |class| classIs(self.context.quirks, data, class),
+            .id => |id| idIs(self.context.quirks, data, id),
+            .attribute => |attribute| if (plan.attribute.selector == attribute) attributeIs(self, &plan.attribute, data) else matchesAttribute(node, attribute, self.document, self.browser, self.context, self.delta),
+            .filtered => |*filter| self.passes(data, filter) and switch (self.restIs(plan, &list.selectors[0], data)) {
+                .no => false,
+                .yes => true,
+                .ask => matchesRest(node, list, self.document, self.browser, self.context, self.delta),
+            },
+        };
+        if (debug_checks) switch (plan.fast) {
+            inline else => |_, kind| self.check(node, node, list, kind, answer),
+        };
+        return answer;
+    }
+
+    /// Steps 3-4 of closest(): "this's inclusive ancestors that are elements,
+    /// in reverse tree order", the first that matches - each by the plan's
+    /// fast path, one loop per kind. A type or a class needs no matcher, and a
+    /// longer selector none before an ancestor passes its subject filter
+    /// (`closestFrom`).
+    inline fn closest(self: *const DomCall, node: *NodeBase, list: *const SelectorList, plan: *QueryPlan) ?*NodeBase {
+        switch (plan.fast) {
+            inline .tag, .class => |*payload, kind| {
+                const by: FilterKind = if (kind == .tag) .tag else .class;
+                const found = self.nextPassing(node, node, by, payload, list, kind);
+                if (debug_checks) if (found) |it| self.check(node, it, list, kind, true);
+                return found;
+            },
+            .filtered => |*filter| switch (filter.*) {
+                inline else => |*payload, by| {
+                    var from = node;
+                    while (true) {
+                        const found = self.nextPassing(node, from, by, payload, list, .filtered) orelse return null;
+                        const answer = self.restIs(plan, &list.selectors[0], self.viewOf(found));
+                        if (answer == .ask) return closestFrom(node, found, list, plan, self.document, self.browser, self.context, self.delta);
+                        if (debug_checks) self.check(node, found, list, .filtered, answer == .yes);
+                        if (answer == .yes) return found;
+                        from = found.parent_node orelse return null;
+                    }
+                },
+            },
+            .none, .all, .id, .attribute => return closestFrom(node, node, list, plan, self.document, self.browser, self.context, self.delta),
+        }
+    }
+
+    const FilterKind = std.meta.Tag(SubjectFilter);
+
+    /// The first of `from`'s inclusive ancestor elements that passes the
+    /// subject filter `by`, `payload`, or null. Debug: each one passed over is
+    /// checked, and counted, as an answer of path `kind` (`scope`: the element
+    /// closest() was called on).
+    inline fn nextPassing(self: *const DomCall, scope: *NodeBase, from: *NodeBase, comptime by: FilterKind, payload: *const @FieldType(SubjectFilter, @tagName(by)), list: *const SelectorList, comptime kind: Matcher.FastKind) ?*NodeBase {
+        const quirks = self.context.quirks;
+        var current: ?*NodeBase = from;
+        switch (by) {
+            .tag => {
+                // Elements of one name share its record (element_name): the
+                // last one that was another name's answers for the next of it.
+                var other: ?@FieldType(ElementData, "name") = null;
+                while (current) |candidate| : (current = candidate.parent_node) {
+                    if (candidate.node_type != ELEMENT_NODE) continue;
+                    const data = self.viewOf(candidate);
+                    if (data.name != other) {
+                        if (typeIs(self.context.html_document, data, payload.name, payload.lower_name)) return candidate;
+                        other = data.name;
+                    }
+                    if (debug_checks) self.check(scope, candidate, list, kind, false);
+                }
+            },
+            .class => {
+                const class = payload.*;
+                // The class as an id of the table, read once for the walk - it
+                // is the class's for the whole of it, since a record is freed
+                // (`Table.operand_frees`) only when an attribute changes, and
+                // matching runs no script: a load, an index and a compare or
+                // two an ancestor (lanes match1 M4 and sel667 rounds 5 and 6,
+                // GitHub #649, #689). No table: no element has a class.
+                const table = attribute_values.classTable(self.browser) orelse {
+                    if (debug_checks) self.assertNonePass(scope, from, list, kind);
+                    return null;
+                };
+                const operand = classOperand(quirks, table, class);
+                // No token: the class of no element.
+                if (operand == .empty) {
+                    if (debug_checks) self.assertNonePass(scope, from, list, kind);
+                    return null;
+                }
+                if (operand == by_bytes) {
+                    while (current) |candidate| : (current = candidate.parent_node) {
+                        if (candidate.node_type != ELEMENT_NODE) continue;
+                        if (classBytesHave(quirks, self.viewOf(candidate), class.class_name)) return candidate;
+                        if (debug_checks) self.check(scope, candidate, list, kind, false);
+                    }
+                    return null;
+                }
+                // Ancestors that share a class value - a list's items, the
+                // wrappers of a component - ask the table once.
+                const by_field = self.reader();
+                var other: attribute_values.ValueId = .empty;
+                while (current) |candidate| : (current = candidate.parent_node) {
+                    if (candidate.node_type != ELEMENT_NODE) continue;
+                    const id = by_field.classIdOf(candidate);
+                    if (id != other) {
+                        const has = if (quirks) table.hasFoldedToken(id, operand) else hasOperand(table, id, operand);
+                        if (has catch classBytesHave(quirks, self.viewOf(candidate), class.class_name)) return candidate;
+                        other = id;
+                    }
+                    if (debug_checks) self.check(scope, candidate, list, kind, false);
+                }
+            },
+            .id => while (current) |candidate| : (current = candidate.parent_node) {
+                if (candidate.node_type != ELEMENT_NODE) continue;
+                if (idIs(quirks, self.viewOf(candidate), payload.*)) return candidate;
+                if (debug_checks) self.check(scope, candidate, list, kind, false);
+            },
+        }
+        return null;
+    }
+
+    /// Debug: no inclusive ancestor element of `from` passes, each checked and
+    /// counted as `nextPassing` does.
+    fn assertNonePass(self: *const DomCall, scope: *NodeBase, from: *NodeBase, list: *const SelectorList, comptime kind: Matcher.FastKind) void {
+        var current: ?*NodeBase = from;
+        while (current) |candidate| : (current = candidate.parent_node) {
+            if (candidate.node_type == ELEMENT_NODE) self.check(scope, candidate, list, kind, false);
+        }
+    }
+
     /// Whether the element of `data`, which passed the subject filter of `complex`, matches it, where its other simple
     /// selectors are classes and attributes, or one of those it has rules it out: with no matcher (lane sel667 round 6,
-    /// GitHub #689; a matcher for `.card.featured` was 100 instructions before it read the element). Null for the rest,
+    /// GitHub #689; a matcher for `.card.featured` was 100 instructions before it read the element). `.ask` for the rest,
     /// `matchesRest`'s.
-    inline fn restIs(self: *const DomCall, plan: *QueryPlan, complex: *const ComplexSelector, data: ElementData) ?bool {
+    inline fn restIs(self: *const DomCall, plan: *QueryPlan, complex: *const ComplexSelector, data: ElementData) Answer {
         const compound = &complex.compound;
         for (compound.simple_selectors[1..]) |*simple| switch (simple.*) {
-            .Class => |*class| if (!classIs(self.context.quirks, data, class)) return false,
+            .Class => |*class| if (!classIs(self.context.quirks, data, class)) return .no,
             .Attribute => |*attribute| {
-                if (attribute.namespace != .none) return null;
+                if (attribute.namespace != .none) return .ask;
                 const has = if (plan.attribute.selector == attribute) attributeIs(self, &plan.attribute, data) else attributeHas(self.context.html_document, data, attribute);
-                if (!has) return false;
+                if (!has) return .no;
             },
-            else => return null,
+            else => return .ask,
         };
-        if (complex.combinators.len != 0 or complex.is_relative) return null;
-        if (compound.active_hover_quirk and self.context.quirks) return null;
-        return true;
+        if (complex.combinators.len != 0 or complex.is_relative) return .ask;
+        if (compound.active_hover_quirk and self.context.quirks) return .ask;
+        return .yes;
     }
 
     /// `node` against the one selector of `list`, whose subject filter it
-    /// passed, `data` its element's data. Out of line: matches() makes no
-    /// matcher for an element the filter rejects, as most calls' is.
-    noinline fn matchesRest(self: *const DomCall, node: *NodeBase, list: *const SelectorList, data: ElementData) bool {
-        self.count("matchers");
-        const whole = self.matcher(node);
-        return whole.matchesFiltered(node, &list.selectors[0], data);
+    /// passed. Out of line: matches() makes no matcher for an element the
+    /// filter rejects, as most calls' is.
+    noinline fn matchesRest(node: *NodeBase, list: *const SelectorList, document: ?*runtime.Instance, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) bool {
+        const call: DomCall = .{ .document = document, .browser = browser, .context = context, .delta = delta };
+        call.count("matchers");
+        const whole = call.matcher(node);
+        return whole.matchesFiltered(node, &list.selectors[0], call.viewOf(node));
     }
 
-    noinline fn matchesAttribute(self: *const DomCall, node: *NodeBase, attribute: *const AttributeSelector, data: ElementData) bool {
-        self.count("matchers");
-        const whole = self.matcher(node);
-        return whole.matchesAttribute(data, attribute);
+    noinline fn matchesAttribute(node: *NodeBase, attribute: *const AttributeSelector, document: ?*runtime.Instance, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) bool {
+        const call: DomCall = .{ .document = document, .browser = browser, .context = context, .delta = delta };
+        call.count("matchers");
+        const whole = call.matcher(node);
+        return whole.matchesAttribute(call.viewOf(node), attribute);
     }
 
-    noinline fn matchesWhole(self: *const DomCall, node: *NodeBase, list: *const SelectorList) bool {
-        self.count("matchers");
-        const whole = self.matcher(node);
+    noinline fn matchesWhole(node: *NodeBase, list: *const SelectorList, document: ?*runtime.Instance, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) bool {
+        const call: DomCall = .{ .document = document, .browser = browser, .context = context, .delta = delta };
+        call.count("matchers");
+        const whole = call.matcher(node);
         return whole.matchesList(.{ .node = node }, list);
     }
 
     /// Whether the element of `data` passes `filter` (Matcher.passesFilter).
-    inline fn passes(self: *const DomCall, data: ElementData, filter: SubjectFilter) bool {
-        return switch (filter) {
-            .tag => |tag| typeIs(self.context.html_document, data, tag.name, tag.lower_name),
+    inline fn passes(self: *const DomCall, data: ElementData, filter: *const SubjectFilter) bool {
+        return switch (filter.*) {
+            .tag => |*tag| typeIs(self.context.html_document, data, tag.name, tag.lower_name),
             .class => |class| classIs(self.context.quirks, data, class),
             .id => |id| idIs(self.context.quirks, data, id),
         };
@@ -1088,11 +1131,6 @@ fn nodeDocumentOf(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instan
     return document;
 }
 
-/// The bytes of a query's argument: a slice, or a direct member's text.
-inline fn bytesOf(text: anytype) []const u8 {
-    return if (comptime @TypeOf(text) == CallText) text.bytes else text;
-}
-
 /// A query's parsed selector: the one its document keeps for the text
 /// (dom.tree_ordered_map's QueryCaches.selectors: Blink's SelectorQueryCache,
 /// selector_query.cc SelectorQueryCache::Add - 256 per document, keyed by
@@ -1114,42 +1152,37 @@ const Selectors = struct {
         return .{ .list = &entry.list, .plan = &entry.plan };
     }
 
-    /// The parse of `text`: the bytes of an argument, or a direct member's
-    /// dom.CallText, which keeps the entry beside them (`ofKnown`).
-    inline fn get(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: anytype) Error!Selectors {
-        if (comptime @TypeOf(text) == CallText) {
-            if (caches) |kept_by| if (ofKnown(&kept_by.selectors, text)) |entry| return ofEntry(entry);
-            return getAndKeep(caches, scope, text);
-        }
-        return getByText(caches, scope, text);
-    }
-
-    /// The entry kept beside `text`, when `cache` is the one it was asked of
-    /// and has freed no entry since (`SelectorQueryCache.stamp`): two loads
+    /// The parse of a direct member's text that its document keeps, and the
+    /// text with it (dom.CallText): when `caches` is the one it was asked of
+    /// and has freed no entry since (`SelectorQueryCache.stamp`), two loads
     /// and a compare, where the text's hash, the table's slot and a compare
     /// of the bytes were 100 to 250 instructions of a call that asks other
     /// selectors in between (lane sel667 round 6, GitHub #689). Blink's text
-    /// is an AtomicString, so its table compares pointers.
-    inline fn ofKnown(cache: *SelectorQueryCache, text: CallText) ?*SelectorQueryCache.Entry {
-        const entry = text.known.selector orelse return null;
-        if (text.known.selector_stamp != cache.stamp) return null;
-        if (debug_checks) cache.checkKept(entry, text.bytes);
-        return entry;
+    /// is an AtomicString, so its table compares pointers. Null for a document
+    /// that keeps none, and a text that is no selector: the generic callback's,
+    /// which parses for the one call, or throws.
+    inline fn kept(caches: ?*tree_ordered_map.QueryCaches, text: *CallText) ?*SelectorQueryCache.Entry {
+        const kept_by = caches orelse return null;
+        if (text.selector) |entry| if (text.selector_stamp == kept_by.selectors.stamp) {
+            if (debug_checks) kept_by.selectors.checkKept(entry, text.bytes());
+            return entry;
+        };
+        return keep(kept_by, text);
     }
 
-    noinline fn getAndKeep(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: CallText) Error!Selectors {
-        const kept_by = caches orelse return getOwn(scope, text.bytes);
-        const entry = try entryOf(kept_by, text.bytes);
+    noinline fn keep(kept_by: *tree_ordered_map.QueryCaches, text: *CallText) ?*SelectorQueryCache.Entry {
+        const entry = kept_by.selectors.getOrParseEntry(text.bytes()) catch return null;
         // The stamp after the parse: making room for it may have freed one.
         const stamp = kept_by.selectors.stamp;
         if (stamp != 0) {
-            text.known.selector = entry;
-            text.known.selector_stamp = stamp;
+            text.selector = entry;
+            text.selector_stamp = stamp;
         }
-        return ofEntry(entry);
+        return entry;
     }
 
-    noinline fn getByText(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: []const u8) Error!Selectors {
+    /// The parse of `text`, an argument's bytes.
+    noinline fn get(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: []const u8) Error!Selectors {
         return ofEntry(try entryOf(caches orelse return getOwn(scope, text), text));
     }
 
@@ -1471,7 +1504,8 @@ fn filterKey(matcher: *const Matcher, fast: FastPath, scope: *runtime.BrowserSco
     };
     if (matcher.quirks) return null;
     const table = attribute_values.classTable(scope) orelse return null;
-    return .class(classOperand(matcher.quirks, table, class) orelse return null);
+    const operand = classOperand(matcher.quirks, table, class);
+    return if (operand == by_bytes) null else .class(operand);
 }
 
 /// The index's candidates in tree order, those inside `inside` only.
@@ -1786,9 +1820,10 @@ const IndexPlan = struct {
                     if (matcher.quirks) continue;
                     // No table: no element has a class.
                     const table = attribute_values.classTable(scope) orelse return .nothing;
-                    // The class matcher's own operand (null: a name kept as
+                    // The class matcher's own operand (`by_bytes`: a name kept as
                     // bytes, which the index does not key).
-                    const token = classOperand(matcher.quirks, table, class) orelse continue;
+                    const token = classOperand(matcher.quirks, table, class);
+                    if (token == by_bytes) continue;
                     if (token == .empty) return .nothing;
                     break :blk .{ .key = .class(token), .exact = true };
                 },
@@ -3225,7 +3260,8 @@ inline fn classIs(quirks: bool, data: ElementData, class: *const selector.ClassS
     if (id == .empty) return false;
     // A class value means its Browser made its values table.
     const table = attribute_values.classTable(data.scope) orelse return false;
-    const operand = classOperand(quirks, table, class) orelse return classBytesHave(quirks, data, class.class_name);
+    const operand = classOperand(quirks, table, class);
+    if (operand == by_bytes) return classBytesHave(quirks, data, class.class_name);
     // No token: the class of no element.
     if (operand == .empty) return false;
     const found = if (quirks) table.hasFoldedToken(id, operand) else hasOperand(table, id, operand);
@@ -3278,33 +3314,27 @@ fn attributeHas(html_document: bool, data: ElementData, attribute: *const Attrib
     return matchesValue(attribute, &entry, value_html);
 }
 
+/// `classOperand` of a name with no id: elements are asked by its bytes.
+const by_bytes = attribute_values.ValueId.none;
+
 /// The class selector's name as an id of `table` - the compiled selector's
 /// cached one while it is valid (parser.ClassOperand: no record an operand
-/// named has been freed since), else read again - or null for a name kept as
-/// bytes (or no memory to read it).
-inline fn classOperand(quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) ?attribute_values.ValueId {
+/// named has been freed since), else read again - or `by_bytes` for a name
+/// kept as bytes (or no memory to read it). `.empty` for a name that is no
+/// token.
+inline fn classOperand(quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) attribute_values.ValueId {
     const cell = &class.operand;
-    if (cell.table == @as(*const anyopaque, table) and cell.frees == table.operand_frees and cell.folded == quirks) {
-        if (cell.bytes) return null;
-        const cached: attribute_values.ValueId = @fromBackingInt(cell.id);
-        return cached;
-    }
+    if (cell.table == @as(*const anyopaque, table) and cell.frees == table.operand_frees and cell.folded == quirks) return @fromBackingInt(cell.id);
     return readClassOperand(quirks, table, class);
 }
 
-noinline fn readClassOperand(quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) ?attribute_values.ValueId {
+noinline fn readClassOperand(quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) attribute_values.ValueId {
     // The cell is the compiled selector's own, written on this thread only
     // (the document's selector cache, or this query's parse).
     const cell: *selector.ClassOperand = @constCast(&class.operand);
-    const id = table.operandOf(class.class_name, quirks) catch return null;
+    const id = (table.operandOf(class.class_name, quirks) catch return by_bytes) orelse by_bytes;
     // Read after operandOf, whose release may have freed other records.
-    cell.* = .{
-        .table = table,
-        .frees = table.operand_frees,
-        .id = if (id) |i| @backingInt(i) else 0,
-        .folded = quirks,
-        .bytes = id == null,
-    };
+    cell.* = .{ .table = table, .frees = table.operand_frees, .id = @backingInt(id), .folded = quirks };
     return id;
 }
 
@@ -3475,20 +3505,20 @@ const Matcher = struct {
     /// ([ruling match1-3]; tests/dom/match1_query_paths_test.zig). The
     /// general paths keep `initForQuery`, the reference the fast paths are
     /// held to.
-    fn initForCall(scope: *NodeBase, call: *const DomCall) Matcher {
-        var matcher = Matcher{
+    ///
+    /// In line, and one literal: the call's words go from its registers into
+    /// the matcher (`DomCall`).
+    inline fn initForCall(scope: *NodeBase, call: *const DomCall) Matcher {
+        return .{
             .scope = scope,
             .document = call.document,
             .html_document = call.context.html_document,
             .quirks = call.context.quirks,
-            .reader = call.reader,
+            .reader = if (call.readsData()) call.reader() else null,
             .class_ids = true,
             .lazy_shadow = true,
+            .query_stats = if (debug_checks) (if (call.caches()) |caches| &caches.stats else null) else {},
         };
-        if (debug_checks) if (call.caches()) |caches| {
-            matcher.query_stats = &caches.stats;
-        };
-        return matcher;
     }
 
     /// `node`'s element data, by this call's reader (`reader`): its node

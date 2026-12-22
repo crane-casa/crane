@@ -88,6 +88,9 @@ pub const ValueId = enum(u32) {
     empty = 0,
     _,
 
+    /// No value's, for a reader that says "none" in one word: past the last slot a table has (`limit`).
+    pub const none: ValueId = @fromBackingInt(std.math.maxInt(u32));
+
     const one_token_bit: u32 = 1 << 31;
     const lowercase_bit: u32 = 1 << 30;
     const flag_bits: u32 = one_token_bit | lowercase_bit;
@@ -639,7 +642,8 @@ pub const Table = struct {
     /// `find` for a reader that asks for the same `bytes` again and again, and has in `kept` the id it was given last
     /// (.empty at first; never one of other bytes). The id counts nothing, so its record may be gone, and its slot another
     /// value's: the bytes in the slot decide, one compare, which no lapse of time or of a generation can make wrong.
-    pub inline fn recall(self: *const Table, bytes: []const u8, kept: *ValueId) ?ValueId {
+    /// `.empty` for no record, as for "": the maps have no element under it.
+    pub inline fn recall(self: *const Table, bytes: []const u8, kept: *ValueId) ValueId {
         if (kept.* != .empty) {
             const slot = kept.slot();
             if (self.ids.isLive(slot)) {
@@ -650,8 +654,8 @@ pub const Table = struct {
         return self.findAndKeep(bytes, kept);
     }
 
-    noinline fn findAndKeep(self: *const Table, bytes: []const u8, kept: *ValueId) ?ValueId {
-        const id = self.find(bytes) orelse return null;
+    noinline fn findAndKeep(self: *const Table, bytes: []const u8, kept: *ValueId) ValueId {
+        const id = self.find(bytes) orelse return .empty;
         kept.* = id;
         return id;
     }

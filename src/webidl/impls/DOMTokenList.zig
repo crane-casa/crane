@@ -243,10 +243,10 @@ pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
 }
 
 /// `call_contains`, a direct member.
-pub fn direct_contains(state: *const State, token: dom.CallText) error{AskGeneric}!bool {
+pub fn direct_contains(state: *const State, token: *dom.CallText) error{AskGeneric}!bool {
     var set: TokenSet = .{};
     try readForDirect(state, &set);
-    return set.indexOf(token.bytes) != null;
+    return set.indexOf(token.bytes()) != null;
 }
 
 /// Operation: add(tokens...)

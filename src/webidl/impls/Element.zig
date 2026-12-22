@@ -716,34 +716,38 @@ pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8
 
 /// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
 /// others: call_getAttribute's.
-pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
+pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?[]const u8 {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
-    const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
     return attributes.valueAt(index).?;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
-pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
+pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!bool {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes) != null;
+    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes()) != null;
 }
 
 /// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that
 /// is there is the generic call's to remove.
-pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!void {
+pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!void {
     if (try direct_hasAttribute(element, qualifiedName)) return error.AskGeneric;
 }
 
 // Matching runs no script and makes no object: it reads the tree, and may keep a parse or an index with the document. A text
 // that is no selector is the generic call's to throw for.
 
-pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
-    return dom.selector_matching.matchesText(element, selectors) catch error.AskGeneric;
+pub fn direct_matches(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!bool {
+    const answer = dom.selector_matching.matchesText(element, selectors);
+    if (answer == .ask) return error.AskGeneric;
+    return answer == .yes;
 }
 
-pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
-    return dom.selector_matching.closestText(element, selectors) catch error.AskGeneric;
+pub fn direct_closest(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    const found = dom.selector_matching.closestText(element, selectors);
+    if (found == .ask) return error.AskGeneric;
+    return found.node();
 }
 
 /// Getter for classList
@@ -2448,13 +2452,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
 /// while it lives. A new one is call_getElementsByTagName's to make.
-pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    return dom.live_collections.knownCollection(element.instance(), .{ .qualified_name = qualifiedName.bytes }) orelse error.AskGeneric;
+pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element.instance(), .{ .qualified_name = qualifiedName.bytes() }) orelse return error.AskGeneric;
+    return kept;
 }
 
 /// `getElementsByClassName`, likewise. No class at all has no kept collection.
-pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    return dom.live_collections.knownCollection(element.instance(), .{ .class_names = classNames.bytes }) orelse error.AskGeneric;
+pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element.instance(), .{ .class_names = classNames.bytes() }) orelse return error.AskGeneric;
+    return kept;
 }
 
 /// Operation: closest

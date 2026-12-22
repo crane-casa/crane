@@ -10,7 +10,7 @@
 //!
 //!     fn (node: *const NodeBase) T                                 an attribute, or an operation with no argument
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T        an operation with one `Node?` argument
-//!     fn (node: *const NodeBase, text: dom.CallText) T             an operation with one `DOMString` argument
+//!     fn (node: *const NodeBase, text: *dom.CallText) T            an operation with one `DOMString` argument
 //!     fn (node: *const NodeBase, index: u32) T                     an operation with one `unsigned long` argument
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.

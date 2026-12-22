@@ -919,19 +919,22 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
 /// `elementById` for a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): the answer the maps have
 /// now, read and nothing written. error.AskGeneric when giving it takes more: no maps for this root, maps to rebuild,
 /// an ID whose first element is not known yet, a kept link that is gone.
-pub fn knownElementById(root: *const NodeBase, id: CallText) error{AskGeneric}!?*const NodeBase {
+pub fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGeneric}!?*const NodeBase {
     // Only a tree scope's root has maps: a document, a shadow root.
     if (root.parent_node != null) return error.AskGeneric;
     const maps = mapsOfRoot(@constCast(root)) orelse return error.AskGeneric;
     if (maps.degraded) return error.AskGeneric;
     if (maps.totals.get(.id) == 0) return null;
     const values = valuesOf(@constCast(root)) orelse return null;
-    const slot = maps.map.getPtr(values.recall(id.bytes, &id.known.value) orelse return null) orelse return null;
+    const key = values.recall(id.bytes(), &id.value);
+    if (key == .empty) return null;
+    const slot = maps.map.getPtr(key) orelse return null;
     const entry = slot.getPtr(.id);
     if (entry.count == 0) return null;
     const link = entry.first orelse return error.AskGeneric;
     const element = link.get() orelse return error.AskGeneric;
-    return instance_bridge.getNodeBase(element) orelse error.AskGeneric;
+    const node = instance_bridge.getNodeBase(element) orelse return error.AskGeneric;
+    return node;
 }
 
 /// What a selector query's ID path (dom.selector_matching `forEachById`, lane
@@ -955,7 +958,8 @@ pub fn idElements(root: *NodeBase, id: []const u8, kept: *ValueId, all: bool) ?I
     if (root.parent_node != null or id.len == 0) return null;
     const maps = mapsOfRoot(root) orelse return null;
     if (!maps.rebuild(root)) return null;
-    const key = (valuesOf(root) orelse return .{}).recall(id, kept) orelse return .{};
+    const key = (valuesOf(root) orelse return .{}).recall(id, kept);
+    if (key == .empty) return .{};
     const entry = maps.entryOf(.id, key) orelse return .{};
     if (all and entry.count > 1) {
         const list = orderedFrom(maps, root, .id, key) orelse return null;
@@ -1439,10 +1443,32 @@ pub fn selectorCache(document: *runtime.Instance) ?*SelectorQueryCache {
 /// treeIndexOf hook), 174-243 instructions of every matches() and closest()
 /// call. Blink reads the same as fields of its Document (InQuirksMode,
 /// GetSelectorQueryCache). All unset for no live Document.
-pub const QueryContext = struct {
+///
+/// One word, so that a call has it in a register: two booleans written beside
+/// a pointer and read back as 16 bytes made every call wait for its own
+/// stores (lane sel667; tests/dom/sel667_one_word_test.zig). The booleans are
+/// in the bits an address of the caches has clear.
+pub const QueryContext = packed struct(u64) {
     html_document: bool = false,
     quirks: bool = false,
-    caches: ?*QueryCaches = null,
+    address_bits: u62 = 0,
+
+    const flag_bits: u64 = 0b11;
+
+    comptime {
+        if (@alignOf(QueryCaches) <= flag_bits or @sizeOf(usize) != @sizeOf(u64)) @compileError("the caches' address has no room for the flags");
+    }
+
+    inline fn of(html_document: bool, quirks: bool, kept: ?*QueryCaches) QueryContext {
+        var context: QueryContext = @bitCast(@as(u64, @intFromPtr(kept)));
+        context.html_document = html_document;
+        context.quirks = quirks;
+        return context;
+    }
+
+    pub inline fn caches(self: QueryContext) ?*QueryCaches {
+        return @ptrFromInt(@as(u64, @bitCast(self)) & ~flag_bits);
+    }
 };
 
 pub inline fn queryContext(document: *runtime.Instance) QueryContext {
@@ -1454,7 +1480,7 @@ pub inline fn queryContext(document: *runtime.Instance) QueryContext {
     if (builtin.mode == .debug) if (caches) |c| {
         c.stats.context_reads += 1;
     };
-    return .{ .html_document = internal.doc_type == .html, .quirks = internal.mode == .quirks, .caches = caches };
+    return .of(internal.doc_type == .html, internal.mode == .quirks, caches);
 }
 
 /// `document`'s query index (dom.query_index): the lists its queries asked

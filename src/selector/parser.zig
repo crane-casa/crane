@@ -540,13 +540,12 @@ pub const ClassOperand = struct {
     /// The table's `operand_frees` when the id was read.
     frees: u64 = 0,
     /// The id, raw: the name's record, or its ASCII lowercase's when
-    /// `folded`; 0 when the name is no token (it matches nothing).
+    /// `folded`; 0 when the name is no token (it matches nothing), and
+    /// dom.attribute_values.ValueId.none when no id could be kept (a name too
+    /// long to keep a record for): the matcher compares bytes.
     id: u32 = 0,
     /// The id is of the name ASCII-lowercased (a quirks-mode document).
     folded: bool = false,
-    /// No id could be kept (a name too long to keep a record for): the
-    /// matcher compares bytes.
-    bytes: bool = false,
 };
 
 /// The attribute selector's case modifier (Selectors 4 6.3).

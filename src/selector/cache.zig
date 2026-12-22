@@ -88,7 +88,7 @@ pub const SelectorQueryCache = struct {
     /// (`evictSmallest`).
     by_hash: std.ArrayListUnmanaged(*Entry) = .empty,
     /// What a caller that keeps an entry beside its text checks before it
-    /// reads the entry again (dom.CallText.Known): no other cache of the
+    /// reads the entry again (dom.CallText): no other cache of the
     /// Browser ever has this number, and the cache draws a new one when it
     /// frees an entry. 0, the stamp of none, with no `stamps` to draw from:
     /// nobody may keep an entry then.
