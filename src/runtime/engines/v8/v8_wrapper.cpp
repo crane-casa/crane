@@ -1711,15 +1711,17 @@ bool v8_RunCatching(Isolate* isolate, void (*body)(void*), void* data, Global<Va
 // is in the isolate's record in slot 2 (kIsolateDataSlot).
 static constexpr uint32_t kBindingCatchScopeSlot = 3;
 
-/// Run `body(data)` in a binding catch scope. A caught exception is rethrown
-/// when the scope ends (ReThrow keeps the throw's message).
-void v8_RunInBindingCatchScope(Isolate* isolate, void (*body)(void*), void* data) {
-    TryCatch try_catch(isolate);
-    void* outer = isolate->GetData(kBindingCatchScopeSlot);
-    isolate->SetData(kBindingCatchScopeSlot, &try_catch);
-    body(data);
-    isolate->SetData(kBindingCatchScopeSlot, outer);
-    if (try_catch.HasCaught()) try_catch.ReThrow();
+/// The scope itself is catch_scope.zig's: it keeps the TryCatch in the binding
+/// call's own frame and sets the slot. These two construct and end that
+/// TryCatch there; a caught exception is rethrown when it ends (ReThrow keeps
+/// the throw's message).
+void v8_TryCatch_Begin(void* storage, Isolate* isolate) {
+    ::new (storage) TryCatch(isolate);
+}
+void v8_TryCatch_End(void* storage) {
+    TryCatch* try_catch = static_cast<TryCatch*>(storage);
+    if (try_catch->HasCaught()) try_catch->ReThrow();
+    try_catch->~TryCatch();
 }
 
 /// engine.withPendingExceptionSetAside on V8: run `steps(data)` with what the

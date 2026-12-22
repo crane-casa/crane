@@ -10,6 +10,7 @@ pub const NodeSlot = reads_mod.NodeSlot;
 pub const NodeArgument = reads_mod.NodeArgument;
 pub const ReturnKind = reads_mod.ReturnKind;
 pub const Moved = reads_mod.Moved;
+pub const catch_scope_slot = reads_mod.catch_scope_slot;
 
 /// The reads with one constant out of place, for bind621_layout_test.zig. Only a build that compares has any use for them.
 pub fn MovedReads(comptime moved: Moved) type {
@@ -21,6 +22,7 @@ const reads = reads_mod.Reads(null);
 pub const isolateOf = reads.isolateOf;
 pub const argumentCount = reads.argumentCount;
 pub const isolateData = reads.isolateData;
+pub const setIsolateData = reads.setIsolateData;
 pub const receiverNodeSlot = reads.receiverNodeSlot;
 pub const smiArgument = reads.smiArgument;
 pub const heapObjectArgument = reads.heapObjectArgument;

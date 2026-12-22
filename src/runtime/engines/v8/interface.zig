@@ -32,6 +32,7 @@ const invariant = @import("invariant");
 const log = std.log.scoped(.v8_interface);
 const debug = @import("debug.zig");
 const v8 = @import("ffi.zig");
+const CatchScope = @import("catch_scope.zig").CatchScope;
 const dom_algorithm = @import("dom_algorithm.zig");
 const cross_origin = @import("cross_origin.zig");
 const engine_capabilities = @import("protocol.zig").capabilities;
@@ -1599,23 +1600,6 @@ pub fn dispatchRunsCEReactions(comptime Interface: type, comptime zig_name: []co
     return false;
 }
 
-/// Run `body(info)` in a binding catch scope (v8_wrapper.cpp, "Binding catch
-/// scopes"): the dispatch of a [CEReactions] member, so what its steps leave
-/// pending is held where engine.withPendingExceptionSetAside can set it aside - V8 hands a
-/// thrown exception only to a TryCatch made before the throw. Blink's
-/// CEReactionsScope holds a v8::TryCatch for its life the same way
-/// (third_party/blink/renderer/core/html/custom/ce_reactions_scope.cc). A
-/// caught exception is rethrown when the scope ends, so script sees what it
-/// would have.
-fn inBindingCatchScope(info: *const v8.FunctionCallbackInfo, comptime body: fn (*const v8.FunctionCallbackInfo) void) void {
-    const Thunk = struct {
-        fn run(data: ?*anyopaque) callconv(.c) void {
-            body(@ptrCast(@alignCast(data.?)));
-        }
-    };
-    v8.v8_RunInBindingCatchScope(info.getIsolate(), Thunk.run, @ptrCast(@constCast(info)));
-}
-
 /// `function(args)`, in a binding catch scope when its generated interface
 /// lists `fn_name` in `ce_reactions` - an interceptor's call of a special
 /// setter, which has no FunctionCallbackInfo to scope.
@@ -1626,20 +1610,11 @@ fn callInCatchScopeIfListed(
     comptime function: anytype,
     args: anytype,
 ) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
-    const Result = @typeInfo(@TypeOf(function)).@"fn".return_type.?;
     if (comptime !runsCEReactions(Interface, fn_name)) return @call(.auto, function, args);
-    const Call = struct {
-        args: @TypeOf(args),
-        result: Result = undefined,
-
-        fn run(data: ?*anyopaque) callconv(.c) void {
-            const self: *@This() = @ptrCast(@alignCast(data.?));
-            self.result = @call(.auto, function, self.args);
-        }
-    };
-    var call: Call = .{ .args = args };
-    v8.v8_RunInBindingCatchScope(isolate, Call.run, &call);
-    return call.result;
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    return @call(.auto, function, args);
 }
 
 pub fn legacyNullToEmptyMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
@@ -10071,7 +10046,10 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// A [CEReactions] operation is dispatched in a binding catch
                 /// scope (engine.withPendingExceptionSetAside).
                 fn scoped(info: *const v8.FunctionCallbackInfo) void {
-                    if (comptime runsCEReactions(Interface, zig_name)) return inBindingCatchScope(info, body);
+                    if (comptime !runsCEReactions(Interface, zig_name)) return body(info);
+                    var scope: CatchScope = undefined;
+                    scope.begin(info.getIsolate());
+                    defer scope.end();
                     body(info);
                 }
 

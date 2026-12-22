@@ -2216,11 +2216,15 @@ pub extern fn v8_FreeFunctionCallResult(result: ?*V8FunctionCallResult) void;
 /// cleared. A terminating isolate is rethrown and reports false.
 pub extern fn v8_RunCatching(isolate: *Isolate, body: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque, exception: *?*Value) bool;
 
-/// Run `body(data)` in a binding catch scope - what a [CEReactions] member's
-/// dispatch runs in (Blink's CEReactionsScope holds a TryCatch the same way):
-/// an exception the body leaves pending is held by the scope, where
+/// A binding catch scope - what a [CEReactions] member's dispatch runs in
+/// (Blink's CEReactionsScope holds a TryCatch the same way): an exception the
+/// dispatch leaves pending is held by the scope, where
 /// `v8_WithBindingExceptionSetAside` can set it aside, and rethrown when it ends.
-pub extern fn v8_RunInBindingCatchScope(isolate: *Isolate, body: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+/// The scope is catch_scope.zig's: this constructs its TryCatch in `storage`.
+pub extern fn v8_TryCatch_Begin(storage: *TryCatchStorage, isolate: *Isolate) void;
+/// The end of the TryCatch in `storage`: what it caught is thrown again.
+pub extern fn v8_TryCatch_End(storage: *TryCatchStorage) void;
+pub const TryCatchStorage = @import("v8_layout_reads.zig").TryCatchStorage;
 
 /// Run `steps(data)` with what the innermost binding catch scope holds set
 /// aside, then pending again in that scope; whatever the steps leave pending

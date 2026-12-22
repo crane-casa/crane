@@ -84,6 +84,14 @@ pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 
 /// moved it, had the static_assert not stopped the build. The comparison then says so in `noticed` instead of panicking.
 pub const Moved = struct { constant: []const u8, noticed: *bool };
 
+/// The isolate data slot of the innermost binding catch scope (catch_scope.zig).
+pub const catch_scope_slot: u32 = constant("isolate_catch_scope_slot");
+/// A v8::TryCatch's own bytes.
+pub const TryCatchStorage = [@divExact(constant("try_catch_size"), @sizeOf(usize))]usize;
+comptime {
+    if (constant("try_catch_alignment") != @alignOf(TryCatchStorage)) @compileError("a TryCatch is not aligned as a word");
+}
+
 /// The reads; the adapter's are v8_layout.zig's, with nothing moved.
 pub fn Reads(comptime moved: ?Moved) type {
     return struct {
@@ -184,6 +192,14 @@ pub fn Reads(comptime moved: ?Moved) type {
             const data = load(?*anyopaque, @intFromPtr(isolate), placed("isolate_embedder_data_offset") + slot * @sizeOf(usize));
             if (comptime compared) agree(ffi.v8_Isolate_GetData(isolate, slot) == data, @src());
             return data;
+        }
+
+        /// `Isolate::SetData` (`Internals::SetEmbedderData`).
+        pub inline fn setIsolateData(isolate: *Isolate, comptime slot: u32, data: ?*anyopaque) void {
+            comptime std.debug.assert(slot < placed("isolate_embedder_data_slots"));
+            const word = @intFromPtr(isolate) +% placed("isolate_embedder_data_offset") + slot * @sizeOf(usize);
+            @as(*allowzero align(1) ?*anyopaque, @ptrFromInt(word)).* = data;
+            if (comptime compared) agree(ffi.v8_Isolate_GetData(isolate, slot) == data, @src());
         }
 
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object

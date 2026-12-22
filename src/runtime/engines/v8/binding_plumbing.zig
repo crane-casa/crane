@@ -46,6 +46,7 @@ const conv = @import("conversions.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
+const CatchScope = @import("catch_scope.zig").CatchScope;
 const dom_algorithm = @import("dom_algorithm.zig");
 const interface = @import("interface.zig");
 const realm_global = @import("realm_global.zig");
@@ -578,7 +579,7 @@ pub const Operation = struct {
     returns_promise: bool,
     /// [CEReactions] on any function its dispatch can run
     /// (`interface.dispatchRunsCEReactions`): dispatched in a binding catch
-    /// scope (`inBindingCatchScope`).
+    /// scope (catch_scope.zig).
     ce_reactions: bool,
     /// The binding runs WebIDL's security check on `this` (Location's
     /// members, and the promise-returning members whose SecurityError
@@ -640,11 +641,10 @@ const OperationCall = struct {
     /// A [CEReactions] operation is dispatched in a binding catch
     /// scope (engine.withPendingExceptionSetAside).
     fn scoped(call: *OperationCall) void {
-        if (call.operation.ce_reactions) return inBindingCatchScope(call.info, call, OperationCall.body);
-        call.body();
-    }
-
-    fn body(call: *OperationCall) void {
+        if (!call.operation.ce_reactions) return operationBody(call.info, call.operation, call.isolate);
+        var scope: CatchScope = undefined;
+        scope.begin(call.isolate);
+        defer scope.end();
         operationBody(call.info, call.operation, call.isolate);
     }
 };
@@ -672,18 +672,6 @@ fn rejectOnThrow(info: *const v8.FunctionCallbackInfo, data: anytype, comptime s
     const promise = v8.v8_PromiseResolver_GetPromise(resolver) orelse return;
     defer v8.v8_Promise_Dispose(promise);
     info.setReturnValue(@ptrCast(promise));
-}
-
-/// Run `steps(data)` in a binding catch scope (v8_wrapper.cpp, "Binding
-/// catch scopes"; interface.zig's `inBindingCatchScope`, for a call whose
-/// steps take data).
-fn inBindingCatchScope(info: *const v8.FunctionCallbackInfo, data: anytype, comptime steps: fn (@TypeOf(data)) void) void {
-    const Thunk = struct {
-        fn run(raw: ?*anyopaque) callconv(.c) void {
-            steps(@ptrCast(@alignCast(raw.?)));
-        }
-    };
-    v8.v8_RunInBindingCatchScope(info.getIsolate(), Thunk.run, @ptrCast(data));
 }
 
 fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate) void {
@@ -2064,22 +2052,16 @@ pub fn nodeReceiverInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
 pub fn attributeSetter(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     // A DOM algorithm on the agent's stack until it returns
     // into script (dom_algorithm.zig; refcount design 9, risk 4).
-    const algorithm = dom_algorithm.enter(info.getIsolate());
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    var call: SetterCall = .{ .info = info, .setter = self };
-    if (self.ce_reactions) return inBindingCatchScope(info, &call, SetterCall.body);
-    call.body();
+    if (!self.ce_reactions) return setterBody(info, self);
+    // A [CEReactions] setter is dispatched in a binding catch scope.
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    setterBody(info, self);
 }
-
-/// One call of a setter, as the data a catching run hands back to it.
-const SetterCall = struct {
-    info: *const v8.FunctionCallbackInfo,
-    setter: *const Setter,
-
-    fn body(call: *SetterCall) void {
-        setterBody(call.info, call.setter);
-    }
-};
 
 fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     const isolate_inner = info.getIsolate();

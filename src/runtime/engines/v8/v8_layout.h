@@ -22,6 +22,7 @@ CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
 // v8-internal.h, Internals: "IsolateData layout guarantees", byte offsets from the Isolate.
 CRANE_V8_LAYOUT(isolate_embedder_data_offset, 0x2b0, internal::Internals::kIsolateEmbedderDataOffset)
 CRANE_V8_LAYOUT(isolate_embedder_data_slots, 4, internal::Internals::kNumIsolateDataSlots)
+CRANE_V8_LAYOUT(isolate_catch_scope_slot, 3, kBindingCatchScopeSlot)
 CRANE_V8_LAYOUT(isolate_cpp_heap_pointer_table_offset, 0x2f8, internal::Internals::kIsolateCppHeapPointerTableOffset + internal::Internals::kExternalEntityTableBasePointerOffset)
 CRANE_V8_LAYOUT(isolate_roots_offset, 0x398, internal::Internals::kIsolateRootsOffset)
 
@@ -47,6 +48,10 @@ CRANE_V8_LAYOUT(map_instance_type_offset, 8, internal::Internals::kMapInstanceTy
 CRANE_V8_LAYOUT(js_special_api_object_type, 0x410, internal::Internals::kJSSpecialApiObjectType)
 CRANE_V8_LAYOUT(first_js_api_object_type, 0x422, internal::Internals::kFirstJSApiObjectType)
 CRANE_V8_LAYOUT(last_js_api_object_type, 0x80a, internal::Internals::kLastJSApiObjectType)
+
+// v8-exception.h: a TryCatch, which catch_scope.zig keeps in a binding call's frame.
+CRANE_V8_LAYOUT(try_catch_size, 48, sizeof(TryCatch))
+CRANE_V8_LAYOUT(try_catch_alignment, 8, alignof(TryCatch))
 
 // v8-sandbox.h, ReadCppHeapPointerField, and v8-internal.h: the pointer Object::Wrap gives an API object.
 CRANE_V8_LAYOUT(object_cpp_heap_pointer_offset, 12, internal::Internals::kJSObjectHeaderSize)
