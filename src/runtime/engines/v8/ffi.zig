@@ -1160,15 +1160,11 @@ pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const Diction
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
 pub const NodeAnchorStats = extern struct {
-    /// Anchors in the agent's registry: their wrapper may live.
+    /// Node anchors that name a node: their wrapper may live.
     registered: u64 = 0,
-    /// Anchors whose wrapper a scavenge dropped, waiting for their free.
+    /// Anchors whose wrapper a scavenge dropped, of a node or of any other
+    /// platform object, waiting for the next wrap of their kind.
     dropped_waiting: u64 = 0,
-    /// Anchors freed after a scavenge dropped their wrapper, so far.
-    freed: u64 = 0,
-    /// Frees cppgc refused so far - its heap was collecting - each anchor
-    /// counted once per refusal.
-    frees_deferred: u64 = 0,
     /// Anchors made on the C++ heap so far, and wraps that took one whose
     /// wrapper a scavenge had dropped instead.
     made: u64 = 0,

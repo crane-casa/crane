@@ -1611,16 +1611,14 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   now as external memory, and how many times a full collection took a
 ///   record's share out while its wrapper lived (wrapper_cache.zig
 ///   `heldAgain`; expected 0); 0 with no isolate current;
-/// - `node_anchors_registered`: the current isolate's node anchors in its
-///   registry - those whose wrapper may still live - now;
-/// - `node_anchors_dropped_waiting`, `node_anchors_freed`,
-///   `node_anchor_frees_deferred`: anchors whose wrapper a scavenge dropped
-///   and that wait for their free now, those freed so far, and the frees
-///   cppgc refused because its heap was collecting (v8_wrapper.cpp
-///   freeDroppedAnchors);
+/// - `node_anchors_registered`: the current isolate's node anchors that name
+///   a node - those whose wrapper may still live - now;
+/// - `node_anchors_dropped_waiting`: anchors whose wrapper a scavenge
+///   dropped, a node's or any other platform object's, and that wait for
+///   the next wrap of their kind now (v8_wrapper.cpp SpareAnchors);
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
-///   anchors made on the C++ heap so far, and the wraps that took a dropped
-///   wrapper's instead;
+///   anchors made on the C++ heap so far, of nodes and of other platform
+///   objects, and the wraps that took a dropped wrapper's instead;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1702,8 +1700,6 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // 0 in release builds, which do not count.
         .{ .name = "node_rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").nodeRewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
-        .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
-        .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },

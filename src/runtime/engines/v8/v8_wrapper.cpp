@@ -26,7 +26,6 @@
 // with the archive's cppgc defines, so these headers agree with the library.
 #include <v8-cppgc.h>
 #include <v8-metrics.h>  // GCPhaseRecorder (lane wr1 batch 8)
-#include <cppgc/explicit-management.h>  // freeDroppedAnchors (lane wr1 batch 8)
 #include <v8-external-memory-accounter.h>  // external_memory.zig: one accounter per agent
 // ICU's C API, for its default locale at V8's start (setIcuDefaultLocale). ICU is in V8's archive -
 // code and data (scripts/build-v8-15.7.sh, "ICU") - and its headers and consumer defines beside it
@@ -1005,7 +1004,6 @@ static void queueFinalizer(Isolate* isolate, WeakCallbackData* data);
 static bool runQueuedFinalizers(Isolate* isolate);
 static bool runFinalizerSliceBetweenTasks(Isolate* isolate);
 extern "C" bool v8_Platform_RunPlatformTask(Isolate* isolate);
-static void oweWaitingAnchorFrees(Isolate* isolate);
 
 /// Internal weak callback wrapper - V8 calls this, which then calls the Zig callback
 template<typename T>
@@ -3397,9 +3395,6 @@ bool v8_Platform_RunPlatformTask(Isolate* isolate) {
     CollectingScope collecting(isolate);
     const bool task_ran = platform::PumpMessageLoop(defaultPlatform(), isolate,
                                                     platform::MessageLoopBehavior::kDoNotWait);
-    // The task may have been the C++ heap's sweeper finishing: node anchors
-    // whose free it refused meanwhile are tried again (`oweWaitingAnchorFrees`).
-    if (task_ran) oweWaitingAnchorFrees(isolate);
     return task_ran;
 }
 
@@ -3542,7 +3537,7 @@ struct GCPauses {
 };
 
 /// Where an isolate's full collections spend their atomic pause, and what
-/// becomes of the node anchors scavenges free - engine.diagnosticCounters'
+/// becomes of the node anchors scavenges leave - engine.diagnosticCounters'
 /// `node_anchor*` and `gc_atomic_*` / `cpp_atomic_*` (lane wr1 batch 8: P8's
 /// full-collection pause grew with the wrappers scavenges had dropped since
 /// the last one, and two parts of the pause could be why - the anchors'
@@ -3647,8 +3642,8 @@ class GCPhaseRecorder final : public metrics::Recorder {
 // Lifetime (the contract): MakeGarbageCollected on the isolate's CppHeap; OWNED
 // by that heap, never freed by Zig, alive while a JS object holds its CppHeap
 // pointer or a cppgc Member/Persistent reaches it. The virtual destructor is
-// its finalizer: it runs at cppgc's sweep on the agent's thread (and in
-// cppgc::subtle::FreeUnreferencedObject), touches no V8 API and no engine
+// its finalizer: it runs at cppgc's sweep on the agent's thread, touches no
+// V8 API and no engine
 // state - Zig bookkeeping only; engine work it implies is queued to a task.
 // The Zig instance a kind points at keeps Zig's lifetime: Zig calls the
 // kind's clear() before it frees the instance (one write severs every JS
@@ -3810,12 +3805,10 @@ static constexpr CppHeapPointerTagRange kNodeAnchorTagRange(kNodeAnchorTag, kNod
 /// SLOT (engine.NodeWrapperSlot: the TracedReference in the node, 8 bytes),
 /// from which the Zig side finds the node (runtime.lifetime.targetOfSlot) -
 /// so its Trace reads its slot with no call into the host, once per live
-/// anchor per major GC. With its place in the anchors' registry (`index_`,
-/// for an O(1) removal when a scavenge drops its wrapper: lane wr1 batch 8)
-/// and its keeps (`roots_`, Debug's check that a kept anchor is never
-/// dropped) in the same word, after the vptr every v8::Object::Wrappable has
-/// (V8 15.7's Object::Wrap takes a Wrappable*; CraneWrappable): 24 bytes of
-/// payload, 32 with cppgc's header (13.1.203: 16 and 24, with no vptr).
+/// anchor per major GC. With one word of its own state (its keeps, or its
+/// place among the spare anchors), after the vptr every v8::Object::Wrappable
+/// has (V8 15.7's Object::Wrap takes a Wrappable*; CraneWrappable): 24 bytes
+/// of payload, 32 with cppgc's header (13.1.203: 16 and 24, with no vptr).
 ///
 /// Its wrapper's counted reference is the anchor's: taken before the anchor
 /// exists (node_wrappers.adopt, design 4.2 step 1) and released after the
@@ -3824,17 +3817,13 @@ static constexpr CppHeapPointerTagRange kNodeAnchorTagRange(kNodeAnchorTag, kNod
 /// its agent's end (v8_NodeWrappers_EndAll) - and the anchor then traces
 /// nothing and is dropped when it dies; or once a young-generation
 /// collection dropped its wrapper (NodeWrapperRootsHandler::ResetRoot), and
-/// the anchor is then freed after that collection (freeDroppedAnchors).
+/// the anchor is then the next node wrap's (SpareAnchors).
 /// Its destructor is the base's and does nothing (the CraneWrappable
 /// contract: a Wrappable is a NameProvider, so cppgc finalizes every anchor
-/// on the agent's thread - at its sweep, or in the explicit free - and the
-/// finalizer touches no V8 API, no engine state and no node).
+/// on the agent's thread at its sweep, and the finalizer touches no V8 API,
+/// no engine state and no node).
 class NodeAnchor final : public CraneWrappable {
  public:
-    /// `index_` of an anchor in no registry: made and not yet registered, or
-    /// dropped by a scavenge (on the record's dropped list).
-    static constexpr uint32_t kUnregistered = UINT32_MAX;
-
     explicit NodeAnchor(void* slot) : slot_(slot) {}
 
     /// Design 4.4, in order:
@@ -3857,16 +3846,18 @@ class NodeAnchor final : public CraneWrappable {
     const char* GetHumanReadableName() const override { return "Crane NodeAnchor"; }
 
     void* slot_;
-    /// Where the anchor is in its agent's registry (NodeWrapperRegistry::
-    /// anchors), kUnregistered when in none. Only the registry writes it.
-    uint32_t index_ = kUnregistered;
-    /// The keeps' roots on the anchor (v8_NodeWrapper_Root/Unroot): a kept
-    /// anchor's slot is non-droppable, so a scavenge never drops its
-    /// wrapper - ResetRoot checks it in Debug.
-    uint32_t roots_ = 0;
+    union {
+        /// While its wrapper may live, the keeps' roots on the anchor
+        /// (v8_NodeWrapper_Root/Unroot): a kept anchor's slot is
+        /// non-droppable, so a scavenge never drops its wrapper - ResetRoot
+        /// checks it in Debug.
+        uintptr_t roots_ = 0;
+        /// While the anchor is spare, the next spare one (SpareAnchors).
+        NodeAnchor* next_spare_;
+    };
 };
 
-static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, its registry index and its roots: 24 bytes");
+static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, and its roots or its place among the spare: 24 bytes");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
 
 // ----------------------------------------------------------------------------
@@ -4281,8 +4272,9 @@ class PlatformAnchor : public CraneWrappable {
     /// own instance (v8_Value_SameObjectLinkedTo) and, when it matches, has no
     /// edge to draw or check. A raw pointer compared by address, and it can
     /// never match an owner that is not the linked one:
-    /// - it lives exactly as long as this anchor, which is this wrapper's: a
-    ///   new wrapper of the same child gets a new anchor, which names no one;
+    /// - it lives exactly as long as this anchor is this wrapper's: a new
+    ///   wrapper of the same child gets an anchor that names no one, new or
+    ///   spare (SpareAnchors writes it null);
     /// - every edge is written through v8_Object_LinkSameObject, which sets it
     ///   after drawing (or finding) both edges; per world an object has one
     ///   wrapper, so a match names the owner whose wrapper holds the edge to
@@ -4294,7 +4286,17 @@ class PlatformAnchor : public CraneWrappable {
     ///   overwrites that edge and this field together.
     /// A child with several owners (IDBIndex.objectStore) keeps the LAST one:
     /// another owner's read misses and runs the full check, as before.
-    void* same_object_owner_ = nullptr;
+    ///
+    /// The word has a second use once the wrapper is dead: the next spare
+    /// anchor (SpareAnchors), which no binding read can reach.
+    union {
+        void* same_object_owner_ = nullptr;
+        PlatformAnchor* next_spare_;
+    };
+
+    /// Whether this is a HolderAnchor: the spare anchors of each kind are
+    /// apart, an anchor's Trace being its kind's.
+    virtual bool holdsNodes() const { return false; }
 
     /// The record's reference to the wrapper is kept while the wrapper is:
     /// the wrapper reaches this anchor through its CppHeap pointer, and the
@@ -4361,9 +4363,105 @@ class HolderAnchor final : public PlatformAnchor {
         if (collecting) traceHolderNodes(collecting, record->instance, record->generation & kWrapperCellGenerationMask, visitor);
     }
     const char* GetHumanReadableName() const override { return "Crane HolderAnchor"; }
+    bool holdsNodes() const override { return true; }
 };
 
 static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor adds only its Trace");
+
+/// The anchors whose wrapper a young-generation collection dropped, each the
+/// next wrap's of its kind (GitHub #650).
+///
+/// A young collection does not collect the C++ heap, so such an anchor would
+/// lie there until the next full one: 32 bytes a wrapper. It was therefore
+/// freed one by one at the agent's next safe point (cppgc::subtle::
+/// FreeUnreferencedObject; lane wr1 batch 8), and the next wrap made another
+/// on the memory just freed - about 440 instructions a wrapper for a list
+/// entry, a free, a finalizer and an allocation that end where they began.
+/// Here the free and the allocation are the two ends of one list. The
+/// memory is what it was: no more anchors than there were wrappers at once.
+/// (Blink has no such object: its wrapper points at the DOM object itself,
+/// and so does the object's next one: platform/bindings/v8_dom_wrapper.h
+/// SetNativeInfo.)
+///
+/// What an anchor on the list is: its wrapper is dead and nothing on either
+/// heap reaches it; its link to its node or its record is cut (slot_ null,
+/// link_ 0), so its Trace reads nothing if a stale word of the stack keeps
+/// it through a collection. The dead wrapper's CppHeapPointerTable entry
+/// still holds its address, a number nothing reads: the table frees the
+/// unmarked entry at the next full collection without reading its payload
+/// (15.7.112.43 src/sandbox/cppheap-pointer-table.cc:16
+/// CppHeapPointerTable::SweepAndCompact, called only from mark-compact.cc:3419).
+///
+/// The list and full collections:
+/// - one takes what is on it. The list holds no reference the collector sees,
+///   so it is emptied - the heads alone, no anchor is touched - before the
+///   collection can sweep an anchor it names: in the prologue of every full
+///   collection, which an incremental one runs when its marking starts and
+///   again before its atomic pause (`droppedWrappersPrologue`), and once more in
+///   that pause's weak processing (NodeWrapperRegistry::ProcessWeak), for a
+///   collection nested in another's callbacks, whose prologue V8 skips.
+/// - an anchor dropped while V8 marks incrementally may be marked already (V8
+///   marks it when it visits its wrapper: CppMarkingState::MarkAndPush, the
+///   header's bit and a place on the C++ heap's worklist, no Trace). Taken
+///   again, it is traced from that worklist in the atomic pause, with its new
+///   object: the agents' C++ heap traces nothing before (kAtomic marking,
+///   `collectingRecord`). An unmarked one is marked as a new one is, through
+///   its new wrapper, or by the Wrap's write barrier, which marks whatever
+///   is wrapped while V8 marks (src/heap/heap-write-barrier.cc:469-494
+///   WriteBarrier::ForCppHeapPointer).
+/// - one dropped while the C++ heap sweeps - the free cppgc refused, and the
+///   anchor waited for a later try - outlived the marking before that sweep,
+///   or was made after it: the sweep keeps it.
+///
+/// On the agent's thread only, as the anchors are.
+struct SpareAnchors {
+    NodeAnchor* nodes = nullptr;
+    PlatformAnchor* platforms = nullptr;
+    PlatformAnchor* holders = nullptr;
+    /// How many wait, of every kind.
+    size_t count = 0;
+
+    void add(NodeAnchor* anchor) {
+        anchor->slot_ = nullptr;
+        anchor->next_spare_ = nodes;
+        nodes = anchor;
+        count += 1;
+    }
+
+    void add(PlatformAnchor* anchor) {
+        PlatformAnchor*& head = anchor->holdsNodes() ? holders : platforms;
+        anchor->sever();
+        anchor->next_spare_ = head;
+        head = anchor;
+        count += 1;
+    }
+
+    /// The newest spare node anchor, `slot`'s from here, or null.
+    NodeAnchor* takeNode(void* slot) {
+        NodeAnchor* anchor = nodes;
+        if (!anchor) return nullptr;
+        nodes = anchor->next_spare_;
+        count -= 1;
+        anchor->slot_ = slot;
+        anchor->roots_ = 0;
+        return anchor;
+    }
+
+    /// The newest spare anchor of the kind, `instance`'s from here, or null.
+    PlatformAnchor* takePlatform(void* instance, bool holds_nodes) {
+        PlatformAnchor*& head = holds_nodes ? holders : platforms;
+        PlatformAnchor* anchor = head;
+        if (!anchor) return nullptr;
+        head = anchor->next_spare_;
+        count -= 1;
+        anchor->link_ = reinterpret_cast<uintptr_t>(instance);
+        anchor->same_object_owner_ = nullptr;
+        return anchor;
+    }
+
+    /// They are the collector's.
+    void letGo() { *this = SpareAnchors{}; }
+};
 
 /// The agent's node anchors, for weak processing (design 4.5): a cppgc
 /// object rooted by its record (IsolateData::node_anchors), whose Trace only
@@ -4383,43 +4481,15 @@ class NodeWrapperRegistry final : public cppgc::GarbageCollected<NodeWrapperRegi
 
     void ProcessWeak(const cppgc::LivenessBroker& broker);
 
-    /// Every anchor not yet found dead and whose wrapper no scavenge dropped:
-    /// outside a collection's atomic pause each is alive (ProcessWeak runs
-    /// in every major GC; cppgc collects only in major GCs - no cppgc young
-    /// generation, --cppgc-young-generation is off). Each anchor's `index_`
-    /// is its place here.
+    /// Every node anchor not yet found dead, the spare ones among them (an
+    /// anchor taken again is here already): outside a collection's atomic
+    /// pause each is alive (ProcessWeak runs in every major GC; cppgc
+    /// collects only in major GCs - no cppgc young generation,
+    /// --cppgc-young-generation is off).
     std::vector<NodeAnchor*> anchors;
 
     /// The capacity kept after a collection empties most of `anchors`.
     static constexpr size_t kShrinkFloor = 1024;
-
-    /// `anchor` joins the registry (its wrap, v8_NodeWrapper_Attach); room
-    /// for it was reserved before it was made.
-    void add(NodeAnchor* anchor) {
-        if (anchors.size() >= NodeAnchor::kUnregistered) {
-            fprintf(stderr, "v8_wrapper: more node anchors than a registry index holds\n");
-            abort();
-        }
-        anchor->index_ = static_cast<uint32_t>(anchors.size());
-        anchors.push_back(anchor);
-    }
-
-    /// `anchor` leaves the registry in O(1): the last anchor takes its place.
-    /// An anchor whose index does not name it - in no registry, or the
-    /// bookkeeping broken - is a loud failure: freeing it would leave a
-    /// pointer to freed memory here.
-    void remove(NodeAnchor* anchor) {
-        const uint32_t at = anchor->index_;
-        if (at >= anchors.size() || anchors[at] != anchor) {
-            fprintf(stderr, "v8_wrapper: a node anchor left a registry it is not in (index %u of %zu)\n", at, anchors.size());
-            abort();
-        }
-        NodeAnchor* last = anchors.back();
-        anchors[at] = last;
-        last->index_ = at;
-        anchors.pop_back();
-        anchor->index_ = NodeAnchor::kUnregistered;
-    }
 
  private:
     IsolateData* record_;
@@ -5093,15 +5163,9 @@ struct IsolateData {
     /// (NodeWrapperRootsHandler::ResetRoot), cumulative: diagnostics and
     /// tests/v8 (v8_test_NodeWrappers_Dropped).
     uint64_t node_wrappers_dropped = 0;
-    /// The anchors of those wrappers, out of the registry, waiting for their
-    /// free after the collection (freeDroppedAnchors, from the drain) - raw
-    /// and untraced: nothing keeps them, so a full collection that comes
-    /// first takes them (ProcessWeak drops them from here).
-    std::vector<NodeAnchor*> dropped_anchors;
-    /// The same for the non-node platform objects' wrappers a
-    /// young-generation collection dropped (lane wrap1 b3): severed, their
-    /// cache's record told, waiting for the same free.
-    std::vector<PlatformAnchor*> dropped_platform_anchors;
+    /// Those wrappers' anchors, and the non-node platform objects' ones V8
+    /// dropped the same way, until the next wraps take them (SpareAnchors).
+    SpareAnchors spare_anchors;
     /// Wrapper cache records the cache let go of while V8 had the first pass
     /// of their weak Global queued (v8_WrapperCell_Detach on a handle found
     /// dead): that pass compares its anchor's record with these and reads
@@ -5186,13 +5250,9 @@ struct IsolateData {
     /// (wrapper_cache.zig `traceUnwrapped`; lane rc9): called in every full
     /// collection's atomic pause from NodeWrapperRegistry::Trace.
     void (*platform_wrappers_trace_unwrapped)(void* data, void* node_wrappers, void* visitor) = nullptr;
-    /// The dropped anchors freed so far, and the frees cppgc refused because
-    /// its heap was collecting (one per anchor per refusal): diagnostics and
-    /// tests/v8 (engine.diagnosticCounters).
-    uint64_t node_anchors_freed = 0;
-    uint64_t node_anchor_frees_deferred = 0;
     /// Node and platform anchors made on the C++ heap so far, and wraps that
-    /// took a dropped one instead: diagnostics and tests/v8.
+    /// took a spare one instead: diagnostics and tests/v8
+    /// (engine.diagnosticCounters).
     uint64_t node_anchors_made = 0;
     uint64_t node_anchors_reused = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
@@ -6511,14 +6571,12 @@ extern "C" void v8_test_SetFinalizerSlicing(Isolate* isolate, const FinalizerSli
 }
 
 /// What v8_Debug_NodeAnchorStats reads (ffi.zig's NodeAnchorStats mirrors
-/// it): the agent's node anchors now - in its registry, or dropped by a
-/// scavenge and waiting for their free -, the frees so far and the ones
-/// cppgc refused, and GCPhaseStats.
+/// it): the agent's node anchors that name a node now, the spare anchors
+/// (SpareAnchors), the anchors made and taken again so far, and
+/// GCPhaseStats.
 struct CraneNodeAnchorStats {
     uint64_t registered;
     uint64_t dropped_waiting;
-    uint64_t freed;
-    uint64_t frees_deferred;
     uint64_t made;
     uint64_t reused;
     uint64_t weak_ns_max;
@@ -6542,10 +6600,10 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     *out = CraneNodeAnchorStats{};
     IsolateData* record = isolateData(isolate);
     if (!record) return;
-    if (NodeWrapperRegistry* registry = record->node_anchors.Get()) out->registered = registry->anchors.size();
-    out->dropped_waiting = record->dropped_anchors.size() + record->dropped_platform_anchors.size();
-    out->freed = record->node_anchors_freed;
-    out->frees_deferred = record->node_anchor_frees_deferred;
+    if (NodeWrapperRegistry* registry = record->node_anchors.Get()) {
+        for (const NodeAnchor* anchor : registry->anchors) out->registered += anchor->slot_ != nullptr;
+    }
+    out->dropped_waiting = record->spare_anchors.count;
     out->made = record->node_anchors_made;
     out->reused = record->node_anchors_reused;
     const GCPhaseStats& phases = record->gc_phases;
@@ -6786,34 +6844,18 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     // GCPhaseStats: the time of the walk over the slots below (the oracle
     // above and the walk's end below are not the slots' cost), and how many.
     const auto started = std::chrono::steady_clock::now();
-    std::vector<NodeAnchor*>& dropped = record->dropped_anchors;
-    const uint64_t slots = anchors.size() + dropped.size();
-    // Anchors whose wrapper a scavenge dropped and whose free has not run
-    // (refused while the heap collected, or its drain still to come): nothing
-    // reached them, so they die here and the sweep takes them - off the list,
-    // which must not name freed memory. One a stale word of the stack kept
-    // (a conservative scan) stays for a later free.
-    size_t waiting = 0;
-    for (NodeAnchor* anchor : dropped) {
-        if (broker.IsHeapObjectAlive(anchor)) dropped[waiting++] = anchor;
-    }
-    dropped.resize(waiting);
-    // The same for the platform anchors that wait for their free.
-    std::vector<PlatformAnchor*>& dropped_platform = record->dropped_platform_anchors;
-    size_t platform_waiting = 0;
-    for (PlatformAnchor* anchor : dropped_platform) {
-        if (broker.IsHeapObjectAlive(anchor)) dropped_platform[platform_waiting++] = anchor;
-    }
-    dropped_platform.resize(platform_waiting);
+    const uint64_t slots = anchors.size();
+    // Nothing reached the spare anchors: the sweep takes them, so none is a
+    // wrap's any more. (The prologue let go of them already, but for a
+    // collection nested in another's callbacks: SpareAnchors.)
+    record->spare_anchors.letGo();
     size_t kept = 0;
     bool released = false;
     for (NodeAnchor* anchor : anchors) {
         if (broker.IsHeapObjectAlive(anchor)) {
-            anchor->index_ = static_cast<uint32_t>(kept);
             anchors[kept++] = anchor;
             continue;
         }
-        anchor->index_ = NodeAnchor::kUnregistered;
         // A dead anchor's fields read as they were until sweeping (cppgc:
         // weak callbacks run before the sweep).
         void* slot = anchor->slot_;
@@ -6837,10 +6879,9 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
     if (ns > record->gc_phases.anchor_weak_ns_max) record->gc_phases.anchor_weak_ns_max = ns;
     if (slots > record->gc_phases.anchor_weak_slots_max) record->gc_phases.anchor_weak_slots_max = slots;
-    // The releases recorded above - and the frees of anchors still waiting
-    // (one a stale word of the stack kept) - are owed to the agent's next
-    // safe point: one flag and one byte, nothing of Zig's runs in the pause.
-    if (released || !dropped.empty() || !dropped_platform.empty()) noteNodeWrappersCollected(record);
+    // The releases recorded above are owed to the agent's next safe point:
+    // one flag and one byte, nothing of Zig's runs in the pause.
+    if (released) noteNodeWrappersCollected(record);
     // Marking is over: the walk's per-collection sets end.
     if (record->node_wrappers && record->node_wrappers_marked) record->node_wrappers_marked(record->node_wrappers);
     // The wrapper caches' weak processing (lane wrap1 b3): every live
@@ -6892,11 +6933,8 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 // TracedNode (TracedHandles::Destroy -> FreeNode; 15.7 then zaps the node and
 // DCHECKs it is no longer in use, :587-590; 13.1.203 CHECKed it) - and records the
 // wrapper's release for the drain, exactly as a full collection's weak
-// processing does (NodeWrapperRegistry::ProcessWeak). The anchor leaves the
-// registry there and is freed after the collection (freeDroppedAnchors: lane
-// wr1 batch 8, the integrator's option (a), 2026-11-09 23:48 UTC) - until
-// then it waited on the C++ heap for the next full collection, which V8
-// schedules rarely.
+// processing does (NodeWrapperRegistry::ProcessWeak). The anchor is the next
+// node wrap's from there (SpareAnchors).
 // Kept nodes are never dropped: a keep's root makes the slot non-droppable
 // (v8_NodeWrapper_Root) - a cppgc::Persistent is not consulted in a scavenge.
 //
@@ -6976,10 +7014,10 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         }
 #ifndef NDEBUG
         // A kept node's slot is non-droppable (v8_NodeWrapper_Root), so V8
-        // never drops a wrapper whose anchor a keep's root holds - freeing
-        // that anchor would leave the root naming freed memory.
+        // never drops a wrapper whose anchor a keep's root holds - an anchor
+        // another wrap could take would leave the root keeping its node.
         if (anchor->roots_ != 0) {
-            fprintf(stderr, "v8_wrapper: ResetRoot for a kept node's wrapper (%u roots on its anchor)\n", anchor->roots_);
+            fprintf(stderr, "v8_wrapper: ResetRoot for a kept node's wrapper (%zu roots on its anchor)\n", static_cast<size_t>(anchor->roots_));
             abort();
         }
 #endif
@@ -6988,20 +7026,14 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         IsolateData* record = isolateData(isolate_);
         if (!record) return;
         record->node_wrappers_dropped += 1;
-        // The anchor is garbage now: its wrapper is dead, its slot cleared,
-        // and no root holds it. It leaves the registry here - O(1), the
-        // registry's own bookkeeping, no V8 call and no C++-heap allocation
-        // (V8 forbids both: ProcessYoungObjects enters cppgc's no-GC and
-        // disallow-GC scopes around ResetRoot) - and waits on the record for
-        // its free, which cppgc allows only outside a collection: the drain
-        // (freeDroppedAnchors).
-        if (NodeWrapperRegistry* registry = record->node_anchors.Get()) {
-            registry->remove(anchor);
-            record->dropped_anchors.push_back(anchor);
-        }
+        // The anchor names nothing now and nothing names it - its wrapper is
+        // dead, no root holds it - so the next wrap of a node may have it
+        // (two words written: no V8 call and no C++-heap allocation, which V8
+        // forbids here).
+        record->spare_anchors.add(anchor);
         if (record->node_wrappers && record->node_wrapper_collected) record->node_wrapper_collected(record->node_wrappers, slot);
-        // The anchor's free and the wrapper's release are owed to the agent's
-        // next safe point (one flag and one byte: no V8 call, no allocation).
+        // The wrapper's release is owed to the agent's next safe point (one
+        // flag and one byte: no V8 call, no allocation).
         noteNodeWrappersCollected(record);
     }
 
@@ -7012,10 +7044,10 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// V8 requires, it frees the TracedNode - the anchor severed, and the
     /// record handed to its cache (wrapper_cache.zig `dropped`: out of the
     /// cache's map, its finalizer onto the agent's queue - bookkeeping, no
-    /// V8 call but the queue push, no C++-heap allocation). The anchor is
-    /// garbage from here and waits for its free at the agent's drain, with
-    /// the node anchors (freeDroppedAnchors); its pointer-table entry is
-    /// counted with theirs (reportDroppedTableEntries). A wrapper the cache
+    /// V8 call but the queue push, no C++-heap allocation). The anchor is the
+    /// next such wrap's from here (SpareAnchors); its pointer-table entry is
+    /// counted with the node wrappers' (reportDroppedTableEntries). A wrapper
+    /// the cache
     /// keeps (pending activity, a window's Location) is held by a strong
     /// handle beside the reference, so V8 never offers it here.
     void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
@@ -7029,7 +7061,7 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         IsolateData* record = isolateData(isolate_);
         if (!record) return;
         record->node_wrappers_dropped += 1;
-        record->dropped_platform_anchors.push_back(anchor);
+        record->spare_anchors.add(anchor);
         if (record->platform_wrapper_dropped) record->platform_wrapper_dropped(record->platform_wrappers, cell);
         noteNodeWrappersCollected(record);
     }
@@ -7062,111 +7094,6 @@ static void installNodeWrapperRootsHandler(Isolate* isolate) {
     isolate->SetEmbedderRootsHandler(record->roots_handler.get());
 }
 
-/// Whether the C++ heap holding `handle` is collecting: in its atomic pause,
-/// marking, or sweeping - when cppgc refuses an explicit free and returns
-/// without freeing (15.7.112.43 src/heap/cppgc-internal/explicit-management.cc:21-35
-/// InGC: `in_atomic_pause() || marker() || sweeper().IsSweepingInProgress()`).
-/// The public HeapState reads the same three, with one difference: IsMarking
-/// is `marker() && marker->IsMarking()`. The two agree wherever a drain runs:
-/// the marker exists from MarkCompactCollector::StartMarking
-/// (CppHeap::InitializeMarking) and is_marking_ from CppHeap::StartMarking,
-/// and no embedder callback runs between them - an incremental start calls
-/// the prologue callbacks before both and the epilogue callbacks after both
-/// (incremental-marking.cc IncrementalMarking::StartMarkingMajor, heap.cc:3817-3825),
-/// an atomic one calls the prologue before Prepare; the marker goes in the
-/// atomic pause (CppHeap::FinishMarkingAndProcessWeakness) right after
-/// is_marking_ (MarkerBase::LeaveAtomicPause).
-static bool cppHeapCollecting(const cppgc::HeapHandle& handle) {
-    return cppgc::subtle::HeapState::IsInAtomicPause(handle) || cppgc::subtle::HeapState::IsMarking(handle) ||
-           cppgc::subtle::HeapState::IsSweeping(handle);
-}
-
-/// The anchors whose wrapper a young-generation collection dropped
-/// (NodeWrapperRootsHandler::ResetRoot) are freed: cppgc::subtle::
-/// FreeUnreferencedObject, the C++ heap's explicit free - Blink's only use is
-/// its collection backings (HeapVectorBacking::Free, HeapHashTableBacking::
-/// Free; third_party/blink/renderer/platform/heap/heap_allocator_impl.h,
-/// Chromium 145.0.7608.0), whose memory it returns to the page's linear
-/// allocation buffer or free list. Run from the drain, outside any
-/// collection's atomic pause.
-///
-/// The embedder's guarantee, "no other reference" (explicit-management.h):
-/// - its wrapper is dead - V8 dropped it, and ResetRoot cleared the anchor's
-///   slot;
-/// - no root: a kept node's slot is non-droppable, so its wrapper is never
-///   dropped (ResetRoot checks it in Debug);
-/// - the registry let go of it in ResetRoot, and this list is the only
-///   other pointer to it - emptied here, or by the weak processing when a
-///   full collection takes the anchor first;
-/// - the dead wrapper's CppHeapPointerTable entry still holds the anchor's
-///   address, as a number nothing reads: the wrapper is unreachable, so no
-///   unwrap and no marker visits it, and the table frees the unmarked entry
-///   at the next full collection without reading its payload (15.7.112.43
-///   src/sandbox/cppheap-pointer-table.cc:16 CppHeapPointerTable::SweepAndCompact,
-///   called only from mark-compact.cc:3419; a scavenge never touches the
-///   table). An entry is born unmarked outside a marking cycle
-///   (cppheap-pointer-table-inl.h:17-31, :143-147: mark_as_alive only while
-///   the space allocates black), so a dead wrapper's entry goes at the FIRST
-///   full collection after it - 13.1.203 born-marked every entry and kept it
-///   for two (fixed upstream in 60611ef018b; lane wr1 batch 10);
-/// - a stale word of the stack naming it is harmless: a conservative scan
-///   ignores free-list entries and the linear allocation buffer
-///   (BasePage::TryObjectHeaderFromInnerAddress).
-///
-/// While the C++ heap collects, cppgc refuses (cppHeapCollecting): each
-/// refusal is counted and the anchors wait for the next drain - or for the
-/// next full collection, which takes them (ProcessWeak drops them here).
-/// Newest first: each anchor that ends at the linear allocation buffer's
-/// start goes back into it (explicit-management.cc), so a run allocated
-/// together and dropped together is reused by bump allocation.
-static void freeDroppedAnchors(IsolateData* record) {
-    std::vector<NodeAnchor*>& dropped = record->dropped_anchors;
-    std::vector<PlatformAnchor*>& dropped_platform = record->dropped_platform_anchors;
-    if (dropped.empty() && dropped_platform.empty()) return;
-    void* any = dropped.empty() ? static_cast<void*>(dropped_platform.front()) : static_cast<void*>(dropped.front());
-    cppgc::HeapHandle& heap = cppgc::internal::BasePageHandle::FromPayload(any)->heap_handle();
-    if (cppHeapCollecting(heap)) {
-        record->node_anchor_frees_deferred += dropped.size() + dropped_platform.size();
-        return;
-    }
-    for (auto it = dropped.rbegin(); it != dropped.rend(); ++it) {
-        NodeAnchor* anchor = *it;
-#ifndef NDEBUG
-        if (anchor->slot_ || anchor->index_ != NodeAnchor::kUnregistered || anchor->roots_ != 0) {
-            fprintf(stderr, "v8_wrapper: freeing a node anchor that is still in use\n");
-            abort();
-        }
-#endif
-        cppgc::subtle::FreeUnreferencedObject(heap, *anchor);
-    }
-    // A platform object's anchor (lane wrap1 b3) by the same guarantee: its
-    // wrapper is dead and ResetRoot severed it, its cache's record no longer
-    // names it (the record never did: the anchor names the record), and this
-    // list is the only pointer to it.
-    for (auto it = dropped_platform.rbegin(); it != dropped_platform.rend(); ++it) {
-        PlatformAnchor* anchor = *it;
-#ifndef NDEBUG
-        if (anchor->link_ != 0) {
-            fprintf(stderr, "v8_wrapper: freeing a platform anchor that is still in use\n");
-            abort();
-        }
-#endif
-        cppgc::subtle::FreeUnreferencedObject(heap, *anchor);
-    }
-    record->node_anchors_freed += dropped.size() + dropped_platform.size();
-    dropped.clear();
-    dropped_platform.clear();
-    // The lists follow the drops down, as the registry does.
-    if (dropped.capacity() > NodeWrapperRegistry::kShrinkFloor) {
-        std::vector<NodeAnchor*>().swap(dropped);
-        dropped.reserve(NodeWrapperRegistry::kShrinkFloor);
-    }
-    if (dropped_platform.capacity() > NodeWrapperRegistry::kShrinkFloor) {
-        std::vector<PlatformAnchor*>().swap(dropped_platform);
-        dropped_platform.reserve(NodeWrapperRegistry::kShrinkFloor);
-    }
-}
-
 // ---- The pointer-table entries dropped wrappers leave (lane wr1 b11) ----
 //
 // A node wrapper is Wrapped (v8::Object::Wrap): V8 keeps its anchor's address
@@ -7185,8 +7112,8 @@ static void freeDroppedAnchors(IsolateData* record) {
 // thread_state.cc:38-66, Chromium 157) - and the C++ heap's growth is what
 // V8's limits see (src/heap/cppgc-js/cpp-heap.cc:1094-1150,
 // CppHeap::ReportBufferedAllocationSizeIfPossible): the collection that
-// frees those objects sweeps their entries. Crane frees a dropped wrapper's
-// anchor at once (`freeDroppedAnchors`) and its node by the counts (WebKit's
+// frees those objects sweeps their entries. In Crane the next wrap takes a
+// dropped wrapper's anchor (SpareAnchors) and its node goes by the counts (WebKit's
 // model: a dead wrapper's Weak is finalized at its block's sweep,
 // Source/JavaScriptCore/heap/WeakBlock.cpp:176-199, and the node is
 // reference-counted), so nothing V8 counts grows, no collection is asked
@@ -7203,8 +7130,8 @@ static void freeDroppedAnchors(IsolateData* record) {
 // GC objects", Source/JavaScriptCore/heap/Heap.h:448-459, WebKit main
 // b7262265dfd). NEITHER Blink nor WebKit reports its wrapper table, and the
 // reason Crane does what neither does is stated here because the user's
-// standard is the browsers' behaviour: neither frees the wrapper's native
-// half ahead of the collector; Crane does, and this is the account of what
+// standard is the browsers' behaviour: neither lets go of the wrapper's
+// native half ahead of the collector; Crane does, and this is the account of what
 // that leaves behind. (The alternative that IS Blink's shape - keep every
 // dropped anchor until a full collection - was the redesign's state before
 // lane wr1 b8 and cost 32 bytes a dropped wrapper instead of 8.) V8's own
@@ -7268,9 +7195,13 @@ static void takeBackTableEntries(IsolateData* record, Isolate* isolate) {
 }
 
 /// Before every full collection (kGCTypeMarkSweepCompact; an incremental
-/// one calls it when its marking starts and again before its atomic pause).
-static void tableEntriesPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
-    takeBackTableEntries(static_cast<IsolateData*>(data), isolate);
+/// one calls it when its marking starts and again before its atomic pause):
+/// the table is about to be swept, and the spare anchors with the C++ heap
+/// (SpareAnchors).
+static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+    IsolateData* record = static_cast<IsolateData*>(data);
+    record->spare_anchors.letGo();
+    takeBackTableEntries(record, isolate);
 }
 
 // ---- What the instances behind non-node wrappers hold (lanes wrap1 b3, dm3) ----
@@ -7505,15 +7436,13 @@ extern "C" uint64_t v8_Debug_WrappedInstanceDeadBytes(Isolate* isolate) {
 }
 
 /// The agent's drain, now: V8 is told of the table entries the dropped
-/// wrappers left, the anchors scavenges dropped are freed, and the releases
-/// its collections recorded go (the Zig side defers them while a walk holds
-/// the agent's teardowns). Only from the agent's safe point
+/// wrappers left, and the releases its collections recorded go (the Zig side
+/// defers them while a walk holds the agent's teardowns). Only from the agent's safe point
 /// (`runQueuedFinalizers`) - never inside a collection or one of V8's GC
 /// callbacks.
 static void drainNodeWrappers(IsolateData* record) {
     reportDroppedTableEntries(record);
     reportWrappedInstances(record);
-    freeDroppedAnchors(record);
     if (record->node_wrappers && record->node_wrappers_drain) record->node_wrappers_drain(record->node_wrappers);
 }
 
@@ -7557,19 +7486,6 @@ static void noteNodeWrappersCollected(IsolateData* record) {
     oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask | record->batch_owed_mask);
 }
 
-/// Node anchors whose free cppgc refused - its lazy sweep was running
-/// (`freeDroppedAnchors`) - are owed another try once a platform task has
-/// run: V8 15.7's C++ heap finishes its sweep in foreground tasks
-/// (src/heap/cppgc-internal/sweeper.cc:1028-1075, :1553-1576), so the pump
-/// that ran one is where the refused free can succeed
-/// (v8_Platform_PumpMessageLoop). Otherwise they wait for the next
-/// collection that records anything, or for the full collection that takes
-/// them (ProcessWeak).
-static void oweWaitingAnchorFrees(Isolate* isolate) {
-    IsolateData* record = isolateData(isolate);
-    if (record && (!record->dropped_anchors.empty() || !record->dropped_platform_anchors.empty())) noteNodeWrappersCollected(record);
-}
-
 /// The isolate's node wrapper registry (IsolateData::node_wrappers), or null
 /// before the first node wrap and for an isolate this file did not make.
 extern "C" void* v8_Isolate_NodeWrappers(Isolate* isolate) {
@@ -7589,9 +7505,9 @@ extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, voi
     CppHeap* heap = isolate->GetCppHeap();
     if (!heap) return false;
     record->node_anchors = cppgc::MakeGarbageCollected<NodeWrapperRegistry>(heap->GetAllocationHandle(), record);
-    // The dropped wrappers' table entries leave V8's account as a full
-    // collection begins (`reportDroppedTableEntries`).
-    isolate->AddGCPrologueCallback(tableEntriesPrologue, record, kGCTypeMarkSweepCompact);
+    // A full collection begins: the spare anchors are its to take, and the
+    // dropped wrappers' table entries leave V8's account.
+    isolate->AddGCPrologueCallback(droppedWrappersPrologue, record, kGCTypeMarkSweepCompact);
     record->node_wrappers = registry;
     record->node_wrapper_collected = collected;
     record->node_wrappers_drain = drain;
@@ -7634,8 +7550,8 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 /// object - a wrapper the binding made from an interface's instance template,
 /// or the receiver V8 made for a constructor's NewTarget; a legacy platform
 /// object's proxy stands for its target - reaches `instance` from here. Its
-/// anchor is made on the isolate's C++ heap and the object Wrapped with it: a
-/// HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
+/// anchor is a spare one (SpareAnchors) or made on the isolate's C++ heap,
+/// and the object is Wrapped with it: a HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
 /// from which a collection that marks the wrapper traces the nodes the
 /// instance holds once the realm's cache has taken the wrapper; a
 /// PlatformAnchor otherwise. A realm's global, whose template keeps internal
@@ -7657,13 +7573,21 @@ extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, vo
     }
     CppHeap* heap = isolate->GetCppHeap();
     if (!heap || !wrappable->IsApiWrapper()) return false;
+    IsolateData* record = isolateData(isolate);
+    PlatformAnchor* anchor = record ? record->spare_anchors.takePlatform(instance, holds_nodes) : nullptr;
+    if (anchor) {
+        record->node_anchors_reused += 1;
+    } else {
+        if (holds_nodes) {
+            anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
+        } else {
+            anchor = cppgc::MakeGarbageCollected<PlatformAnchor>(heap->GetAllocationHandle(), instance);
+        }
+        if (record) record->node_anchors_made += 1;
+    }
     if (holds_nodes) {
-        HolderAnchor* anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
-        if (IsolateData* record = isolateData(isolate)) record->node_anchors_made += 1;
         Object::Wrap<kHolderAnchorTag>(isolate, wrappable, anchor);
     } else {
-        PlatformAnchor* anchor = cppgc::MakeGarbageCollected<PlatformAnchor>(heap->GetAllocationHandle(), instance);
-        if (IsolateData* record = isolateData(isolate)) record->node_anchors_made += 1;
         Object::Wrap<kPlatformAnchorTag>(isolate, wrappable, anchor);
     }
     return true;
@@ -7903,10 +7827,10 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
 ///    collection must not name a record its finalizer frees (the dead
 ///    anchor of a full collection is written too: it is unswept memory of
 ///    the C++ heap's, and the sweep reads nothing of its fields);
-/// 3. in a YOUNG collection the anchor is listed for its free at the agent's
-///    drain and its pointer-table entry counted (freeDroppedAnchors,
-///    reportDroppedTableEntries), as resetPlatformRoot does for a traced
-///    record's. A full collection's sweep takes it. The two are told apart
+/// 3. in a YOUNG collection the anchor is the next wrap's (SpareAnchors) and
+///    its pointer-table entry counted (reportDroppedTableEntries), as
+///    resetPlatformRoot does for a traced record's. A full collection's sweep
+///    takes it. The two are told apart
 ///    by the pause recorder's depth: V8 runs first passes between a
 ///    mark-compact's prologue and epilogue callbacks (heap.cc:1514, :2344,
 ///    :1621) and a scavenge calls neither. (A young collection nested in
@@ -7941,7 +7865,7 @@ static void platformAnchorFirstPass(const WeakCallbackInfo<PlatformAnchor>& info
     if (!record) return;
     if (record->gc_pauses.depth == 0) {
         record->node_wrappers_dropped += 1;
-        record->dropped_platform_anchors.push_back(anchor);
+        record->spare_anchors.add(anchor);
         noteNodeWrappersCollected(record);
     }
     // Made strong since V8 queued this pass (v8_WrapperCell_Disarm found the
@@ -8410,18 +8334,18 @@ extern "C" bool v8_NodeWrapper_Wrappable(Isolate* isolate, Global<Object>* box) 
     return object->IsApiWrapper();
 }
 
-/// The node wrap's steps 3-6 (design 4.2; step 1, the count, and step 2, the
+/// The node wrap's steps 3-5 (design 4.2; step 1, the count, and step 2, the
 /// object - `box`, a fresh `new Global<Object>` the binding made from the
-/// interface's template, with no internal field - are the caller's): the
-/// anchor is made, `box`'s object is Wrapped with it, the node's empty
-/// `slot` takes the object as a TracedReference, and the anchor joins the
-/// registry. `box` stays the caller's, holding the wrapper strongly until it
-/// disposes it: no collection can take the wrapper meanwhile.
+/// interface's template, with no internal field - are the caller's): a spare
+/// anchor (SpareAnchors) or a new one takes the slot, `box`'s object is
+/// Wrapped with it, and the node's empty `slot` takes the object as a
+/// TracedReference. `box` stays the caller's, holding the wrapper strongly
+/// until it disposes it: no collection can take the wrapper meanwhile.
 ///
 /// No collection sees a half-made wrapper: the anchor's allocation is the
 /// only one that can collect, and it runs before the anchor exists - the
 /// object then reaches nothing of the node, and the slot is still empty.
-/// From the Wrap on nothing allocates on either heap (the registry's
+/// From the anchor on nothing allocates on either heap (the registry's
 /// capacity is reserved first; a TracedNode block is malloc). The
 /// TracedReference is made by assignment (Reset), whose store applies V8's
 /// marking barrier when a collection is marking (TracedReferenceStoreMode
@@ -8443,21 +8367,28 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
         Local<Value> target = object.As<Proxy>()->GetTarget();
         if (target->IsObject()) wrappable = target.As<Object>();
     }
-    // Room for the anchor before anything is made (the push_back below must
-    // not allocate), grown geometrically: an exact reserve(size + 1) per wrap
-    // copied the whole vector at every node wrap - quadratic in the live
-    // anchors (the perf pair's dom.create-element ran 9.6x, gc_bench's
-    // wrapper-churn-nogc 4.7x, 83f1e0e187b).
-    if (registry->anchors.size() == registry->anchors.capacity()) {
-        registry->anchors.reserve(std::max<size_t>(NodeWrapperRegistry::kShrinkFloor, registry->anchors.capacity() * 2));
+    // 3. The anchor: one a dropped wrapper left, in the registry already, or
+    //    a new one.
+    NodeAnchor* anchor = record->spare_anchors.takeNode(slot);
+    if (anchor) {
+        record->node_anchors_reused += 1;
+    } else {
+        // Room for it before it is made (the push_back must not allocate),
+        // grown geometrically: an exact reserve(size + 1) per wrap copied the
+        // whole vector at every node wrap - quadratic in the live anchors
+        // (the perf pair's dom.create-element ran 9.6x, gc_bench's
+        // wrapper-churn-nogc 4.7x, 83f1e0e187b).
+        if (registry->anchors.size() == registry->anchors.capacity()) {
+            registry->anchors.reserve(std::max<size_t>(NodeWrapperRegistry::kShrinkFloor, registry->anchors.capacity() * 2));
+        }
+        // A collection this allocation starts runs before the anchor exists.
+        anchor = cppgc::MakeGarbageCollected<NodeAnchor>(heap->GetAllocationHandle(), slot);
+        registry->anchors.push_back(anchor);
+        record->node_anchors_made += 1;
     }
-    // 3. The anchor. A collection this allocation starts runs before it
-    //    exists.
-    NodeAnchor* anchor = cppgc::MakeGarbageCollected<NodeAnchor>(heap->GetAllocationHandle(), slot);
-    record->node_anchors_made += 1;
     NODE_ANCHOR_IN_FRAME(isolate);
-    // 4. The wrapper points at it (WriteBarrier::ForCppHeapPointer marks it
-    //    if the wrapper is already marked).
+    // 4. The wrapper points at it (while a collection marks,
+    //    WriteBarrier::ForCppHeapPointer marks it: SpareAnchors).
     Object::Wrap<kNodeAnchorTag>(isolate, wrappable, anchor);
     // 5. The node's slot holds the wrapper: droppable (design 4.11, P8) -
     //    V8 may reclaim it in a young-generation collection while it is an
@@ -8471,8 +8402,6 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
     } else {
         traced->Reset(isolate, object);
     }
-    // 6. The registry (its index in the anchor: lane wr1 batch 8).
-    registry->add(anchor);
 }
 
 /// A kept node's wrapper becomes a traced root (design 7 P4: "Kept nodes are
@@ -8557,9 +8486,7 @@ extern "C" void v8_NodeWrappers_EndAll(Isolate* isolate, void* registry_data, vo
 /// end): unrooted, collected by the heap's termination with every anchor.
 static void releaseNodeAnchors(IsolateData* record) {
     if (NodeWrapperRegistry* registry = record->node_anchors.Get()) registry->anchors.clear();
-    // Dropped anchors not yet freed go with the heap's termination too.
-    record->dropped_anchors.clear();
-    record->dropped_platform_anchors.clear();
+    record->spare_anchors.letGo();
     record->node_anchors.Clear();
 }
 
@@ -8769,7 +8696,8 @@ extern "C" size_t v8_test_CppHeap_LiveBytes(Isolate* isolate) {
 /// the agent's thread - not atomically, as a requested collection's does
 /// (cpp-heap.cc CppHeap::SelectSweepingType). Whether the C++ heap is still
 /// collecting - sweeping, or marking again - when it returns: what
-/// tests/v8/wr8_anchor_free_test.zig needs to see a free refused.
+/// tests/v8/wr8_anchor_free_test.zig needs to take spare anchors while the
+/// C++ heap sweeps.
 extern "C" bool v8_test_Isolate_CollectUnforced(Isolate* isolate) {
     isolate->MemoryPressureNotification(MemoryPressureLevel::kCritical);
     CppHeap* heap = isolate->GetCppHeap();
