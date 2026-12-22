@@ -268,6 +268,21 @@ pub const Realm = struct {
         comptime on_rejected: fn (*Ctx, Value) void,
         comptime on_dropped: fn (*Ctx) void,
     ) Error!void {
+        return self.reactOn(promise, null, Ctx, ctx, on_fulfilled, on_rejected, on_dropped);
+    }
+
+    /// `react` with steps that run on `object`, when one is given, which the
+    /// promise keeps until they have (`reactKeeping`).
+    pub fn reactOn(
+        self: Realm,
+        promise: Value,
+        object: ?*runtime.Instance,
+        comptime Ctx: type,
+        ctx: *Ctx,
+        comptime on_fulfilled: fn (*Ctx, Value) void,
+        comptime on_rejected: fn (*Ctx, Value) void,
+        comptime on_dropped: fn (*Ctx) void,
+    ) Error!void {
         const Steps = struct {
             const steps: engine.PromiseReactionSteps = .{
                 .fulfilled = fulfilled,
@@ -295,7 +310,7 @@ pub const Realm = struct {
                 on_dropped(@ptrCast(@alignCast(data.?)));
             }
         };
-        engine.reactToPromise(self.ctx, promise.value, &Steps.steps, ctx) catch |err| return fromEngineError(err);
+        (if (object) |kept| engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, ctx, kept) else engine.reactToPromise(self.ctx, promise.value, &Steps.steps, ctx)) catch |err| return fromEngineError(err);
     }
 
     /// `react` with steps on `object` - a controller, a stream - that the
@@ -603,6 +618,11 @@ pub const slot = struct {
     /// TransformStream (both its sides), a tee's source stream (both
     /// branches), a Blob (its stream()).
     pub const source: engine.TracedSlot = .{ .name = "streams:source", .field = 1 };
+    /// A pipe's reader and writer, each the other's (Blink's PipeToEngine
+    /// traces both): with their streams' edges, whatever can still move one end
+    /// of the pipe keeps the other.
+    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader" };
+    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter" };
     /// The TransformStream of a TextDecoderStream, TextEncoderStream,
     /// CompressionStream or DecompressionStream (their [[transform]]).
     pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream", .field = 0 };
@@ -1601,7 +1621,8 @@ pub const Deferred = struct {
     /// `traceHeldNodes` (`traceCapability`) for as long as it keeps this
     /// Deferred, and settles it there, or makes it strong
     /// (`holdCapabilityStrongly`) before it lets it go unsettled - a tee's
-    /// cancelPromise, whose branches are closed first. Blink: ScriptPromiseResolverBase::Trace
+    /// cancelPromise, whose branches are closed first, a pipe's promise, whose
+    /// writer is released first. Blink: ScriptPromiseResolverBase::Trace
     /// visits resolver_, and the resolver is a Member of the writer, the
     /// stream (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
     /// the capability stays strong - a root while its realm is attached, as

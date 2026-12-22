@@ -134,6 +134,14 @@ fn clearStoredError(stream: *Stream) void {
     stream.has_stored_error = false;
 }
 
+/// What the pipe that writes with a writer keeps, traced from the writer for
+/// as long as the pipe runs (streams_readable.zig `PipeState`, which this is a
+/// part of).
+pub const PipeTrace = struct {
+    /// In the collection's atomic pause.
+    trace: *const fn (self: *const PipeTrace, tracer: *engine.Tracer) void,
+};
+
 /// § 5.3.2 WritableStreamDefaultWriter internal slots.
 pub const Writer = struct {
     /// Kept in the object's own State (runtime.OwnState).
@@ -146,6 +154,8 @@ pub const Writer = struct {
     stream: ?*runtime.Instance = null,
     closed_promise: js.LazyPromise,
     ready_promise: js.LazyPromise,
+    /// The pipe this is the writer of.
+    pipe: ?*const PipeTrace = null,
 
     pub fn deinit(self: *Writer) void {
         self.closed_promise.deinit();
@@ -159,6 +169,7 @@ pub const Writer = struct {
         const self = writerOf(instance) orelse return;
         self.closed_promise.trace(tracer);
         self.ready_promise.trace(tracer);
+        if (self.pipe) |pipe| pipe.trace(pipe, tracer);
     }
 };
 
