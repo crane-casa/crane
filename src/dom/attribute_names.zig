@@ -597,14 +597,14 @@ pub const NameSet = struct {
 
     /// The attributes in no namespace of these local names, each one of `names`.
     pub fn of(comptime local_names: []const []const u8) NameSet {
-        comptime {
+        return comptime names: {
             var set: NameSet = .{};
             for (local_names) |name| {
                 const index = @backingInt(comptimeLocalId(name));
                 set.words[index / 64] |= @as(u64, 1) << @intCast(index % 64);
             }
-            return set;
-        }
+            break :names set;
+        };
     }
 
     /// This set and `other`'s names.
