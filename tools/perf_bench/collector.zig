@@ -743,6 +743,21 @@ test "#692: a Linux timed record carries the six counters and the OS's waiting c
     try testing.expectEqual(@as(?f64, 0.8333), counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, d) }, "pmu_running_share"));
 }
 
+test "#806: a record says nothing of the context switches when a thread that ended left /proc's sum lower than it was" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{"dom.a"} } };
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &linuxReading(20_000_000, 15_000_000, 1000, 50, .{ .instructions = 1_000_000 }));
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1000, .wall_ms = &.{5.0} }, 330, &linuxReading(50_000_000, 40_000_000, 1300, 31, .{ .instructions = 41_000_000 }));
+    const r = c.records.items[0];
+    try journal.validate(r);
+    try testing.expectEqual(@as(?f64, null), counterOf(r, "context_switches_proc"));
+    try testing.expectEqual(@as(?f64, null), counterOf(r, "context_switches"));
+    // The figures beside it are what they are.
+    try testing.expectEqual(@as(?f64, 300), counterOf(r, "page_faults"));
+}
+
 test "#692: a macOS timed record's counters are what they were - none of the launch's" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

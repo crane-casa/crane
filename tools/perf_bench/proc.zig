@@ -480,6 +480,11 @@ test "a launch's waiting counters (#692): user and system CPU and page faults pe
     after.counted.has_context_switches = false;
     try testing.expectEqual(@as(u64, 5), after.since(&before).context_switches);
     try testing.expect(!after.since(&before).context_switches_counted);
+    // #806: a thread that ended took its count out of /proc's sum, so the
+    // later sum can be the lower one: that is no reading, not "no switches".
+    after.counted.context_switches = 2;
+    try testing.expectEqual(@as(?u64, null), after.since(&before).context_switches);
+    after.counted.context_switches = 8;
     // No launch counters (macOS): none of the launch's figures.
     before.counted = .{};
     after.counted = .{};
