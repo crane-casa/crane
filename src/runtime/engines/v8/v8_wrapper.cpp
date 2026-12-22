@@ -22537,7 +22537,14 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
     {
         TryCatch try_catch(isolate);
         MaybeLocal<Value> result;
-        {
+        const IsolateData* record = isolateData(isolate);
+        if (record && record->host_microtask_suppressions != 0) {
+            // A scope is open further out on this stack - another callback's
+            // call, or a step of the adapter's - so V8's call depth and the
+            // record's count are above 0 already, and stay so past this
+            // call. One more of each, taken back at its end, says nothing.
+            result = function->Call(isolate, context, this_value, call->argc, argv);
+        } else {
             SuppressHostMicrotasks hold_call_depth(isolate);
             result = function->Call(isolate, context, this_value, call->argc, argv);
         }
