@@ -90,6 +90,8 @@ pub const Steps = struct {
     child_insertion: ?ChildInsertion = null,
     child_removing: ?ChildRemoving = null,
     child_moving: ?ChildMoving = null,
+    /// An element's own attribute change steps (dom.attribute_change_steps).
+    attribute_changed: ?@import("attribute_change_steps.zig").Steps = null,
 
     /// The steps of a State chain whose levels declare `levels`, base first: each field a function
     /// that runs every level's in that order (and acted if any did), or the one level's own, or

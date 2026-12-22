@@ -18,6 +18,7 @@
 const std = @import("std");
 const hook = @import("hook.zig");
 const runtime = @import("runtime");
+const attribute_names = @import("attribute_names.zig");
 
 /// The attribute change steps of one element type: given the element, the
 /// attribute's local name, its old value and new value (null when absent),
@@ -30,6 +31,40 @@ pub const Steps = *const fn (
     namespace: ?[]const u8,
 ) void;
 
+/// Which of Element's own steps a change of one name has (D16; the red
+/// state: no name has any, and every change asks by string).
+pub const OwnSteps = packed struct(u16) {
+    references: bool = false,
+    id: bool = false,
+    name: bool = false,
+    slot: bool = false,
+    event_handler: bool = false,
+    style: bool = false,
+    background: bool = false,
+    resource: bool = false,
+    form_association: bool = false,
+    form_past_names: bool = false,
+    form_owner: bool = false,
+    _unused: u5 = 0,
+
+    pub inline fn any(self: OwnSteps) bool {
+        return @as(u16, @bitCast(self)) != 0;
+    }
+};
+
+/// What the name of a changed attribute says about its steps.
+pub const Key = struct {
+    namespaced: bool,
+
+    pub inline fn of(_: attribute_names.NameId, name: *const attribute_names.QualifiedName) Key {
+        return .{ .namespaced = name.namespace_uri != null };
+    }
+
+    pub inline fn own(_: Key) OwnSteps {
+        return .{};
+    }
+};
+
 const Entry = struct {
     /// The element's local name, in the HTML namespace.
     element: []const u8,
@@ -41,6 +76,8 @@ const Entry = struct {
 pub const AttributeSteps = struct {
     change: Steps,
     read: ?*const fn (element: *runtime.Instance) []const u8 = null,
+    /// Whether the step takes the attribute in a namespace too.
+    namespaced: bool = false,
 };
 
 const AttributeEntry = struct {
