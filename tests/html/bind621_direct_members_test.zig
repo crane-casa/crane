@@ -15,122 +15,15 @@
 //!
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
-const builtin = @import("builtin");
 const testing = std.testing;
-const runtime = @import("runtime");
-const engine = @import("engine");
-const browser_mod = @import("browser");
+const isolated_worlds = @import("browser").isolated_worlds;
+const bind621_page = @import("bind621_page.zig");
+const Fixture = bind621_page.Fixture;
+const counts = bind621_page.counts;
+const loopOf = bind621_page.loopOf;
 
-const Browser = browser_mod.Browser;
-const isolated_worlds = browser_mod.isolated_worlds;
-
-const page_url = "http://bind621.test/page.html";
-const page =
-    \\<!doctype html><html><head><title>direct members</title></head><body>
-    \\<p>before</p><div id=a class=x><span>one</span>two<b>three</b></div><p>after</p></body></html>
-;
-
-const Fixture = struct {
-    browser: *Browser,
-    page: u64,
-
-    fn start() !Fixture {
-        const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
-        errdefer browser.deinit();
-        try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
-        const context = browser.current_context orelse return error.NoPage;
-        try context.loadHTML(page, .{ .base_url = page_url });
-        var fixture: Fixture = .{ .browser = browser, .page = browser.hostTraversableId() orelse return error.NoPage };
-        // `held` keeps every node's wrapper: a member whose result has none yet
-        // is the generic callback's to answer.
-        try fixture.expectOk(
-            \\globalThis.el = document.getElementById('a');
-            \\globalThis.doc = document;
-            \\globalThis.span = el.firstChild;
-            \\globalThis.text = span.firstChild;
-            \\globalThis.held = [document];
-            \\for (const n of held) held.push(...n.childNodes);
-            \\globalThis.loose = document.createDocumentFragment();
-            \\loose.append(Object.assign(document.createElement('i'), { id: 'in' }));
-            \\held.push(loose, loose.firstChild);
-            \\globalThis.get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
-            \\globalThis.throwsIn = (type, f) => { try { f(); return 'no throw'; } catch (e) { return e instanceof type ? '' : 'threw ' + e; } };
-            \\'ok'
-        );
-        return fixture;
-    }
-
-    fn stop(self: *Fixture) void {
-        self.browser.deinit();
-    }
-
-    fn realm(self: *Fixture) !runtime.Context {
-        return self.browser.traversableRealm(self.page) orelse error.NoRealm;
-    }
-
-    fn expectOkIn(target: runtime.Context, source: []const u8) !void {
-        const answer = try engine.evaluateClassicScriptToString(target, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignoreReport });
-        defer testing.allocator.free(answer);
-        testing.expectEqualStrings("ok", answer) catch |err| {
-            std.debug.print("script: {s}\n", .{source});
-            return err;
-        };
-    }
-
-    /// Run `source` in the page, which must answer "ok".
-    fn expectOk(self: *Fixture, source: []const u8) !void {
-        return expectOkIn(try self.realm(), source);
-    }
-
-    /// The adapter's diagnostics counter `name`, read in the page's realm.
-    fn counter(self: *Fixture, comptime name: []const u8) !i64 {
-        const Read = struct {
-            value: i64 = -1,
-            fn steps(data: ?*anyopaque) void {
-                const read: *@This() = @ptrCast(@alignCast(data.?));
-                const counters = engine.diagnosticCounters(testing.allocator) catch return;
-                defer testing.allocator.free(counters);
-                for (counters) |c| if (std.mem.eql(u8, c.name, name)) {
-                    read.value = c.value;
-                };
-            }
-        };
-        var read: Read = .{};
-        try engine.runInRealm(try self.realm(), Read.steps, &read);
-        if (read.value < 0) return error.NoSuchCounter;
-        return read.value;
-    }
-
-    /// The agent's binding entries so far (runtime.gc.TeardownProbe, a test
-    /// build's count of `enterAlgorithm`: one per bracketed binding call).
-    fn bindingEntries(self: *Fixture) !u64 {
-        const agent = self.browser.getAgent() orelse return error.NoAgent;
-        const queue = engine.deferredTeardownOf(agent) orelse return error.NoQueue;
-        return queue.probe.binding_entries;
-    }
-
-    fn collect(self: *Fixture) !void {
-        const Collect = struct {
-            fn steps(data: ?*anyopaque) void {
-                engine.requestGarbageCollection(@ptrCast(@alignCast(data.?)));
-            }
-        };
-        for (0..3) |_| try engine.runInRealm(try self.realm(), Collect.steps, self.browser.getAgent() orelse return error.NoAgent);
-    }
-};
-
-fn ignoreReport(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
-
-const counts = builtin.mode == .debug;
-
-/// `body`, a statement that makes one member call and adds to `k` when it read
-/// what it should, run 100 times; the script answers "ok" when all 100 did.
-fn loopOf(comptime body: []const u8) []const u8 {
-    return "(() => {\nlet k = 0;\nfor (let i = 0; i < 100; i++) { " ++ body ++ " }\nreturn k === 100 ? 'ok' : 'k=' + k;\n})()";
-}
-
-/// Every direct member, one call each: each is one count. codegen's list has
-/// the same twenty-seven (a test below reads the interfaces).
+/// Every direct member of a node, one call each: each is one count. (Those of
+/// an object that is no node: bind621_object_members_test.zig.)
 const direct_members = [_][]const u8{
     "if (el.nodeType === 1) k++;",
     "if (el.isConnected) k++;",
@@ -209,7 +102,7 @@ const generic_calls = [_][]const u8{
     "try { el.contains(7); } catch (e) { k++; }",
     "try { el.contains(new Proxy(span, {})); } catch (e) { k++; }",
     "try { el.isSameNode('x'); } catch (e) { k++; }",
-    "if (el.childNodes.length === 3) k++;",
+    "if (el.textContent === 'onetwothree') k++;",
     // A name to lowercase, a text the table does not keep, an argument to convert, one that is missing.
     "if (el.getAttribute('ID') === 'a') k++;",
     "if (el.hasAttribute('CLASS')) k++;",
@@ -231,7 +124,7 @@ test "a call the direct path does not know never counts, and a direct member's o
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
-    // Reading `childNodes` and the getters makes no direct call either.
+    // Finding the getters makes no direct call either.
     inline for (generic_calls) |body| {
         const before = try fixture.counter("direct_member_calls");
         try fixture.expectOk(comptime loopOf(body));

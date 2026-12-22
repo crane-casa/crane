@@ -160,6 +160,8 @@ test "OwnState: a level's state is its instance's own, beside the other levels' 
     try testing.expectEqual(@as(u32, 0b111), leaf_state.base.base._live);
     try testing.expectEqual(leaf_mid, MidOwn.get(leaf).?);
     try testing.expectEqual(mid_mid, MidOwn.get(mid).?);
+    // The same state for a reader that has the State of that level itself.
+    try testing.expectEqual(@as(?*const @TypeOf(leaf_mid.*), leaf_mid), MidOwn.ofState(&leaf_state.base));
     try testing.expectEqual(@as(u32, 3), RootOwn.get(leaf).?.listeners);
     try testing.expect(LeafOwn.get(mid) == null);
     try testing.expect(MidOwn.contains(leaf) and !LeafOwn.contains(mid));
@@ -167,7 +169,7 @@ test "OwnState: a level's state is its instance's own, beside the other levels' 
     // Removed: null, and the other levels keep theirs.
     MidOwn.get(leaf).?.deinit();
     MidOwn.remove(leaf);
-    try testing.expect(MidOwn.get(leaf) == null);
+    try testing.expect(MidOwn.get(leaf) == null and MidOwn.ofState(&leaf_state.base) == null);
     try testing.expectEqual(@as(u32, 0b101), leaf_state.base.base._live);
     try testing.expectEqual(leaf_own, LeafOwn.get(leaf).?);
     // Removing again does nothing.
