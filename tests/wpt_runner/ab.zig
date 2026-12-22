@@ -420,6 +420,17 @@ pub fn subtestChanges(arena: Allocator, base: *const build_compare.Run, tip: *co
     return out.items;
 }
 
+/// A change on its line of the report.
+pub fn writeSubtestChange(w: *Io.Writer, s: SubtestChange) !void {
+    try w.print("    {s} :: {s}  {s} -> {s}\n", .{ s.test_id, if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>", s.base, s.tip });
+}
+
+/// The listed files that the production run passed and the bug-finding run did not. Not found yet (GitHub #810).
+pub fn bugOnlyFiles(arena: Allocator, production: *const build_compare.Run, bug_finding: *const build_compare.Run, list: []const []const u8) ![]const []const u8 {
+    _ = .{ arena, production, bug_finding, list };
+    return &.{};
+}
+
 /// The files the A/B changed, sorted: those whose record changed and those
 /// with a test or subtest that changed.
 pub fn changedFiles(arena: Allocator, files: []const FileChange, subtests: []const SubtestChange) ![]const []const u8 {
@@ -1514,7 +1525,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 try writeSides(&report.writer, base_side, tip_side);
                 try report.writer.print("  files whose record changed: {d} ({d} lost subtests, {d} newly blocking, {d} new crashes); tests and subtests that differ: {d}; changed files: {d}; subtests that lost their PASS: {d}\n", .{ files.len, findings.lost_files, findings.newly_blocking, findings.new_crashes, subs.len, changed.len, findings.lost_subtests });
                 for (files) |f| try report.writer.print("  {s}{s} {s}: {s} {d} -> {s} {d}\n", .{ if (f.lost()) "LOST " else if (f.tip_passed > f.base_passed) "GAINED " else "", if (f.newlyBlocking()) "NEWLY-BLOCKING" else "", f.path, f.base_status, f.base_passed, f.tip_status, f.tip_passed });
-                for (subs) |s| try report.writer.print("    {s} :: {s}  {s} -> {s}\n", .{ s.test_id, if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>", s.base, s.tip });
+                for (subs) |s| try writeSubtestChange(&report.writer, s);
                 if (added.len > 0) {
                     const base_name = if (base) |b| b.commit else std.fs.path.basename(opts.base_generation.?);
                     const added_crashes = try writeAdded(arena, &report.writer, added, tip_records, base_name);
@@ -1900,6 +1911,46 @@ test "the comparison: files that lost subtests, newly blocking or crashing, and 
     try testing.expectEqualStrings("url/a.any.js", changed[0]);
     // y went PASS -> FAIL: one subtest lost, counted with the files.
     try testing.expectEqual(@as(u32, 1), Findings.of(files, subs).lost_subtests);
+}
+
+test "a subtest whose name has line breaks is one line of the report (GitHub #809)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var text: Io.Writer.Allocating = .init(arena.allocator());
+    const change: SubtestChange = .{ .source = "html/a.html", .test_id = "/html/a.html", .subtest = "\n  popups escape the sandbox if\r\n\tallow-popups is used", .base = "PASS", .tip = "MISSING" };
+    try writeSubtestChange(&text.writer, change);
+    try testing.expectEqualStrings("    /html/a.html :: \\n  popups escape the sandbox if\\r\\n\\tallow-popups is used  PASS -> MISSING\n", text.written());
+    text.clearRetainingCapacity();
+    try writeSubtestChange(&text.writer, .{ .source = "html/a.html", .test_id = "/html/a.html", .subtest = "", .base = "OK", .tip = "TIMEOUT" });
+    try testing.expectEqualStrings("    /html/a.html :: <test>  OK -> TIMEOUT\n", text.written());
+}
+
+test "what the production run passed and the bug-finding run did not is run again on that build: the listed files, once each (GitHub #810)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = [_][]const u8{ "dom/both.html", "dom/file.html", "url/sub.any.js", "dom/other-way.html" };
+    var production: build_compare.Run = .{};
+    var bug: build_compare.Run = .{};
+    for ([_]struct { run: *build_compare.Run, records: [5]journal.Record }{
+        .{ .run = &production, .records = .{ rec("dom/both.html", .timeout, 0, 0), rec("dom/file.html", .ok, 1, 0), rec("url/sub.any.js", .ok, 2, 0), rec("dom/other-way.html", .ok, 0, 1), rec("dom/not-listed.html", .ok, 1, 0) } },
+        .{ .run = &bug, .records = .{ rec("dom/both.html", .timeout, 0, 0), rec("dom/file.html", .timeout, 0, 0), rec("url/sub.any.js", .ok, 1, 1), rec("dom/other-way.html", .ok, 1, 0), rec("dom/not-listed.html", .crash, 0, 0) } },
+    }) |side| for (side.records) |r| try side.run.files.put(a, r.path, r.status);
+    try production.addStream(a,
+        \\{"test":"/url/sub.any.html","status":"OK","subtests":[{"name":"x","status":"PASS"}]}
+        \\{"test":"/url/sub.any.worker.html","status":"OK","subtests":[{"name":"x","status":"PASS"}]}
+        \\{"test":"/dom/other-way.html","status":"OK","subtests":[{"name":"y","status":"FAIL"}]}
+    );
+    try bug.addStream(a,
+        \\{"test":"/url/sub.any.html","status":"OK","subtests":[{"name":"x","status":"TIMEOUT"}]}
+        \\{"test":"/url/sub.any.worker.html","status":"OK","subtests":[{"name":"x","status":"FAIL"}]}
+        \\{"test":"/dom/other-way.html","status":"OK","subtests":[{"name":"y","status":"PASS"}]}
+    );
+    const again = try bugOnlyFiles(a, &production, &bug, &list);
+    try testing.expectEqual(@as(usize, 2), again.len);
+    try testing.expectEqualStrings("dom/file.html", again[0]);
+    try testing.expectEqualStrings("url/sub.any.js", again[1]);
+    try testing.expectEqual(@as(usize, 0), (try bugOnlyFiles(a, &production, &production, &list)).len);
 }
 
 test "a subtest that loses its PASS is a finding even when its file's passed count rises (lesson workflow-a-per-file-ab-hides-subtest-losses)" {
