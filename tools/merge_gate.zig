@@ -204,7 +204,11 @@
 //! each such member's own tip against the same base - each gate rules what
 //! its own tree shows, and one no member's tree reproduces is main's, ruled
 //! as any loss (`attributeTrainFinding`; merge_gate prints each missing
-//! run). The cost pair is never a train's: a cost row must be attributable
+//! run). A finding of the production build whose file the train's own tree
+//! passes in every one of the A/B's re-runs (three at least, read from
+//! `rerun<N>-tip/journal.jsonl` beside its log) needs no member's tree: it is
+//! ruled at once as a chance failure (`rerunsPass`, lane rerun1, GitHub
+//! #786). The cost pair is never a train's: a cost row must be attributable
 //! to one lane's diff (`costRunProblem`). The red and the targeted runs are
 //! each lane's own.
 //!
@@ -2787,6 +2791,9 @@ pub const BugGate = struct {
     new_lines: []const []const u8 = &.{},
     /// Whether NEW line `i` is a subtest PASS in one build and FAIL in the other.
     new_flips: []const bool = &.{},
+    /// Whether NEW line `i` is a result the bug-finding build passed and the
+    /// production build did not: the production run's own failure.
+    new_production: []const bool = &.{},
     /// A `WRONG BUILD` line: a journal is not the side it was given as.
     wrong_build: bool = false,
     /// `intermittent: seen|clean <test>\t<subtest>`: build_compare's note on
@@ -2796,6 +2803,11 @@ pub const BugGate = struct {
     intermittent_seen: u32 = 0,
     intermittent_clean: u32 = 0,
 };
+
+/// A subtest that passed, or a file that finished.
+fn passedStatus(status: []const u8) bool {
+    return mem.eql(u8, status, "PASS") or mem.eql(u8, status, "OK");
+}
 
 fn isHandleProblem(l: []const u8) bool {
     return mem.indexOf(u8, l, "handle gate: NOT RUN") != null or mem.indexOf(u8, l, "handle gate: NOT RECONCILED") != null;
@@ -2807,6 +2819,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
     var crashes: std.ArrayList([]const u8) = .empty;
     var new_lines: std.ArrayList([]const u8) = .empty;
     var new_flips: std.ArrayList(bool) = .empty;
+    var new_production: std.ArrayList(bool) = .empty;
     var in_new = false;
     var n = first_line;
     var lines = mem.splitScalar(u8, text, '\n');
@@ -2859,11 +2872,13 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
             const production = it.next() orelse "";
             const bug_finding = it.next() orelse "";
             try new_flips.append(arena, (mem.eql(u8, production, "PASS") and mem.eql(u8, bug_finding, "FAIL")) or (mem.eql(u8, production, "FAIL") and mem.eql(u8, bug_finding, "PASS")));
+            try new_production.append(arena, passedStatus(bug_finding) and !passedStatus(production));
         }
     }
     g.crashes = crashes.items;
     g.new_lines = new_lines.items;
     g.new_flips = new_flips.items;
+    g.new_production = new_production.items;
     return g;
 }
 
@@ -2890,12 +2905,39 @@ pub const AbRun = struct {
     list_file: []const u8 = "",
     list_sha_read: ?[]const u8 = null,
     list_sha_logged: ?[]const u8 = null,
+    /// The rerun step's journals of the tip, `rerun<N>-tip/journal.jsonl`
+    /// beside the log, in order (lane rerun1, GitHub #786): the files the A/B
+    /// changed, run again on the production build in the same window.
+    reruns: []const []const RerunRecord = &.{},
 
     pub fn hasStep(r: AbRun, s: []const u8) bool {
         for (r.steps) |x| if (mem.eql(u8, x, s)) return true;
         return false;
     }
 };
+
+/// One file's record in a re-run's journal (tests/wpt_runner/journal.zig).
+pub const RerunRecord = struct {
+    path: []const u8 = "",
+    status: []const u8 = "",
+    passed: u64 = 0,
+    build: []const u8 = "",
+};
+
+/// A journal's records, one JSON object a line. A line that is none (a run
+/// that was cut off) is no record: the file then counts as not run.
+fn parseRerun(arena: Allocator, text: []const u8) ![]const RerunRecord {
+    var out: std.ArrayList(RerunRecord) = .empty;
+    var lines = mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        const r = std.json.parseFromSliceLeaky(RerunRecord, arena, l, .{ .ignore_unknown_fields = true }) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        try out.append(arena, r);
+    }
+    return out.items;
+}
 
 /// wpt_ab's log lines: START (steps), END (exit), the verify step.
 pub fn parseAbLog(arena: Allocator, run: *AbRun, text: []const u8) !void {
@@ -4429,6 +4471,10 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
             try trains.append(arena, .{ .path = f.path, .parsed = try parseTrain(arena, f.text) });
             continue;
         }
+        // An A/B's re-runs are read with its log, below.
+        if (mem.eql(u8, base, "journal.jsonl") and mem.startsWith(u8, std.fs.path.basename(dir), "rerun")) {
+            if (dirs.contains(std.fs.path.dirname(dir) orelse ".")) continue;
+        }
         if (dirs.contains(dir)) {
             const j = (struct {
                 fn p(a: Allocator, d: []const u8, name: []const u8) ![]const u8 {
@@ -4470,6 +4516,13 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
                     run.bug = try parseBugGate(arena, f.text, 1);
                     run.bug_file = f.path;
                 }
+                var reruns: std.ArrayList([]const RerunRecord) = .empty;
+                while (true) {
+                    const name = try std.fmt.allocPrint(arena, "rerun{d}-tip/journal.jsonl", .{reruns.items.len + 1});
+                    const t = text_of(files, try j(arena, dir, name)) orelse break;
+                    try reruns.append(arena, try parseRerun(arena, t));
+                }
+                run.reruns = reruns.items;
                 try abs.append(arena, run);
             } else if (mem.eql(u8, base, "cost-tip-vs-base.txt")) {
                 var run: CostRun = .{ .dir = dir };
@@ -6294,6 +6347,9 @@ pub const TrainFinding = struct {
     path: []const u8,
     key: []const u8,
     subtest: []const u8 = "",
+    /// Whether the production run is the one that failed: a loss, or a NEW
+    /// difference whose bug-finding side passed.
+    production: bool = true,
 };
 
 /// Whose a train A/B's finding is, for the member `lane` being gated (lane
@@ -6352,6 +6408,28 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
     return false;
 }
 
+/// How many re-runs of the train A/B `run`'s own tip passed the file of
+/// finding `f`, when every one did: three at least, each on the production
+/// build with the base's status and no fewer passes. Null when one did not,
+/// or when the re-runs cannot say: a crash, a result the bug-finding build
+/// alone failed, a file no base record names, or one that also gained a
+/// subtest in the A/B (a record is counts, which would hide the swap).
+fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?usize {
+    if (f.kind == .crash or !f.production or run.reruns.len < 3) return null;
+    const body = try findingPath(arena, f.path);
+    const was = for (run.compare.files) |*x| {
+        if (mem.eql(u8, try findingPath(arena, x.path), body)) break x;
+    } else return null;
+    for (run.compare.subs) |s| if (mem.eql(u8, s.tip, "PASS") and !mem.eql(u8, s.base, "PASS") and mem.eql(u8, try findingPath(arena, s.test_id), body)) return null;
+    for (run.reruns) |records| {
+        const r = for (records) |r| {
+            if (mem.eql(u8, testPathBody(r.path), testPathBody(was.path))) break r;
+        } else return null;
+        if (!mem.eql(u8, r.build, "production") or !mem.eql(u8, r.status, was.base_status) or r.passed < was.base_passed) return null;
+    }
+    return run.reruns.len;
+}
+
 /// Attributes finding `f` of train `t`'s A/B (base `base`) for member
 /// `lane` ([ruling train2-5]): reached by exactly one member's WPT area, that
 /// member's; reached by several, or by none, by a targeted re-run of the
@@ -6359,9 +6437,13 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
 /// alone) against the same base - each member's gate rules what its own
 /// tree shows, and a finding no member's tree reproduces is main's, ruled as
 /// today. A missing targeted run is added to `need`. Never one ruling written
-/// blind into every member's rulings.txt. With no A/B map at the merge base
+/// blind into every member's rulings.txt. A finding the train's own tree does
+/// not repeat needs no member's (GitHub #786): the tree holds every member's
+/// change, so when it passes the finding's file in each of the A/B's re-runs
+/// (`rerunsPass`), no member's change is its cause; it is ruled here as a
+/// chance failure. With no A/B map at the merge base
 /// there are no areas: every finding is ruled here, as before trains.
-pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding, lane: []const u8, base: []const u8, ev_abs: []const AbRun, f: TrainFinding, need: *AttrNeed) !TrainAttribution {
+pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding, lane: []const u8, base: []const u8, ev_abs: []const AbRun, train_run: *const AbRun, f: TrainFinding, need: *AttrNeed) !TrainAttribution {
     if (t.plans.len == 0) return .{ .here = "" };
     const body = try findingPath(arena, f.path);
     var owners: std.ArrayList([]const u8) = .empty;
@@ -6374,6 +6456,8 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         if (mem.eql(u8, owners.items[0], lane)) return .{ .here = "" };
         return .{ .other = try std.fmt.allocPrint(arena, "{s}, not {s}'s", .{ areas.items, lane }) };
     }
+    const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
+    if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree passes its file in all {d} re-runs of the A/B: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
     // Several members' areas, or none: each candidate's own tree decides.
     var cands: std.ArrayList(TrainMember) = .empty;
     for (t.members) |m| {
@@ -6385,7 +6469,6 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         }
         try cands.append(arena, m);
     }
-    const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
     var missing = false;
     var mine_shows = false;
     var shown_by: std.ArrayList(u8) = .empty;
@@ -6504,7 +6587,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
                 continue;
             }
         }
-        if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, .{ .kind = .file, .path = f.path, .key = f.path }, &attr_need)) {
+        if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .file, .path = f.path, .key = f.path }, &attr_need)) {
             .other => |who| {
                 others += 1;
                 try report.note("A/B loss in {s}: {s}:{d}: {s} (the train's A/B: that member's gate rules it)", .{ who, run.compare_file, f.line.line_no, f.line.line });
@@ -6532,7 +6615,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             continue;
         }
         const key = try std.fmt.allocPrint(arena, "{s} :: {s}", .{ s.test_id, s.subtest });
-        if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, .{ .kind = .subtest, .path = s.test_id, .key = key, .subtest = s.subtest }, &attr_need)) {
+        if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .subtest, .path = s.test_id, .key = key, .subtest = s.subtest }, &attr_need)) {
             .other => |who| {
                 others += 1;
                 try report.note("A/B subtest loss in {s}: {s}:{d}: {s} (the train's A/B: that member's gate rules it)", .{ who, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
@@ -6567,7 +6650,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
                 try report.note("bug-finding gate: CRASH {s} decided by the newer {s}", .{ cr, by });
                 continue;
             }
-            if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, .{ .kind = .crash, .path = cr, .key = cr }, &attr_need)) {
+            if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .crash, .path = cr, .key = cr }, &attr_need)) {
                 .other => |who| {
                     try report.note("bug-finding gate: CRASH {s} is in {s} (the train's A/B: that member's gate rules it)", .{ cr, who });
                     continue;
@@ -6593,7 +6676,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
                 try report.note("bug-finding gate: NEW difference {s} decided by the newer {s}", .{ d, by });
                 continue;
             }
-            if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, .{ .kind = .new_difference, .path = d, .key = d }, &attr_need)) {
+            if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .new_difference, .path = d, .key = d, .production = g.new_production[di] }, &attr_need)) {
                 .other => |who| {
                     try report.note("bug-finding gate: NEW difference {s} is in {s} (the train's A/B: that member's gate rules it)", .{ d, who });
                     continue;
@@ -14156,8 +14239,8 @@ test "rerun1: a train A/B's finding that the train's own tree passes in all thre
     }
 
     // The counts could hide a swap when the same file also gained a subtest.
-    const swapped = train2_attrib_compare ++ "    /html/z.html :: r  FAIL -> PASS\n";
-    const swap_files = try withFile(ar, base_files, "train-3333333333/ab/ab-compare.txt", swapped);
+    const swapped = try mem.replaceOwned(u8, ar, train2_attrib_compare, "subtests that differ: 3", "subtests that differ: 4");
+    const swap_files = try withFile(ar, base_files, "train-3333333333/ab/ab-compare.txt", try mem.concat(ar, u8, &.{ swapped, "    /html/z.html :: r  FAIL -> PASS\n" }));
     const s = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, swap_files, good, good)), held_text, wide);
     try testing.expect(reportHas(&s, "MISSING A/B attribution", "html/z.html"));
 
