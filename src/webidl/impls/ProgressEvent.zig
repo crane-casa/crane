@@ -10,14 +10,12 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const ProgressEvent = interfaces.ProgressEvent;
 const Event = interfaces.Event;
 const webidl = @import("webidl");
-const performance_timeline = @import("dom").performance_timeline;
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = ProgressEvent.State;
@@ -127,8 +125,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.base.own.cancelBubble = false;
     state.base.own.returnValue = true; // !canceled_flag
     state.base.own.defaultPrevented = false;
-    // DOM inner event creation step 3: relative to the relevant global.
-    state.base.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
 
     // Create the INHERITED Event internal state and set the initialized flag.
     // Without it dispatchEvent throws InvalidStateError, so the event can be
