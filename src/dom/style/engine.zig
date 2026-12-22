@@ -75,6 +75,7 @@ const ua_sheet = @import("ua_sheet.zig");
 const element_style = @import("element_style.zig");
 const held_style = @import("held_style.zig");
 const read_environment = @import("read_environment.zig");
+const TextFacts = @import("text_facts.zig").TextFacts;
 pub const HeldStyle = held_style.HeldStyle;
 // H-R3-ENGINE-KEY / H-R3-ENGINE-RESOLVE (lane rendering3): Web Animations.
 const animations = struct {
@@ -2871,7 +2872,7 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
 
 /// GitHub #598: whether a walk of the subtree of `root` - innerText's, which
 /// reads each element's style once, from the root down - may take every
-/// style from its element's cache (`walkedStyle`) with no reader opened and
+/// style from its element's cache (`WalkedStyles`) with no reader opened and
 /// nothing prepared: the last such walk resolved nothing, asked for nothing
 /// but its elements' styles, and everything its reads read is where it left
 /// it (`provenRead`). The walk is then as Blink's over its layout tree once
@@ -2886,15 +2887,33 @@ pub fn provenWalk(root: *runtime.Instance) Error!bool {
     return true;
 }
 
-/// The style of `element`, of a walk `provenWalk` answered for, from its
-/// cache: BORROWED, until the next style read. Null when it has none that
-/// stands: the walk begins again, prepared.
-pub inline fn walkedStyle(element: *runtime.Instance) ?*const ComputedStyle {
-    const state = element_style.existingOf(element) orelse return null;
-    const cached = if (state.cached) |*c| c else return null;
-    if (cached.invalidated or cached.@"volatile") return null;
-    return cached.style;
-}
+/// The styles of a walk `provenWalk` answered for, each read from its
+/// element's cache, found from its node: an element's style slot is at one
+/// distance from its NodeBase whatever the element (dom.element_data.
+/// NodeReader), so a read is an addition and three loads, with no call. Only
+/// for a node reached through the tree, as `NodeReader`.
+pub const WalkedStyles = struct {
+    delta: usize,
+
+    /// Null before Element installed its hooks.
+    pub fn find() ?WalkedStyles {
+        return .{ .delta = hooks.elementStyleOffset() orelse return null };
+    }
+
+    /// What rendered text asks of the style of `node`, an element; kept
+    /// beside the style, made now for the first walk that asks. Null when it
+    /// has no style that stands: the walk begins again, prepared.
+    pub inline fn textFacts(self: WalkedStyles, node: *const NodeBase) ?TextFacts {
+        const slot: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        if (builtin.mode == .debug) invariant.assert(slot.* == element_style.existingOf(instanceOf(@constCast(node)).?), @src());
+        const state = slot.* orelse return null;
+        const cached = if (state.cached) |*c| c else return null;
+        if (cached.invalidated or cached.@"volatile") return null;
+        if (!cached.text.known) cached.text = .of(cached.style);
+        if (builtin.mode == .debug) invariant.assert(cached.text == TextFacts.of(cached.style), @src());
+        return cached.text;
+    }
+};
 
 /// Whether the frame showing `window` still has a container that is being
 /// rendered (`hasComputedStyle`), and the viewport `active` - its document's
