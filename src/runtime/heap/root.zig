@@ -33,10 +33,11 @@
 //!   CONFIG_WRITE_AFTER_FREE_CHECK, h_malloc.c:485-503);
 //! - THE TASK-SCOPED QUARANTINE: a block freed on the window agent's thread
 //!   while its event loop runs a task is held until the task ends, or, in a
-//!   task that frees more than the cap, for at least an eighth of the cap's
-//!   later frees (what it promises: `Quarantine`; Chrome's scheduler-loop
-//!   quarantine, scheduler_loop_quarantine.cc:462-518 @ Chromium
-//!   5ae98efaacaf; purged at each task's end, 541ac7163f78);
+//!   task that frees more than the cap, for at least a quarter of the cap's
+//!   later frees, a general block for an eighth (what it promises:
+//!   `Quarantine`; Chrome's scheduler-loop quarantine,
+//!   scheduler_loop_quarantine.cc:462-518 @ Chromium 5ae98efaacaf; purged at
+//!   each task's end, 541ac7163f78);
 //! - THE EMPTY-SPAN CACHE AND DECOMMIT: an emptied span stays committed, and
 //!   is reused first; one empty for `decommit_age_ms` is decommitted when the
 //!   loop is idle (libpas holds small pages 1.5 s on Mac, ad3ad2c6ea70;
@@ -1237,17 +1238,16 @@ const quarantine_inline_spans: usize = 256;
 ///
 /// - IT IS HELD: zeroed (a general block's first 1 KiB), and issued to nobody,
 ///   so a stale pointer to it meets no other object. Until the task ends, if
-///   the task frees less than three quarters of the cap (`Config.
-///   quarantine_cap`).
-/// - FOR AT LEAST AN EIGHTH OF THE CAP'S LATER FREES in a task that frees
-///   more. A page that frees a block and allocates at once to get it back,
-///   with a stale pointer to it still in hand, does not, wherever it stands in
-///   the quarantine when it does this.
-/// - AFTER THAT IT LEAVES AT RANDOM, on its own draw, when what is held would
-///   pass seven eighths of the cap (`Engine.pass`): which block comes back,
-///   and when, does not follow from its neighbours or from the order of the
-///   frees.
-/// - WHAT LEAVES EARLY: a block larger than seven eighths of the cap is not
+///   the task frees less than half the cap (`Config.quarantine_cap`).
+/// - FOR AT LEAST A QUARTER OF THE CAP'S LATER FREES in a task that frees
+///   more, and a general block for an eighth. A page that frees a block and
+///   allocates at once to get it back, with a stale pointer to it still in
+///   hand, does not, wherever it stands in the quarantine when it does this.
+/// - AFTER THAT IT LEAVES AT RANDOM, on its own draw, when what is held passes
+///   the cap, down to three quarters of it (`Engine.pass`): which block comes
+///   back, and when, does not follow from its neighbours or from the order of
+///   the frees.
+/// - WHAT LEAVES EARLY: a block larger than three quarters of the cap is not
 ///   held at all (nor is one larger than the cap in Chromium's); and with no
 ///   memory left for the list, a block it has no room for. The cap holds in
 ///   each case.
@@ -1350,7 +1350,7 @@ const Quarantine = struct {
         q.block_bytes = 0;
         q.old_blocks = 0;
         q.waiting = 0;
-        q.next_mark = Engine.passInterval(cap);
+        q.next_mark = Engine.markInterval(cap);
         q.share = 0;
         q.owed = 0;
         q.settled = 0;
@@ -4717,7 +4717,7 @@ pub const Engine = struct {
     /// interval by itself makes every other old, and a pass must come now: true.
     fn markBlocks(self: *Engine, bytes: usize) bool {
         const q = &self.quarantine;
-        const interval = passInterval(self.config.quarantine_cap);
+        const interval = markInterval(self.config.quarantine_cap);
         q.old_blocks = if (bytes >= interval) q.count - 1 else q.waiting;
         q.waiting = q.count;
         q.next_mark = q.held_bytes + interval;
@@ -4806,64 +4806,81 @@ pub const Engine = struct {
         return true;
     }
 
-    /// The bytes freed between two passes: an eighth of the cap.
+    /// The bytes freed between two passes: a quarter of the cap.
+    ///
+    /// It was an eighth until GitHub #774's batch. Then a pass let 3 of 16 old
+    /// blocks go, and the words of slots it thinned had 4 free places of 32: a
+    /// bucket's claim of one (`Claim`) was used up after 4 blocks, and three
+    /// allocations in four of an insertAdjacentHTML looked for the next word. At
+    /// a quarter 6 of 16 leave, a claim serves about 12 blocks, and there are
+    /// half as many passes. A block is held twice as long at the least, and
+    /// outlives a cap's worth of later frees as often (`pass`, HOW MANY).
     inline fn passInterval(cap: usize) usize {
+        return cap / 4;
+    }
+
+    /// The bytes freed between two marks of the general blocks (`markBlocks`):
+    /// an eighth of the cap.
+    inline fn markInterval(cap: usize) usize {
         return cap / 8;
     }
 
-    /// The largest block held, and the most held when a pass ends: seven
-    /// eighths of the cap, so that the next interval fits under it.
+    /// The largest block held, and the most held when a pass ends: three
+    /// quarters of the cap, so that the next interval fits under it.
     inline fn heldBlockMax(cap: usize) usize {
         return cap - passInterval(cap);
     }
 
     /// The held bytes past which a task's first pass comes: it lets nothing
-    /// go, but gives the second one - the first past seven eighths of the cap -
+    /// go, but gives the second one - the first past three quarters of the cap -
     /// its old blocks. A task that frees less than this makes no pass.
     inline fn firstPass(cap: usize) usize {
         return cap - 2 * passInterval(cap);
     }
 
     /// A free took what is held past `next_pass`: old blocks leave at random
-    /// until it is within seven eighths of the cap again, and what is held
+    /// until it is within three quarters of the cap again, and what is held
     /// then is old for the next pass. `just_bytes` is what that free freed, and
     /// `just` its blocks' places, or none for a general block, the list's last.
     ///
     /// WHO MAY LEAVE ([ruling parse2-31]): only an OLD block, one held at the
     /// last pass, or one freed before a block that is an interval by itself.
-    /// (A general block: at the last but one `markBlocks`, an interval apart.)
-    /// So every block stays held until an eighth of the cap has been freed
-    /// after it, or its task ends. A page that frees a block and allocates at
-    /// once to get it back never does, wherever in the interval it frees it.
+    /// (A general block: at the last but one `markBlocks`, an eighth of the cap
+    /// apart.) So every block stays held until a quarter of the cap has been
+    /// freed after it, a general one until an eighth has, or its task ends. A
+    /// page that frees a block and allocates at once to get it back never does,
+    /// wherever in the interval it frees it.
     ///
     /// WHICH LEAVES: each old block on its own draw, at odds that are enough:
-    /// 1 in 8, or as many sixteenths as take a little more than what must go
-    /// (`thinOld`). So each is as likely to leave as any other, and that its
+    /// as many sixteenths as take a little more than what must go (`thinOld`),
+    /// 6 of 16 in a task that frees small blocks. So each is as likely to leave as any other, and that its
     /// neighbour left says nothing about it ([ruling parse2-28]).
     ///
     /// The spans' blocks do so here, and the general ones where one is freed
     /// (`hold`), but for what they still owe.
     ///
-    /// NEVER PAST THE CAP. With C the cap and I = C/8: a pass ends with at most
-    /// C - I held, and the free that takes it more than I further makes the next
-    /// pass before it returns, so a free of up to I bytes leaves at most C. A
-    /// pass always gets there, because what is not old is little. After a block
-    /// of I bytes or more that is this block alone, and none larger than C - I is
-    /// held. Else it is under 5I:
+    /// NEVER PAST THE CAP. With C the cap, I = C/4 the passes' interval and
+    /// M = C/8 the marks' (`markBlocks`): a pass ends with at most C - I held,
+    /// and the free that takes it more than I further makes the next pass before
+    /// it returns, so every free leaves at most C. A pass always gets there,
+    /// because what is not old is little. After a block of M bytes or more that
+    /// is this block alone, and none larger than C - I is held. Else it is under
+    /// 6M, which is C - I:
     ///
-    /// - the block just freed: under I;
-    /// - the spans' blocks freed since the last pass: under I. What the general
-    ///   blocks do in between only makes the pass come sooner: one that comes
-    ///   adds to what is held, and where more leaves than came the next pass
-    ///   moves down with what is held (`hold`);
-    /// - the general blocks freed since the last mark (`markBlocks`): under I;
-    /// - those of the interval before it: under 2I.
+    /// - the block just freed: under M;
+    /// - the spans' blocks freed since the last pass: under I = 2M. What the
+    ///   general blocks do in between only makes the pass come sooner: one that
+    ///   comes adds to what is held, and where more leaves than came the next
+    ///   pass moves down with what is held (`hold`);
+    /// - the general blocks freed since the last mark: under M;
+    /// - those of the interval before it: under 2M.
     ///
-    /// HOW MANY: to free I of at most C - I old bytes, 1 in 7 leaves on
-    /// average: a block outlives a cap's worth of later frees past its first
-    /// interval with probability (6/7)^7, about 1/3. One random
-    /// block a free, as Chromium's scheduler-loop quarantine does it
-    /// (scheduler_loop_quarantine.cc, SchedulerLoopQuarantineBranch::
+    /// HOW MANY: to free I of at most C - I old bytes, 1 in 3 leaves at the
+    /// least, and 6 of 16 as the draws are made: a block outlives a cap's worth
+    /// of later frees - the interval it is held in and three passes - with
+    /// probability (10/16)^3, about 1/4, as it did with twice the passes and 3 of
+    /// 16. One random block a free, as Chromium's scheduler-loop quarantine does
+    /// it (scheduler_loop_quarantine.cc, SchedulerLoopQuarantineBranch::
     /// QuarantineWithSize and PurgeInternal, Chromium 461c62b66d7c) and this
     /// heap did, gives 1/e - but lets the block just freed go at once now and
     /// then. Scudo empties its quarantine a batch at a time, to 90% of its
@@ -4885,12 +4902,11 @@ pub const Engine = struct {
     /// end takes one bit away from every young slot, a word of 32 at a time.
     /// The first version kept the old slots of each span apart, in the
     /// quarantine's own pages, and drew 1 in 8 until it was enough - mostly
-    /// twice. This one needs no memory of its own, and one round; both are a
-    /// twentieth of a page that sets a list's HTML in a loop (GitHub #735).
+    /// twice. This one needs no memory of its own, and one round (GitHub #735).
     fn pass(self: *Engine, just_bytes: usize, just: []const HeldSlot, objects_locked: bool) void {
         const q = &self.quarantine;
         const cap = self.config.quarantine_cap;
-        const interval = passInterval(cap);
+        const interval = markInterval(cap);
         const most = heldBlockMax(cap);
         if (!objects_locked) std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
         defer if (!objects_locked) std.Io.Threaded.mutexUnlock(&self.objects.mutex);
@@ -4920,7 +4936,7 @@ pub const Engine = struct {
         }
         self.markOld();
         q.settled = q.held_bytes;
-        q.next_pass = q.held_bytes + interval;
+        q.next_pass = q.held_bytes + passInterval(cap);
         q.share = (q.block_bytes << 8) / q.held_bytes;
     }
 
@@ -4946,21 +4962,23 @@ pub const Engine = struct {
         q.old_span_bytes = q.held_bytes - q.block_bytes;
     }
 
-    /// Each old block of a span leaves at odds that take what is held to seven
-    /// eighths of the cap: 1 in 8 at the least, or as many sixteenths of the old
+    /// Each old block of a span leaves at odds that take what is held to three
+    /// quarters of the cap: 1 in 8 at the least, or as many sixteenths of the old
     /// bytes as are too many by now and a sixteenth of that more, so that one
-    /// round is mostly enough (a round takes about 900 blocks of a page's nodes,
-    /// and their number's standard deviation is 3% of it).
+    /// round is mostly enough (a round takes about 1,800 blocks of a page's nodes,
+    /// and their number's standard deviation is 2% of it).
     fn thinOld(self: *Engine) void {
         const q = &self.quarantine;
         const over = q.held_bytes - heldBlockMax(self.config.quarantine_cap);
         const wanted = over + over / 16;
         const sixteenths: u5 = @intCast(@min(16, (wanted * 16 + q.old_span_bytes - 1) / q.old_span_bytes));
-        // The two of a task that frees small blocks have their draws' steps
-        // known where they are made.
+        // Those of a task that frees small blocks have their draws' steps known
+        // where they are made: 6 when every block held is a span's, fewer where
+        // general blocks left between two passes.
         switch (sixteenths) {
             0...2 => self.thin(2, 2),
             3 => self.thin(3, 3),
+            4...6 => self.thin(6, 6),
             else => self.thin(null, sixteenths),
         }
     }
