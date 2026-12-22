@@ -121,6 +121,7 @@ const Collector = struct {
                     c.padding = pad;
                     const border = c.border();
                     c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
+                    if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
                     try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
                     try self.collect(child);
                     try self.emit(.{ .kind = .close, .box = child, .width = c.margin[right] + border[right] + c.padding[right] });

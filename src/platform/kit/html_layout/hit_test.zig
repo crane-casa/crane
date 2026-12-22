@@ -65,9 +65,8 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flo
     while (it.next()) |child| try collect(tree, arena, child, false, flow, layers);
 }
 
-/// Each box's frame's content box origin (box_tree.Tree.contentOrigin),
-/// absolute, by box: what its position and fragments are from. One walk
-/// for a whole hit test.
+/// What each box's position and fragments are from (box_tree.Tree.
+/// flowOrigin), absolute, by box. One walk for a whole hit test.
 const Origins = []platform.Point;
 
 fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
@@ -76,7 +75,9 @@ fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
     return out;
 }
 
-fn visit(tree: *const Tree, out: Origins, index: Index, origin: platform.Point) void {
+fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) void {
+    const moved = tree.offsetOf(index);
+    const origin: platform.Point = .{ .x = flow.x + moved.x, .y = flow.y + moved.y };
     out[index] = origin;
     const box = tree.get(index);
     const child_origin: platform.Point = if (box.isFrame()) blk: {

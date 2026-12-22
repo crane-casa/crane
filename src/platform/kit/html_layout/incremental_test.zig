@@ -1001,7 +1001,8 @@ const Fuzz = struct {
     /// as Crane's style invalidation reports it - style/invalidation.zig
     /// markInserted: its new place may restyle it, which nothing else
     /// reports when it moved out of the element whose `.inherited` change
-    /// reached it).
+    /// reached it; 5: relatively positioned boxes are moved, by lengths and
+    /// percentages, both sides of an axis at once now and then).
     version: u8 = 2,
     /// An element inserted or moved under a connected parent is also
     /// reported `.style` (`insertedStyle`), whatever the version: the random
@@ -1065,6 +1066,16 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 16) == 0) s.clear = .both;
         if (r.uintLessThan(u8, 16) == 0) s.direction = .rtl;
         if (r.uintLessThan(u8, 20) == 0) s.size_containment = .size;
+        if (self.version < 5) return s;
+        if (s.position == .static and r.uintLessThan(u8, 5) == 0) s.position = .relative;
+        if (s.position == .relative) for (&s.inset) |*inset| {
+            const value: f64 = @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 80))) - 30);
+            switch (r.uintLessThan(u8, 5)) {
+                0, 1 => {},
+                2, 3 => inset.* = LayoutLength.fixed(value),
+                else => inset.* = LayoutLength.percentage(value),
+            }
+        };
         return s;
     }
 
@@ -1339,6 +1350,11 @@ test "fuzz: random mutations, each reported, then reads: every incremental layou
 test "fuzz (version 4): insertions and removals reported with the child - every kind at every position, comments, subtrees built before their insertion, removed nodes freed before the read, an inserted element restyled" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x584);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 4);
+}
+
+test "fuzz (version 5): relatively positioned boxes moved, in flow, inline, floated and around positioned ones, their insets changed (GitHub #647)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x647);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 5);
 }
 
 test "fuzz rounds that once differed: a float that is a block now, display: contents to none, a chain under a float's context root" {

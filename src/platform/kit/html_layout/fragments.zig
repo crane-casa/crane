@@ -38,7 +38,7 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
     const scroll: platform.Point = if (inFixedSubtree(tree, index)) .{} else frame.scroll;
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
-        const origin_x, const origin_y = tree.contentOrigin(tree.frameOf(index));
+        const origin_x, const origin_y = tree.flowOrigin(index);
         const frags = tree.fragmentsOf(box);
         if (frags.len == 0) {
             // An inline box on no line (empty, at a line's end): one empty
@@ -266,8 +266,10 @@ pub fn extent(tree: *Tree, index: Index) struct { f64, f64 } {
         // A scroll container's overflow stops at its own box for its
         // ancestors.
         const r, const b = if (isScrollContainer(tree, child)) .{ c.width, c.height } else extent(tree, child);
-        max_right = @max(max_right, child_x + c.x + r);
-        max_bottom = @max(max_bottom, child_y + c.y + b);
+        // Where relative positioning moved it (CSS Overflow 3 2.2).
+        const moved = tree.offsetOf(child);
+        max_right = @max(max_right, child_x + c.x + moved.x + r);
+        max_bottom = @max(max_bottom, child_y + c.y + moved.y + b);
         child = c.next_sibling;
     }
     for (tree.fragmentsOf(box)) |frag| {
