@@ -106,6 +106,7 @@ pub const InternalState = struct {
     /// it - but only if that document is still the object at that address.
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
+    link: document_internals.LiveObjects.Link = .{},
 
     /// What keeps the root, the reference and the candidate, for the iterator
     /// and for script (GitHub #785): one counted reference on each, named to
@@ -224,7 +225,7 @@ pub fn deinit(instance: *runtime.Instance) void {
             if (internal.document_generation != 0 and
                 runtime.SlabAllocator.generationOf(doc) == internal.document_generation)
             {
-                document_internals.unregisterNodeIterator(doc, instance);
+                document_internals.unregisterNodeIterator(doc, &internal.link);
             }
         }
         // One freed unwrapped lets go of the filter that waits for its
@@ -264,7 +265,9 @@ fn setUp(
     internal.filter = null;
     internal.filter = try node_filter.store(internal.allocator, instance, filter);
     internal.active_flag = false;
-    // Recorded so the iterator can leave the document's list when freed.
+    // The document lists it, and is recorded so that the iterator can leave
+    // the list when it is freed.
+    try document_internals.registerNodeIterator(document, instance, &internal.link);
     internal.document = document;
     internal.document_generation = runtime.SlabAllocator.generationOf(document);
 }
