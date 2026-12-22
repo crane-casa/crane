@@ -58,7 +58,14 @@ const Observation = struct {
 };
 
 /// What an observer keeps allocated is in `runtime.allocatorOf` it.
+///
+/// Kept by value in the observer's own State (runtime.OwnState; node650,
+/// GitHub #650): no block of its own, as Blink and WebKit keep these in the
+/// ResizeObserver object itself.
 pub const InternalState = struct {
+    /// runtime.FlattenedState's `_embedded`: the observer's State holds it.
+    pub const embedded_in_state = true;
+
     /// [[callback]], OWNED - released in deinit - a TRACED hold
     /// (engine.TracedHold; refcount step 8, decision D7): the observer's holder
     /// anchor keeps it (`traceHeldNodes`), so a callback that closes over its
@@ -91,7 +98,7 @@ pub const InternalState = struct {
     /// runtime.VTable.trace_held_nodes: trace the callback and entries being
     /// wrapped (each entry reaches its target through its own trace).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const self = Accessor.get(instance) orelse return;
+        const self = Registry.get(instance) orelse return;
         if (self.callback) |callback| engine.traceHeld(tracer, callback.hold);
         for (self.delivering) |entry| {
             const trace = entry.vtable.trace_held_nodes orelse continue;
@@ -100,10 +107,11 @@ pub const InternalState = struct {
     }
 };
 
-const Accessor = webidl.utils.InternalStateAccessor(InternalState, State, *runtime.Instance);
+const Registry = runtime.OwnState(State, InternalState);
 
+/// A live observer's: made in init, there until deinit.
 fn getInternal(instance: *runtime.Instance) *InternalState {
-    return Accessor.getCast(instance);
+    return Registry.get(instance).?;
 }
 
 /// The hooks this type owns, installed once at process start.
@@ -202,21 +210,17 @@ pub fn init(
 ) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const internal = try runtime.arenaOf(instance).create(InternalState);
+    const internal = try Registry.create(instance);
     internal.* = .{};
-    instance.getState(State).own._internal = internal;
     return instance;
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     leaveObserving(instance);
-    const state = instance.getState(State);
-    if (state.own._internal) |internal_ptr| {
-        const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
+    if (Registry.get(instance)) |internal| {
         internal.deinit(runtime.allocatorOf(instance));
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
+        Registry.remove(instance);
     }
 }
 
@@ -369,7 +373,7 @@ const Held = struct {
     /// The observer's state, if it is still the observer the snapshot took.
     fn live(self: Held) ?*InternalState {
         if (runtime.SlabAllocator.generationOf(self.observer) != self.generation) return null;
-        return Accessor.get(self.observer);
+        return Registry.get(self.observer);
     }
 };
 

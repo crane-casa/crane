@@ -49,7 +49,14 @@ const Observation = struct {
 /// `runtime.allocatorOf` its instance, and its realm is the instance's `ctx`:
 /// every observer a page makes keeps these bytes until a collection, so it
 /// keeps no copy of either (node650, GitHub #650).
+///
+/// Kept by value in the observer's own State (runtime.OwnState; node650,
+/// GitHub #650): no block of its own, as Blink and WebKit keep these in the
+/// IntersectionObserver object itself.
 pub const InternalState = struct {
+    /// runtime.FlattenedState's `_embedded`: the observer's State holds it.
+    pub const embedded_in_state = true;
+
     /// [[callback]]: the IntersectionObserverCallback value, OWNED -
     /// released in deinit - a TRACED hold (engine.TracedHold; refcount step
     /// 8, decision D7): the observer's holder anchor keeps it
@@ -188,7 +195,7 @@ pub const InternalState = struct {
     /// (core/intersection_observer/intersection_observation.cc, Chromium
     /// 131.0.6778.0). In the collector's atomic pause; reads only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const self = Accessor.get(instance) orelse return;
+        const self = Registry.get(instance) orelse return;
         // The callback (refcount step 8).
         if (self.callback) |callback| engine.traceHeld(tracer, callback.hold);
         for (self.queued_entries.items) |entry| traceEntry(entry, tracer);
@@ -201,12 +208,11 @@ pub const InternalState = struct {
     }
 };
 
-/// Helper to access internal state from instance
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+const Registry = runtime.OwnState(State, InternalState);
 
+/// A live observer's: made in init, there until deinit.
 fn getInternal(instance: *runtime.Instance) *InternalState {
-    return Accessor.getCast(instance);
+    return Registry.get(instance).?;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -232,31 +238,19 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
 
-    // Initialize internal state using ArenaAllocator
-    const internal = try runtime.arenaOf(instance).create(InternalState);
+    const internal = try Registry.create(instance);
     internal.* = .{};
-
-    // Store internal state in instance
-    const state = instance.getState(State);
-    state.own._internal = internal;
-
     return instance;
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     leaveObserving(instance);
-    const state = instance.getState(State);
-    if (state.own._internal) |internal_ptr| {
-        const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
+    if (Registry.get(instance)) |internal| {
         if (internal.has_thresholds_array) engine.forgetTracedChild(instance, thresholds_slot);
         internal.has_thresholds_array = false;
         internal.deinit(runtime.allocatorOf(instance));
-        // Return the block itself, not just what it points to. The comment this
-        // replaces said the arena manages it; the arena had no way to, so the
-        // struct stayed allocated for the life of the process.
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
+        Registry.remove(instance);
     }
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -654,7 +648,7 @@ const Held = struct {
     /// The observer's state, if it is still the observer that was taken.
     fn live(self: Held) ?*InternalState {
         if (runtime.SlabAllocator.generationOf(self.observer) != self.generation) return null;
-        return Accessor.get(self.observer);
+        return Registry.get(self.observer);
     }
 };
 
@@ -686,7 +680,7 @@ fn observersOf(document: *runtime.Instance, allocator: std.mem.Allocator) ?[]Hel
     const observing = browser_object_lists.existing(document, .intersection_observers) orelse return null;
     var list: std.ArrayListUnmanaged(Held) = .empty;
     for (observing.slice()) |observer| {
-        const internal = Accessor.get(observer) orelse continue;
+        const internal = Registry.get(observer) orelse continue;
         if (observingDocument(observer, internal) != document) continue;
         list.append(allocator, .{ .observer = observer, .generation = runtime.SlabAllocator.generationOf(observer) }) catch {
             list.deinit(allocator);
