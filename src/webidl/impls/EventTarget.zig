@@ -2303,6 +2303,7 @@ fn callListener(callback: engine.CallbackInterface, found_realm: ListenerRealm, 
     // call's user callback entry point, nested in it, is left out.
     held.realm = found_realm.realm;
     held.timing_recorded = found_realm.realm != null and listener_window != null;
+    held.script_function = found_realm.script_function;
 
     // Step 2.11: call a user object's operation with the listener's callback,
     // "handleEvent", « event », and event's currentTarget attribute value -

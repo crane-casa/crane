@@ -2089,7 +2089,7 @@ fn invokeDirectIn(
     // is asked once, before the call: every count it is read from is a depth
     // of this stack, back to what it is now when the call returns, whatever
     // the callback did.
-    const nested = false and nestedCallbackCall(isolate); // Not wired yet.
+    const nested = nestedCallbackCall(isolate);
     const operation = op orelse "";
     const argv = js_args.slice();
     var call: ffi.CallbackCall = .{
