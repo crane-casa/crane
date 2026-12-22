@@ -416,8 +416,10 @@ pub const StyleEngine = struct {
         /// styles hold (`WalkProof`), or none.
         walk_proof: ?WalkProof = null,
         /// GitHub #667 ([rulings sel667-9, -10] R3-7; bst598's (D)): the
-        /// stamp of the inputs the last lone read saw (`ReadProof`).
-        read_proof: ReadProof = .{},
+        /// stamp of the inputs the last lone read saw (`ReadProof`). Made by
+        /// the first lone read that found its style cached: null in a
+        /// document whose styles no script read twice. Owned.
+        read_proof: ?*ReadProof = null,
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
@@ -508,6 +510,7 @@ pub const StyleEngine = struct {
 
         fn deinit(self: *Rare, allocator: Allocator) void {
             self.has_cache.deinit();
+            if (self.read_proof) |proof| allocator.destroy(proof);
             if (self.mentions) |*mentions| mentions.deinit();
             self.invalidation.dropFeatures(allocator);
             // Hints its elements still hold live on, uncached.
@@ -680,6 +683,15 @@ pub const StyleEngine = struct {
         rare.* = .{};
         self.rare = rare;
         return rare;
+    }
+
+    fn ensureReadProof(self: *StyleEngine) Error!*ReadProof {
+        const rare = try self.ensureRare();
+        if (rare.read_proof) |proof| return proof;
+        const proof = try self.allocator.create(ReadProof);
+        proof.* = .{};
+        rare.read_proof = proof;
+        return proof;
     }
 
     /// The matched-properties cache, made on first use; null when there is
@@ -2760,7 +2772,7 @@ fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
     const state = document_internals.getInternal(document) orelse return null;
     const engine = &state.style_engine;
     const rare = engine.rare orelse return null;
-    const proof = &rare.read_proof;
+    const proof = rare.read_proof orelse return null;
     if (rare.tree_reader != null or !proof.has(node)) return null;
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
@@ -2791,11 +2803,12 @@ fn checkProvenRead(element: *runtime.Instance, style: *const ComputedStyle) Erro
     const document = instance_bridge.getNodeBase(element).?.documentInstance().?;
     const rare = document_internals.getInternal(document).?.style_engine.rare.?;
     rare.unprepared_reads += 1;
-    const was = rare.read_proof.stamp.?;
-    rare.read_proof.environment.?.check(hooks.readEnvironment(document));
+    const proof = rare.read_proof.?;
+    const was = proof.stamp.?;
+    proof.environment.?.check(hooks.readEnvironment(document));
     if (!try hasComputedStyle(element)) invariant.fail(@src(), "a style read answered before preparing gave a style to an element that has none");
     const full = try resolvedStyle(element, null);
-    const now = rare.read_proof.stamp.?;
+    const now = proof.stamp.?;
     inline for (@typeInfo(ProofStamp).@"struct".field_names) |name| {
         if (comptime std.mem.eql(u8, name, "style_serial")) continue;
         const same = if (comptime std.mem.eql(u8, name, "key")) was.key.eql(now.key) else @field(was, name) == @field(now, name);
@@ -3424,10 +3437,12 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     const lone = pseudo == null and reader == null and walk == null;
     // GitHub #598: what this read reads outside its document, taken before
     // it prepares - so a proof says no less than what was prepared - unless
-    // the kept one still holds.
-    const state_of_document = if (lone) document_internals.getInternal(document) else null;
-    const environment: ?read_environment.ReadEnvironment = if (state_of_document) |s| environment: {
-        if (engine.rare) |rare| if (rare.read_proof.environment) |*kept| if (kept.holds(s, document.ctx)) break :environment null;
+    // the kept one still holds. Not before the document has a proof: a page
+    // that writes between its reads never has one.
+    const read_proof: ?*ReadProof = if (lone) (if (engine.rare) |rare| rare.read_proof else null) else null;
+    const environment: ?read_environment.ReadEnvironment = if (read_proof) |proof| environment: {
+        const state = document_internals.getInternal(document) orelse break :environment null;
+        if (proof.environment) |*kept| if (kept.holds(state, document.ctx)) break :environment null;
         break :environment hooks.readEnvironment(document);
     } else null;
     // Long Animation Frames §3.2.3: a read that recalculates a style is a
@@ -3463,14 +3478,12 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // element the read proof holds takes its cached style (ReadProof).
     // Debug builds read in full as well and compare at the end.
     const read_stamp: ?ProofStamp = if (lone) readStampOf(&prepared) else null;
-    if (environment) |found| if (engine.rare) |rare| {
-        rare.read_proof.environment = found;
-    };
+    if (environment) |found| read_proof.?.environment = found;
     var proven_style: ?*const ComputedStyle = null;
-    if (read_stamp) |now| if (engine.rare) |rare| if (rare.read_proof.check(now, node)) {
+    if (read_stamp) |now| if (read_proof) |proof| if (proof.check(now, node)) {
         if (element_style.existingOf(element)) |state| if (state.cached) |cached| {
             if (builtin.mode != .debug) return cached.style;
-            if (builtin.mode == .debug) rare.proven_reads += 1;
+            if (builtin.mode == .debug) engine.rare.?.proven_reads += 1;
             proven_style = cached.style;
         };
     };
@@ -3805,8 +3818,9 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
         invariant.fail(@src(), "a proven lone read answered a style the full read did not: the read proof misses an input");
     // R3-7: a lone read that checked its whole lineage from the root under
     // the stamp it took, and resolved nothing, proves its element.
-    if (read_stamp != null and !resolved_any) if (engine.ensureRare() catch null) |rare| {
-        if (rare.read_proof.stamp) |kept| if (kept.eql(read_stamp.?)) rare.read_proof.prove(node);
+    if (read_stamp) |now| if (!resolved_any) if (engine.ensureReadProof() catch null) |proof| {
+        if (proof.stamp == null) _ = proof.check(now, node);
+        if (proof.stamp.?.eql(now)) proof.prove(node);
     };
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;

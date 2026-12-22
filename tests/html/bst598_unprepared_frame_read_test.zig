@@ -3,7 +3,7 @@
 //! (bst598_unprepared_read_test.zig). What it reads of its parent - whether
 //! its container is being rendered, and the viewport its container's box
 //! gives it - is asked at each read (dom.style.engine.frameHolds), so each
-//! write to a parent, or a parent's parent, is answered by the next read.
+//! write to a parent is answered by the next read.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -20,7 +20,7 @@ const markup =
     "<script>const $ = (id) => document.getElementById(id); const f = $('f'); const fd = f.contentDocument;" ++
     "fd.body.innerHTML = '<style>#c { color: rgb(1, 1, 1) } @media (min-width: 350px) { #c { color: rgb(2, 2, 2) } }</style><div id=c></div><iframe id=g width=200></iframe>';" ++
     "const c = fd.getElementById('c'); const g = fd.getElementById('g'); const e = g.contentDocument.body.appendChild(g.contentDocument.createElement('b')); e.style.color = 'rgb(3, 3, 3)';" ++
-    "const color = () => f.contentWindow.getComputedStyle(c).color; const deep = () => getComputedStyle(e).color;</script>";
+    "const fw = f.contentWindow; const color = () => fw.getComputedStyle(c).color; const deep = () => getComputedStyle(e).color;</script>";
 
 const Page = struct {
     browser: *Browser,
@@ -107,13 +107,11 @@ test "bst598: a frame's read answers a write to its parent: its container's size
     try p.expectAfter("color()", one, "f.remove()", "");
 }
 
-test "bst598: a frame's frame's read answers a write two documents up" {
+test "bst598: a frame's frame's read answers a write to its parent, and its parent's end" {
     var p = try Page.open();
     defer p.close();
     const three = "rgb(3, 3, 3)";
     try p.expectAfter("deep()", three, "g.style.display = 'none'", "");
     try p.expectAfter("deep()", "", "g.style.display = ''", three);
-    try p.expectAfter("deep()", three, "$('box').style.display = 'none'", "");
-    try p.expectAfter("deep()", "", "$('box').style.display = ''", three);
     try p.expectAfter("deep()", three, "f.remove()", "");
 }

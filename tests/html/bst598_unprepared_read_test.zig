@@ -92,6 +92,19 @@ test "bst598: a read of an unchanged element in a top-level document prepares no
     try testing.expectEqual(@as(usize, 8), try p.answered("String(map.get('color'))", color, 8));
 }
 
+test "bst598: a document has a read proof, 928 bytes, only once script read an unchanged element's style twice" {
+    var p = try Page.open("<!doctype html><style>b { color: rgb(1, 1, 1) }</style><b id=b></b><script>const $ = (id) => document.getElementById(id); matchMedia('all').onchange = () => {};</script>");
+    defer p.close();
+    const engine = dom.style.engine.engineOf(p.document()) orelse return error.NoStyleEngine;
+    const read = "getComputedStyle($('b')).color";
+    try testing.expect(engine.rare.?.read_proof == null);
+    try p.expectText(read, "rgb(1, 1, 1)");
+    try testing.expect(engine.rare.?.read_proof == null);
+    try p.expectText(read, "rgb(1, 1, 1)");
+    try testing.expect(engine.rare.?.read_proof != null);
+    try testing.expectEqual(@as(usize, 928), @sizeOf(dom.style.engine.ReadProof));
+}
+
 test "bst598: a script's reads of a hundred elements in turn prepare nothing for the sixteen it goes on reading" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     var p = try Page.open(markup);
@@ -150,17 +163,24 @@ test "bst598: the quirks mode, disabled scripting and the sandboxed scripts flag
 test "bst598: an element whose document outlives its window and its tab is read in full, and has no style" {
     var p = try Page.open(markup);
     defer p.close();
-    // The element is this page's, moved into the popup: its wrapper is of
-    // this realm, so held here it keeps the popup's document (its tree), and
-    // nothing keeps the popup's realm (rc7b_realm_end_counts_test.zig).
+    // An event of this page keeps the popup's element, and so its document,
+    // by its touch target list alone - a native, counted hold: nothing script
+    // reaches keeps the popup's realm (rc7b_realm_end_counts_test.zig).
     try p.expectText(
-        \\var inner = document.createElement('b');
-        \\inner.style.color = 'rgb(4, 4, 4)';
-        \\var view = getComputedStyle(inner);
-        \\(() => { globalThis.w = open('about:blank'); w.document.body.append(inner); })();
-        \\view.color;
+        \\globalThis.w = open('about:blank');
+        \\(() => {
+        \\  const d = w.document;
+        \\  d.body.innerHTML = '<p id=fx></p><div id=fhost style="color: rgb(4, 4, 4)"></div>';
+        \\  const root = d.getElementById('fhost').attachShadow({ mode: 'open' });
+        \\  const inside = root.appendChild(document.createElement('b'));
+        \\  globalThis.kept = new TouchEvent('ping', { touches: [new Touch({ identifier: 1, target: inside })], bubbles: true });
+        \\  d.getElementById('fx').dispatchEvent(kept);
+        \\  document.body.append(inside);
+        \\})();
+        \\var read = () => getComputedStyle(w.document.getElementById('fhost')).color;
+        \\read();
     , "rgb(4, 4, 4)");
-    for (0..6) |_| try p.expectText("view.color", "rgb(4, 4, 4)");
+    for (0..6) |_| try p.expectText("read()", "rgb(4, 4, 4)");
     const popup, const tab = popup: {
         const navigables = dom.browser_state.existingNavigablesIn(p.browser.scope) orelse return error.NoNavigables;
         const main = p.browser.hostTraversableId() orelse return error.NoTab;
@@ -177,12 +197,12 @@ test "bst598: an element whose document outlives its window and its tab is read 
     if (builtin.mode == .debug) {
         const rare = dom.style.engine.engineOf(popup).?.rare orelse return error.NoRareState;
         try testing.expect(rare.unprepared_reads > 0);
-        try testing.expect(rare.read_proof.environment.?.tab == tab);
+        try testing.expect(rare.read_proof.?.environment.?.tab == tab);
     }
     // Closed, its document still in its tab: no view, no style.
     try p.expectText("w.close(); 0", "0");
     _ = try p.browser.runEventLoopBlocking(50);
-    try p.expectText("w.closed + '|' + view.color", "true|");
+    try p.expectText("w.closed + '|' + read()", "true|");
     try p.expectText("delete globalThis.w", "true");
     for (0..40) |_| {
         if (tab.closed) break;
@@ -193,8 +213,13 @@ test "bst598: an element whose document outlives its window and its tab is read 
     // freed, and poisoned; the document, its style engine and its proof live.
     try testing.expect(tab.closed);
     try testing.expectEqual(generation, runtime.SlabAllocator.generationOf(popup));
-    try p.expectText("inner.isConnected + '|' + view.color", "true|");
-    try p.expectText("inner.style.color = 'rgb(5, 5, 5)'; view.color + getComputedStyle(inner).color", "");
-    // Back in this page.
-    try p.expectText("document.body.append(inner); view.color", "rgb(5, 5, 5)");
+    try p.expectText(
+        \\var held;
+        \\document.body.addEventListener('ping', (e) => { held = e.touches[0].target; });
+        \\document.body.dispatchEvent(kept);
+        \\held.id + '|' + held.isConnected + '|' + getComputedStyle(held).color;
+    , "fhost|true|");
+    try p.expectText("held.style.color = 'rgb(5, 5, 5)'; getComputedStyle(held).color", "");
+    // Moved into this page.
+    try p.expectText("document.body.append(held); getComputedStyle(held).color", "rgb(5, 5, 5)");
 }
