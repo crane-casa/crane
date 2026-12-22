@@ -4591,6 +4591,15 @@ pub const Context = struct {
         return c.standing(it.tree, reachOf(it.kind), nativeEvidenceKinds(it.kind, it.os));
     }
 
+    /// Whether a test suite's run at `tree` stands for the tip: from a train
+    /// that stands when it ran at that train's tree, which is the tree that
+    /// merges (GitHub #750), else by `standing`.
+    fn suiteStanding(c: *Context, tree: []const u8, os: []const u8) !Standing {
+        const t = (try c.trainAt(tree)) orelse return c.standing(tree, .suites, .native(os));
+        if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ t.tree[0..@min(10, t.tree.len)], t.file, p }), .how = "" };
+        return .{ .problem = null, .how = try c.trainHow(t, tree) };
+    }
+
     /// Whether an A/B (with its bug-finding run, timers and WPT verify)
     /// whose tip is `tip_text` stands for the tip: from a train that stands
     /// when it ran at that train's tree (the user's ruling of 2026-12-21,
@@ -7854,7 +7863,8 @@ const Green = struct { shown: []const u8, how: []const u8, by: []const u8 };
 
 /// Where test `f` passes at the tip (`checkRed`), or why nowhere: a clean
 /// log, at a tree that stands for the tip as a test suite's run would
-/// (`Reach.suites`), that does not show it failing and shows it passing BY
+/// (`Reach.suites`; a merge train's tree too, for each of its members:
+/// `suiteStanding`), that does not show it failing and shows it passing BY
 /// NAME - its `VERIFY PASS` line, or a launcher batch line of its suite that
 /// selected it (no filter, or a pattern matching its whole name) with every
 /// selected test passing and none skipped, while its `test "<decl>"` is
@@ -7894,7 +7904,7 @@ fn findGreen(ctx: *Context, ev: Evidence, f: FailingTest) !union(enum) { green: 
             }
         }
         const line = shown orelse continue;
-        const st = try ctx.standing(g.tree, .suites, .native(g.os));
+        const st = try ctx.suiteStanding(g.tree, g.os);
         if (st.problem) |p| {
             if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s} shows it passing, {s}", .{ g.file, p });
             continue;
