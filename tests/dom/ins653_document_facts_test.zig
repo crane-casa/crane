@@ -138,7 +138,7 @@ test "attaching a shadow root marks the document, and its hosts' children are as
     dom.node_creation.destroyUninserted(slot);
 }
 
-test "keeping style resources marks the document, and a children change makes their selection stale" {
+test "keeping style resources marks the document, and a children change calls their step from then on" {
     var world: World = undefined;
     try world.open();
     defer world.close();
@@ -147,18 +147,13 @@ test "keeping style resources marks the document, and a children change makes th
     const no_audit = dom.node_steps.overrideAuditForTest(false);
     defer no_audit.restore();
     try testing.expect(!bits(page.document).style_resources_seen);
+    const steps = dom.node_steps.genericSteps(.children_changed, base(page.html), true, false);
 
+    // What the step does needs a document an engine shows: tests/html/ins653_style_resources_fact_test.zig.
     const engine = dom.style.hooks.engineOf(page.document) orelse return error.NoStyleEngine;
-    const state = try engine.ensureResourceState(page.document);
+    _ = try engine.ensureResourceState(page.document);
     try testing.expect(bits(page.document).style_resources_seen);
-    state.css_interested = true;
-    state.pending = false;
-    const child = try page.child("p");
-    try testing.expect(state.pending);
-    state.pending = false;
-    try remove(page.html, child);
-    try testing.expect(state.pending);
-    dom.node_creation.destroyUninserted(child);
+    try testing.expectEqual(steps + 1, dom.node_steps.genericSteps(.children_changed, base(page.html), true, false));
 }
 
 test "an element's style state marks the document, and a removed element's style is no before-change style" {

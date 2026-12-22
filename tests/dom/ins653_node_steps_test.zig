@@ -404,18 +404,22 @@ test "a step that needs one of its document's bits runs only once the document h
     try testing.expectEqual(@as(usize, 3), Count.document_children_changed);
 }
 
-test "a removal from a document that never used its top layer or designated an element calls one generic step" {
+test "a removal from a document that never used what the generic steps clean up calls none" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
     const div = try page.add(page.html, "div");
     const node = dom.instance_bridge.getNodeBase(div).?;
-    // The CSS transitions' alone, which ask the element's own style record: popover's and
-    // fullscreen's wait for the top layer, the pointer states' and the focus fixup for a designation.
-    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.removing, node, true, true));
-    // The style resources' alone; the use trees' waits for a use element.
-    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
+    // The CSS transitions' waits for an element's style state (lane ins653 D17), popover's and
+    // fullscreen's for the top layer, the pointer states' and the focus fixup for a designation.
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.removing, node, true, true));
+    // The style resources' waits for one (D17), the use trees' for a use element.
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.children_changed, node, true, false));
     const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
+    bits.element_styles_seen = true;
+    bits.style_resources_seen = true;
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.removing, node, true, true));
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
     bits.top_layer_seen = true;
     bits.designations_seen = true;
     bits.use_trees_seen = true;
@@ -487,8 +491,9 @@ test "a step for elements with a named attribute runs for those that have one in
         Count.reset();
         _ = try interfaces.Node.call_appendChild(page.html, span);
         try testing.expectEqual(case.runs, Count.connected_insertion);
-        // One an earlier step looked past, then one it is for.
-        try interfaces.Element.call_setAttribute(span, str("title"), .{ .domstring = str("y") });
+        // One the step looked past, then one it is for (setAttribute would find the title of another
+        // namespace by its qualified name and change that).
+        try interfaces.Element.call_setAttributeNS(span, null, str("title"), .{ .domstring = str("y") });
         _ = try interfaces.Node.call_removeChild(page.html, span);
         Count.reset();
         _ = try interfaces.Node.call_appendChild(page.html, span);
