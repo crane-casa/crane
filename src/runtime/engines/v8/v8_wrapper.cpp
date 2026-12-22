@@ -13965,6 +13965,10 @@ Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Gl
     return trackHandle(new Global<Object>(isolate, object));
 }
 
+/// The prepared objects `isolate`'s realms have made: none yet, every wrapper
+/// is an instance of its own.
+uint64_t v8_Debug_PreparedObjects(Isolate*) { return 0; }
+
 void v8_FunctionTemplate_RemovePrototype(Global<FunctionTemplate>* tpl) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);

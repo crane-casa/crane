@@ -2873,6 +2873,10 @@ pub extern fn v8_FunctionTemplate_PrototypeTemplate(tpl: *FunctionTemplate) *Obj
 /// built on first read builds this interface's first
 /// (template_registry.wrapInstanceAsV8Object).
 pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context) ?*Object;
+/// The prepared objects `isolate`'s realms have made: one a realm for each
+/// interface it wraps an object of (tests). 0 for an isolate the adapter did
+/// not make.
+pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;
