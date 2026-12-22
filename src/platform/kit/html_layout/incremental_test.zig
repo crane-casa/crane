@@ -1028,7 +1028,10 @@ const Fuzz = struct {
     /// markInserted: its new place may restyle it, which nothing else
     /// reports when it moved out of the element whose `.inherited` change
     /// reached it; 5: relatively positioned boxes are moved, by lengths and
-    /// percentages, both sides of an axis at once now and then).
+    /// percentages, both sides of an axis at once now and then; 6: a quarter
+    /// of the boxes clip and a quarter are out of the flow, so that they are
+    /// in one another at every depth, with and without a containing block
+    /// between them).
     version: u8 = 2,
     /// An element inserted or moved under a connected parent is also
     /// reported `.style` (`insertedStyle`), whatever the version: the random
@@ -1102,6 +1105,16 @@ const Fuzz = struct {
                 else => inset.* = LayoutLength.percentage(value),
             }
         };
+        if (self.version < 6) return s;
+        if (r.uintLessThan(u8, 4) == 0) {
+            s.overflow_x = .hidden;
+            s.overflow_y = .hidden;
+        }
+        if (s.position == .static and r.uintLessThan(u8, 4) == 0) {
+            s.position = if (r.uintLessThan(u8, 4) == 0) .fixed else .absolute;
+            if (r.boolean()) s.inset[0] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 400)));
+            if (r.boolean()) s.inset[3] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 400)));
+        }
         return s;
     }
 
@@ -1381,6 +1394,11 @@ test "fuzz (version 4): insertions and removals reported with the child - every 
 test "fuzz (version 5): relatively positioned boxes moved, in flow, inline, floated and around positioned ones, their insets changed (GitHub #647)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x647);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 5);
+}
+
+test "fuzz (version 6): positioned boxes in boxes that clip, at every depth, with and without their containing block between them: every box's overflow is the whole layout's (GitHub #797)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x797);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 6);
 }
 
 test "fuzz rounds that once differed: a float that is a block now, display: contents to none, a chain under a float's context root" {
