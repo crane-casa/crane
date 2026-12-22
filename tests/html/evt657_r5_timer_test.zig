@@ -186,6 +186,33 @@ test "evt657 r5: a timer queues no microtask of the engine's own" {
     try testing.expect(queued < 20);
 }
 
+test "evt657 r5: a plain handler of its timer's own window is called by the one call, and no other" {
+    const browser = try open("<iframe id=f srcdoc='<script>function g() { parent.runs++; }</script>'></iframe>");
+    defer browser.deinit();
+    const Case = struct { set: []const u8, one_call: bool };
+    // A handler the one call may not make (another realm's, a bound function
+    // or a proxy, whose realm the call cannot confirm) takes the generic path,
+    // which counts nothing; so does an argument it would have to make.
+    for ([_]Case{
+        .{ .set = "setTimeout(() => { runs++; }, 0)", .one_call = true },
+        .{ .set = "setTimeout((a, b) => { runs++; }, 0, {}, document)", .one_call = true },
+        .{ .set = "setTimeout(frame.g, 0)", .one_call = false },
+        .{ .set = "frame.setTimeout(() => { runs++; }, 0)", .one_call = false },
+        .{ .set = "setTimeout('runs++', 0)", .one_call = false },
+    }) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.set});
+        const source = try std.fmt.allocPrint(testing.allocator, "globalThis.runs = 0; globalThis.frame = document.getElementById('f').contentWindow; for (let i = 0; i < 100; i++) {s}; 'set'", .{case.set});
+        defer testing.allocator.free(source);
+        const before = try counter(browser, "callback_one_call_invokes");
+        try expectString(browser, source, "set");
+        try loop_settle.settle(browser);
+        try expectString(browser, "String(runs)", "100");
+        const calls = try counter(browser, "callback_one_call_invokes") - before;
+        // The loop may make a few of its own.
+        try testing.expect(if (case.one_call) calls >= 100 else calls < 20);
+    }
+}
+
 test "evt657 r5: a timer's handler gets the window as this and the arguments it was set with, each time" {
     const browser = try open(
         \\<iframe id=f srcdoc="<script>function sloppy() { parent.log.push('frame sloppy ' + (this === window)); } function strict() { 'use strict'; parent.log.push('frame strict ' + (this === window)); }</script>"></iframe>
