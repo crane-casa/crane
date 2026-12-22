@@ -327,6 +327,14 @@ const TestLaunch = struct {
     /// (tests/test_runner/neighbour.zig), so state two instances share shows
     /// up as a failure, or under -Dsanitize-thread as a race.
     many_browsers: bool,
+    /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
+    /// without debug information. Two thirds of such an executable are debug
+    /// information (tests/html on Linux: 1,770 MB, 702 without), a passing
+    /// test prints no trace, and a whole run writes a hundred of them, so the
+    /// gates' whole runs pass it (GitHub #817). A run of one file does not:
+    /// there the trace is wanted. ThreadSanitizer builds keep theirs, because
+    /// a race report names lines.
+    strip_tests: bool,
     /// -Dtest-log-level: the test executables' log level (`useCraneTestRunner`).
     log_level: ?std.log.Level,
     /// The build's engine: asked whether a test executable links it
@@ -535,6 +543,10 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
+    if (launch.strip_tests and !launch.sanitize_thread) {
+        test_exe.root_module.strip = true;
+        run.addArg("--stripped");
+    }
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
     for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
     if (launch.sanitize_thread) {
@@ -3259,6 +3271,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers (whole runs; not with -Dsanitize-thread)") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
@@ -3436,6 +3449,7 @@ pub fn build(b: *std.Build) void {
             .shuffle = b.option(bool, "launch-shuffle", "true: shuffle every suite's order and batches from the seed; false: index order everywhere (default: each suite's suite_configs row, mostly shuffled)"),
             .sanitize_thread = sanitize_thread_option,
             .many_browsers = many_browsers,
+            .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,
             .browser_module = testing_graph.browser,

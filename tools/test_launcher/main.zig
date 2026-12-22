@@ -158,6 +158,10 @@ const Args = struct {
     /// that sets one variable, and a cached configuration then hands a later
     /// build that stale environment (build.zig's engine-late run; lane cfg1).
     child_env: []const [2][]const u8 = &.{},
+    /// The executable is built without debug information (`--stripped`,
+    /// build.zig's -Dstrip-tests): a failure says that its trace has no line
+    /// numbers, and how to get them (`stripped_note`).
+    stripped: bool = false,
 
     fn parse(arena: std.mem.Allocator, args: []const []const u8) !Args {
         var a: Args = .{};
@@ -225,6 +229,8 @@ const Args = struct {
                 tsan_skip.items[tsan_skip.items.len - 1].reason = v;
             } else if (std.mem.eql(u8, arg, "--report-only")) {
                 a.report_only = true;
+            } else if (std.mem.eql(u8, arg, "--stripped")) {
+                a.stripped = true;
             } else if (value(arg, "--verify=")) |v| {
                 try verify.append(arena, v);
             } else if (value(arg, "--verify-batched=")) |v| {
@@ -392,10 +398,14 @@ const usage =
     \\  --group=PREFIX=B  the tests whose names start with PREFIX are batched B per process (0: all in one),
     \\                    never with another group's: each suite of one executable keeps its batching
     \\                    (repeatable; the longest prefix wins; the rest take --batch)
+    \\  --stripped        the executable has no debug information (build.zig's -Dstrip-tests): a failure says so
     \\  --plain=PREFIX    with --many-browsers: the tests whose names start with PREFIX run without the
     \\                    busy Browser (a suite that links no V8 as an executable of its own; repeatable)
     \\
 ;
+
+/// What a failure in a stripped executable prints after its replay line.
+const stripped_note = "  no line numbers: built without debug information (-Dstrip-tests); `zig build test-launch -Dtest-file=<the test's file>` has them\n";
 
 test "args: options, defaults, and errors" {
     // An arena: a repeatable option's list (--filter) is the arena's.
@@ -437,7 +447,8 @@ test "args: --stripped, an executable built without debug information; a run kno
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    _ = try Args.parse(arena, &.{ "x", "--stripped" });
+    try std.testing.expect((try Args.parse(arena, &.{ "x", "--stripped" })).stripped);
+    try std.testing.expect(!(try Args.parse(arena, &.{"x"})).stripped);
 }
 
 test "args: --child-env repeats, each NAME=VALUE split at its first '='; no '=' or no name is refused" {
@@ -946,7 +957,7 @@ pub fn main(init: std.process.Init) !void {
             "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
             .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
         );
-        if (c.bad() != 0) try out.print("  replay: {s}\n", .{replay});
+        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else "" });
         if (exit_failures != 0) try out.print("  {d} test processes exited non-zero after exit\n", .{exit_failures});
         if (stray_pipes != 0) try out.print("  closed {d} pipe ends inherited from a racing spawn of the build runner (spawn.zig)\n", .{stray_pipes});
     } else try out.print(
