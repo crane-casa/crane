@@ -2,7 +2,7 @@
 //! edge when the element is torn down.
 //!
 //! An element makes some children once and keeps them in its rare data for
-//! its life - element.style's CSSStyleProperties, its shadow root
+//! its life - element.style's CSSStyleProperties
 //! (dom.node_rare_data `Kept`). The first hand-out of one draws an edge from
 //! the element's wrapper to the child's (rare_data.keptHandOut ->
 //! engine.traceChild), which makes the child's wrapper. An element script
@@ -11,14 +11,16 @@
 //! wrapper_cache.deferEdge). Native code read element.style of unwrapped
 //! elements on every join (execcommand/style_values.declarationOf), so the
 //! element's teardown must end that wait (engine.forgetTracedChild), as it
-//! already did for its ElementInternals. It did not for its two kept
+//! already did for its ElementInternals. It did not for its kept
 //! children: the style object's wrapper stayed, and the storage
 //! runtime.gc.releaseOwned left to that wrapper with it, until the realm
 //! ended - in edit4's delete-join row one CSSStyleProperties per operation,
 //! past the undo history's bound (lane tpc's K-sweep; `gc_bench
 //! --live-types`: 11,003 after 16,000 operations with 5,003 HTML elements
-//! alive). The shadow root's case is pinned too, though it never leaked:
-//! attachShadow's own edge from the shadow root to its host wraps the host.
+//! alive). The shadow root's case is pinned too, though it never leaked: it
+//! had an edge each way with its host, which wrapped the host, and since
+//! GitHub #785 it has none - its host holds it natively, and attaching one
+//! natively wraps neither.
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");

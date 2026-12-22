@@ -1,10 +1,9 @@
 //! A shadow root's host is gone: the hook its host's teardown reaches.
 //!
-//! An element keeps its shadow root alive for as long as the element's
-//! wrapper lives, and the shadow root keeps its host the same way: an edge
-//! each way between their wrappers (engine.traceChild, drawn in
-//! Element.attachShadow; Element.zig's `shadow_root_kept`). Script that holds
-//! either keeps both, and the collector takes the pair once it holds neither.
+//! An element keeps its shadow root, and the shadow root keeps its host: the
+//! two trees are one host-including tree to the counts (`attached`) and to
+//! the collector's walk (dom.wrapper_tracing). Script that holds either keeps
+//! both, and both go once it holds neither.
 //!
 //! A host can still be freed while its shadow root lives on: its tree's
 //! teardown frees it when a detached ancestor is collected (a node does not

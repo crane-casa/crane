@@ -268,6 +268,13 @@ fn ArgumentsWith(comptime capacity: usize) type {
             return self.pointers[0..self.count];
         }
 
+        /// The next argument is one the call makes itself (`SequenceArguments`):
+        /// its place, which the call does not read.
+        fn leaveToCall(self: *Self) void {
+            self.values[self.count] = .{ .ptr = undefined, .made = false };
+            self.count += 1;
+        }
+
         /// The Global the call roots already keep of `instance`'s wrapper, for
         /// an argument converted in the main world: the call passes it, BORROWED
         /// (dom_algorithm.handedOffHandle). Null across worlds, where the
@@ -444,7 +451,8 @@ const Arguments = ArgumentsWith(max_arguments);
 /// 3); a listener's one argument is 40.
 ///
 /// A slice of values, a timer's `any...`: the handles the caller keeps, passed
-/// BORROWED (`directValues` said they all are handles).
+/// BORROWED (`directValues` said they all are handles). A sequence of platform
+/// objects among them, an observer's records: `SequenceArguments`.
 fn DirectArguments(comptime Args: type) type {
     if (Args == []const JSValue) return struct {
         const Self = @This();
@@ -465,7 +473,86 @@ fn DirectArguments(comptime Args: type) type {
 
         fn release(_: *Self) void {}
     };
-    return ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+    return if (sequenceAt(Args)) |at| SequenceArguments(Args, at) else ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+}
+
+/// Which of `Args`, the tuple or the slice of values the one call takes, is a
+/// sequence of platform objects; null for none, and for more than one
+/// (`appendTyped` makes each its Array before the call).
+fn sequenceAt(comptime Args: type) ?usize {
+    if (Args == []const JSValue) return null;
+    var found: ?usize = null;
+    for (@typeInfo(Args).@"struct".field_types, 0..) |T, i| if (T == []const *runtime.Instance) {
+        if (found != null) return null;
+        found = i;
+    };
+    return found;
+}
+
+/// The arguments of a call that hands a callback a sequence of platform
+/// objects - an observer's records or entries, and the observer: the wrappers
+/// of the sequence's objects, of which the call makes the Array itself, in the
+/// callback's realm it has entered (ffi.CallbackCall.sequence_at; WebIDL
+/// 3.2.27, and what a wrap that fails does: `sequenceOfPlatformObjects`).
+fn SequenceArguments(comptime Args: type, comptime at: usize) type {
+    const names = @typeInfo(Args).@"struct".field_names;
+    return struct {
+        const Self = @This();
+
+        others: ArgumentsWith(names.len) = .{},
+        /// Each wrapper's Global, OWNED, until the call takes them.
+        wrappers: []*ffi.Value = &.{},
+        made: usize = 0,
+        /// One change at a time is what an observer hears most.
+        few: [4]*ffi.Value = undefined,
+        /// Whose memory `wrappers` is past `few`.
+        allocator: ?std.mem.Allocator = null,
+
+        fn convertTuple(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: Args) Error!void {
+            inline for (names, 0..) |name, i| {
+                if (i == at) {
+                    try self.wrap(isolate, @field(args, name));
+                    self.others.leaveToCall();
+                } else try self.others.appendTyped(isolate, context, @field(args, name));
+            }
+        }
+
+        fn wrap(self: *Self, isolate: *ffi.Isolate, instances: []const *runtime.Instance) Error!void {
+            if (instances.len <= self.few.len) {
+                self.wrappers = self.few[0..instances.len];
+            } else {
+                self.allocator = instances[0].ctx.allocator;
+                self.wrappers = self.allocator.?.alloc(*ffi.Value, instances.len) catch return error.OutOfMemory;
+            }
+            for (instances, self.wrappers) |instance, *wrapper| {
+                wrapper.* = try support.relevantWrapper(isolate, instance);
+                self.made += 1;
+            }
+        }
+
+        fn slice(self: *const Self) []const *ffi.Value {
+            return self.others.slice();
+        }
+
+        /// Give the sequence to `call`.
+        fn give(self: *const Self, call: *ffi.CallbackCall) void {
+            call.sequence_at = at;
+            call.sequence_len = @intCast(self.wrappers.len);
+            call.sequence = self.wrappers.ptr;
+        }
+
+        /// The call has ended: it took the wrappers, or ended before its
+        /// arguments.
+        fn took(self: *Self, call: *const ffi.CallbackCall) void {
+            if (call.sequence_len == 0) self.made = 0;
+        }
+
+        fn release(self: *Self) void {
+            for (self.wrappers[0..self.made]) |wrapper| ffi.v8_Global_Dispose(wrapper);
+            if (self.allocator) |allocator| allocator.free(self.wrappers);
+            self.others.release();
+        }
+    };
 }
 
 /// A generated invoker's Args as `invokeDirect` takes them: the slice itself
@@ -1970,8 +2057,8 @@ fn directResult(comptime R: type) bool {
 /// Whether a typed argument tuple converts with no realm entered: platform
 /// objects (each its wrapper in its own relevant realm,
 /// `support.relevantWrapper`, which enters that realm itself), sequences
-/// of them (a new Array of the callback's realm, made in it:
-/// `sequenceOfPlatformObjects`), and `any`: a value of the engine's, lent as
+/// of them (a new Array of the callback's realm, made in it by the call:
+/// `SequenceArguments`), and `any`: a value of the engine's, lent as
 /// the handle it is, or a primitive, which has no realm - an event, an
 /// observer's records and the observer, a stream's chunk and controller,
 /// nothing at all - or a slice of values, whose elements decide at the call
@@ -2270,6 +2357,9 @@ fn invokeDirectIn(
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
         .receiver_is_global = @intFromBool(this.global),
     };
+    const has_sequence = comptime sequenceAt(@TypeOf(args)) != null;
+    if (has_sequence) js_args.give(&call);
+    defer if (has_sequence) js_args.took(&call);
     if (how == .script_function) {
         // The backup incumbent is seen while no script function newer than it
         // is on the stack (HTML "incumbent settings object"; V8's

@@ -27,6 +27,7 @@ const promise_mod = @import("promise.zig");
 const hooks = @import("hooks.zig");
 const registry = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
+const node_holds = @import("../node_holds.zig");
 
 const Allocator = std.mem.Allocator;
 pub const Timing = timing_mod.Timing;
@@ -106,8 +107,11 @@ pub const Effect = struct {
     animation: ?Link = null,
     /// A KeyframeEffect (5.3); a bare AnimationEffect has no target.
     keyframe_effect: bool = false,
-    /// 5.3 the target element, kept by a traced edge (`target_slot`).
-    target: ?Link = null,
+    /// 5.3 the target element, kept for the effect and for script by one
+    /// counted reference, named to the collector (`traceHeldNodes`; GitHub
+    /// #785): an animation of an element script never touched makes no wrapper
+    /// for it. None for a bare AnimationEffect.
+    target_hold: node_holds.NodeMemberHold = .{},
     /// The target pseudo-selector, OWNED; null for the element itself.
     pseudo: ?[]u8 = null,
     composite: Composite = .replace,
@@ -123,7 +127,14 @@ pub const Effect = struct {
     /// document's, for keyframes a script gave.
     tree_scope: u64 = 0,
 
-    pub const target_slot: engine.TracedSlot = .{ .name = "KeyframeEffect:target" };
+    /// The edge an engine that traces no held node keeps in the hold's place.
+    const target_slot: engine.TracedSlot = .{ .name = "KeyframeEffect:target" };
+
+    /// VTable.trace_held_nodes (AnimationEffect's impl, whose state this is).
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const effect = hooks.effectOf(instance) orelse return;
+        effect.target_hold.trace(tracer);
+    }
 
     pub fn deinit(self: *Effect) void {
         self.timing.deinit(self.allocator);
@@ -140,20 +151,12 @@ pub const Effect = struct {
 
     /// The target element, while it lives.
     pub fn targetElement(self: *const Effect) ?*runtime.Instance {
-        const link = self.target orelse return null;
-        return link.get();
+        return self.target_hold.get();
     }
 
-    /// 5.3 "set the target element": the traced edge follows it.
+    /// 5.3 "set the target element", or let it go (the effect's teardown).
     pub fn setTarget(self: *Effect, element: ?*runtime.Instance) void {
-        if (element) |e| {
-            // traced-edges: leak-shape: the target is a generation Link (Link.get answers null once it is freed), so a lost edge never reads a freed element
-            engine.traceChild(self.instance, e, target_slot);
-            self.target = Link.to(e);
-        } else {
-            if (self.target != null) engine.forgetTracedChild(self.instance, target_slot);
-            self.target = null;
-        }
+        self.target_hold.set(self.instance, element, target_slot);
     }
 
     /// 4.6.3 the local time: the associated animation's current time.

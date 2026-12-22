@@ -2,12 +2,13 @@
 //! counted hold (dom.node_holds.RefHold), never a bare pointer (src/AGENTS.md
 //! "DOM lifetime"; lane smalls3 item 1, ruling smalls3-1).
 //!
-//! Script keeps the element through the traced edge each draws from its
-//! wrapper (engine.traceChildChecked "targetElement"), as Blink's
-//! CustomStateSet and ElementInternals trace their `Member<Element>`
+//! Blink's CustomStateSet and ElementInternals trace their `Member<Element>`
 //! (Chromium core/html/custom/custom_state_set.h `element_`,
-//! element_internals.h `target_`). The native link they read for
-//! invalidation and for the internals' steps is the hold: a counted
+//! element_internals.h `target_`). Here the hold keeps the element, and the
+//! internals name it to the collector, for the shadow root script can ask
+//! them for (each drew an edge from its wrapper until GitHub #785). The
+//! native link they read for invalidation and for the internals' steps is
+//! the hold: a counted
 //! reference while it holds, and a node freed under it - the Browser's final
 //! sweep releases an orphan's NodeBase with its slab generation still live -
 //! reads as gone (`Hold.get`: the generation AND the teardown-begun flag).

@@ -58,6 +58,18 @@
 #include <type_traits>
 #include <execinfo.h>  // For backtrace on macOS/Linux
 
+namespace v8::internal {
+/// V8's own microtask queue: of its class (src/execution/microtask-queue.h),
+/// only two of the constants the library exports for V8's builtins, which
+/// read a queue through them - where an instance keeps how many microtasks
+/// wait in it, and how many it has finished (microtasksEntered).
+class MicrotaskQueue {
+public:
+    static const size_t kSizeOffset;
+    static const size_t kFinishedMicrotaskCountOffset;
+};
+}  // namespace v8::internal
+
 using namespace v8;
 
 #if defined(CRANE_V8_WRAPPER_APART_FOR_TSAN) && defined(__linux__)
@@ -5030,6 +5042,11 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// The isolate's own queue, V8's default, which its API gives nobody:
+    /// read off the first context made with no other queue (noteOwnQueue),
+    /// null until then. V8 keeps it for the isolate's life. Isolate's thread
+    /// only.
+    MicrotaskQueue* own_queue = nullptr;
     /// The realm scopes no entry is using, a list through RealmScope::next
     /// (v8_RealmScope_Enter takes one, v8_RealmScope_Leave gives it back):
     /// OWNED, freed with the record. As many exist as realms were ever
@@ -10579,6 +10596,15 @@ Global<Context>* v8_Context_New(Isolate* isolate) {
     return trackHandle(new Global<Context>(isolate, context));
 }
 
+/// `context` was just made for the host with `microtask_queue`: with none, V8
+/// gave it the isolate's own, and that is how the record comes to know it
+/// (IsolateData::own_queue).
+static void noteOwnQueue(Isolate* isolate, MicrotaskQueue* microtask_queue, Local<Context> context) {
+    if (microtask_queue || context.IsEmpty()) return;
+    IsolateData* record = isolateData(isolate);
+    if (record && !record->own_queue) record->own_queue = context->GetMicrotaskQueue();
+}
+
 /// `microtask_queue`: the queue the context's microtasks go to - its window
 /// agent's [window_agent_microtask_queues] - or null for the isolate's
 /// default.
@@ -10586,6 +10612,7 @@ Global<Context>* v8_Context_NewWithGlobalTemplate(Isolate* isolate, Global<Objec
     HandleScope handle_scope(isolate);
     Local<ObjectTemplate> local_template = global_template->Get(isolate);
     Local<Context> context = Context::New(isolate, nullptr, local_template, MaybeLocal<Value>(), DeserializeInternalFieldsCallback(), microtask_queue);
+    noteOwnQueue(isolate, microtask_queue, context);
     countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -10610,6 +10637,7 @@ Global<Context>* v8_Context_NewWithGlobalConstructor(Isolate* isolate, Global<Fu
     Local<FunctionTemplate> local_template = global_constructor->Get(isolate);
     Local<ObjectTemplate> instance_template = local_template->InstanceTemplate();
     Local<Context> context = Context::New(isolate, nullptr, instance_template);
+    noteOwnQueue(isolate, nullptr, context);
     countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -16746,22 +16774,151 @@ bool v8_MicrotaskQueue_IsRunningMicrotasks(MicrotaskQueue* queue) {
     return queue && queue->IsRunningMicrotasks();
 }
 
-/// HTML "queue a microtask" on `queue`: callback(data) at its next
-/// checkpoint, as v8_Isolate_EnqueueMicrotask does on the default queue.
-void v8_MicrotaskQueue_EnqueueMicrotask(Isolate* isolate, MicrotaskQueue* queue, void (*callback)(void*), void* data) {
-    if (!isolate || !queue) return;
-    queue->EnqueueMicrotask(isolate, callback, data);
+// ----------------------------------------------------------------------------
+// A run of host microtasks is one microtask of V8's (protocol_agents.
+// MicrotaskQueueState; lane evt657 round 6, GitHub #658)
+// ----------------------------------------------------------------------------
+
+/// ffi.HostMicrotaskRun: the last microtask the adapter gave a queue of V8's
+/// for the host's.
+struct HostMicrotaskRun {
+    /// How many microtasks had entered the queue then, that one among them
+    /// (microtasksEntered); -1 when no host microtask may join it any more.
+    uintptr_t entered;
+    /// The queue's last checkpoint has run its microtasks: until its completed
+    /// callbacks return, V8 says that it still runs them.
+    bool drained;
+};
+
+/// ffi.HostMicrotaskQueued.
+enum HostMicrotaskQueued : int { kHostMicrotaskRefused = 0, kHostMicrotaskJoined = 1, kHostMicrotaskStarted = 2 };
+
+/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
+static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
+    uintptr_t count;
+    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
+    return count;
 }
 
-/// v8_MicrotaskQueue_EnqueueMicrotask (`queue` null: the isolate's own) for a
-/// record whose `slot` takes `function` over (protocol_agents.
-/// enqueueFunctionMicrotask, GitHub #657, #665), when it is a function whose
-/// code is a script's (v8_Value_IsScriptFunction) and that was made in
-/// `realm`. False, and nothing done, when it is not. A Global with a weak arm
-/// (v8_Global_TakeOver) is nobody's to move.
-bool v8_MicrotaskQueue_EnqueueFunction(
+/// How many microtasks have entered `queue` since it was made, less the ones a
+/// termination deleted: those that wait in it, those it finished, and the one
+/// it runs now, which V8 takes off the first count before it runs and adds to
+/// the second after (builtins-microtask-queue-gen.cc, RunMicrotasks). Host code
+/// runs inside one of them whenever the queue runs, but for the completed
+/// callbacks at a checkpoint's end (MicrotaskQueue::OnCompleted): the
+/// adapter's own is the first of them, and sets `run->drained`.
+static uintptr_t microtasksEntered(MicrotaskQueue* queue, HostMicrotaskRun* run) {
+    uintptr_t entered = queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) +
+                        queueCount(queue, v8::internal::MicrotaskQueue::kFinishedMicrotaskCountOffset);
+    if (!queue->IsRunningMicrotasks()) {
+        run->drained = false;
+    } else if (!run->drained) {
+        entered += 1;
+    }
+    return entered;
+}
+
+/// The isolate's continuation-preserved embedder data, in place
+/// (v8-internal.h): V8 keeps it with every microtask and has it back while
+/// that one runs.
+static v8::internal::Address continuationData(Isolate* isolate) {
+    using I = v8::internal::Internals;
+    return *reinterpret_cast<const v8::internal::Address*>(reinterpret_cast<v8::internal::Address>(isolate) +
+                                                           I::kContinuationPreservedEmbedderDataOffset);
+}
+
+static bool hasContinuationData(Isolate* isolate) {
+    using I = v8::internal::Internals;
+    return continuationData(isolate) != I::GetRoot(isolate, I::kUndefinedValueRootIndex);
+}
+
+/// HTML "queue a microtask" on `queue` - null for the isolate's own - for one
+/// of the host's. Joined: the queue's last microtask is the host's, `run`, and
+/// will run this one too. Started: that is not so, and V8 has one of its own
+/// for it, callback(data), which later ones may join.
+///
+/// Every microtask of a run has the continuation-preserved data V8 has for the
+/// run's, so only those queued with none share one: one queued with some is a
+/// run of its own, that nothing joins.
+///
+/// A run is open only while its own queueing raised the count by one: were
+/// `own_queue` another queue or the two offsets wrong, every host microtask
+/// would have one of V8's, as before.
+HostMicrotaskQueued v8_MicrotaskQueue_EnqueueHost(Isolate* isolate, MicrotaskQueue* queue, HostMicrotaskRun* run, void (*callback)(void*), void* data) {
+    MicrotaskQueue* counted = queue;
+    if (!counted) {
+        IsolateData* record = isolateData(isolate);
+        counted = record ? record->own_queue : nullptr;
+    }
+    constexpr uintptr_t none = static_cast<uintptr_t>(-1);
+    const bool alone = !counted || hasContinuationData(isolate);
+    const uintptr_t entered = alone ? none : microtasksEntered(counted, run);
+    if (!alone && entered == run->entered) return kHostMicrotaskJoined;
+    const size_t waits_at = v8::internal::MicrotaskQueue::kSizeOffset;
+    const uintptr_t waited = alone ? none : queueCount(counted, waits_at);
+    if (queue) queue->EnqueueMicrotask(isolate, callback, data);
+    else isolate->EnqueueMicrotask(callback, data);
+    // Queueing runs nothing, so only the number of those that wait has changed.
+    run->entered = !alone && queueCount(counted, waits_at) == waited + 1 ? entered + 1 : none;
+    return kHostMicrotaskStarted;
+}
+
+/// The isolate's continuation-preserved embedder data - for tests that every
+/// host microtask has what it was queued with, and no other's. Set: `value`,
+/// or undefined for null. Read: a Global the caller owns.
+void v8_Debug_SetContinuationData(Isolate* isolate, Global<Value>* value) {
+    HandleScope handle_scope(isolate);
+    isolate->SetContinuationPreservedEmbedderData(value ? value->Get(isolate) : Local<Value>());
+}
+
+/// Makes `count` handles in the scope that is open, as native steps with no
+/// scope of their own do, and answers how many the thread has open now: for
+/// tests that the handles of one microtask go before the next.
+int v8_Debug_LeaveHandles(Isolate* isolate, int count) {
+    for (int i = 0; i < count; i++) Local<Value> left = Number::New(isolate, 0.5 + i);
+    return HandleScope::NumberOfHandles(isolate);
+}
+
+/// Whether an exception waits on `isolate` for somebody to take it - for tests
+/// that one microtask leaves none to the next: script cannot tell, for V8 drops
+/// one as it enters JavaScript (src/execution/execution.cc Invoke).
+bool v8_Debug_HasPendingException(Isolate* isolate) { return isolate->HasPendingException(); }
+
+Global<Value>* v8_Debug_ContinuationData(Isolate* isolate) {
+    HandleScope handle_scope(isolate);
+    return trackHandle(new Global<Value>(isolate, isolate->GetContinuationPreservedEmbedderData().As<Value>()));
+}
+
+/// The host microtasks of a run after its first, below the microtask of V8's
+/// that the run is: `run_next(data)` runs one, and answers whether another is
+/// left. Between two of them, what V8 does between two of its own
+/// (Runtime_RunMicrotaskCallback, src/runtime/runtime-promise.cc; the builtin's
+/// RunSingleMicrotask): the handles of one go; a termination leaves the rest
+/// unrun; any other exception left pending is nobody's, and dropped; and the
+/// continuation-preserved data is undefined again.
+void v8_Isolate_RunHostMicrotasks(bool (*run_next)(void*), void* data) {
+    Isolate* isolate = Isolate::GetCurrent();
+    for (;;) {
+        if (isolate->HasPendingException()) {
+            if (isolate->IsExecutionTerminating()) return;
+            TryCatch try_catch(isolate);
+            try_catch.Reset();
+        }
+        if (hasContinuationData(isolate)) isolate->SetContinuationPreservedEmbedderData(Local<Data>());
+        HandleScope handle_scope(isolate);
+        if (!run_next(data)) return;
+    }
+}
+
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
+/// over (protocol_agents.enqueueFunctionMicrotask, GitHub #657, #665), when
+/// it is a function whose code is a script's (v8_Value_IsScriptFunction) and
+/// that was made in `realm`. Refused, and nothing done, when it is not. A
+/// Global with a weak arm (v8_Global_TakeOver) is nobody's to move.
+HostMicrotaskQueued v8_MicrotaskQueue_EnqueueFunction(
     Isolate* isolate,
     MicrotaskQueue* queue,
+    HostMicrotaskRun* run,
     Global<Value>* function,
     Global<Context>* realm,
     Global<Value>* slot,
@@ -16769,17 +16926,15 @@ bool v8_MicrotaskQueue_EnqueueFunction(
     void* data
 ) {
     static_assert(sizeof(Global<Value>) == sizeof(void*), "ffi.GlobalSlot is one word");
-    if (function->IsEmpty() || function->IsWeak()) return false;
+    if (function->IsEmpty() || function->IsWeak()) return kHostMicrotaskRefused;
     HandleScope handle_scope(isolate);
     Local<Value> held = function->Get(isolate);
-    if (!held->IsFunction()) return false;
-    if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return false;
+    if (!held->IsFunction()) return kHostMicrotaskRefused;
+    if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return kHostMicrotaskRefused;
     Local<Context> context;
-    if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return false;
+    if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return kHostMicrotaskRefused;
     *slot = std::move(*function);
-    if (queue) queue->EnqueueMicrotask(isolate, callback, data);
-    else isolate->EnqueueMicrotask(callback, data);
-    return true;
+    return v8_MicrotaskQueue_EnqueueHost(isolate, queue, run, callback, data);
 }
 
 /// Let go of what a record's own Global holds.
@@ -18727,6 +18882,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     Local<Context> context;
     if (!maybe_context.ToLocal(&context)) return nullptr;
 
+    noteOwnQueue(isolate, microtask_queue, context);
     countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -18767,6 +18923,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
 
     Local<Context> context;
     if (!maybe_context.ToLocal(&context)) return nullptr;
+    noteOwnQueue(isolate, microtask_queue, context);
     // Counted, since v8_Context_Dispose uncounts it.
     g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
     return trackHandle(new Global<Context>(isolate, context));
@@ -22105,6 +22262,7 @@ Global<Context>* v8_Context_NewWithGlobalTemplateAndProxy(Isolate* isolate, Glob
     HandleScope handle_scope(isolate);
     Local<Context> context = Context::New(isolate, nullptr, global_template->Get(isolate), global_proxy->Get(isolate), DeserializeInternalFieldsCallback(), microtask_queue);
     if (context.IsEmpty()) return nullptr;
+    noteOwnQueue(isolate, microtask_queue, context);
     g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -23363,6 +23521,14 @@ struct CraneCallbackCall {
     /// and `receiver` is null (v8_Callback_Call only; lane evt657 round 5: a
     /// timer's handler).
     int32_t receiver_is_global;
+    /// The argument that is a sequence of platform objects - an observer's
+    /// records - or -1 for none: its Array is made in the call, of the
+    /// `sequence_len` wrappers at `sequence` (`argv` names nothing there).
+    /// OWNED: disposed as the Array is made (sequenceArgument), and
+    /// `sequence_len` is 0 from then on; still the caller's while it is not.
+    int32_t sequence_at;
+    int32_t sequence_len;
+    Global<Value>* const* sequence;
 };
 
 /// Enter `context` unless `skip` - it is the entered and the current context
@@ -23403,6 +23569,42 @@ static void promiseOfCompletion(CraneCallbackCall* call, Local<Context> context,
         return;
     }
     call->value = trackHandle(new Global<Value>(isolate, resolver->GetPromise()));
+}
+
+void v8_Global_Dispose(Global<Value>* global);
+
+/// The call's sequence argument (CraneCallbackCall::sequence_at): WebIDL
+/// 3.2.27, "a new Array object created as if by the expression []" in the
+/// callback's realm, which is entered, with each value an element of its own.
+/// V8 makes an Array of its elements at once: made empty and given each by
+/// CreateDataProperty, as it was before the call, one record's cost 1,900
+/// instructions, two entries into its realm among them (GitHub #662). Its
+/// elements' handles go here: what the callback takes out of the Array and
+/// drops may be collected before it returns.
+static Local<Value> sequenceArgument(CraneCallbackCall* call) {
+    Isolate* isolate = call->isolate;
+    EscapableHandleScope scope(isolate);
+    const int32_t count = call->sequence_len;
+    constexpr int32_t few = 4;
+    Local<Value> in_place[few];
+    std::vector<Local<Value>> many;
+    Local<Value>* elements = in_place;
+    if (count > few) {
+        many.resize(static_cast<size_t>(count));
+        elements = many.data();
+    }
+    for (int32_t i = 0; i < count; i++) {
+        elements[i] = call->sequence[i]->Get(isolate);
+        v8_Global_Dispose(call->sequence[i]);
+    }
+    call->sequence_len = 0;
+    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+}
+
+/// Argument `i` of the call, the callback's realm entered.
+static inline Local<Value> callbackArgument(CraneCallbackCall* call, int32_t i) {
+    if (i == call->sequence_at) return sequenceArgument(call);
+    return call->argv[i] ? call->argv[i]->Get(call->isolate) : Undefined(call->isolate).As<Value>();
 }
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
@@ -23476,7 +23678,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // every call.
     Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
-        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+        argv[i] = callbackArgument(call, i);
     }
     // 12. Call(X, thisArg, jsArgs).
     Local<Value> completion;
@@ -23566,7 +23768,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
     // 11. The arguments the caller converted (eight at most).
     Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
-        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+        argv[i] = callbackArgument(call, i);
     }
     // 12. Call(X, thisArg, jsArgs), as callbackCallIn makes it.
     Local<Value> completion;
