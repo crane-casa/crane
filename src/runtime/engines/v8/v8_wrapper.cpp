@@ -5029,6 +5029,9 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// The policy those queues have now, and one made meanwhile gets: kAuto,
+    /// but for the length of an inspector's command (InspectorCommandScope).
+    MicrotasksPolicy window_agent_queue_policy = MicrotasksPolicy::kAuto;
     /// The realm scopes no entry is using, a list through RealmScope::next
     /// (v8_RealmScope_Enter takes one, v8_RealmScope_Leave gives it back):
     /// OWNED, freed with the record. As many exist as realms were ever
@@ -16615,9 +16618,10 @@ struct WindowAgentQueueHolder {
 /// Null when V8 made none.
 WindowAgentQueueHolder* v8_WindowAgentQueue_New(Isolate* isolate) {
     if (!isolate) return nullptr;
-    MicrotaskQueue* queue = MicrotaskQueue::New(isolate, MicrotasksPolicy::kAuto);
+    IsolateData* record = isolateData(isolate);
+    MicrotaskQueue* queue = MicrotaskQueue::New(isolate, record ? record->window_agent_queue_policy : MicrotasksPolicy::kAuto);
     if (!queue) return nullptr;
-    if (IsolateData* record = isolateData(isolate)) record->window_agent_queues.push_back(queue);
+    if (record) record->window_agent_queues.push_back(queue);
     return new WindowAgentQueueHolder{cppgc::Persistent<MicrotaskQueue>(queue), isolate};
 }
 
@@ -27327,6 +27331,56 @@ private:
     Global<Value> value_;
 };
 
+/// A command of the inspector, whose script's microtasks are part of it
+/// (GitHub #803): while it runs, the isolate's microtask queues have the policy
+/// that Chrome's always have, kScoped. V8's inspector opens a
+/// v8::MicrotasksScope around the script a command runs (Runtime.evaluate,
+/// callFunctionOn, runScript: src/inspector/v8-runtime-agent-impl.cc), and at
+/// that scope's end kScoped runs what the script queued - before the command's
+/// answer, which sees what they did, and while the command's `timeout` holds,
+/// which so ends a loop they come to. Under kAuto the scope's end runs nothing,
+/// and the microtasks would wait for the host's checkpoint after the command.
+///
+/// Nothing else runs one meanwhile, as inside a NativeStepScope: under kScoped
+/// no API call's end does, and the host performs no checkpoint of its own
+/// (countHostMicrotaskSuppression).
+///
+/// Only when `startsCheckpoint`: a command handled while the debugger is paused
+/// inside a script leaves its microtasks behind that script's, as in Chrome,
+/// where that script runs inside a MicrotasksScope itself.
+class InspectorCommandScope {
+    CPPGC_STACK_ALLOCATED();
+
+public:
+    static bool startsCheckpoint(Isolate* isolate) {
+        return v8_Isolate_HostCheckpointAllowed(isolate) && !v8_Isolate_HasJavaScriptOnStack(isolate);
+    }
+
+    explicit InspectorCommandScope(Isolate* isolate) : isolate_(isolate), policy_(isolate->GetMicrotasksPolicy()) {
+        countHostMicrotaskSuppression(isolate_, 1);
+        isolate_->SetMicrotasksPolicy(MicrotasksPolicy::kScoped);
+        setWindowAgentPolicy(MicrotasksPolicy::kScoped);
+    }
+    ~InspectorCommandScope() {
+        setWindowAgentPolicy(MicrotasksPolicy::kAuto);
+        isolate_->SetMicrotasksPolicy(policy_);
+        countHostMicrotaskSuppression(isolate_, -1);
+    }
+    InspectorCommandScope(const InspectorCommandScope&) = delete;
+    InspectorCommandScope& operator=(const InspectorCommandScope&) = delete;
+
+private:
+    void setWindowAgentPolicy(MicrotasksPolicy policy) {
+        IsolateData* record = isolateData(isolate_);
+        if (!record) return;
+        record->window_agent_queue_policy = policy;
+        for (MicrotaskQueue* queue : record->window_agent_queues) queue->SetMicrotasksPolicy(policy);
+    }
+
+    Isolate* const isolate_;
+    const MicrotasksPolicy policy_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel as UTF-8 - CDP's Runtime, Debugger, Profiler and
@@ -27368,10 +27422,20 @@ public:
     bool ok() const { return session_ != nullptr; }
     int group() const { return group_; }
 
-    /// One CDP request from the host (UTF-8 JSON). Not a script call: no
-    /// automatic microtask checkpoint inside it (NativeStepScope), as for the
-    /// console's evaluations.
+    /// One CDP request from the host (UTF-8 JSON), with the microtasks of the
+    /// script it runs (InspectorCommandScope).
     void Dispatch(const uint8_t* utf8, size_t length) {
+        if (!session_) return;
+        Isolate* isolate = owner_->isolate();
+        if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
+        std::vector<uint16_t> wide;
+        InspectorCommandScope command(isolate);
+        session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
+    }
+
+    /// A request that is a step of the host's own, or comes while script is on
+    /// the stack: no microtask runs inside it (NativeStepScope).
+    void DispatchAsStep(const uint8_t* utf8, size_t length) {
         if (!session_) return;
         std::vector<uint16_t> wide;
         NativeStepScope native_step(owner_->isolate());
@@ -27401,7 +27465,7 @@ public:
         capture_id_ = id;
         captured_.clear();
         captured_any_ = false;
-        Dispatch(reinterpret_cast<const uint8_t*>(request.data()), request.size());
+        DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
         capture_id_ = 0;
         if (!captured_any_) return false;
         sink(sink_host, reinterpret_cast<const uint8_t*>(captured_.data()), captured_.size());

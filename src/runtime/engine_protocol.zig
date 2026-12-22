@@ -2337,7 +2337,11 @@ pub inline fn inspectorDisconnect(session: *InspectorSession) void {
 
 /// One CDP request (UTF-8 JSON, BORROWED) for the session - a method
 /// `inspectorCanDispatch` accepts. Its response comes on the channel, now or
-/// later (an awaited promise: at a later microtask checkpoint).
+/// later (an awaited promise: at a later microtask checkpoint). The microtasks
+/// that the script it runs queues are part of it: they have run when the
+/// response is made, and its `timeout` ends them too. (Called while script is
+/// on the stack - the debugger is paused in one - they wait behind that
+/// script's.)
 pub inline fn inspectorDispatch(session: *InspectorSession, message: []const u8) void {
     comptime gate(.inspector_protocol, "inspectorDispatch");
     impl.inspectorDispatch(session, message);

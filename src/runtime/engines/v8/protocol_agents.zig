@@ -2968,14 +2968,25 @@ pub fn endInterruptedAbortAtCleanUp(record: *AgentRecord, isolate: *ffi.Isolate)
 }
 
 /// A protocol message the host dispatched to the agent's inspector (or its
-/// console session) has been handled: an evaluation it ran is over. It ran
-/// inside the dispatch's NativeStepScope, which keeps V8's call depth from
-/// zero, so neither the call-completed callback nor a clean up after running
-/// script ends an interrupt's abort made in it - this does, unless the
-/// dispatch was nested in script (a session message run while the agent is
-/// paused inside one), whose own clean up ends it.
+/// console session) has been handled: an evaluation it ran is over, and
+/// whatever stopped it.
+///
+/// - Its own `timeout` may have ended the checkpoint of its microtasks
+///   (InspectorCommandScope in v8_wrapper.cpp; GitHub #803). V8's inspector has
+///   withdrawn that termination, and the host microtasks the checkpoint
+///   discarded go back in their queue, as after an interrupt's abort.
+/// - An interrupt's abort made in it ends here, when nothing ended it before:
+///   inside a NativeStepScope, which keeps V8's call depth from zero, neither
+///   the call-completed callback nor a clean up after running script does -
+///   unless the dispatch was nested in script (a session message run while the
+///   agent is paused inside one), whose own clean up ends it.
 pub fn endInterruptedAbortAfterDispatch(isolate: *ffi.Isolate) void {
     const record = callbackRecordOf(isolate) orelse return;
+    if (!ffi.v8_Isolate_IsExecutionTerminating(isolate)) {
+        requeueDiscardedMicrotasks(isolate, &record.default_queue);
+        var it = record.window_agent_queues;
+        while (it) |queue| : (it = queue.next) requeueDiscardedMicrotasks(isolate, &queue.state);
+    }
     if (record.interrupted_abort != .call) return;
     if (record.prepared_scripts != 0 or ffi.v8_Isolate_HasJavaScriptOnStack(isolate)) return;
     endInterruptedAbortAtCleanUp(record, isolate);
