@@ -7305,6 +7305,31 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_css_module }), "tools-lint_css", null).step);
 
     // ========================================================================
+    // LINT: the standard library's sorts with a buffer stay out of src/
+    // ========================================================================
+    // std.mem.sort fills a 512-item buffer on every call of a safe build,
+    // whatever the list's length (GitHub #302). tools/lint_sorts.zig fails on
+    // any use of it, or of std.sort.pdq, in src/ outside src/base/sorting.zig,
+    // whose sorts answer the same. No baseline and no marker.
+    const lint_sorts_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_sorts.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_sorts_exe = b.addExecutable(.{
+        .name = "lint_sorts",
+        .root_module = lint_sorts_module,
+    });
+    const lint_sorts_step = b.step("lint-sorts", "Fail on a use in src/ of a standard library sort that fills a buffer on every call: use src/base/sorting.zig");
+    const lint_sorts = b.addRunArtifact(lint_sorts_exe);
+    // It reads src/, which the build graph does not track.
+    lint_sorts.has_side_effects = true;
+    lint_sorts.setCwd(b.path("."));
+    lint_sorts_step.dependOn(&lint_sorts.step);
+    test_step.dependOn(&lint_sorts.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
+
+    // ========================================================================
     // LINT: std.heap.page_allocator stays out of src/
     // ========================================================================
     // Zig's page allocator maps whole pages for every allocation: a small
