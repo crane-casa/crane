@@ -233,55 +233,103 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     return null;
 }
 
-/// A box's scrollable overflow (CSS Overflow 3 2.2), approximated: the
-/// union of its border box and its descendants', from its padding box's
-/// origin; a scroll container's descendants count, its own overflow stops
-/// at its padding box for its ancestors. Its width and height.
+/// A box's scrollable overflow area (CSS Overflow 3 3.3), approximated: its
+/// padding box and what its contents reach (`extent`), from its padding
+/// box's origin. Its width and height.
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
-    const max_right, const max_bottom = extent(tree, index);
+    const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
     const border = box.border();
-    var width = @max(0, max_right - border[left]);
-    var height = @max(0, max_bottom - border[top]);
-    // Beyond the box's own right and bottom borders the content is within.
-    width = @max(0, width - (if (max_right == box.width) border[right] else 0));
-    height = @max(0, height - (if (max_bottom == box.height) border[bottom] else 0));
-    return .{ width, height };
+    return .{
+        @max(0, @max(box.width - border[right], contents_right) - border[left]),
+        @max(0, @max(box.height - border[bottom], contents_bottom) - border[top]),
+    };
 }
 
-/// How far right and down `index`'s border box, its fragments and its
-/// descendants' reach, from its border box's origin: kept in the box
+/// How far something reaches right and down from a box's origin; minus
+/// infinity where it adds nothing to the scrollable overflow.
+const Reach = struct { f64, f64 };
+const nothing = -std.math.inf(f64);
+const nowhere: Reach = .{ nothing, nothing };
+
+/// How far right and down the contents of `index`'s box reach, from its
+/// border box's origin (CSS Overflow 3 3.3): its descendants' border boxes
+/// where they are (`reach`), and what counts where the flow put it, whatever
+/// relative positioning moves it to (`inFlowReach`). Kept in the box
 /// (`extent_right`/`extent_bottom`) until a layout moves something in its
 /// subtree (Tree.invalidateOverflow), so a read after a change computes the
 /// boxes on the changed path only.
-pub fn extent(tree: *Tree, index: Index) struct { f64, f64 } {
+pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
-    var max_right = box.width;
-    var max_bottom = box.height;
+    var max_right, var max_bottom = nowhere;
+    const scrolls = isScrollContainer(tree, index);
     // Where the children's positions are from: this box's content box, or -
     // for inline flow content - the frame this box's position is from too.
     const border = box.border();
     const child_x, const child_y = if (box.isFrame()) .{ border[left] + box.padding[left], border[top] + box.padding[top] } else .{ -box.x, -box.y };
     var child = box.first_child;
     while (child != box_tree.none) {
+        const own_right, const own_bottom = reach(tree, child);
+        const flow_right, const flow_bottom = inFlowReach(tree, child, scrolls);
         const c = tree.get(child);
-        // A scroll container's overflow stops at its own box for its
-        // ancestors.
-        const r, const b = if (isScrollContainer(tree, child)) .{ c.width, c.height } else extent(tree, child);
-        // Where relative positioning moved it (CSS Overflow 3 2.2).
         const moved = tree.offsetOf(child);
-        max_right = @max(max_right, child_x + c.x + moved.x + r);
-        max_bottom = @max(max_bottom, child_y + c.y + moved.y + b);
+        max_right = @max(max_right, child_x + c.x + @max(moved.x + own_right, flow_right));
+        max_bottom = @max(max_bottom, child_y + c.y + @max(moved.y + own_bottom, flow_bottom));
         child = c.next_sibling;
-    }
-    for (tree.fragmentsOf(box)) |frag| {
-        max_right = @max(max_right, frag.x - box.x + frag.width);
-        max_bottom = @max(max_bottom, frag.y - box.y + frag.height);
     }
     const kept = tree.get(index);
     kept.extent_right = max_right;
     kept.extent_bottom = max_bottom;
     kept.flags.overflow_valid = true;
     return .{ max_right, max_bottom };
+}
+
+/// What `index`'s box adds to its containing block's scrollable overflow
+/// where it is, from its border box's origin: its border box and its
+/// contents - a scroll container's stop at its own box. "Border boxes with
+/// zero area do not affect the scrollable overflow area", but the overflow
+/// of what is in them does, and the box's own edges with it, as in Chrome,
+/// Firefox and Safari. An inline box laid out as a block, for the block it
+/// holds, has no box there itself: the block is a sibling of the anonymous
+/// boxes around the inline box's pieces (CSS 2 9.2.1.1).
+inline fn reach(tree: *Tree, index: Index) Reach {
+    const in_right, const in_bottom = if (isScrollContainer(tree, index)) nowhere else extent(tree, index);
+    const box = tree.get(index);
+    const holds = in_right != nothing and in_bottom != nothing;
+    if (box.flags.promoted) return if (holds) .{ in_right, in_bottom } else nowhere;
+    if (!holds and !hasArea(box)) return nowhere;
+    return .{ @max(box.width, in_right), @max(box.height, in_bottom) };
+}
+
+/// What child `index` adds where the flow put it, from its border box's
+/// origin, wherever relative positioning moves it:
+/// - "All line boxes it directly contains": what stands on a line, as far
+///   as it makes the line there (an inline box with nothing on it makes
+///   none, CSS 2 9.4.2; a <br> makes one as high as its font), and what an
+///   inline box holds, a block too.
+/// - `scrolls`, in a scroll container: every in-flow (or floated) child, its
+///   area or not - scrolled to its end, the container shows the end of its
+///   "in-flow (or floated) content" (3.3's last item). Chrome and Safari
+///   count it for a scroll container alone; Firefox for every box, which the
+///   text does not ask for. No ancestor reads it: a scroll container's
+///   overflow stops at its own box.
+inline fn inFlowReach(tree: *Tree, index: Index, scrolls: bool) Reach {
+    const box = tree.get(index);
+    if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return nowhere;
+    switch (box.kind) {
+        .text => return if (hasArea(box)) .{ box.width, box.height } else nowhere,
+        .line_break => return .{ nothing, box.height },
+        .atomic_inline => return .{ if (box.margin[left] + box.width + box.margin[right] > 0) box.width else nothing, box.height },
+        .inline_box, .block, .anonymous_block => {
+            const on_line = box.kind == .inline_box;
+            const in_right, const in_bottom = if (on_line or box.flags.promoted) extent(tree, index) else nowhere;
+            const own = if (on_line) hasArea(box) else scrolls;
+            return if (own) .{ @max(box.width, in_right), @max(box.height, in_bottom) } else .{ in_right, in_bottom };
+        },
+    }
+}
+
+fn hasArea(box: *const Box) bool {
+    return box.width > 0 and box.height > 0;
 }

@@ -298,6 +298,11 @@ pub fn layoutRoot(ctx: *Context) Allocator.Error!void {
     // The root's margins do not collapse (8.3.1).
     box.x = box.margin[left];
     box.y = box.margin[top];
+    // Whether a body's overflow is the viewport's is read from the root and
+    // its children (fragments.propagatesToViewport), and a body's extent
+    // reads that: asked again after a layout of the root.
+    var it = tree.children(root);
+    while (it.next()) |child| tree.invalidateOverflow(child);
 }
 
 /// Whether box `index`, laid out before, may answer what it answered: its
