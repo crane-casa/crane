@@ -455,8 +455,10 @@ pub fn wrapInstanceAsV8Object(
     // shared template. The dispatcher has no work for all other interfaces.
     @import("interface_bindings.zig").installConditionalUnforgeablesByName(interface_name, isolate, context, v8_object);
 
-    // For legacy platform objects, wrap in a Proxy to ensure correct
-    // [[OwnPropertyKeys]] enumeration order per WebIDL §3.9.6.
+    // A Location is a Proxy around its ordinary object (HTML 7.2.4's exotic
+    // internal methods); every other wrapper is the API object itself. (A
+    // legacy platform object's internal methods, WebIDL 3.9, are its template's
+    // interceptors: interface.zig.)
     const final_object = if (std.mem.eql(u8, interface_name, "Location")) blk: {
         // The cache takes the exotic object's single identity from creation.
         // The proxy owns the ordinary target once its temporary handle goes.
@@ -464,14 +466,6 @@ pub fn wrapInstanceAsV8Object(
         const realm = ctx_mgr.get(context) orelse return error.ObjectCreationFailed;
         const location = try @import("engine").createLocationObject(realm, runtime.JSValue.fromHandle(v8_object));
         break :blk @as(*v8.Object, @ptrCast(@alignCast(location.value.handle.ptr)));
-    } else if (isLegacyPlatformObject(interface_name)) blk: {
-        const lpo_proxy = @import("legacy_platform_object_proxy.zig");
-        const proxy = lpo_proxy.wrapInProxy(v8_object, isolate, context, hasNamedPropertySetter(interface_name));
-        // The proxy holds its target, and nothing below uses the target's own
-        // handle - kept, it was one leaked Global per legacy platform object
-        // (every HTMLCollection, NodeList, ...), each pinning its page.
-        if (proxy != v8_object) v8.v8_Object_Dispose(v8_object);
-        break :blk proxy;
     } else v8_object;
 
     // Note: v8_FunctionTemplate_NewWrapper returns a Global<Object>* handle,
@@ -486,7 +480,7 @@ pub fn wrapInstanceAsV8Object(
             const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
             const cache: *WrapperCache = @ptrCast(@alignCast(cache_storage));
 
-            // Cache the final object (Proxy for LPOs, target for others). The
+            // Cache the final object (the Proxy of a Location, the target for others). The
             // cache owns the instance through it from here - and the
             // wrapper's counted reference (refcount step 4) is taken only
             // once the insert succeeded (WrapperCache.set). A failed insert
@@ -582,87 +576,4 @@ pub fn getInstanceInterfaceName(instance: *runtime.Instance) []const u8 {
     // generated interfaces could only ever drift; the name travels with the
     // vtable instead.
     return instance.vtable.name;
-}
-
-// ============================================================================
-// Legacy Platform Object Detection
-// ============================================================================
-
-/// The legacy platform objects that support NAMED properties - an interface
-/// whose binding has a named property getter, its own or inherited (WebIDL
-/// 3.9), or Crane's own: CSSStyleDeclaration's camelCase CSS properties
-/// (call_namedItem / call_setNamedItem). Their
-/// wrapper is a Proxy, so that [[OwnPropertyKeys]] answers in WebIDL's order
-/// (3.9.6: supported indices, then supported names, then own string keys,
-/// then symbols): V8 lists a named interceptor's names AFTER the object's
-/// own string keys (KeyAccumulator::CollectOwnPropertyNames, 13.1 keys.cc).
-///
-/// A legacy platform object with an indexed getter and no named one - NodeList
-/// and RadioNodeList, DOMTokenList, DOMStringList, DOMRectList,
-/// StyleSheetList, CSSRuleList, MediaList, FileList, TouchList,
-/// DataTransferItemList - is NOT wrapped (tests/v8/indexed_property_semantics_
-/// test.zig checks that none of them has a named getter). V8's own order is already
-/// WebIDL's for it: an object's elements, then its indexed interceptor's
-/// indices, then its own string keys, then symbols - and it can have no own
-/// elements, since its indexed definer rejects every array index (3.9.3
-/// [[DefineOwnProperty]] step 1, no indexed setter). Unwrapped, V8 reaches its
-/// indexed interceptor from the inline cache (LoadIndexedInterceptorIC) where
-/// a proxy went through the runtime on every `list[i]`
-/// (Runtime_GetPropertyWithReceiver, JSProxy::GetProperty) and every `i in
-/// list` called the proxy's `has` trap, which looked up and called
-/// Reflect.has: 55% of an Array.prototype.indexOf over a NodeList (gc_bench
-/// profile, 2026-10-11; NodeList-static-length-getter-tampered-indexOf-*.html
-/// do ~2.5e8 of them). And its [[Set]] and [[DefineOwnProperty]] are then
-/// V8's with the interceptors, as WebIDL says: a sloppy-mode `list[0] = x`
-/// fails quietly and Object.defineProperty(list, "0", ...) throws a
-/// TypeError, where the proxy's set trap threw in sloppy mode too and its
-/// defineProperty trap (Reflect.defineProperty) answered success
-/// (webidl/ecmascript-binding/legacy-platform-object/DefineOwnProperty.html).
-///
-/// HTMLTableSectionElement ("has rows collection" - but `rows` is an
-/// attribute), Selection and MimeType have neither kind of getter, and
-/// wrapping them only cost them the proxy's semantics.
-const legacy_platform_objects = .{
-    interfaces.HTMLCollection,
-    interfaces.HTMLFormControlsCollection,
-    interfaces.HTMLOptionsCollection,
-    interfaces.NamedNodeMap,
-    interfaces.Storage,
-    interfaces.Plugin,
-    interfaces.PluginArray,
-    interfaces.MimeTypeArray,
-    // Named properties of Crane's binding, not of the IDL. Unwrapped, V8 runs
-    // its named setter interceptor before a prototype accessor, so
-    // `style.cssText = ...` set an unknown property "css-text" instead
-    // (content-security-policy/style-src/style-src-inline-style-with-csstext
-    // .html); the proxy's set trap finds the accessor first.
-    interfaces.CSSStyleDeclaration,
-    // NOTE: Window is NOT included here because it's the global object
-    // and wrapping it in a Proxy breaks method invocation semantics.
-    // Window's OwnPropertyKeys order needs special handling in V8 C++.
-};
-
-/// Whether an interface's wrapper is a Proxy: a legacy platform object with
-/// named properties (see legacy_platform_objects).
-pub fn isLegacyPlatformObject(interface_name: []const u8) bool {
-    inline for (legacy_platform_objects) |Interface| {
-        if (std.mem.eql(u8, interface_name, Interface.Meta.name)) return true;
-    }
-    return false;
-}
-
-/// Whether a proxied legacy platform object's interface has a named property
-/// setter (WebIDL 3.9.2 [[Set]] step 1.2: then every String P assigned on
-/// the object itself goes to it) - from its Meta.special_operations, as the
-/// binding installs it, never from its name. Not CSSStyleDeclaration's:
-/// those stand in for attributes, reached through the prototype chain
-/// (crane_css_properties).
-pub fn hasNamedPropertySetter(interface_name: []const u8) bool {
-    inline for (legacy_platform_objects) |Interface| {
-        if (std.mem.eql(u8, interface_name, Interface.Meta.name)) {
-            const binding = comptime specialBinding(Interface);
-            return comptime binding.named_setter != null and !binding.crane_css_properties;
-        }
-    }
-    return false;
 }

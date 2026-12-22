@@ -486,15 +486,14 @@ const kept_shapes = [_]KeptShape{
     .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 32.5 },
     .{ .name = "a div's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
     .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "a div's HTMLCollection (a holder behind a proxy: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
+    .{ .name = "a div's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
     // The two other holders lane wrap1's brief named (lane wrap2; figures of 2026-11-16, chat2.local: each 16.0 B
     // of V8 handles, 24.0 B of CppHeap, one cache entry - a traced reference and ONE anchor, as a NodeList). A
     // MutationRecord comes from an observer's queue. getComputedStyle answers a CSSStyleProperties (CSSOM 6.6.1;
-    // src/webidl/impls/Window.zig), which is a holder through the CSSStyleDeclaration level of its state and -
-    // unlike a CSSStyleDeclaration itself - has no proxy (template_registry.zig legacy_platform_objects names
-    // interfaces exactly), so its wrapper is an unmodified API object the cache holds by a traced reference.
+    // src/webidl/impls/Window.zig), which is a holder through the CSSStyleDeclaration level of its state: its
+    // wrapper is an unmodified API object the cache holds by a traced reference.
     .{ .name = "a MutationRecord (a holder of nodes)", .make = "(doc2.body.firstChild.textContent = 'x' + i, o.keep.push(o.observer.takeRecords()[0]))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "getComputedStyle's CSSStyleProperties (a holder of its element; no proxy)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "getComputedStyle's CSSStyleProperties (a holder of its element)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
 };
 
 test "the four holders the wrapper batches named are holders: each one's type traces the nodes it holds, and its wrapper's record is the cache's" {
@@ -806,12 +805,9 @@ test "the cache's rule for a weak handle is V8's own answer, template by templat
             const name: []const u8 = Interface.Meta.name;
             index += 1;
             const changed = v8.interface_bindings.wrapperIsBornChanged(name);
-            // A legacy platform object's wrapper is a Proxy around its template's instance - no API object at
-            // all (js-objects-inl.h IsDroppableApiObject) - so the template's own instance says nothing of it.
-            const proxied = v8.template_registry.isLegacyPlatformObject(name);
             // Every born-changed interface, and every sixteenth of the rest. A realm's global is no wrapper of
             // the cache's.
-            const sampled = (changed and !proxied) or (!changed and index % 16 == 0);
+            const sampled = changed or index % 16 == 0;
             if (sampled and !std.mem.eql(u8, name, "Window")) {
                 // The isolate's template, made now if no realm has needed it
                 // yet: every template is made on first use (lane tmpl1).
@@ -837,7 +833,9 @@ test "the cache's rule for a weak handle is V8's own answer, template by templat
     try testing.expect(born_changed >= 20 and asked - born_changed >= 20);
     try testing.expect(v8.interface_bindings.wrapperIsBornChanged("Event"));
     try testing.expect(v8.interface_bindings.wrapperIsBornChanged("CustomEvent"));
-    try testing.expect(v8.interface_bindings.wrapperIsBornChanged("HTMLCollection"));
+    // A legacy platform object is the object its template makes, interceptors and all (GitHub #741): until its Proxy
+    // went, its wrapper was born changed.
+    try testing.expect(!v8.interface_bindings.wrapperIsBornChanged("HTMLCollection"));
     try testing.expect(!v8.interface_bindings.wrapperIsBornChanged("URLSearchParams"));
     try testing.expect(!v8.interface_bindings.wrapperIsBornChanged("Headers"));
 }

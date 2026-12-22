@@ -6702,27 +6702,17 @@ struct NodeAnchorInFrame {
 #endif
 
 /// WebIDL 3.9 / HTML 7.2.3: a platform object is an object Crane made for an
-/// interface - a wrapper, or the proxy Crane makes AROUND one for a legacy
-/// platform object (a NodeList, an HTMLCollection) or a Location. A proxy a
+/// interface - a wrapper, or the proxy Crane makes AROUND one for a Location
+/// (v8_CreateLocationObject). A proxy a
 /// script makes around a wrapper (`new Proxy(node, {})`) is none: it is an
 /// ordinary exotic object, so a member called on it fails the binding's
 /// this-check, and an argument of interface type rejects it
 /// (webidl/ecmascript-binding/invalid-this-value-cross-realm.html: Chrome
 /// 157, Firefox 160 and Safari 27.2 throw a TypeError for each). Crane's
-/// proxies carry handlers of their own making: an API object with one
+/// proxy carries a handler of its own making: an API object with one
 /// internal field holding this Smi tag (a Smi, so a handler made while a
 /// snapshot is built serializes as it is).
 static constexpr int32_t kCraneProxyHandlerTag = 0x43726e50;  // "Crnp"
-
-/// A handler object for one of Crane's own proxies: an empty object from a
-/// one-field template, the tag in its field.
-static Local<Object> NewCraneProxyHandler(Isolate* isolate, Local<Context> ctx) {
-    Local<ObjectTemplate> handler_template = ObjectTemplate::New(isolate);
-    handler_template->SetInternalFieldCount(1);
-    Local<Object> handler = handler_template->NewInstance(ctx).ToLocalChecked();
-    handler->SetInternalField(0, Integer::New(isolate, kCraneProxyHandlerTag));
-    return handler;
-}
 
 /// Whether `handler` is the handler of one of Crane's own proxies.
 static bool isCraneProxyHandler(Local<Value> handler) {
@@ -6747,25 +6737,16 @@ static Local<Object> platformObjectHolderOf(Local<Object> object) {
     return target.As<Object>();
 }
 
-/// The node anchor `object` - a wrapper, or a legacy platform object's proxy
-/// around one - points at, or null: not an API wrapper (Object::Unwrap reads
+/// The node anchor `object` - a wrapper - points at, or null: not an API wrapper (Object::Unwrap reads
 /// the CppHeap pointer field only API wrappers have), never wrapped, or
-/// wrapped under another tag.
-///
-/// A wrapper is asked first: an API wrapper is never a proxy, and nearly
-/// every node receiver is a plain wrapper, so its read is one IsApiWrapper,
-/// not an IsProxy before it. A legacy platform object's proxy (a form, a
-/// select, a document) is looked through to its target after.
+/// wrapped under another tag. (No node's wrapper is behind a proxy.)
 static NodeAnchor* nodeAnchorOf(Isolate* isolate, Local<Object> object) {
-    if (!object->IsApiWrapper()) {
-        object = platformObjectHolderOf(object);
-        if (object.IsEmpty() || !object->IsApiWrapper()) return nullptr;
-    }
+    if (!object->IsApiWrapper()) return nullptr;
     return Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
 }
 
-/// The platform anchor `object` - a wrapper, or a legacy platform object's
-/// proxy around one - points at, or null: not an API wrapper, never bound, a
+/// The platform anchor `object` - a wrapper, or the Location proxy around
+/// one - points at, or null: not an API wrapper, never bound, a
 /// node's wrapper (its anchor is a NodeAnchor), or a realm's global.
 static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) {
     object = platformObjectHolderOf(object);
@@ -6775,7 +6756,7 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 }
 
 /// THE read of a platform object's instance: what `object` - a wrapper of any
-/// kind, or a legacy platform object's proxy around one - reaches, or null.
+/// kind, or the Location proxy around one - reaches, or null.
 /// Blink's ToAnyScriptWrappable is one Object::Unwrap under the range of every
 /// wrappable's tag (platform/bindings/wrapper_type_info.h:206-223); Crane has
 /// three kinds of wrapper, asked in this order:
@@ -7541,10 +7522,9 @@ extern "C" bool v8_Isolate_SetNodeWrapperTracing(Isolate* isolate, void (*trace_
     return true;
 }
 
-/// The API object a wrapper's anchor goes on: the wrapper itself, or - for
-/// a legacy platform object (a NodeList, an HTMLCollection), whose wrapper
-/// is a proxy - the API object behind it, which holds the internal fields
-/// (the proxy keeps its target).
+/// The API object a wrapper's anchor goes on: the wrapper itself, or - for a
+/// Location, whose wrapper is a proxy - the API object behind it (the proxy
+/// keeps its target).
 static Local<Object> anchorHolderOf(Local<Object> object) {
     if (object->IsProxy()) {
         Local<Value> target = object.As<Proxy>()->GetTarget();
@@ -7555,10 +7535,10 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 
 /// THE LINK (lane wrap1 b2; Blink's V8DOMWrapper::SetNativeInfo): `box`'s
 /// object - a wrapper the binding made from an interface's instance template,
-/// or the receiver V8 made for a constructor's NewTarget; a legacy platform
-/// object's proxy stands for its target - reaches `instance` from here. Its
-/// anchor is a spare one (SpareAnchors) or made on the isolate's C++ heap,
-/// and the object is Wrapped with it: a HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
+/// or the receiver V8 made for a constructor's NewTarget; the Location
+/// proxy stands for its target - reaches `instance` from here. Its anchor is
+/// a spare one (SpareAnchors) or made on the isolate's C++ heap, and the
+/// object is Wrapped with it: a HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
 /// from which a collection that marks the wrapper traces the nodes the
 /// instance holds once the realm's cache has taken the wrapper; a
 /// PlatformAnchor otherwise. A realm's global, whose template keeps internal
@@ -7655,8 +7635,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
 //   (v8_Isolate_QueueFinalizer).
 
 /// The realm's cache takes the wrapper in `box` - an object
-/// v8_PlatformObject_Bind bound, or a legacy platform object's proxy around
-/// one: `cell`, the cache's record (its instance and generation written, its
+/// v8_PlatformObject_Bind bound, or the Location proxy around one: `cell`, the cache's record (its instance and generation written, its
 /// reference empty), gets the cache's reference to the wrapper, droppable,
 /// and the wrapper's anchor names the record from here. False - nothing
 /// changed, and the cache holds the wrapper by a weak Global as before this
@@ -7768,7 +7747,7 @@ extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, 
 //   instance template's properties), so such an instance is off the initial
 //   map at birth. Blink's are too (it clones a boilerplate made the same
 //   way: platform/bindings/v8_per_context_data.cc:96-117);
-// - a legacy platform object behind its proxy: a Proxy is no API object;
+// - a Location behind its proxy: a Proxy is no API object;
 // - one the binding itself changes after it is made: a private property for
 //   a traced child or a [SameObject] value, a prototype, a captured stack.
 // Held by a traced reference, each would wait for a FULL collection - and V8
@@ -8332,13 +8311,7 @@ extern "C" uint32_t v8_test_TracedHolds_ChunkCells() {
 /// always is; asked before the wrap takes the count.
 extern "C" bool v8_NodeWrapper_Wrappable(Isolate* isolate, Global<Object>* box) {
     HandleScope scope(isolate);
-    Local<Object> object = box->Get(isolate);
-    if (object->IsProxy()) {
-        Local<Value> target = object.As<Proxy>()->GetTarget();
-        if (!target->IsObject()) return false;
-        object = target.As<Object>();
-    }
-    return object->IsApiWrapper();
+    return box->Get(isolate)->IsApiWrapper();
 }
 
 /// The node wrap's steps 3-5 (design 4.2; step 1, the count, and step 2, the
@@ -8367,13 +8340,6 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
     }
     HandleScope scope(isolate);
     Local<Object> object = box->Get(isolate);
-    // A legacy platform object's wrapper is its proxy; the anchor goes on
-    // the API object behind it (no node interface is one today).
-    Local<Object> wrappable = object;
-    if (object->IsProxy()) {
-        Local<Value> target = object.As<Proxy>()->GetTarget();
-        if (target->IsObject()) wrappable = target.As<Object>();
-    }
     // 3. The anchor: one a dropped wrapper left, in the registry already, or
     //    a new one.
     NodeAnchor* anchor = record->spare_anchors.takeNode(slot);
@@ -8396,7 +8362,7 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
     NODE_ANCHOR_IN_FRAME(isolate);
     // 4. The wrapper points at it (while a collection marks,
     //    WriteBarrier::ForCppHeapPointer marks it: SpareAnchors).
-    Object::Wrap<kNodeAnchorTag>(isolate, wrappable, anchor);
+    Object::Wrap<kNodeAnchorTag>(isolate, object, anchor);
     // 5. The node's slot holds the wrapper: droppable (design 4.11, P8) -
     //    V8 may reclaim it in a young-generation collection while it is an
     //    unmodified API object nothing reaches (NodeWrapperRootsHandler) -
@@ -10167,7 +10133,7 @@ size_t v8_Isolate_GetGlobalHandleCapacityBytes(Isolate* isolate) {
 /// cannot take an index in use. They were constants beside their users, each
 /// with a comment listing "all" the others: lane wrap1 b2's proxy handlers and
 /// lane v8up b8's %AsyncIteratorPrototype% both took 3 on their branches, the
-/// merge was textually clean, and every legacy platform object's proxy then
+/// merge was textually clean, and every proxy a collection then was
 /// had the async iterator prototype for its handler (no trap at all, and
 /// Object.prototype's properties for traps). 0 is V8's own
 /// (Context::kDebugIdIndex).
@@ -10178,11 +10144,6 @@ enum CraneContextSlot : int {
     kCrossOriginFunctionsIndex,
     /// %AsyncIteratorPrototype% of the context's realm (lane v8up b8).
     kAsyncIteratorPrototypeIndex,
-    /// The handler of the realm's legacy platform object proxies whose
-    /// interface has no named property setter (LegacyPlatformObjectHandlerOf),
-    /// and the one for those with one.
-    kLegacyProxyHandlerIndex,
-    kLegacyProxyNamedSetterHandlerIndex,
     /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
     /// lane bind621), an aligned pointer.
     kRealmEntryIndex,
@@ -10192,9 +10153,8 @@ enum CraneContextSlot : int {
     kPreparedObjectsIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5 &&
-                  kRealmEntryIndex == 6 && kPreparedObjectsIndex == 7,
-              "a context's embedder-data slots are 1..6, one user each, and the prepared objects from 7");
+                  kRealmEntryIndex == 4 && kPreparedObjectsIndex == 5,
+              "a context's embedder-data slots are 1..4, one user each, and the prepared objects from 5");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -12271,7 +12231,7 @@ int v8_Object_InternalFieldCount(Global<Object>* obj) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Object> local_obj = obj->Get(isolate);
-    // A legacy platform object's proxy has no fields; its target does, and
+    // The Location proxy has no fields; its target does, and
     // v8_Object_GetAlignedPointerFromInternalField reads them through it - a
     // proxy of Crane's own only (platformObjectHolderOf).
     if (local_obj->IsProxy()) {
@@ -12287,8 +12247,7 @@ void* v8_Object_GetAlignedPointerFromInternalField(Global<Object>* obj, int inde
     Local<Object> local_obj = obj->Get(isolate);
 
     // CROSS-REALM FIX: If object is a Proxy, unwrap to get the target.
-    // Proxies (used for legacy platform objects like CSSStyleDeclaration)
-    // have no internal fields - the internal fields are on the target object.
+    // Proxies (the Location object's) have no internal fields - the internal fields are on the target object.
     // Only Crane's own proxies: one a script made is no platform object.
     if (local_obj->IsProxy()) {
         local_obj = platformObjectHolderOf(local_obj);
@@ -14034,8 +13993,8 @@ int v8_FunctionCallbackInfo_Length(const FunctionCallbackInfo<Value>* info) {
 }
 
 // FunctionCallbackInfo - the instance the receiver (This()) reaches
-// (`instanceOfObject`: its platform anchor's, looked through a legacy platform
-// object's proxy to its target; a node's; a realm's global's field); a
+// (`instanceOfObject`: its platform anchor's, looked through the Location
+// proxy to its target; a node's; a realm's global's field); a
 // receiver that is no wrapper - or not an object - reads as nullptr. The
 // brand check is the instance's state ancestry (conv.implements). No Global:
 // This() is a slot of the callback's arguments, and an attribute getter runs once per read
@@ -14070,8 +14029,8 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
 /// embedder data in slot `data_slot` (the adapter's IsolateTemplates, whose
 /// call roots and deferred-teardown queue the binding's DOM-algorithm bracket
 /// uses), into `out`, and the receiver's node wrapper slot when `This()` is a
-/// node's own API wrapper - null for anything else: a legacy platform
-/// object's proxy, an isolated world's wrapper (a platform anchor), a plain
+/// node's own API wrapper - null for anything else: the Location proxy, an
+/// isolated world's wrapper (a platform anchor), a plain
 /// object, a severed anchor; the binding then runs its generic callback,
 /// which reads every kind of receiver. Where the generic path made four or
 /// five calls across the FFI - GetIsolate, GetData, ThisNodeSlot and its
@@ -14330,7 +14289,7 @@ static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, 
 /// bytes v8_String_WriteUtf8 gives: no REPLACE_INVALID_UTF8, so a lone surrogate
 /// is its three-byte form, as fromV8String reads it), whole or not at all
 /// (`fits`; `length` is then the bytes a buffer needs); an object's internal
-/// field 0 through a legacy platform object's proxy, as `this` is read
+/// field 0 through the Location proxy, as `this` is read
 /// (v8_FunctionCallbackInfo_ThisInstance) - none for a function, which no
 /// platform object is (conversions.platformObjectOf).
 void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* info, int index, ArgumentRead* out, char* buffer, int capacity) {
@@ -15378,9 +15337,7 @@ Isolate* v8_PropertyCallbackInfo_Boolean_GetIsolate(const PropertyCallbackInfo<B
 // [[HasProperty]]: `list[i]` asks the list, and so does `heir[i]` for an
 // object whose prototype is the list (ES OrdinaryGet hands the lookup to the
 // prototype with the heir as receiver; This() is then the heir, which has no
-// fields). An interceptor's holder is the API object the interceptor is on -
-// never a JS proxy: a legacy platform object's proxy forwards to its target,
-// and the target is the holder.
+// fields). An interceptor's holder is the API object the interceptor is on.
 //
 // No Global and no HandleScope: the holder is a slot of the callback's
 // arguments, and an indexed getter runs once per `list[i]` (~1e8 times in
@@ -19134,7 +19091,7 @@ void v8_HandleScope_Dispose(void* scope_ptr) {
 // Key Requirements:
 // - Proxy internals (target, handler) must NOT leak to JavaScript
 // - An observable array's eight traps (WebIDL 3.10) are made by
-//   v8_ObservableArray_New (below, after the legacy platform object proxies)
+//   v8_ObservableArray_New (below)
 
 /// Create a new V8 Proxy object
 ///
@@ -19247,9 +19204,8 @@ int v8_Value_ObjectKind(Global<Value>* value) {
     HandleScope handle_scope(isolate);
     Local<Value> val = value->Get(isolate);
     if (!val->IsObject()) return 0;
-    // One of Crane's own proxies (a legacy platform object's: an
-    // HTMLCollection, a NamedNodeMap, a DOMStringMap ...) is the platform
-    // object's representation, not a Proxy exotic object: no slot here.
+    // Crane's own proxy (a Location's) is the platform object's
+    // representation, not a Proxy exotic object: no slot here.
     if (val->IsProxy() && isCraneProxyHandler(val.As<Proxy>()->GetHandler())) return 0;
     // IsArray (ECMAScript 7.2.2): 3. a Proxy answers IsArray of its target;
     // 3.a a revoked one throws - here it stays a proxy (w3c/webdriver-bidi#1238).
@@ -19279,155 +19235,22 @@ int v8_Value_ObjectKind(Global<Value>* value) {
 
 } // extern "C" - temporarily close for C++ helper functions
 
-// ============================================================================
-// Legacy Platform Object Proxy Support
-// ============================================================================
-//
-// A legacy platform object with named properties is an API object - whose
-// indexed and named interceptors are its [[GetOwnProperty]],
-// [[DefineOwnProperty]] and [[Delete]] (WebIDL 3.9.1, 3.9.3, 3.9.4;
-// interface.zig) - behind a Proxy that supplies the two internal methods V8's
-// interceptors cannot: [[OwnPropertyKeys]] in WebIDL's order (3.9.6; V8 lists
-// a named interceptor's names after the object's own string keys) and [[Set]]
-// (3.9.2; V8 runs a named setter interceptor before a prototype's accessor).
-// And [[PreventExtensions]] (3.9.5), which is one line.
-//
-// Every other internal method has NO trap, so the proxy forwards it to its
-// target (ES 10.5: "If trap is undefined, return ? target.[[X]](...)"):
-// - [[GetPrototypeOf]], [[SetPrototypeOf]], [[IsExtensible]], [[HasProperty]]
-//   and [[Get]] are ordinary for a legacy platform object (WebIDL defines
-//   none), and the ordinary ones are built on [[GetOwnProperty]];
-// - [[GetOwnProperty]], [[DefineOwnProperty]] and [[Delete]] are WebIDL's, and
-//   the target's interceptors are those steps.
-//
-// NOTHING HERE READS THE PAGE'S OBJECTS. The traps used to forward through
-// the page's own `Reflect` - looked up on the current realm's global object
-// when a trap ran, and cast unchecked - for seven internal methods a missing
-// trap forwards natively, and for ownKeys, getOwnPropertyDescriptor and set:
-// a page that deleted or replaced `Reflect` aborted the process at its next
-// `"x" in collection` (an empty MaybeLocal into ToLocalChecked), and one that
-// replaced `Reflect.has` was called for it with the proxy's raw target (lane
-// wrap1 b2, finding 3; tests/v8/wrap1_legacy_proxy_traps_test.zig,
-// tests/wpt/crane/wrap1-legacy-platform-object-no-script-calls.html). No
-// browser calls script there: Blink's legacy platform objects are the API
-// objects themselves. What the traps need of the target they ask V8's API,
-// which reads the object and never a global.
-// ============================================================================
-
 namespace {
-
-// The Proxy "ownKeys" trap: WebIDL 3.9.6, a legacy platform object's
-// [[OwnPropertyKeys]]. The trap receives (target); O is the target.
-//
-// Its lists come from the target's own keys as V8 collects them
-// (KeyAccumulator, own only, every property, numbers kept - what
-// Reflect.ownKeys(target) reads): the elements and the indexed interceptor's
-// enumerator as Numbers, the own string keys in creation order, the own
-// symbols, then the named interceptor's enumerator as Strings. An object that
-// supports indexed properties has no own property named by an array index
-// ([[DefineOwnProperty]] step 1 refuses or sets the indexed property), so a
-// Number is a supported property index; a String the target has no real own
-// property for is a supported property name, visible by the interceptor's
-// own rule (interface.zig isVisible, 3.9.7). No `length` is read: that is a
-// property a page can replace, and Storage's is no index bound at all.
-void LegacyPlatformObjectOwnKeys(const FunctionCallbackInfo<Value>& info) {
-    Isolate* isolate = info.GetIsolate();
-    HandleScope handle_scope(isolate);
-    Local<Context> context = isolate->GetCurrentContext();
-
-    if (info.Length() < 1 || !info[0]->IsObject()) {
-        info.GetReturnValue().Set(Array::New(isolate, 0));
-        return;
-    }
-    Local<Object> target = info[0].As<Object>();
-
-    Local<Array> target_keys;
-    if (!target->GetOwnPropertyNames(context, PropertyFilter::ALL_PROPERTIES, KeyConversionMode::kKeepNumbers).ToLocal(&target_keys)) {
-        return;  // an enumerator's exception is pending
-    }
-
-    // 1. Let keys be a new empty list of JavaScript String and Symbol values.
-    std::vector<uint32_t> indices;
-    std::vector<Local<Value>> named;
-    std::vector<Local<Value>> own_strings;
-    std::vector<Local<Value>> own_symbols;
-    const uint32_t count = target_keys->Length();
-    for (uint32_t i = 0; i < count; i++) {
-        Local<Value> key;
-        if (!target_keys->Get(context, i).ToLocal(&key)) return;
-        if (key->IsSymbol()) {
-            own_symbols.push_back(key);
-        } else if (key->IsNumber()) {
-            const double number = key.As<Number>()->Value();
-            if (number >= 0 && number < 4294967295.0) indices.push_back(static_cast<uint32_t>(number));
-        } else if (key->IsString()) {
-            if (target->HasRealNamedProperty(context, key.As<String>()).FromMaybe(false)) {
-                own_strings.push_back(key);
-            } else {
-                named.push_back(key);
-            }
-        }
-    }
-
-    std::vector<Local<Value>> keys;
-    keys.reserve(indices.size() + named.size() + own_strings.size() + own_symbols.size());
-    // 2. If O supports indexed properties, then for each index of O's
-    //    supported property indices, in ascending numerical order, append
-    //    ! ToString(index) to keys.
-    std::sort(indices.begin(), indices.end());
-    for (uint32_t index : indices) {
-        keys.push_back(String::NewFromUtf8(isolate, std::to_string(index).c_str()).ToLocalChecked());
-    }
-    // 3. If O supports named properties, then for each P of O's supported
-    //    property names that is visible according to the named property
-    //    visibility algorithm, append P to keys.
-    keys.insert(keys.end(), named.begin(), named.end());
-    // 4. For each P of O's own property keys that is a String, in ascending
-    //    chronological order of property creation, append P to keys.
-    keys.insert(keys.end(), own_strings.begin(), own_strings.end());
-    // 5. For each P of O's own property keys that is a Symbol, in ascending
-    //    chronological order of property creation, append P to keys.
-    keys.insert(keys.end(), own_symbols.begin(), own_symbols.end());
-    // 6. Assert: keys has no duplicate items. (V8's list has none.)
-    // 7. Return keys. Made with its elements: a [[Set]] per element would
-    //    run a setter a page put on Array.prototype.
-    info.GetReturnValue().Set(Array::New(isolate, keys.data(), keys.size()));
-}
-
-// Whether `key` is an array index (ES 6.1.7: a canonical numeric string for an
-// integer in [0, 2^32 - 2]).
-bool IsArrayIndexKey(Isolate* isolate, Local<Value> key) {
-    if (key->IsNumber()) return true;
-    if (!key->IsString()) return false;
-    String::Utf8Value utf8(isolate, key);
-    if (utf8.length() == 0 || utf8.length() > 10) return false;
-    const char* s = *utf8;
-    if (utf8.length() > 1 && s[0] == '0') return false;
-    uint64_t n = 0;
-    for (int i = 0; i < utf8.length(); i++) {
-        if (s[i] < '0' || s[i] > '9') return false;
-        n = n * 10 + static_cast<uint64_t>(s[i] - '0');
-    }
-    return n < 0xFFFFFFFFull;
-}
 
 // ES 10.1.9.2 OrdinarySetWithOwnDescriptor(O, P, V, Receiver, ownDesc), its
 // steps numbered as the cached text numbers them
 // (specs/ecma/ordinary-and-exotic-objects-behaviours.md): `ownDesc` is
 // O.[[GetOwnProperty]](P) as V8 answers it (a descriptor object, or
-// undefined). Shared by the two proxies whose [[Set]] ends here: a legacy
-// platform object's (WebIDL 3.9.2 step 3, TrapSet) and an observable
-// array's (WebIDL 3.10.8 step 4, "? O.[[Set]](P, V, Receiver)", OrdinarySet
-// on its target Array: v8_ObservableArray_TargetSet). The answer is the
-// Boolean [[Set]] returns; Nothing with an exception pending. (Extracted
-// from TrapSet by lane oarray2, its steps unchanged.)
+// undefined). An observable array's [[Set]] ends here (WebIDL 3.10.8 step 4,
+// "? O.[[Set]](P, V, Receiver)", OrdinarySet on its target Array:
+// v8_ObservableArray_TargetSet). The answer is the Boolean [[Set]] returns;
+// Nothing with an exception pending.
 Maybe<bool> OrdinarySetWithOwnDescriptor(Isolate* isolate, Local<Context> context, Local<Object> object, Local<Name> name, Local<Value> value, Local<Value> receiver, Local<Value> own_desc) {
     if (own_desc->IsUndefined()) {
         // 1. If ownDesc is undefined, then
         //    1. Let parent be ? O.[[GetPrototypeOf]]().
-        //       (O's [[GetPrototypeOf]] is ordinary for both callers - a
-        //       legacy platform object's API object, an observable array's
-        //       target Array: no page code runs.)
+        //       (O's [[GetPrototypeOf]] is ordinary - an observable
+        //       array's target Array: no page code runs.)
         //    2. If parent is not null, return ? parent.[[Set]](P, V,
         //       Receiver).
         //    3. Set ownDesc to the PropertyDescriptor { [[Value]]:
@@ -19445,10 +19268,8 @@ Maybe<bool> OrdinarySetWithOwnDescriptor(Isolate* isolate, Local<Context> contex
         // own property descriptor and its prototype through V8's API: an
         // ordinary parent cannot tell, but a Proxy a page put on the
         // chain had its getOwnPropertyDescriptor and getPrototypeOf traps
-        // called and its `set` trap never (lane wrap1 b3;
-        // tests/v8/wrap1_legacy_proxy_traps_test.zig). In a browser a
-        // legacy platform object is no Proxy and its [[Set]] is the
-        // engine's own, which makes this call. Probed 2026-11-14 with a
+        // called and its `set` trap never (lane wrap1 b3, of the
+        // proxies that collections were then). Probed 2026-11-14 with a
         // Proxy as an HTMLCollection's and a NamedNodeMap's prototype
         // (tmp/plans/wrap1-evidence/b3-set-proxy-probe.txt): Chrome 157,
         // Firefox 159 and Safari 27 each call the Proxy's set trap once,
@@ -19656,267 +19477,7 @@ Maybe<bool> OrdinarySetWithOwnDescriptor(Isolate* isolate, Local<Context> contex
     return receiver_object->DefineProperty(context, name, new_descriptor);
 }
 
-// The Proxy "set" trap: WebIDL 3.9.2 legacy platform object [[Set]](P, V,
-// Receiver). The trap receives (target, P, V, Receiver); O is the target, and
-// "O and Receiver are the same object" means Receiver is this proxy.
-//
-// It used to define an own data property on the target unconditionally, so
-// no prototype setter ever ran on a legacy platform object: `tbody.vAlign =`,
-// `classList.value =` (and so every [PutForwards=value] assignment:
-// `el.relList = "a b"`), `options.length =`, `style.cssText =` all stored an
-// own data property and changed nothing.
-void TrapSet(const FunctionCallbackInfo<Value>& info) {
-    Isolate* isolate = info.GetIsolate();
-    HandleScope handle_scope(isolate);
-    Local<Context> context = isolate->GetCurrentContext();
-
-    if (info.Length() < 3 || !info[0]->IsObject()) {
-        info.GetReturnValue().Set(false);
-        return;
-    }
-
-    Local<Object> target = info[0].As<Object>();
-    Local<Value> property = info[1];
-    Local<Value> value = info[2];
-    Local<Value> receiver = info.Length() > 3 ? info[3] : info[0];
-    const bool receiver_is_o = receiver->IsProxy() &&
-        receiver.As<Proxy>()->GetTarget()->StrictEquals(target);
-    const bool is_index = IsArrayIndexKey(isolate, property);
-
-    // Step 1: "If O and Receiver are the same object, then: if O implements
-    // an interface with an indexed property setter and P is an array index,
-    // invoke the indexed property setter with P and V; otherwise, if O
-    // implements an interface with a named property setter and P is a String,
-    // invoke the named property setter with P and V. Return true." The
-    // target's own interceptors are those setters; defining the property on
-    // the target runs them (a definer or setter interceptor, holder ==
-    // receiver). An array index takes this path whether or not there is an
-    // indexed setter: without one, the indexed interceptors answer as
-    // [[DefineOwnProperty]] requires (WebIDL 3.9.3 [[DefineOwnProperty]] step
-    // 1), which is what steps 2-3 would reach for a supported index.
-    // Whether O implements an interface with a named property setter: the
-    // trap's data, set when the proxy is made from the interface's
-    // Meta.special_operations (template_registry.hasNamedPropertySetter).
-    const bool has_named_setter = info.DataV2().As<Value>()->IsTrue();
-    const bool via_own_setters = receiver_is_o &&
-        (is_index || (property->IsString() && has_named_setter));
-
-    if (!via_own_setters && property->IsName()) {
-        Local<Name> name = property.As<Name>();
-        // Step 2: "Let ownDesc be ? LegacyPlatformObjectGetOwnProperty(O, P,
-        // true)" - own properties and supported indices, NEVER named
-        // properties (ignoreNamedProps is true): the target answers for P
-        // only by a real own property, or for an array index (a supported
-        // index's descriptor is the indexed interceptor's: read-only unless
-        // there is an indexed setter; an unsupported one has none). A
-        // supported NAME is ignored: `Object.create(collection).named = v`
-        // makes the heir's own property. V8's ordinary [[Set]] on the target
-        // would ask the named interceptor, find a read-only property and
-        // refuse. Golden rule 2: the spec with Firefox and Safari against
-        // Chrome. dom/collections/HTMLCollection-as-prototype.html
-        // "HTMLCollection as a prototype and setting own properties", wpt.fyi
-        // 2026-11-13: Firefox 162 and Safari 256 preview pass (2 of 2),
-        // Chrome 160 fails it (1 of 2: 'expected (string) "foo" but got
-        // (object) Element node') - Blink's objects are API objects whose
-        // named query interceptor V8 asks on the prototype chain.
-        const bool own = property->IsString()
-            ? target->HasRealNamedProperty(context, property.As<String>()).FromMaybe(false)
-            : target->HasOwnProperty(context, name).FromMaybe(false);
-        Local<Value> own_desc = Undefined(isolate);
-        if (own || is_index) {
-            if (!target->GetOwnPropertyDescriptor(context, name).ToLocal(&own_desc)) return;  // an exception is pending
-        }
-        // Step 3: "Perform ? OrdinarySetWithOwnDescriptor(O, P, V, Receiver,
-        // ownDesc)" - ES 10.1.9.2, OrdinarySetWithOwnDescriptor above.
-        const Maybe<bool> result = OrdinarySetWithOwnDescriptor(isolate, context, target, name, value, receiver, own_desc);
-        if (result.IsNothing()) return;  // an exception is pending
-        info.GetReturnValue().Set(result.FromJust());
-        return;
-    }
-
-    // Step 1's setters: define the property on the target, which runs the
-    // target's definer and setter interceptors rather than bypassing them the
-    // way a plain store to an object with a named property handler would. Its
-    // false - a supported name with no named setter (WebIDL 3.9.3 step
-    // 2.2.1) - is the trap's false, a TypeError only in strict code (ES
-    // 10.5.9 step 9); Object.defineProperty threw it in sloppy code too.
-    // Object::DefineProperty, not DefineOwnProperty: a named setter converts
-    // its value, which can run script (toString), and DefineOwnProperty
-    // enters V8 with script disallowed.
-    if (!property->IsName()) {
-        info.GetReturnValue().Set(false);
-        return;
-    }
-    PropertyDescriptor descriptor(value, true);
-    descriptor.set_enumerable(true);
-    descriptor.set_configurable(true);
-    Maybe<bool> defined = target->DefineProperty(context, property.As<Name>(), descriptor);
-    if (defined.IsNothing()) return;  // an exception is pending
-    info.GetReturnValue().Set(defined.FromJust());
-}
-
-// The Proxy "preventExtensions" trap: WebIDL 3.9.5, a legacy platform
-// object's [[PreventExtensions]]. "This keeps legacy platform objects
-// extensible by making [[PreventExtensions]] fail for them."
-void LegacyPlatformObjectPreventExtensions(const FunctionCallbackInfo<Value>& info) {
-    // 1. Return false.
-    info.GetReturnValue().Set(false);
-}
-
 } // anonymous namespace
-
-extern "C" {
-
-/// A context's legacy platform object proxies' handlers are kept in two of
-/// its embedder-data slots, kLegacyProxyHandlerIndex and
-/// kLegacyProxyNamedSetterHandlerIndex (CraneContextSlot, the one list of
-/// those slots).
-
-/// A new handler for legacy platform object proxies made in `ctx`:
-/// `named_setter` says whether its "set" trap serves an interface with a
-/// named property setter (WebIDL 3.9.2 [[Set]] step 1.2).
-///
-/// It has NO prototype. A proxy finds each trap with GetMethod(handler,
-/// name) (ES 10.5.x), which reads the handler's prototype chain, and the
-/// handler has no own "get" on purpose (below): made by Object::New it
-/// inherited from the realm's %Object.prototype%, so a page's
-/// `Object.prototype.get = f` became the [[Get]] trap of every legacy
-/// platform object in the realm, called with the handler as `this` and the
-/// proxy's target as its first argument. Blink has no such object to reach
-/// (its legacy platform objects are API objects with interceptors).
-static Local<Object> NewLegacyPlatformObjectHandler(Isolate* isolate, Local<Context> ctx, bool named_setter) {
-    // Tagged as Crane's (isCraneProxyHandler): its proxies are platform objects.
-    Local<Object> handler = NewCraneProxyHandler(isolate, ctx);
-    // Object::SetPrototype on a JSObject enters V8 with no script and no
-    // callbacks (15.7.112.43 src/api/api.cc SetPrototypeImpl,
-    // EnterV8NoScriptNoExceptionScope).
-    handler->SetPrototype(ctx, Null(isolate)).Check();
-
-    // Helper to create and set a function trap.
-    //
-    // CreateDataProperty, not Set: this runs from native code with no script
-    // on the stack whenever a realm's first legacy platform object is wrapped
-    // there (a tree mutation's record, a collection traced from a DOM
-    // algorithm). Object::Set enters V8 with do_callback=true (13.1
-    // api.cc:4469, ENTER_V8), and leaving that scope at call depth 0 fires
-    // the call-completed callbacks - under kAuto a microtask checkpoint
-    // (api-inl.h CallDepthScope::~CallDepthScope, isolate.cc
-    // FireCallCompletedCallbackInternal), run from inside the DOM algorithm.
-    // On a JSObject CreateDataProperty enters with ENTER_V8_NO_SCRIPT (13.1
-    // api.cc:4526): do_callback=false. It also defines the trap as an own
-    // data property whatever Object.prototype holds - a [[Set]] would have run
-    // an accessor script installed there. GetFunction (PREPARE_FOR_EXECUTION,
-    // api.cc:7503), Object::New and Proxy::New (api.cc:8866) fire nothing.
-    auto set_trap = [&](const char* name, FunctionCallback callback, Local<Value> data = Local<Value>()) {
-        Local<FunctionTemplate> tmpl = FunctionTemplate::New(isolate, callback, data);
-        Local<Function> fn = tmpl->GetFunction(ctx).ToLocalChecked();
-        handler->CreateDataProperty(ctx, String::NewFromUtf8(isolate, name).ToLocalChecked(), fn).Check();
-    };
-
-    // No "get" trap. A proxy with one makes V8 check the trap's result
-    // against the target's own property descriptor on EVERY read
-    // (JSProxy::CheckGetSetTrapResult, ES 10.5.8 step 9) - for a NodeList that
-    // is the indexed descriptor interceptor building a descriptor object per
-    // `list[i]`, two thirds of the cost of the read. Without the trap V8
-    // forwards [[Get]] to the target natively with the proxy as receiver, and
-    // every path that unwraps a receiver's instance looks through a proxy to
-    // its target.
-    // The three internal methods the target's interceptors do not answer
-    // as WebIDL says ("Legacy Platform Object Proxy Support", above); every
-    // other one has no trap and is the target's.
-    set_trap("set", TrapSet, Boolean::New(isolate, named_setter));
-    set_trap("ownKeys", LegacyPlatformObjectOwnKeys);
-    set_trap("preventExtensions", LegacyPlatformObjectPreventExtensions);
-    return handler;
-}
-
-/// The handler of the legacy platform object proxies of `ctx` with
-/// (`named_setter`) or without a named property setter: ONE object per realm
-/// and kind, made with the realm's first such proxy and kept in the context's
-/// embedder data - so it lives exactly as long as the realm's context, and
-/// each proxy keeps it besides.
-///
-/// A handler holds nothing of a proxy. ES 10.5 calls every trap as
-/// Call(trap, handler, << target, ... >>): the traps read their target - the
-/// API object whose interceptors answer for the platform object - as their
-/// first argument, and the only datum a trap carries is "set"'s
-/// `named_setter`, a fact of the interface. A handler per proxy - an object
-/// and ten FunctionTemplates with their Functions - was 3,860 B of V8's heap
-/// for every wrapped HTMLCollection, NamedNodeMap, DOMStringMap,
-/// CSSStyleDeclaration or Storage (gc_bench, lane wrap1 b2 step 0).
-///
-/// Script cannot tell one handler from many: no ES operation returns a
-/// proxy's [[ProxyHandler]], and a trap is an API function, which V8 leaves
-/// out of Error.stack, Error.prepareStackTrace's call sites and
-/// Function.prototype.caller (15.7.112.43 src/execution/isolate.cc
-/// IsNotHidden: hidden unless --experimental-stack-trace-frames, which is off
-/// by default and not among Crane's flags). A debugger does see a proxy's
-/// [[Handler]] (the console's inspector session), so the handler is frozen:
-/// what is reached that way cannot give another object's proxy a trap, or
-/// change one. Each trap's realm is the handler's, the realm its platform
-/// objects are of, as it was when each proxy made its own
-/// (tests/v8/wrap1_legacy_proxy_handler_test.zig).
-///
-/// Not while the snapshot is being built: a context's embedder data goes into
-/// the blob, and the traps' callbacks are no external references of it; the
-/// generator wraps no platform object, and one made there would get a handler
-/// of its own, as before.
-static Local<Object> LegacyPlatformObjectHandlerOf(Isolate* isolate, Local<Context> ctx, bool named_setter) {
-    if (g_snapshot_mode) return NewLegacyPlatformObjectHandler(isolate, ctx, named_setter);
-    const int index = named_setter ? kLegacyProxyNamedSetterHandlerIndex : kLegacyProxyHandlerIndex;
-    // Only Crane writes embedder data at these indices, so a slot within the
-    // array's length is ours.
-    if (ctx->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(index)) {
-        Local<Value> slot = ctx->GetEmbedderDataV2(index).As<Value>();
-        if (!slot.IsEmpty() && slot->IsObject()) return slot.As<Object>();
-    }
-    Local<Object> handler = NewLegacyPlatformObjectHandler(isolate, ctx, named_setter);
-    {
-        // Object::SetIntegrityLevel enters V8 as a script call would
-        // (EnterV8Scope, api.cc), and this can be native code at call depth
-        // 0: no kAuto microtask checkpoint when it leaves (NativeStepScope).
-        NativeStepScope native_step(isolate);
-        handler->SetIntegrityLevel(ctx, IntegrityLevel::kFrozen).Check();
-    }
-    ctx->SetEmbedderDataV2(index, handler);
-    return handler;
-}
-
-/// Create a transparent Proxy for a legacy platform object
-/// 
-/// This wraps the target in a Proxy that forwards all operations to the target
-/// except for [[OwnPropertyKeys]] which returns keys in WebIDL order:
-/// indexed → named → own → symbols
-///
-/// @param context - The V8 context
-/// @param target - The legacy platform object to wrap
-/// @param named_setter - Its interface has a named property setter (WebIDL
-///   3.9.2 [[Set]] step 1.2), from its Meta.special_operations
-/// @return Global handle to the Proxy, or nullptr on failure
-Global<Object>* v8_CreateLegacyPlatformObjectProxy(Global<Context>* context, Global<Object>* target, bool named_setter) {
-    if (!context || !target) return nullptr;
-
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
-    Local<Object> local_target = target->Get(isolate);
-
-    // The handler: the realm's, shared by every proxy of this kind in it
-    // (LegacyPlatformObjectHandlerOf).
-    Local<Object> handler = LegacyPlatformObjectHandlerOf(isolate, ctx, named_setter);
-
-    // Create the Proxy
-    MaybeLocal<Proxy> maybe_proxy = Proxy::New(ctx, local_target, handler);
-    if (maybe_proxy.IsEmpty()) {
-        return nullptr;
-    }
-    
-    Local<Proxy> proxy = maybe_proxy.ToLocalChecked();
-    return trackHandle(new Global<Object>(isolate, proxy.As<Object>()));
-}
-
-} // extern "C"
 
 // ============================================================================
 // Observable array exotic objects (WebIDL 3.10): the engine's part of the traps

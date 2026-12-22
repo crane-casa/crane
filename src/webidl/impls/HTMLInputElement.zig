@@ -190,7 +190,7 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .attribute_changed = &attributeChangeSteps };
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -527,8 +527,8 @@ pub fn installHooks() void {
 
 /// HTML 4.10.5: "The cloning steps for input elements given node, copy, and
 /// subtree are to propagate the value, dirty value flag, checkedness, dirty
-/// checkedness flag, and indeterminateness from node to copy." They run for
-/// every clone (dom.cloning_steps); an input owns `getInternal`.
+/// checkedness flag, and indeterminateness from node to copy." Only an input
+/// has them (dom.node_steps).
 ///
 /// Beyond the spec's list, the value carries Crane's record that it was
 /// last changed by a user edit - `editor_text`, the raw edit, and the
