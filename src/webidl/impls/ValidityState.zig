@@ -17,12 +17,15 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// HTML 4.10.21.3: a live view of its owner's constraints, which keeps its
-/// owner when only this object remains reachable, as Blink's
-/// ValidityState::Trace does: a control by one counted reference - script
-/// cannot read the control back from here, so its wrapper is nothing to keep
-/// (GitHub #785) - and an ElementInternals, which is no node, by an edge. The
-/// generation is a teardown safety net.
+/// HTML 4.10.21.3: a live view of its owner's constraints. As in Blink's
+/// ValidityState::Trace, the edge keeps the control alive when only this
+/// object remains reachable. Its generation is a teardown safety net.
+///
+/// An edge and not a count (GitHub #785, dom.node_holds): selector matching
+/// asks controls script never touched for their validity, and the control's
+/// own edge to this object is a strong hold until the control has a wrapper or
+/// is torn down, which a count held here would put off for good
+/// (tests/html/evt657_r7_untouched_owner_test.zig).
 pub const InternalState = struct {
     allocator: std.mem.Allocator,
     owner: ?union(enum) {
@@ -30,7 +33,6 @@ pub const InternalState = struct {
         control: *runtime.Instance,
     } = null,
     generation: u64 = 0,
-    control_hold: @import("dom").node_holds.RefHold = .{},
     traced: bool = false,
 };
 
@@ -52,7 +54,10 @@ fn setControl(instance: *runtime.Instance, control: *runtime.Instance) !void {
     const state = instance.getState(State).own._internal orelse return error.InvalidStateError;
     state.owner = .{ .control = control };
     state.generation = runtime.SlabAllocator.generationOf(control);
-    state.control_hold.set(control);
+    if (instance.ctx.hasEngine()) {
+        try engine.traceChildChecked(instance, control, .{ .name = "control" });
+        state.traced = true;
+    }
 }
 
 fn flagsOf(instance: *runtime.Instance) !ce.ValidityFlags {
@@ -87,8 +92,12 @@ pub fn init(
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return;
-    if (internal.traced) engine.forgetTracedChild(instance, .{ .name = "elementInternals" });
-    internal.control_hold.release();
+    if (internal.traced) if (internal.owner) |owner| {
+        engine.forgetTracedChild(instance, .{ .name = switch (owner) {
+            .internals => "elementInternals",
+            .control => "control",
+        } });
+    };
     internal.allocator.destroy(internal);
     state.own._internal = null;
 }
