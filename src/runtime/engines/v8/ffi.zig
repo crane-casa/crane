@@ -5520,6 +5520,10 @@ pub const InspectorHooks = extern struct {
     /// descriptionForValueSubtype: UTF-8 written into `buffer` (at most
     /// `capacity` bytes); its length, 0 for none.
     description: ?*const fn (host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity: usize) callconv(.c) usize,
+    /// Whether `asks`, called with `data` and the BORROWED constructor
+    /// template of each interface the inspector's isolate has registered,
+    /// said yes to one: the others are not asked.
+    any_interface: ?*const fn (host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *FunctionTemplate) callconv(.c) bool) callconv(.c) bool,
 };
 pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;

@@ -5587,10 +5587,8 @@ struct IsolateData {
     /// long as the interfaces this isolate wraps, not as those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
-    /// The template of each of those interfaces, by slot from
-    /// kPreparedObjectsIndex: BORROWED from the isolate's template registry,
-    /// which has them for the isolate's life.
-    std::vector<Global<FunctionTemplate>*> prepared_templates;
+    /// How many interfaces have a slot.
+    uint16_t prepared_interfaces = 0;
     /// The prepared objects made (v8_Debug_PreparedObjects, for tests: one a
     /// realm for each interface it wraps an object of).
     uint64_t prepared_objects_made = 0;
@@ -14819,8 +14817,7 @@ static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local
     if (!tpl->Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&made)) return Local<Object>();
     uint16_t& slot = record->prepared_slots[interface_index];
     if (slot == 0) {
-        record->prepared_templates.push_back(tpl);
-        slot = static_cast<uint16_t>(kPreparedObjectsIndex - 1 + record->prepared_templates.size());
+        slot = static_cast<uint16_t>(kPreparedObjectsIndex + record->prepared_interfaces++);
     }
     // V8 grows the array to exactly the slot asked for, a new array each time:
     // room for eight interfaces at a time.
@@ -28160,6 +28157,9 @@ struct CraneInspectorHooks {
     /// Its description (descriptionForValueSubtype), written into `buffer`
     /// (at most `capacity` bytes): the length, 0 for none.
     size_t (*description)(void* host, void* instance, char* buffer, size_t capacity);
+    /// `asks` of the constructor template of each interface this isolate has
+    /// registered, until it says yes: whether it did.
+    bool (*any_interface)(void* host, void* data, bool (*asks)(void* data, Global<FunctionTemplate>* tpl));
 };
 
 /// THE agent's inspector (engine section 4.2b): one V8Inspector per isolate
@@ -28187,7 +28187,7 @@ public:
     v8_inspector::V8Inspector* inspector() { return inspector_.get(); }
     Isolate* isolate() const { return isolate_; }
     void SetHooks(const CraneInspectorHooks* hooks) {
-        hooks_ = hooks ? *hooks : CraneInspectorHooks{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+        hooks_ = hooks ? *hooks : CraneInspectorHooks{};
     }
 
     /// Make `context` known to the inspector in `group` (contextCreated),
@@ -28327,24 +28327,33 @@ public:
     /// (ThreadDebuggerCommonImpl::isInspectableHeapObject: "Skip wrapper
     /// boilerplates which are like regular wrappers but don't have populated
     /// field"). Runs inside V8's heap walk: it allocates nothing on V8's heap.
+    ///
+    /// So: an instance of any interface that no anchor wraps. Every interface
+    /// is asked, for V8 caches an instance of one whose objects a page only
+    /// ever constructed too, and the realm has no prepared object of that; and
+    /// by HasInstance, since IsLeafTemplateForApiObject is false for every
+    /// object whose template has an interceptor (GitHub #822). Few objects get
+    /// here: two an interface that the page uses, and what V8 or Crane made of
+    /// a template that is no interface's.
     bool isInspectableHeapObject(Local<Object> object) override {
         if (!object->IsApiWrapper()) return true;
-        // Any anchor: a node's, another platform object's, a realm's global's.
+        // Any anchor: a node's, another platform object's, a realm's global's -
+        // a window is an EventTarget's instance too.
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
         if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;
-        IsolateData* record = isolateData(isolate_);
-        if (!record) return true;
-        // HasInstance, not IsLeafTemplateForApiObject: V8 answers that one
-        // false for every object whose template has an interceptor (GitHub
-        // #822). It is true of a derived interface's object too, which is why
-        // the anchors are asked first: a window is an EventTarget.
-        for (Global<FunctionTemplate>* tpl : record->prepared_templates) {
-            if (tpl->Get(isolate_)->HasInstance(object)) return false;
-        }
-        return true;
+        if (!hooks_.any_interface) return true;
+        HandleScope scope(isolate_);
+        struct Asked {
+            Isolate* isolate;
+            Local<Object> object;
+        } asked{isolate_, object};
+        return !hooks_.any_interface(hooks_.host, &asked, [](void* data, Global<FunctionTemplate>* tpl) {
+            const Asked* of = static_cast<const Asked*>(data);
+            return tpl->Get(of->isolate)->HasInstance(of->object);
+        });
     }
 
     /// The description of a value valueSubtype named (Blink's
@@ -28368,7 +28377,7 @@ private:
     };
     Isolate* isolate_;
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
-    CraneInspectorHooks hooks_{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    CraneInspectorHooks hooks_{};
     int64_t unique_id_ = 0x63726e65;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;

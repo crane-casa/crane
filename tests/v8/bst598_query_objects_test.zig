@@ -1,10 +1,11 @@
 //! Lane bst598 (GitHub #822): a debugger's heap query (Runtime.queryObjects) answers the objects a page made of an
 //! interface, and no other.
 //!
-//! A realm copies every wrapper from one prepared object of its interface, which the page never sees, and the inspector's
-//! client leaves that one out (src/runtime/engines/v8/v8_wrapper.cpp, isInspectableHeapObject). It is told apart by the
-//! template it was made with, and the query that is cheapest to ask, FunctionTemplate::IsLeafTemplateForApiObject, is false
-//! for every object whose interface has an indexed or a named getter: V8 treats those as special objects.
+//! A realm copies every wrapper from one prepared object of its interface, and V8 keeps an instance of each template it
+//! made one from. The page never sees either, and the inspector's client leaves them out (src/runtime/engines/v8/
+//! v8_wrapper.cpp, isInspectableHeapObject). They are told apart by the template they were made with, and the question that
+//! is cheapest to ask, FunctionTemplate::IsLeafTemplateForApiObject, is false for every object whose interface has an
+//! indexed or a named getter: V8 treats those as special objects.
 //!
 //! An object with no instance (src/runtime/engines/v8/held_objects.zig) is the page's all the same, though no anchor tells
 //! the query whose it is.
@@ -111,9 +112,10 @@ test "bst598: a debugger's query for the objects of an interface with an indexed
     if (has_inspector) try queryAnswersThePagesOwn() else return error.SkipZigTest;
 }
 
-/// A realm's global inherits EventTarget, so it is an instance of the
-/// template the realm's prepared EventTarget is made with: what leaves that
-/// one out must not leave out the page's window (Chrome 159 answers it).
+/// Objects a page only ever constructed: the realm prepared none of them, and
+/// V8 keeps one all the same. And a realm's global inherits EventTarget, so it
+/// is an instance of that template: what leaves V8's own out must not leave out
+/// the page's window (Chrome 159 answers it).
 fn queryAnswersTheWindow() !void {
     var channel: Channel = .{};
     defer testing.allocator.free(channel.last);
@@ -128,6 +130,6 @@ fn queryAnswersTheWindow() !void {
     try debugged.expectReceived("\"value\":\"2 made, a window true\"", .{});
 }
 
-test "bst598: a debugger's query for the page's event targets answers its window beside those it made (GitHub #822)" {
+test "bst598: a debugger's query for the event targets a page constructed answers those and its window, and none of V8's own (GitHub #822)" {
     if (has_inspector) try queryAnswersTheWindow() else return error.SkipZigTest;
 }
