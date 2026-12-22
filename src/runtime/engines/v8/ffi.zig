@@ -165,7 +165,7 @@ pub const FunctionCallbackInfo = opaque {
     pub extern fn v8_FunctionCallbackInfo_This(self: *const FunctionCallbackInfo) *Object;
 
     /// The instance the receiver reaches (v8_Object_Instance's rule: its
-    /// platform anchor's, looked through a legacy platform object's proxy; a
+    /// platform anchor's, looked through the Location proxy; a
     /// node's; a realm's global's field); null for a receiver that is no
     /// wrapper, a severed one, or one that is not an object. Makes no handle.
     /// The brand check is the instance's state ancestry (`conv.implements`).
@@ -181,7 +181,7 @@ pub const FunctionCallbackInfo = opaque {
     /// the callback's isolate and its embedder data in `data_slot` (the
     /// adapter's IsolateTemplates) into `out`, and the receiver's node
     /// wrapper slot when `this` is a node's own API wrapper; null for any
-    /// other receiver - a legacy platform object's proxy, an isolated
+    /// other receiver - the Location proxy, an isolated
     /// world's wrapper, a plain object, a severed anchor - which the generic
     /// callback reads instead. Makes no handle.
     pub extern fn v8_FunctionCallbackInfo_LeanNodeReceiver(self: *const FunctionCallbackInfo, data_slot: c_int, out: *LeanReceiver) ?*anyopaque;
@@ -1783,7 +1783,7 @@ pub extern fn v8_Object_GetPropertyNames(context: *Context, obj: *Object) ?*Arra
 /// `value` may be null: clearing field 0 is how a discarded Window is severed
 /// from its global proxy (realm_global.clearInstance).
 pub extern fn v8_Object_SetAlignedPointerInInternalField(object: *Object, index: c_int, value: ?*anyopaque) void;
-/// The object's internal field count - of a legacy platform object's proxy,
+/// The object's internal field count - of the Location proxy,
 /// its target's.
 pub extern fn v8_Object_InternalFieldCount(object: *Object) c_int;
 /// The aligned pointer in internal field `index` (a proxy's target's), or
@@ -1792,14 +1792,14 @@ pub extern fn v8_Object_InternalFieldCount(object: *Object) c_int;
 pub extern fn v8_Object_GetAlignedPointerFromInternalField(object: *Object, index: c_int) ?*anyopaque;
 /// The instance `object` reaches, or null - the binding's ONE read of a
 /// platform object's instance (v8_wrapper.cpp instanceOfObject; Blink's
-/// ToAnyScriptWrappable): looked through a legacy platform object's proxy to
+/// ToAnyScriptWrappable): looked through the Location proxy to
 /// its target, a non-node platform object's PlatformAnchor (Object::Unwrap
 /// under the platform anchors' tags; null once severed), a node's NodeAnchor
 /// (its slot's node), or a realm's global's internal field 0. Null for any
 /// other object. The isolate is the current one.
 pub extern fn v8_Object_Instance(object: *Object) ?*anyopaque;
 /// THE LINK (platform_anchor.zig `bind`; Blink's V8DOMWrapper::SetNativeInfo):
-/// `box`'s object - through a legacy platform object's proxy, its target -
+/// `box`'s object - through the Location proxy, its target -
 /// reaches `instance` from here, by a new anchor on `isolate`'s C++ heap that
 /// the object is Wrapped with (v8::Object::Wrap): a HolderAnchor when
 /// `holds_nodes` (once the realm's cache has taken the wrapper, a collection
@@ -4348,8 +4348,6 @@ pub extern fn v8_Proxy_IsRevoked(proxy: *Object) bool;
 /// (WebDriver BiDi "serialize as a remote value" step 6's order); 0 for none.
 pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 
-/// Create a transparent Proxy for legacy platform objects with WebIDL-compliant
-/// [[OwnPropertyKeys]] enumeration order: indexed → named → own → symbols
 /// A strong edge, invisible to script, from `holder` to `value` (a private
 /// property keyed `key`): `value` lives as long as `holder`. Neither handle is
 /// taken over.
@@ -4377,8 +4375,6 @@ pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
 /// The String arguments `FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument`
 /// read by UTF-8 encoding in `isolate`. For tests.
 pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;
-
-pub extern fn v8_CreateLegacyPlatformObjectProxy(context: *Context, target: *Object, named_setter: bool) ?*Object;
 
 // Lane regions for additive FFI (AGENTS.md "The engine boundary"): each lane adds
 // its functions only inside its own region, so parallel lanes never edit the same lines.

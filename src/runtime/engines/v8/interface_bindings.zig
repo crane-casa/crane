@@ -1685,12 +1685,10 @@ pub const WrapperFacts = struct {
 /// whose instances are born with an own property
 /// (interface.instancesAreBornWithOwnProperties: a [LegacyUnforgeable] member
 /// of its own or inherited - Event and all that inherit from it, Location,
-/// ...) and every legacy platform object whose wrapper is a Proxy
-/// (template_registry.isLegacyPlatformObject). Built at compile time from
+/// ...). Built at compile time from
 /// each interface's metadata and State; nobody keeps it by hand.
 const wrapper_facts = blk: {
     @setEvalBranchQuota(100_000_000);
-    const template_registry = @import("template_registry.zig");
     const decl_names = @typeInfo(interfaces).@"struct".decl_names;
     var entries: [decl_names.len]struct { []const u8, WrapperFacts } = undefined;
     var count: usize = 0;
@@ -1700,7 +1698,7 @@ const wrapper_facts = blk: {
         if (!@hasDecl(InterfaceType.Meta, "name")) continue;
         const name: []const u8 = InterfaceType.Meta.name;
         const facts: WrapperFacts = .{
-            .born_changed = interface_mod.instancesAreBornWithOwnProperties(InterfaceType) or template_registry.isLegacyPlatformObject(name),
+            .born_changed = interface_mod.instancesAreBornWithOwnProperties(InterfaceType),
             .state_blocks = if (@hasDecl(InterfaceType, "State")) stateBlocksOf(InterfaceType.State) else &.{},
         };
         if (!facts.born_changed and facts.state_blocks.len == 0) continue;
