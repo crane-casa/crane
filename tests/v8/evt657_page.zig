@@ -105,6 +105,13 @@ pub const Page = struct {
     /// What a realm of the page's agent is made with, beside the page's own
     /// options.
     pub const RealmOptions = struct {
+        /// The realm's similar-origin window agent
+        /// (engine.WindowRealmOptions.agent_cluster): 0 for its parent's, or
+        /// the agent's own queue.
+        agent_cluster: u64 = 0,
+        /// The page's agent's hooks, and their host: `makeWith` reads them.
+        hooks: *const engine.HostHooks = &.{},
+        host: ?*anyopaque = null,
         /// The WindowProxy of a realm this one replaces (a navigation), or a
         /// new one.
         global_this: engine.GlobalThis = .new_window_proxy,
@@ -127,8 +134,7 @@ pub const Page = struct {
         errdefer browser.deinit();
         // TestUtils.gc(): a test collects mid-call (crane's --enable-test-utils).
         browser.test_utils = true;
-        const hooks: *const engine.HostHooks = &.{};
-        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = hooks, .allocator = testing.allocator });
+        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = options.hooks, .host = options.host, .allocator = testing.allocator });
         errdefer engine.destroyAgent(agent);
         const realm = try windowRealm(agent, browser, options);
         errdefer engine.destroyWindowRealm(realm, .global_detached);
@@ -159,6 +165,7 @@ pub const Page = struct {
             .create_global_object = Host.window,
             .global_this = options.global_this,
             .secure_context = options.secure_context,
+            .agent_cluster = options.agent_cluster,
         });
     }
 

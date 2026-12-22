@@ -263,6 +263,10 @@ pub const ReadPathCounts = struct {
     /// Lane evt657 round 5: the native microtasks queued for a host's steps
     /// that carry nothing to drop (engine.queueMicrotask, queueAgentMicrotask).
     native_microtasks: DebugCount = debug_zero,
+    /// Lane evt657 round 6: the host's microtasks of every kind, and the
+    /// microtasks made in V8 for them.
+    host_microtasks: DebugCount = debug_zero,
+    host_microtask_runs: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
@@ -1800,8 +1804,17 @@ pub const MicrotaskQueueState = struct {
         return head;
     }
 
+    /// Count a microtask of the host's, one of V8's made for it.
+    fn count(self: *const MicrotaskQueueState) void {
+        if (comptime builtin.mode != .debug) return;
+        const record = self.record orelse return;
+        record.read_path_counts.host_microtasks += 1;
+        record.read_path_counts.host_microtask_runs += 1;
+    }
+
     /// `callback(data)` at the queue's next checkpoint.
     fn enqueue(self: *const MicrotaskQueueState, isolate: *ffi.Isolate, queued: *QueuedMicrotask) void {
+        self.count();
         if (self.queue) |queue| {
             ffi.v8_MicrotaskQueue_EnqueueMicrotask(isolate, queue, &runQueuedMicrotask, queued);
         } else {
@@ -2221,6 +2234,7 @@ pub fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMi
     // The list has not ended (above), and queueing ran nothing.
     list.add(&queued.node) catch |err| invariant.unexpected(err, @src());
     linkPending(state, queued);
+    state.count();
     if (comptime builtin.mode == .debug) record.read_path_counts.function_microtasks += 1;
     return true;
 }
