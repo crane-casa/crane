@@ -11,8 +11,9 @@
 //!   tell the first from the others;
 //! - the object is as any other of its kind to the collector: a young collection takes one script let go of, whether V8
 //!   would have dropped it itself or not, and its record with it; what the engine is told it holds is the same;
-//! - what waits for an object's first wrapper keeps the long way, which sees to it: a keep, a traced value, an edge to
-//!   another object; so does an object another world has wrapped, and one that is more than a copy;
+//! - what an object holds for script before it has a wrapper, a value or a node, lives by the wrapper;
+//! - what waits for an object's first wrapper keeps the long way, which sees to it: a keep, an edge to another object; so
+//!   does an object another world has wrapped, and one that is more than a copy;
 //! - the wrapper is of the object's own realm, and an ended realm makes none.
 
 const std = @import("std");
@@ -84,6 +85,10 @@ const Kind = struct {
 };
 
 const kinds = [_]Kind{
+    // These hold the nodes they are about, by a count their wrapper names to the collector.
+    .{ .interface = "Range", .make = "document.createRange()" },
+    .{ .interface = "TreeWalker", .make = "document.createTreeWalker(document)" },
+    .{ .interface = "NodeIterator", .make = "document.createNodeIterator(document)" },
     .{ .interface = "NodeList", .make = "document.querySelectorAll('html')" },
     .{ .interface = "DOMRect", .make = "DOMRect.fromRect({ x: 1, width: 2 })" },
     .{ .interface = "DOMPoint", .make = "DOMPoint.fromPoint({ x: 1 })" },
@@ -93,13 +98,9 @@ const kinds = [_]Kind{
     .{ .interface = "CustomEvent", .make = "document.createEvent('CustomEvent')", .born_changed = true },
 };
 
-/// Made with an edge to the nodes they are about (engine.traceChild), which waits for their wrapper: the long way ties the
-/// two wrappers together.
-const tied_when_made = [_]Kind{
-    .{ .interface = "Range", .make = "document.createRange()" },
-    .{ .interface = "TreeWalker", .make = "document.createTreeWalker(document)" },
-    .{ .interface = "NodeIterator", .make = "document.createNodeIterator(document)" },
-};
+/// Made with an edge to the element that keeps it (engine.traceChild), which waits for its wrapper: the long way ties the two
+/// wrappers together.
+const tied_when_made: Kind = .{ .interface = "ValidityState", .make = "document.createElement('input').validity" };
 
 const setup =
     \\globalThis.blob = new Blob(['ab']);
@@ -160,15 +161,15 @@ test "node650: a young collection takes the ones script let go of, with their re
     }
 }
 
-test "node650: an object made with an edge to another is wrapped the long way, and keeps what the edge names" {
+test "node650: an object made with an edge to another is wrapped the long way; the nodes one holds live by its wrapper" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
     try ok(page.realm, helpers);
-    inline for (tied_when_made) |kind|
-        try testing.expectEqual(@as(i64, 0), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => " ++ kind.make ++ "); same(made, " ++ kind.interface ++ ".prototype)"));
-    // The nodes they are about have wrappers no script holds: what script put on them lives by the edge.
+    try testing.expectEqual(@as(i64, 0), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => " ++ tied_when_made.make ++ "); same(made, " ++ tied_when_made.interface ++ ".prototype)"));
+    // Nodes no script holds, each named by an object script does: what script put on them lives.
+    try ok(page.realm, "document.createRange(); document.createTreeWalker(document); document.createNodeIterator(document); 'ok'");
     try ok(page.realm,
         \\{
         \\  const root = document.createElement('p');
@@ -179,12 +180,16 @@ test "node650: an object made with an edge to another is wrapped the long way, a
         \\  range.setStart(root.firstChild, 1);
         \\  globalThis.walker = document.createTreeWalker(root);
         \\  globalThis.iterator = document.createNodeIterator(root);
+        \\  const input = document.createElement('input');
+        \\  input.mark = 'input';
+        \\  input.required = true;
+        \\  globalThis.validity = input.validity;
         \\}
         \\'ok'
     );
     fullGC(&page);
     try young(&page);
-    try ok(page.realm, "[range.startContainer.mark, walker.root.mark, iterator.root.mark].join() === 'text,root,root' ? 'ok' : 'a node was wrapped again'");
+    try page_mod.expect(page.realm, "[range.startContainer.mark, walker.root.mark, iterator.root.mark, validity.valueMissing].join()", "text,root,root,true");
 }
 
 /// A DOMRect native code makes in the page's realm, whose wrapper nothing has asked for.
@@ -214,7 +219,7 @@ test "node650: an object kept for pending activity before script saw it is wrapp
     try testing.expectEqual(before + 1, try counter("plain_object_wraps"));
 }
 
-test "node650: a value an object kept for script before it had a wrapper lives by that wrapper" {
+test "node650: a value an object kept for script before it had a wrapper lives by that wrapper, made in one entry" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
@@ -226,9 +231,10 @@ test "node650: a value an object kept for script before it had a wrapper lives b
         break :made try interfaces.CustomEvent.call_constructor(page.realm, runtime.DOMString.initInterned("x"), .{ .was_passed = true, .value = .{ .base = .{}, .detail = runtime.JSValue.fromHandle(@ptrCast(value)) } });
     };
     const before = try counter("plain_object_wraps");
+    fullGC(&page);
     const wrapper = try engine.retainValue(page.realm, .{ .instance = event });
     defer wrapper.release();
-    try testing.expectEqual(before, try counter("plain_object_wraps"));
+    try testing.expectEqual(before + 1, try counter("plain_object_wraps"));
     // Not `event`: Window has one of its own.
     try page_mod.setGlobal(page.realm, "made", @ptrCast(@alignCast(wrapper.value.handle.ptr)));
     try ok(page.realm, "value = null; 'ok'");

@@ -22,8 +22,8 @@
 //! an interface with members added per realm gets them there. An object whose realm has ended, is detached or belongs to
 //! another agent finds no open table. An isolated world's wrapper is its world cache's record and never asks here
 //! (conversions.instanceToV8InWorld asks for the main world alone). And an object something waits for asks its cache
-//! (`WrapperCache.wrapWaits`): a keep or an edge from before script saw it, a value it holds for script, a wrapper it has in
-//! another world - `setConstructed` sees to each.
+//! (`WrapperCache.wrapWaits`): a keep or an edge from before script saw it, a wrapper it has in another world -
+//! `setConstructed` sees to each.
 //!
 //! ## A constructor's object
 //!
@@ -208,6 +208,7 @@ fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entr
     const record = cache.allocCell(instance, 0) catch return null;
     ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
     cache.takePlain(record, facts.weak, held);
+    cache.tracedByWrapper(instance);
     runtime.instance_lifecycle.markWrapped(instance);
     return record.handle();
 }

@@ -2084,27 +2084,21 @@ pub const WrapperCache = struct {
     }
 
     /// Whether the first wrapper of `instance`, an object of this realm, has more to do than hold it: something waited for it -
-    /// a keep, an edge, a value held for script - or it is to be tied to the wrapper the object has in another world.
-    /// `setConstructed` does each.
+    /// a keep, an edge - or it is to be tied to the wrapper the object has in another world. `setConstructed` does each. Not
+    /// asked: whether it holds nodes or values for script, which its wrapper traces by being there (`tracedByWrapper`).
     pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
-        return self.unwrapped_traced_owners.get(instance) != null or self.keepOrEdgeWaits(instance) or
-            protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
-    }
-
-    /// `wrapWaits` of an object a constructor just made, or whether that constructor's steps wrapped it already. Not asked:
-    /// whether it holds values for script, which its wrapper traces by being there (`tracedByWrapper`).
-    pub fn constructedWaits(self: *const Self, instance: *runtime.Instance) bool {
-        return mainRecordOf(instance) != null or self.keepOrEdgeWaits(instance) or
-            protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
-    }
-
-    fn keepOrEdgeWaits(self: *const Self, instance: *runtime.Instance) bool {
         return self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance) or
-            self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance);
+            self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance) or
+            protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
     }
 
-    /// `instance` has a wrapper from here, whose anchor traces the values it holds for script: the realm's list of
-    /// unwrapped owners does no more (`noteUnwrappedTracedOwner`).
+    /// `wrapWaits` of an object a constructor just made, or whether that constructor's steps wrapped it already.
+    pub fn constructedWaits(self: *const Self, instance: *runtime.Instance) bool {
+        return mainRecordOf(instance) != null or self.wrapWaits(instance);
+    }
+
+    /// `instance` has a wrapper from here, whose anchor traces the nodes and the values it holds for script: the realm's list
+    /// of unwrapped owners does no more (`noteUnwrappedTracedOwner`).
     pub inline fn tracedByWrapper(self: *Self, instance: *runtime.Instance) void {
         self.unwrapped_traced_owners.remove(instance);
     }
