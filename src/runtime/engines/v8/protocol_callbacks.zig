@@ -476,10 +476,11 @@ fn DirectArguments(comptime Args: type) type {
     return if (sequenceAt(Args)) |at| SequenceArguments(Args, at) else ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
 }
 
-/// Which of `Args`, a tuple the one call takes, is a sequence of platform
-/// objects; null for none, and for more than one (`appendTyped` makes each its
-/// Array before the call).
+/// Which of `Args`, the tuple or the slice of values the one call takes, is a
+/// sequence of platform objects; null for none, and for more than one
+/// (`appendTyped` makes each its Array before the call).
 fn sequenceAt(comptime Args: type) ?usize {
+    if (Args == []const JSValue) return null;
     var found: ?usize = null;
     for (@typeInfo(Args).@"struct".field_types, 0..) |T, i| if (T == []const *runtime.Instance) {
         if (found != null) return null;
@@ -2375,7 +2376,7 @@ fn invokeDirectIn(
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
         .receiver_is_global = @intFromBool(this.global),
     };
-    const has_sequence = comptime @hasDecl(@TypeOf(js_args), "give");
+    const has_sequence = comptime sequenceAt(@TypeOf(args)) != null;
     if (has_sequence) js_args.give(&call);
     defer if (has_sequence) js_args.took(&call);
     if (how == .script_function) {
