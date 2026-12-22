@@ -4696,8 +4696,8 @@ pub const Engine = struct {
     /// end takes one bit away from every young slot, a word of 32 at a time.
     /// The first version kept the old slots of each span apart, in the
     /// quarantine's own pages, and drew 1 in 8 until it was enough - mostly
-    /// twice: a tenth of what a page that sets a list's HTML in a loop ran
-    /// (lane parse2, GitHub #735).
+    /// twice. This one needs no memory of its own, and one round; both are a
+    /// twentieth of a page that sets a list's HTML in a loop (GitHub #735).
     fn pass(self: *Engine, just_bytes: usize, just: []const HeldSlot, objects_locked: bool) void {
         const q = &self.quarantine;
         const cap = self.config.quarantine_cap;
