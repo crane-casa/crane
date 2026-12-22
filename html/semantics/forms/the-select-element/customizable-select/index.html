@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../../">Crane WPT results</a></li><li><a href="../../../../../html/"><code>html/</code></a></li><li><a href="../../../../../html/semantics/"><code>semantics/</code></a></li><li><a href="../../../../../html/semantics/forms/"><code>forms/</code></a></li><li><a href="../../../../../html/semantics/forms/the-select-element/"><code>the-<wbr>select-<wbr>element/</code></a></li><li aria-current="page"><code>customizable-<wbr>select/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>semantics/<wbr>forms/<wbr>the-<wbr>select-<wbr>element/<wbr>customizable-<wbr>select/</code></h1>
 <div class="figures" role="group" aria-label="html/semantics/forms/the-select-element/customizable-select/">
-<p class="figures-main"><span class="fg-pass">253</span><span class="fg-of"> / 292</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>39</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>90</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">257</span><span class="fg-of"> / 292</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>35</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>90</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>250</b> / 292 WPT subtests passing on the same files, <span class="blk">5 blocking</span>, <span class="quiet">11 without a result</span></p>
 </header>
@@ -377,7 +377,7 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-327cc366cd99"><details><summary><span class="mark">FAIL</span><span class="sub-name">Behavior of PageUp and PageDown for customizable-&lt;select&gt;</span></summary><pre class="msg">assert_not_equals: Middle option should be scrolled into view, to start got disallowed value 0</pre></details><a class="self" href="#s-327cc366cd99" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-327cc366cd99"><details><summary><span class="mark">FAIL</span><span class="sub-name">Behavior of PageUp and PageDown for customizable-&lt;select&gt;</span></summary><pre class="msg">assert_equals: First page down should not scroll expected 11993.5 but got 576</pre></details><a class="self" href="#s-327cc366cd99" aria-label="Link to this subtest">&para;</a></li>
 </ol>
 <details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Behavior of Home and End for customizable-&lt;select&gt;</li><li>Behavior of Home and End for customizable-&lt;select&gt;, starting at the top</li><li>Behavior of Home and End for customizable-&lt;select&gt;, starting at the bottom</li></ol></details>
 </div>
@@ -581,15 +581,18 @@
 </div>
 </div>
 </details>
-<details class="tf" id="select-option-arrow-scroll.optional.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>select-<wbr>option-<wbr>arrow-<wbr>scroll.<wbr>optional.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="select-option-arrow-scroll.optional.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>select-<wbr>option-<wbr>arrow-<wbr>scroll.<wbr>optional.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/forms/the-select-element/customizable-select/select-option-arrow-scroll.optional.html"><code>html/<wbr>semantics/<wbr>forms/<wbr>the-<wbr>select-<wbr>element/<wbr>customizable-<wbr>select/<wbr>select-<wbr>option-<wbr>arrow-<wbr>scroll.<wbr>optional.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>topofdocument: Arrow keys on options should not scroll the document.</li><li>bottomofdocument: Arrow keys on options should not scroll the document.</li></ol></details>
+<ol class="subtests">
+<li class="sub s-fail" id="s-206d3aa03d0a"><details><summary><span class="mark">FAIL</span><span class="sub-name">bottomofdocument: Arrow keys on options should not scroll the document.</span></summary><pre class="msg">assert_equals: Document should not be scrolled when pressing ArrowDown on the last option. expected 9452 but got 9483.5</pre></details><a class="self" href="#s-206d3aa03d0a" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>topofdocument: Arrow keys on options should not scroll the document.</li></ol></details>
 </div>
 </div>
 </details>
@@ -754,7 +757,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="select-picker-option-optgroup-client-rects.html" data-gate="partial" data-pass="2" data-of="8" data-failed="6" data-ref-pass="8" data-ref-of="8"><summary><span class="tf-name"><code>select-<wbr>picker-<wbr>option-<wbr>optgroup-<wbr>client-<wbr>rects.<wbr>html</code></span><span class="tf-n"><b>2</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>8</b> / 8</span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="select-picker-option-optgroup-client-rects.html" data-gate="partial" data-pass="6" data-of="8" data-failed="2" data-ref-pass="8" data-ref-of="8"><summary><span class="tf-name"><code>select-<wbr>picker-<wbr>option-<wbr>optgroup-<wbr>client-<wbr>rects.<wbr>html</code></span><span class="tf-n"><b>6</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>8</b> / 8</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -763,14 +766,12 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-524f9a928d65"><details><summary><span class="mark">FAIL</span><span class="sub-name">Option and optgroup boxes are up to date right after the picker opens</span></summary><pre class="msg">assert_greater_than: one has a box expected a number greater than 0 but got 0</pre></details><a class="self" href="#s-524f9a928d65" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4ed478d8bb07"><details><summary><span class="mark">FAIL</span><span class="sub-name">Options and optgroups have a box while the picker is open</span></summary><pre class="msg">assert_equals: one has one box expected 1 but got 0</pre></details><a class="self" href="#s-4ed478d8bb07" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b055324f63cd"><details><summary><span class="mark">FAIL</span><span class="sub-name">Option and optgroup boxes are laid out in order in the picker</span></summary><pre class="msg">assert_greater_than: the label of group is above two expected a number greater than 0 but got 0</pre></details><a class="self" href="#s-b055324f63cd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bbb4623ee8b4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Hit testing in the box of an option or optgroup in the picker finds it</span></summary><pre class="msg">assert_equals: one expected Element node &lt;option&gt;One&lt;/option&gt; but got null</pre></details><a class="self" href="#s-bbb4623ee8b4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c290e252e6d4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Option and optgroup boxes are up to date right after an earlier option in the picker grows</span></summary><pre class="msg">assert_greater_than: one grew expected a number greater than 10 but got 0</pre></details><a class="self" href="#s-c290e252e6d4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-613d02774529"><details><summary><span class="mark">FAIL</span><span class="sub-name">Option and optgroup boxes are up to date right after the select moves while the picker is open</span></summary><pre class="msg">assert_approx_equals: one moved down expected 30 +/- 0.5 but got 0</pre></details><a class="self" href="#s-613d02774529" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-b055324f63cd"><details><summary><span class="mark">FAIL</span><span class="sub-name">Option and optgroup boxes are laid out in order in the picker</span></summary><pre class="msg">assert_greater_than_equal: the picker is below the select expected a number greater than or equal to 22.5 but got 17.5</pre></details><a class="self" href="#s-b055324f63cd" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-bbb4623ee8b4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Hit testing in the box of an option or optgroup in the picker finds it</span></summary><pre class="msg">assert_equals: label of group expected Element node &lt;optgroup label=&quot;Group&quot;&gt;
+    &lt;option&gt;Two&lt;/option&gt;
+    &lt;op... but got Element node &lt;option&gt;Two&lt;/option&gt;</pre></details><a class="self" href="#s-bbb4623ee8b4" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Options and optgroups have no box while the picker is closed</li><li>Options and optgroups have no box after the picker closes</li></ol></details>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>Options and optgroups have no box while the picker is closed</li><li>Option and optgroup boxes are up to date right after the picker opens</li><li>Options and optgroups have a box while the picker is open</li><li>Option and optgroup boxes are up to date right after an earlier option in the picker grows</li><li>Option and optgroup boxes are up to date right after the select moves while the picker is open</li><li>Options and optgroups have no box after the picker closes</li></ol></details>
 </div>
 </div>
 </details>
@@ -822,18 +823,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="select-pseudo-open-move-remove.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>select-<wbr>pseudo-<wbr>open-<wbr>move-<wbr>remove.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="select-pseudo-open-move-remove.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>select-<wbr>pseudo-<wbr>open-<wbr>move-<wbr>remove.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-move-remove.html"><code>html/<wbr>semantics/<wbr>forms/<wbr>the-<wbr>select-<wbr>element/<wbr>customizable-<wbr>select/<wbr>select-<wbr>pseudo-<wbr>open-<wbr>move-<wbr>remove.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-3726527aef85"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing a select while its picker is open closes the picker.</span></summary><pre class="msg">assert_false: The picker should not be showing. expected false got true</pre></details><a class="self" href="#s-3726527aef85" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>A select moved with moveBefore() while its picker is open keeps matching :open.</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>A select moved with moveBefore() while its picker is open keeps matching :open.</li><li>Removing a select while its picker is open closes the picker.</li></ol></details>
 </div>
 </div>
 </details>
@@ -1244,7 +1242,7 @@
 <li class="toc-suite"><a href="../../../../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../../../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,545 test files">2,545</span></a></li>
+<li class="toc-suite"><a href="../../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
 <li class="toc-suite"><a href="../../../../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../../../../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../../../../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>

@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../html/"><code>html/</code></a></li><li><a href="../../../../html/semantics/"><code>semantics/</code></a></li><li><a href="../../../../html/semantics/embedded-content/"><code>embedded-<wbr>content/</code></a></li><li aria-current="page"><code>the-<wbr>iframe-<wbr>element/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>iframe-<wbr>element/</code></h1>
 <div class="figures" role="group" aria-label="html/semantics/embedded-content/the-iframe-element/">
-<p class="figures-main"><span class="fg-pass">180</span><span class="fg-of"> / 197</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>15</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>1</dd></div><div><dt>Test files</dt><dd>140</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">185</span><span class="fg-of"> / 197</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>10</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>1</dd></div><div><dt>Test files</dt><dd>140</dd></div><div class="blk"><dt>Blocking files</dt><dd>2</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>179</b> / 197 WPT subtests passing on the same files, <span class="blk">6 blocking</span>, <span class="quiet">8 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of html/semantics/embedded-content/the-iframe-element/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">140 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="128 clean, 7 with failures, 0 blocking, 0 with no subtests, 0 not run, 5 exempt, of 140 files"><span class="m-clean" style="width:91.429%"></span><span class="m-partial" style="width:5.000%"></span><span class="m-exempt" style="width:3.571%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>128</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>7</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>5</dd></div></dl>
+<div class="meter" role="img" aria-label="131 clean, 4 with failures, 2 blocking, 0 with no subtests, 0 not run, 3 exempt, of 140 files"><span class="m-clean" style="width:93.571%"></span><span class="m-partial" style="width:2.857%"></span><span class="m-exempt" style="width:2.143%"></span><span class="m-blocking" style="width:1.429%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>131</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>2</dd></div><p class="kinds"><b>2</b> NONE-PASSED</p><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>3</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,7 +39,7 @@
 <table class="listing listing-dirs has-ref">
 <thead><tr><th scope="col">Directory</th><th scope="col" class="n">Subtests passing</th><th scope="col" class="n">Chrome</th><th scope="col" class="n">Test files</th><th scope="col">Standing</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="../../../../html/semantics/embedded-content/the-iframe-element/cross-site/"><code>cross-<wbr>site/</code></a></th><td class="n" data-v="7" data-of="12"><b>7</b> / 12</td><td class="n" data-v="12" data-of="12"><b>12</b> / 12</td><td class="n" data-v="5">5</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:20.000%"></span><span class="m-partial" style="width:60.000%"></span><span class="m-exempt" style="width:20.000%"></span></span></span></td></tr>
+<tr><th scope="row"><a href="../../../../html/semantics/embedded-content/the-iframe-element/cross-site/"><code>cross-<wbr>site/</code></a></th><td class="n" data-v="12" data-of="12"><b>12</b> / 12</td><td class="n" data-v="12" data-of="12"><b>12</b> / 12</td><td class="n" data-v="5">5</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
 </tbody>
 </table>
 <div class="tf-list has-ref">
@@ -350,10 +350,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="iframe-loading-lazy-in-scroller-far.html" data-gate="exempt" data-pass="0" data-of="1" data-failed="1" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>iframe-<wbr>loading-<wbr>lazy-<wbr>in-<wbr>scroller-<wbr>far.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="iframe-loading-lazy-in-scroller-far.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>iframe-<wbr>loading-<wbr>lazy-<wbr>in-<wbr>scroller-<wbr>far.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>1</b> / 1 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-far.html"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>iframe-<wbr>element/<wbr>iframe-<wbr>loading-<wbr>lazy-<wbr>in-<wbr>scroller-<wbr>far.<wbr>html</code></a></dd></div>
 </dl>
@@ -362,9 +362,7 @@
 <dl class="evidence"><div><dt>Failing assertion</dt><dd>assert_unreached: Lazy-loading iframe far from viewport should not load. Reached unreachable code</dd></div></dl>
 </div>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-9b73a0f9fe1e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Test that lazy-loaded iframes do not load when far from viewport.</span></summary><pre class="msg">assert_unreached: Lazy-loading iframe far from viewport should not load. Reached unreachable code</pre></details><a class="self" href="#s-9b73a0f9fe1e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Test that lazy-loaded iframes do not load when far from viewport.</li></ol></details>
 </div>
 </div>
 </details>
@@ -659,15 +657,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="iframe-loading-lazy-to-eager-srcdoc.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="0" data-ref-of="1"><summary><span class="tf-name"><code>iframe-<wbr>loading-<wbr>lazy-<wbr>to-<wbr>eager-<wbr>srcdoc.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>0</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="iframe-loading-lazy-to-eager-srcdoc.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1" data-ref-pass="0" data-ref-of="1"><summary><span class="tf-name"><code>iframe-<wbr>loading-<wbr>lazy-<wbr>to-<wbr>eager-<wbr>srcdoc.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>0</b> / 1</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <b>0</b> / 1 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager-srcdoc.html"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>iframe-<wbr>element/<wbr>iframe-<wbr>loading-<wbr>lazy-<wbr>to-<wbr>eager-<wbr>srcdoc.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Below-viewport srcdoc iframes with loading=&#39;lazy&#39; load when set to loading=&#39;eager&#39; or the `loading` attribute is removed</li></ol></details>
+<ol class="subtests">
+<li class="sub s-fail" id="s-8494fefaa3c3"><details><summary><span class="mark">FAIL</span><span class="sub-name">Below-viewport srcdoc iframes with loading=&#39;lazy&#39; load when set to loading=&#39;eager&#39; or the `loading` attribute is removed</span></summary><pre class="msg">assert_unreached: Img in iframe_1 should not load before the window load event Reached unreachable code</pre></details><a class="self" href="#s-8494fefaa3c3" aria-label="Link to this subtest">&para;</a></li>
+</ol>
 </div>
 </div>
 </details>
@@ -683,7 +683,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="iframe-loading-lazy.html" data-gate="partial" data-pass="1" data-of="5" data-failed="4" data-ref-pass="2" data-ref-of="5"><summary><span class="tf-name"><code>iframe-<wbr>loading-<wbr>lazy.<wbr>html</code></span><span class="tf-n"><b>1</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 5</span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="iframe-loading-lazy.html" data-gate="partial" data-pass="2" data-of="5" data-failed="3" data-ref-pass="2" data-ref-of="5"><summary><span class="tf-name"><code>iframe-<wbr>loading-<wbr>lazy.<wbr>html</code></span><span class="tf-n"><b>2</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 5</span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -692,12 +692,11 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-a28ef6b706a0"><details><summary><span class="mark">FAIL</span><span class="sub-name">Below-viewport iframes load lazily</span></summary><pre class="msg">assert_true: The window load event should have fired before the below-viewport iframe loads expected true got false</pre></details><a class="self" href="#s-a28ef6b706a0" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-28864c89800e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Below-viewport srcdoc iframes load lazily</span></summary><pre class="msg">assert_true: The window load event should have fired before the below-viewport srcdoc iframe&#39;s subresource loads expected true got false</pre></details><a class="self" href="#s-28864c89800e" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-92f9eca91752"><details><summary><span class="mark">FAIL</span><span class="sub-name">Below-viewport data: url iframes load lazily</span></summary><pre class="msg">assert_true: The window load event should have fired before the below-viewport data url iframe loads expected true got false</pre></details><a class="self" href="#s-92f9eca91752" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-f70c60823b44"><details><summary><span class="mark">FAIL</span><span class="sub-name">Below-viewport blob url iframes load lazily</span></summary><pre class="msg">assert_true: The window load event should have fired before the below-viewport blob url iframe loads expected true got false</pre></details><a class="self" href="#s-f70c60823b44" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>In-viewport iframes load eagerly</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>In-viewport iframes load eagerly</li><li>Below-viewport iframes load lazily</li></ol></details>
 </div>
 </div>
 </details>
@@ -797,15 +796,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="iframe_javascript_url_loading_lazy.htm" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="0" data-ref-of="1"><summary><span class="tf-name"><code>iframe_<wbr>javascript_<wbr>url_<wbr>loading_<wbr>lazy.<wbr>htm</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>0</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="iframe_javascript_url_loading_lazy.htm" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1" data-ref-pass="0" data-ref-of="1"><summary><span class="tf-name"><code>iframe_<wbr>javascript_<wbr>url_<wbr>loading_<wbr>lazy.<wbr>htm</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>0</b> / 1</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <b>0</b> / 1 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_loading_lazy.htm"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>iframe-<wbr>element/<wbr>iframe_<wbr>javascript_<wbr>url_<wbr>loading_<wbr>lazy.<wbr>htm</code></a></dd></div>
 </dl>
 <div class="run">
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>javascript: URL in iframe src and loading=&quot;lazy&quot;</li></ol></details>
+<ol class="subtests">
+<li class="sub s-fail" id="s-ac6506f8a441"><details><summary><span class="mark">FAIL</span><span class="sub-name">javascript: URL in iframe src and loading=&quot;lazy&quot;</span></summary><pre class="msg">assert_false: Got unexpected load event on iframe while still hidden expected false got true</pre></details><a class="self" href="#s-ac6506f8a441" aria-label="Link to this subtest">&para;</a></li>
+</ol>
 </div>
 </div>
 </details>
@@ -1752,7 +1753,7 @@
 <li class="toc-suite"><a href="../../../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,545 test files">2,545</span></a></li>
+<li class="toc-suite"><a href="../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
 <li class="toc-suite"><a href="../../../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../../../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../../../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>

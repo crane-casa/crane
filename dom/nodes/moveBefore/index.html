@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../dom/"><code>dom/</code></a></li><li><a href="../../../dom/nodes/"><code>nodes/</code></a></li><li aria-current="page"><code>moveBefore/</code></li></ol></nav>
 <h1 class="page-title"><code>dom/<wbr>nodes/<wbr>moveBefore/</code></h1>
 <div class="figures" role="group" aria-label="dom/nodes/moveBefore/">
-<p class="figures-main"><span class="fg-pass">159</span><span class="fg-of"> / 164</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>5</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>70</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">162</span><span class="fg-of"> / 164</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>70</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>156</b> / 164 WPT subtests passing on the same files, <span class="blk">2 blocking</span>, <span class="quiet">15 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of dom/nodes/moveBefore/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">70 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="66 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, 2 exempt, of 70 files"><span class="m-clean" style="width:94.286%"></span><span class="m-partial" style="width:2.857%"></span><span class="m-exempt" style="width:2.857%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>66</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>2</dd></div></dl>
+<div class="meter" role="img" aria-label="68 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, 1 exempt, of 70 files"><span class="m-clean" style="width:97.143%"></span><span class="m-partial" style="width:1.429%"></span><span class="m-exempt" style="width:1.429%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>68</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>1</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -438,8 +438,8 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-71a481b869ae"><details><summary><span class="mark">FAIL</span><span class="sub-name">An image stops using a map that is moved into a shadow root</span></summary><pre class="msg">assert_equals: the image uses the map before the move expected Element node &lt;area shape=&quot;rect&quot; coords=&quot;0,0,100,100&quot; href=&quot;#map1&quot;&gt;&lt;/area&gt; but got null</pre></details><a class="self" href="#s-71a481b869ae" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2d35420cfd19"><details><summary><span class="mark">FAIL</span><span class="sub-name">An image moved into a shadow root uses a map in the shadow root</span></summary><pre class="msg">assert_equals: the image uses the map in its new tree expected Element node &lt;area shape=&quot;rect&quot; coords=&quot;0,0,100,100&quot; href=&quot;#map2&quot;&gt;&lt;/area&gt; but got null</pre></details><a class="self" href="#s-2d35420cfd19" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-71a481b869ae"><details><summary><span class="mark">FAIL</span><span class="sub-name">An image stops using a map that is moved into a shadow root</span></summary><pre class="msg">assert_equals: the image uses the map before the move expected Element node &lt;area shape=&quot;rect&quot; coords=&quot;0,0,100,100&quot; href=&quot;#map1&quot;&gt;&lt;/area&gt; but got Element node &lt;img usemap=&quot;#map1&quot; width=&quot;100&quot; height=&quot;100&quot; style=&quot;displ...</pre></details><a class="self" href="#s-71a481b869ae" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-2d35420cfd19"><details><summary><span class="mark">FAIL</span><span class="sub-name">An image moved into a shadow root uses a map in the shadow root</span></summary><pre class="msg">assert_equals: the image uses the map in its new tree expected Element node &lt;area shape=&quot;rect&quot; coords=&quot;0,0,100,100&quot; href=&quot;#map2&quot;&gt;&lt;/area&gt; but got Element node &lt;div&gt;&lt;/div&gt;</pre></details><a class="self" href="#s-2d35420cfd19" aria-label="Link to this subtest">&para;</a></li>
 </ol>
 <details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>An area whose image was moved into a shadow root is no longer focusable</li></ol></details>
 </div>
@@ -458,10 +458,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="moveBefore-into-display-none.html" data-gate="exempt" data-pass="0" data-of="1" data-failed="1" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>moveBefore-<wbr>into-<wbr>display-<wbr>none.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="moveBefore-into-display-none.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>moveBefore-<wbr>into-<wbr>display-<wbr>none.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>1</b> / 1 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/dom/nodes/moveBefore/moveBefore-into-display-none.html"><code>dom/<wbr>nodes/<wbr>moveBefore/<wbr>moveBefore-<wbr>into-<wbr>display-<wbr>none.<wbr>html</code></a></dd></div>
 </dl>
@@ -470,9 +470,7 @@
 <dl class="evidence"><div><dt>Failing assertion</dt><dd>assert_greater_than: expected a number greater than 0 but got 0</dd></div></dl>
 </div>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-2cad358de49d"><details><summary><span class="mark">FAIL</span><span class="sub-name">moveBefore() into a display: none parent stops rendering the moved node</span></summary><pre class="msg">assert_greater_than: expected a number greater than 0 but got 0</pre></details><a class="self" href="#s-2cad358de49d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>moveBefore() into a display: none parent stops rendering the moved node</li></ol></details>
 </div>
 </div>
 </details>
@@ -655,19 +653,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="moveBefore-shadow-root.html" data-gate="partial" data-pass="1" data-of="3" data-failed="2" data-ref-pass="1" data-ref-of="3"><summary><span class="tf-name"><code>moveBefore-<wbr>shadow-<wbr>root.<wbr>html</code></span><span class="tf-n"><b>1</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 3</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="moveBefore-shadow-root.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0" data-ref-pass="1" data-ref-of="3"><summary><span class="tf-name"><code>moveBefore-<wbr>shadow-<wbr>root.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 3</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-partial">With failures</span> <b>1</b> / 3 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/dom/nodes/moveBefore/moveBefore-shadow-root.html"><code>dom/<wbr>nodes/<wbr>moveBefore/<wbr>moveBefore-<wbr>shadow-<wbr>root.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-0dbc2d406794"><details><summary><span class="mark">FAIL</span><span class="sub-name">moveBefore() into ShadowRoot, shadow host, and &lt;slot&gt; invalidates style and detaches unslotted elements</span></summary><pre class="msg">assert_greater_than: expected a number greater than 0 but got 0</pre></details><a class="self" href="#s-0dbc2d406794" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0ad2cd287391"><details><summary><span class="mark">FAIL</span><span class="sub-name">moveBefore() preserves active fallback state and invalidates style across same-task slot roundtrips</span></summary><pre class="msg">assert_greater_than: expected a number greater than 0 but got 0</pre></details><a class="self" href="#s-0ad2cd287391" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>moveBefore() is allowed in ShadowRoots (i.e., connected DocumentFragments)</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>moveBefore() is allowed in ShadowRoots (i.e., connected DocumentFragments)</li><li>moveBefore() into ShadowRoot, shadow host, and &lt;slot&gt; invalidates style and detaches unslotted elements</li><li>moveBefore() preserves active fallback state and invalidates style across same-task slot roundtrips</li></ol></details>
 </div>
 </div>
 </details>
@@ -941,7 +935,7 @@
 <li class="toc-suite"><a href="../../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,545 test files">2,545</span></a></li>
+<li class="toc-suite"><a href="../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
 <li class="toc-suite"><a href="../../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../../dom/" aria-current="page"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>

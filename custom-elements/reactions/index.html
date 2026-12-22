@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../custom-elements/"><code>custom-<wbr>elements/</code></a></li><li aria-current="page"><code>reactions/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">17.4</span><code>custom-<wbr>elements/<wbr>reactions/</code></h1>
 <div class="figures" role="group" aria-label="custom-elements/reactions/">
-<p class="figures-main"><span class="fg-pass">531</span><span class="fg-of"> / 533</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>56</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">533</span><span class="fg-of"> / 533</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>56</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>524</b> / 530 WPT subtests passing on the same files, <span class="quiet">none blocking</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of custom-elements/reactions/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">56 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="55 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 56 files"><span class="m-clean" style="width:98.214%"></span><span class="m-partial" style="width:1.786%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>55</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="56 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 56 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>56</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -45,19 +45,15 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="Animation.html" data-gate="partial" data-pass="1" data-of="3" data-failed="2" data-ref-pass="3" data-ref-of="3"><summary><span class="tf-name"><code>Animation.<wbr>html</code></span><span class="tf-n"><b>1</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 3</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="Animation.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0" data-ref-pass="3" data-ref-of="3"><summary><span class="tf-name"><code>Animation.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 3</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>3</b> / 3 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/custom-elements/reactions/Animation.html"><code>custom-<wbr>elements/<wbr>reactions/<wbr>Animation.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-c43045416c9b"><details><summary><span class="mark">FAIL</span><span class="sub-name">Animation.animate must enqueue an attributeChanged reaction when it adds the observed style attribute</span></summary><pre class="msg">assert_array_equals: lengths differ, expected array [&quot;attributeChanged&quot;] length 1, got [&quot;attributeChanged&quot;, &quot;attributeChanged&quot;, &quot;attributeChanged&quot;, &quot;attributeChanged&quot;] length 4</pre></details><a class="self" href="#s-c43045416c9b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b10ba4dd43e8"><details><summary><span class="mark">FAIL</span><span class="sub-name">Animation.animate must enqueue an attributeChanged reaction when it mutates the observed style attribute</span></summary><pre class="msg">assert_array_equals: lengths differ, expected array [&quot;constructed&quot;, &quot;connected&quot;, &quot;attributeChanged&quot;] length 3, got [&quot;constructed&quot;, &quot;connected&quot;, &quot;attributeChanged&quot;, &quot;attributeChanged&quot;, &quot;attributeChanged&quot;, &quot;attributeChanged&quot;] length 6</pre></details><a class="self" href="#s-b10ba4dd43e8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Animation.animate must not enqueue an attributeChanged reaction when it mutates the style attribute but the style attribute is not observed</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Animation.animate must enqueue an attributeChanged reaction when it adds the observed style attribute</li><li>Animation.animate must enqueue an attributeChanged reaction when it mutates the observed style attribute</li><li>Animation.animate must not enqueue an attributeChanged reaction when it mutates the style attribute but the style attribute is not observed</li></ol></details>
 </div>
 </div>
 </details>
@@ -412,7 +408,7 @@
 <li class="toc-suite"><a href="../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,545 test files">2,545</span></a></li>
+<li class="toc-suite"><a href="../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
 <li class="toc-suite"><a href="../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/" aria-current="page"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>

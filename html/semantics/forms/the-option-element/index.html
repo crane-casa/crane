@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../html/"><code>html/</code></a></li><li><a href="../../../../html/semantics/"><code>semantics/</code></a></li><li><a href="../../../../html/semantics/forms/"><code>forms/</code></a></li><li aria-current="page"><code>the-<wbr>option-<wbr>element/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>semantics/<wbr>forms/<wbr>the-<wbr>option-<wbr>element/</code></h1>
 <div class="figures" role="group" aria-label="html/semantics/forms/the-option-element/">
-<p class="figures-main"><span class="fg-pass">107</span><span class="fg-of"> / 108</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>1</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>11</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">108</span><span class="fg-of"> / 108</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>11</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>108</b> / 108 WPT subtests passing on the same files, <span class="quiet">none blocking</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of html/semantics/forms/the-option-element/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">11 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="10 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 11 files"><span class="m-clean" style="width:90.909%"></span><span class="m-partial" style="width:9.091%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>10</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="11 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 11 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>11</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,18 +39,15 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="option-element-constructor.html" data-gate="partial" data-pass="10" data-of="11" data-failed="1" data-ref-pass="11" data-ref-of="11"><summary><span class="tf-name"><code>option-<wbr>element-<wbr>constructor.<wbr>html</code></span><span class="tf-n"><b>10</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>11</b> / 11</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="option-element-constructor.html" data-gate="clean" data-pass="11" data-of="11" data-failed="0" data-ref-pass="11" data-ref-of="11"><summary><span class="tf-name"><code>option-<wbr>element-<wbr>constructor.<wbr>html</code></span><span class="tf-n"><b>11</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>11</b> / 11</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>11</b> / 11 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/forms/the-option-element/option-element-constructor.html"><code>html/<wbr>semantics/<wbr>forms/<wbr>the-<wbr>option-<wbr>element/<wbr>option-<wbr>element-<wbr>constructor.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-3681331ee2d6"><details><summary><span class="mark">FAIL</span><span class="sub-name">Option constructor does not set dirtiness (so, manipulating the selected content attribute still updates the selected IDL attribute)</span></summary><pre class="msg">assert_false: expected false got true</pre></details><a class="self" href="#s-3681331ee2d6" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>Option constructor with no arguments</li><li>Option constructor with falsy arguments</li><li>Option constructor creates HTMLOptionElement with specified text and value</li><li>Option constructor handles selectedness correctly when specified with defaultSelected only</li><li>Option constructor handles selectedness correctly, even when incongruous with defaultSelected</li><li>Option constructor treats undefined text and value correctly</li><li>Option constructor treats empty text and value correctly</li><li>Option constructor treats falsy selected and defaultSelected correctly</li><li>Option constructor treats truthy selected and defaultSelected correctly</li><li>Prototype of object created with named constructor</li></ol></details>
+<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Option constructor with no arguments</li><li>Option constructor with falsy arguments</li><li>Option constructor creates HTMLOptionElement with specified text and value</li><li>Option constructor handles selectedness correctly when specified with defaultSelected only</li><li>Option constructor handles selectedness correctly, even when incongruous with defaultSelected</li><li>Option constructor treats undefined text and value correctly</li><li>Option constructor treats empty text and value correctly</li><li>Option constructor treats falsy selected and defaultSelected correctly</li><li>Option constructor treats truthy selected and defaultSelected correctly</li><li>Option constructor does not set dirtiness (so, manipulating the selected content attribute still updates the selected IDL attribute)</li><li>Prototype of object created with named constructor</li></ol></details>
 </div>
 </div>
 </details>
@@ -201,7 +198,7 @@
 <li class="toc-suite"><a href="../../../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,545 test files">2,545</span></a></li>
+<li class="toc-suite"><a href="../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
 <li class="toc-suite"><a href="../../../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../../../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../../../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>

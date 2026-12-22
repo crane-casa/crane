@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../../">Crane WPT results</a></li><li><a href="../../../../../html/"><code>html/</code></a></li><li><a href="../../../../../html/infrastructure/"><code>infrastructure/</code></a></li><li><a href="../../../../../html/infrastructure/urls/"><code>urls/</code></a></li><li><a href="../../../../../html/infrastructure/urls/resolving-urls/"><code>resolving-<wbr>urls/</code></a></li><li aria-current="page"><code>query-<wbr>encoding/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>infrastructure/<wbr>urls/<wbr>resolving-<wbr>urls/<wbr>query-<wbr>encoding/</code></h1>
 <div class="figures" role="group" aria-label="html/infrastructure/urls/resolving-urls/query-encoding/">
-<p class="figures-main"><span class="fg-pass">529</span><span class="fg-of"> / 583</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>49</dd></div><div><dt>Timed out</dt><dd>5</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>9</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">537</span><span class="fg-of"> / 583</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>41</dd></div><div><dt>Timed out</dt><dd>5</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>9</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">9 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of html/infrastructure/urls/resolving-urls/query-encoding/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">9 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="1 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, 5 exempt, of 9 files"><span class="m-clean" style="width:11.111%"></span><span class="m-partial" style="width:33.333%"></span><span class="m-exempt" style="width:55.556%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>1</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>5</dd></div></dl>
+<div class="meter" role="img" aria-label="3 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, 5 exempt, of 9 files"><span class="m-clean" style="width:33.333%"></span><span class="m-partial" style="width:11.111%"></span><span class="m-exempt" style="width:55.556%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>3</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>5</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -60,10 +60,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="location.sub.html" data-gate="partial" data-pass="13" data-of="15" data-failed="2"><summary><span class="tf-name"><code>location.<wbr>sub.<wbr>html</code></span><span class="tf-n"><b>13</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="location.sub.html" data-gate="clean" data-pass="15" data-of="15" data-failed="0"><summary><span class="tf-name"><code>location.<wbr>sub.<wbr>html</code></span><span class="tf-n"><b>15</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/infrastructure/urls/resolving-urls/query-encoding/location.sub.html"><code>html/<wbr>infrastructure/<wbr>urls/<wbr>resolving-<wbr>urls/<wbr>query-<wbr>encoding/<wbr>location.<wbr>sub.<wbr>html</code></a></dd></div>
 </dl>
@@ -72,33 +72,25 @@
 <details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>location [PutForwards]</li><li>location.assign()</li><li>location.replace()</li><li>location.href</li><li>location.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/location.sub.html?encoding=windows-1252</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 5</span></h3>
-<ol class="subtests">
-<li class="sub s-fail" id="s-4b36cb33e4f8"><details><summary><span class="mark">FAIL</span><span class="sub-name">location.search</span></summary><pre class="msg">assert_equals: expected &quot;?%C3%BF&quot; but got &quot;?%FF&quot;</pre></details><a class="self" href="#s-4b36cb33e4f8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>location [PutForwards]</li><li>location.assign()</li><li>location.replace()</li><li>location.href</li></ol></details>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/location.sub.html?encoding=windows-1252</code> <span class="gate">OK</span> <span class="fcount"><b>5</b> / 5</span></h3>
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>location [PutForwards]</li><li>location.assign()</li><li>location.replace()</li><li>location.href</li><li>location.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/location.sub.html?encoding=x-cp1251</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 5</span></h3>
-<ol class="subtests">
-<li class="sub s-fail" id="s-c2f3426abba0"><details><summary><span class="mark">FAIL</span><span class="sub-name">location.search</span></summary><pre class="msg">assert_equals: expected &quot;?%C3%BF&quot; but got &quot;?%26%23255%3B&quot;</pre></details><a class="self" href="#s-c2f3426abba0" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>location [PutForwards]</li><li>location.assign()</li><li>location.replace()</li><li>location.href</li></ol></details>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/location.sub.html?encoding=x-cp1251</code> <span class="gate">OK</span> <span class="fcount"><b>5</b> / 5</span></h3>
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>location [PutForwards]</li><li>location.assign()</li><li>location.replace()</li><li>location.href</li><li>location.search</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="lone-surrogates.sub.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>lone-<wbr>surrogates.<wbr>sub.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="lone-surrogates.sub.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>lone-<wbr>surrogates.<wbr>sub.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/infrastructure/urls/resolving-urls/query-encoding/lone-surrogates.sub.html"><code>html/<wbr>infrastructure/<wbr>urls/<wbr>resolving-<wbr>urls/<wbr>query-<wbr>encoding/<wbr>lone-<wbr>surrogates.<wbr>sub.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/lone-surrogates.sub.html?encoding=utf8</code> <span class="gate">OK</span> <span class="fcount"><b>0</b> / 1</span></h3>
-<ol class="subtests">
-<li class="sub s-fail" id="s-b8eab493aee1"><details><summary><span class="mark">FAIL</span><span class="sub-name">Query parsing with lone surrogates in UTF-8</span></summary><pre class="msg">assert_true: http://web-platform.test:8000/html/infrastructure/urls/resolving-urls/query-encoding/lone-surrogates.sub.html?%ED%A0%80 did not end with ?%EF%BF%BD expected true got false</pre></details><a class="self" href="#s-b8eab493aee1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/lone-surrogates.sub.html?encoding=utf8</code> <span class="gate">OK</span> <span class="fcount"><b>1</b> / 1</span></h3>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Query parsing with lone surrogates in UTF-8</li></ol></details>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/lone-surrogates.sub.html?encoding=windows-1252</code> <span class="gate">OK</span> <span class="fcount"><b>1</b> / 1</span></h3>
@@ -135,7 +127,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="utf-16be.html" data-gate="exempt" data-pass="85" data-of="94" data-failed="8"><summary><span class="tf-name"><code>utf-<wbr>16be.<wbr>html</code></span><span class="tf-n"><b>85</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="utf-16be.html" data-gate="exempt" data-pass="86" data-of="94" data-failed="7"><summary><span class="tf-name"><code>utf-<wbr>16be.<wbr>html</code></span><span class="tf-n"><b>86</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
@@ -167,11 +159,10 @@
 <details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>&lt;a&gt;.search</li><li>&lt;area&gt;.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-16be.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>2</b> / 11</span></h3>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-16be.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>3</b> / 11</span></h3>
 <ol class="subtests">
-<li class="sub s-fail" id="s-d8331592a004"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;img src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-d8331592a004" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a5392a75ea36"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-a5392a75ea36" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-adfa1c5a0613"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-adfa1c5a0613" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-a5392a75ea36"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got default intrinsic width expected 2 but got 300</pre></details><a class="self" href="#s-a5392a75ea36" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-adfa1c5a0613"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got default intrinsic width expected 2 but got 300</pre></details><a class="self" href="#s-adfa1c5a0613" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-09a8147c298d"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;input src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-09a8147c298d" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-timeout" id="s-28ebd9fff97b"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">loading image &lt;video poster&gt;</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-28ebd9fff97b" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-c9487bb7d6f8"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;video&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-c9487bb7d6f8" aria-label="Link to this subtest">&para;</a></li>
@@ -179,7 +170,7 @@
 <li class="sub s-fail" id="s-f8f2a01f0f45"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-f8f2a01f0f45" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-e1e918c2d374"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;&lt;source&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-e1e918c2d374" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading image &lt;img src&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-16be.html?include=nested-browsing</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 4</span></h3>
@@ -223,7 +214,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="utf-16le.html" data-gate="exempt" data-pass="85" data-of="94" data-failed="8"><summary><span class="tf-name"><code>utf-<wbr>16le.<wbr>html</code></span><span class="tf-n"><b>85</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="utf-16le.html" data-gate="exempt" data-pass="86" data-of="94" data-failed="7"><summary><span class="tf-name"><code>utf-<wbr>16le.<wbr>html</code></span><span class="tf-n"><b>86</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
@@ -255,11 +246,10 @@
 <details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>&lt;a&gt;.search</li><li>&lt;area&gt;.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-16le.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>2</b> / 11</span></h3>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-16le.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>3</b> / 11</span></h3>
 <ol class="subtests">
-<li class="sub s-fail" id="s-1cf2a50ff5d8"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;img src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-1cf2a50ff5d8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a0138fdcb387"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-a0138fdcb387" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1095770d30b7"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-1095770d30b7" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-a0138fdcb387"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got default intrinsic width expected 2 but got 300</pre></details><a class="self" href="#s-a0138fdcb387" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-1095770d30b7"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got default intrinsic width expected 2 but got 300</pre></details><a class="self" href="#s-1095770d30b7" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-62445028b984"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;input src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-62445028b984" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-timeout" id="s-54455655d164"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">loading image &lt;video poster&gt;</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-54455655d164" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-0b29b9f4c311"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;video&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-0b29b9f4c311" aria-label="Link to this subtest">&para;</a></li>
@@ -267,7 +257,7 @@
 <li class="sub s-fail" id="s-c2a4b3ab41bd"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-c2a4b3ab41bd" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-98d381037cdd"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;&lt;source&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-98d381037cdd" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading image &lt;img src&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-16le.html?include=nested-browsing</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 4</span></h3>
@@ -311,7 +301,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="utf-8.html" data-gate="exempt" data-pass="85" data-of="94" data-failed="8"><summary><span class="tf-name"><code>utf-<wbr>8.<wbr>html</code></span><span class="tf-n"><b>85</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="utf-8.html" data-gate="exempt" data-pass="86" data-of="94" data-failed="7"><summary><span class="tf-name"><code>utf-<wbr>8.<wbr>html</code></span><span class="tf-n"><b>86</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
@@ -343,11 +333,10 @@
 <details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>&lt;a&gt;.search</li><li>&lt;area&gt;.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-8.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>2</b> / 11</span></h3>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-8.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>3</b> / 11</span></h3>
 <ol class="subtests">
-<li class="sub s-fail" id="s-e73bf9b10b85"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;img src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-e73bf9b10b85" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2b20f93db971"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-2b20f93db971" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-71565d20bff7"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-71565d20bff7" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-2b20f93db971"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got default intrinsic width expected 2 but got 300</pre></details><a class="self" href="#s-2b20f93db971" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-71565d20bff7"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got default intrinsic width expected 2 but got 300</pre></details><a class="self" href="#s-71565d20bff7" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-b551af2975a0"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;input src&gt;</span></summary><pre class="msg">assert_equals: expected substring %C3%A5 got undefined expected 2 but got 0</pre></details><a class="self" href="#s-b551af2975a0" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-timeout" id="s-aea4427eddde"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">loading image &lt;video poster&gt;</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-aea4427eddde" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-8c0e7d228718"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;video&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-8c0e7d228718" aria-label="Link to this subtest">&para;</a></li>
@@ -355,7 +344,7 @@
 <li class="sub s-fail" id="s-d7b3a1a720e0"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-d7b3a1a720e0" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-24322add89c5"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;&lt;source&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-24322add89c5" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading image &lt;img src&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/utf-8.html?include=nested-browsing</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 4</span></h3>
@@ -399,7 +388,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="windows-1251.html" data-gate="exempt" data-pass="84" data-of="94" data-failed="9"><summary><span class="tf-name"><code>windows-<wbr>1251.<wbr>html</code></span><span class="tf-n"><b>84</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="windows-1251.html" data-gate="exempt" data-pass="85" data-of="94" data-failed="8"><summary><span class="tf-name"><code>windows-<wbr>1251.<wbr>html</code></span><span class="tf-n"><b>85</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
@@ -431,11 +420,10 @@
 <details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>&lt;a&gt;.search</li><li>&lt;area&gt;.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/windows-1251.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>2</b> / 11</span></h3>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/windows-1251.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>3</b> / 11</span></h3>
 <ol class="subtests">
-<li class="sub s-fail" id="s-488ab72d216f"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;img src&gt;</span></summary><pre class="msg">assert_equals: expected substring %26%23229%3B got undefined expected 1 but got 0</pre></details><a class="self" href="#s-488ab72d216f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fe834adf482a"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %26%23229%3B got undefined expected 1 but got 0</pre></details><a class="self" href="#s-fe834adf482a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c77f5799600d"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %26%23229%3B got undefined expected 1 but got 0</pre></details><a class="self" href="#s-c77f5799600d" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-fe834adf482a"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %26%23229%3B got default intrinsic width expected 1 but got 300</pre></details><a class="self" href="#s-fe834adf482a" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-c77f5799600d"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %26%23229%3B got default intrinsic width expected 1 but got 300</pre></details><a class="self" href="#s-c77f5799600d" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-337362679368"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;input src&gt;</span></summary><pre class="msg">assert_equals: expected substring %26%23229%3B got undefined expected 1 but got 0</pre></details><a class="self" href="#s-337362679368" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-timeout" id="s-286445d48305"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">loading image &lt;video poster&gt;</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-286445d48305" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-c64930e40387"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;video&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-c64930e40387" aria-label="Link to this subtest">&para;</a></li>
@@ -443,7 +431,7 @@
 <li class="sub s-fail" id="s-89679981eb51"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-89679981eb51" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-4e5b6697b2ca"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;&lt;source&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-4e5b6697b2ca" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading image &lt;img src&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/windows-1251.html?include=nested-browsing</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 4</span></h3>
@@ -489,7 +477,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="windows-1252.html" data-gate="exempt" data-pass="84" data-of="94" data-failed="9"><summary><span class="tf-name"><code>windows-<wbr>1252.<wbr>html</code></span><span class="tf-n"><b>84</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="windows-1252.html" data-gate="exempt" data-pass="85" data-of="94" data-failed="8"><summary><span class="tf-name"><code>windows-<wbr>1252.<wbr>html</code></span><span class="tf-n"><b>85</b> / 94<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
@@ -521,11 +509,10 @@
 <details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>&lt;a&gt;.search</li><li>&lt;area&gt;.search</li></ol></details>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/windows-1252.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>2</b> / 11</span></h3>
+<h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/windows-1252.html?include=loading</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>3</b> / 11</span></h3>
 <ol class="subtests">
-<li class="sub s-fail" id="s-58ebb6340d55"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;img src&gt;</span></summary><pre class="msg">assert_equals: expected substring %E5 got undefined expected 1 but got 0</pre></details><a class="self" href="#s-58ebb6340d55" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8ef5dd1af820"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %E5 got undefined expected 1 but got 0</pre></details><a class="self" href="#s-8ef5dd1af820" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d6d0befb3e4c"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %E5 got undefined expected 1 but got 0</pre></details><a class="self" href="#s-d6d0befb3e4c" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-8ef5dd1af820"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;embed src&gt;</span></summary><pre class="msg">assert_equals: expected substring %E5 got default intrinsic width expected 1 but got 300</pre></details><a class="self" href="#s-8ef5dd1af820" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-d6d0befb3e4c"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;object data&gt;</span></summary><pre class="msg">assert_equals: expected substring %E5 got default intrinsic width expected 1 but got 300</pre></details><a class="self" href="#s-d6d0befb3e4c" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-fe097f54c800"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading image &lt;input src&gt;</span></summary><pre class="msg">assert_equals: expected substring %E5 got undefined expected 1 but got 0</pre></details><a class="self" href="#s-fe097f54c800" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-timeout" id="s-4e6591f0e32d"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">loading image &lt;video poster&gt;</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-4e6591f0e32d" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-f7be59923c25"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;video&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-f7be59923c25" aria-label="Link to this subtest">&para;</a></li>
@@ -533,7 +520,7 @@
 <li class="sub s-fail" id="s-19e174d21171"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-19e174d21171" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-cf15df8a19f8"><details><summary><span class="mark">FAIL</span><span class="sub-name">loading video &lt;audio&gt;&lt;source&gt;</span></summary><pre class="msg">assert_not_equals: no supported video format got disallowed value &quot;&quot;</pre></details><a class="self" href="#s-cf15df8a19f8" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>loading css &lt;link&gt;</li><li>loading image &lt;img src&gt;</li><li>loading webvtt &lt;track&gt;</li></ol></details>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/infrastructure/urls/resolving-urls/query-encoding/windows-1252.html?include=nested-browsing</code> <span class="gate">OK</span> <span class="fcount"><b>4</b> / 4</span></h3>
@@ -606,7 +593,7 @@
 <li class="toc-suite"><a href="../../../../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../../../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,545 test files">2,545</span></a></li>
+<li class="toc-suite"><a href="../../../../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
 <li class="toc-suite"><a href="../../../../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../../../../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../../../../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>
