@@ -542,6 +542,26 @@ pub fn domAdapterOnInserted(location: TreeBuilder.InsertionLocation, child: *Tre
     adapter.endPendingHold(child);
 }
 
+/// Whether a content run may go into `parent`'s DOM node now: not into one script freed, nor
+/// for a parser being aborted or sanitizing, nor while an expect link blocks the document's
+/// rendering, which each element the parser pops may unblock (`domAdapterOnChildrenFinished`).
+/// Passed to the tree builder as dom_adapter_runs, with `domAdapterOnInsertRun`.
+pub fn domAdapterMayStartRun(parent: *TreeNode, context: ?*anyopaque) bool {
+    const adapter: *DomTreeAdapter = @ptrCast(@alignCast(context orelse return false));
+    if (adapter.abort_requested or adapter.parser_sanitizer != null) return false;
+    if (adapter.getDomNode(parent) == null) return false;
+    return !dom.document_rendering.hasExpectLinks(adapter.document);
+}
+
+/// A content run (TreeBuilder.takeContentRun) for the live parser: its nodes go at the end of
+/// `parent`'s DOM node as it is now - in the document script moved it to, if any. No script
+/// runs between a run's tokens: none of its elements is a custom element, and no reaction,
+/// load or observer callback runs before the parser's next checkpoint.
+pub fn domAdapterOnInsertRun(parent: *TreeNode, run: *const html_core.parser.fast_fragment.Parser, open: []const TreeBuilder.RunElement, context: ?*anyopaque) void {
+    const adapter: *DomTreeAdapter = @ptrCast(@alignCast(context orelse return));
+    adapter.insertRun(parent, run, open) catch |err| log.debug("content run not inserted: {}", .{err});
+}
+
 /// The tree builder's structures began to name `tree_node` (a stack entry,
 /// a formatting entry, the head or form pointer, the script being
 /// processed): one counted reference on its DOM node (refcount step 5a;
@@ -1024,6 +1044,8 @@ pub const DomTreeAdapter = struct {
     /// every other path the parser ends by reaches (its last reference:
     /// aborted by document.open, stopped, its document destroyed).
     attribute_run: dom.element_attributes.ParserRun,
+    /// The DOM nodes of a content run being inserted (`insertRun`), one buffer reused.
+    run_nodes: std.ArrayListUnmanaged(*dom.NodeBase) = .empty,
     /// What the node being created can have done (`mustCheckWrapper`); set by
     /// the create step, consumed by onNodeCreated.
     last_creation: ?Creation = null,
@@ -1135,6 +1157,7 @@ pub const DomTreeAdapter = struct {
         self.parser_scripts.deinit(self.allocator);
         for (self.sanitizer_redirects.items) |redirect| self.allocator.destroy(redirect);
         self.sanitizer_redirects.deinit(self.allocator);
+        self.run_nodes.deinit(self.allocator);
         self.attribute_run.end();
     }
 
@@ -1298,6 +1321,29 @@ pub const DomTreeAdapter = struct {
                     document_internals.setDocumentElement(self.document, child_dom);
                 }
             }
+        }
+    }
+
+    fn insertRun(self: *DomTreeAdapter, parent: *TreeNode, run: *const html_core.parser.fast_fragment.Parser, open: []const TreeBuilder.RunElement) !void {
+        const construction = @import("parser_construction.zig");
+        // A run starts in an element that is no template (TreeBuilder.runBase): its children
+        // are the element's own.
+        const target = self.getDomNode(parent) orelse return error.InvalidStateError;
+        const place: construction.RunPlace = .{
+            .target = target,
+            .document = (try interfaces.Node.get_ownerDocument(target)) orelse self.document,
+            .registry = .{ .explicit = try @import("custom_elements/parser.zig").lookUpRegistry(target) },
+        };
+        try construction.insertContentRun(self.allocator, self.ctx, place, run, &self.attribute_run, &self.run_nodes);
+        for (open) |element| {
+            const base = self.run_nodes.items[element.index];
+            const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, base) orelse return error.InvalidStateError;
+            // Mapped as `onNodeCreated` maps a node it made; its insertion ended its creator's
+            // reference (refcount.linkChild), and the stack of open elements takes its own.
+            element.node.dom_node = instance;
+            element.node.dom_generation = runtime.SlabAllocator.generationOf(instance);
+            element.node.dom_revoked = false;
+            element.node.dom_base = base;
         }
     }
 

@@ -409,6 +409,8 @@ pub const DocumentParser = struct {
             &parser_scripts.domAdapterPrepareContentPatching,
             &parser_scripts.domAdapterFinishContentPatching,
         );
+        // Simple markup goes into the DOM a stretch at a time.
+        self.tree_builder.dom_adapter_runs = .{ .may_start = &parser_scripts.domAdapterMayStartRun, .insert = &parser_scripts.domAdapterOnInsertRun };
         // A script the input ended inside is already started.
         self.tree_builder.dom_adapter_on_unclosed_script = &parser_scripts.domAdapterOnUnclosedScript;
         // The parser's "allow declarative shadow roots" is its document's:
@@ -470,9 +472,8 @@ pub const DocumentParser = struct {
         if (dom.inspector_probes.titlesObserved() and node.node_type == .element and node.hasTagName("style")) {
             if (node.dom_node) |opaque_node| {
                 const instance: *runtime.Instance = @ptrCast(@alignCast(opaque_node));
-                const line = self.tokenizer.input.line;
-                const col = self.tokenizer.input.column;
-                dom.inspector_probes.styleElementCreated(instance, line -| 1, col -| 1);
+                const at = self.tokenizer.input.location();
+                dom.inspector_probes.styleElementCreated(instance, at.line -| 1, at.column -| 1);
             }
         }
     }
