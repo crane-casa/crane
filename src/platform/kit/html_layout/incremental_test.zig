@@ -569,6 +569,138 @@ test "insertions and removals read together: a box whose node a later report mov
     _ = a;
 }
 
+// ---------------------------------------------------------------------------
+// Many children of one parent changed in one batch (GitHub #821): each is a
+// report, and the parent's level is read from the source once. What box
+// generation read (`visits`) counts the times: a childless row is one node.
+// ---------------------------------------------------------------------------
+
+const many_rows = 300;
+
+/// A list of `many_rows` childless blocks 2px high under the body, and a block
+/// after it, laid out: the ids of the list and of what follows it.
+fn rowList(f: *Fixture) !struct { u64, u64 } {
+    _, const body = try test_tree.page(&f.tree);
+    const list = try f.tree.element(body, "div", test_tree.block());
+    for (0..many_rows) |_| _ = try f.tree.element(list, "div", sized(test_tree.block(), null, 2));
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    return .{ list, after };
+}
+
+/// `textContent = ''`: every child of `parent` taken out, from the front.
+fn clearRows(f: *Fixture, parent: u64) void {
+    while (f.tree.at(parent).children.items.len != 0) {
+        const row = f.tree.at(parent).children.items[0];
+        f.tree.remove(row);
+        f.removed(parent, row);
+    }
+}
+
+/// A new row at the end of `parent`.
+fn addRow(f: *Fixture, parent: u64, height: f64) !void {
+    const row = try f.tree.create(.{ .kind = .element, .name = "div", .style = sized(test_tree.block(), null, height) });
+    try f.tree.insertBefore(parent, row, 0);
+    f.inserted(parent, row);
+}
+
+test "a list cleared and filled again between two reads has its level generated once in the pass, and once in the next (GitHub #821)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const list, const after = try rowList(&f);
+    const full = f.layout.full_passes;
+    for ([_]f64{ 3, 4, 5 }) |height| {
+        const visits = f.visits();
+        clearRows(&f, list);
+        for (0..many_rows) |_| try addRow(&f, list, height);
+        try f.expectWhole();
+        // Each new row read once, of 600 reports.
+        try testing.expectEqual(visits + many_rows, f.visits());
+        try testing.expectEqual(many_rows * height, (try f.rect(after)).y);
+    }
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "a list whose rows are put in another order has its level generated once in the pass (GitHub #821)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const list, _ = try rowList(&f);
+    const first = f.tree.at(list).children.items[0];
+    f.tree.at(first).style = sized(test_tree.block(), null, 9);
+    f.restyled(first);
+    try f.expectWhole();
+    const full = f.layout.full_passes;
+    const visits = f.visits();
+    const layouts = f.doc().tree.layouts;
+    // appendChild of each row, the last first, as a sort puts them back: a removal and an insertion each.
+    var i: usize = many_rows;
+    while (i > 0) {
+        i -= 1;
+        const row = f.tree.at(list).children.items[i];
+        f.tree.remove(row);
+        f.removed(list, row);
+        try f.tree.insertBefore(list, row, 0);
+        f.inserted(list, row);
+    }
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    try testing.expectEqual(visits + many_rows, f.visits());
+    // The rows are the boxes they were: the list and what holds it are laid out, no row.
+    try testing.expect(f.doc().tree.layouts - layouts <= 4);
+    try testing.expectEqual(@as(f64, (many_rows - 1) * 2), (try f.rect(first)).y);
+}
+
+test "a parent whose own box is generated again in the pass has its new children whichever report comes first, and its level is generated twice at most (GitHub #821)" {
+    for ([_]usize{ 0, many_rows / 2, many_rows }) |before| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const list, const after = try rowList(&f);
+        const full = f.layout.full_passes;
+        const visits = f.visits();
+        clearRows(&f, list);
+        for (0..before) |_| try addRow(&f, list, 3);
+        // The list is made again, in its parent's level, as what holds its floats.
+        var style = test_tree.block();
+        style.display.inner = .flow_root;
+        f.tree.at(list).style = style;
+        f.restyled(list);
+        for (before..many_rows) |_| try addRow(&f, list, 3);
+        f.expectWhole() catch |err| {
+            std.debug.print("the list's own report after {d} of its rows'\n", .{before});
+            return err;
+        };
+        try testing.expectEqual(full, f.layout.full_passes);
+        // Twice its rows, and once the two boxes of the body's level.
+        try testing.expect(f.visits() - visits <= 2 * many_rows + 2);
+        try testing.expectEqual(@as(f64, many_rows * 3), (try f.rect(after)).y);
+    }
+}
+
+test "rows moved between two lists in one batch: each list's level is generated once (GitHub #821)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const list, const after = try rowList(&f);
+    const body = f.tree.at(list).parent;
+    const other = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+    try f.tree.insertBefore(body, other, 0);
+    f.inserted(body, other);
+    try f.expectWhole();
+    const full = f.layout.full_passes;
+    const visits = f.visits();
+    for (0..many_rows / 2) |_| {
+        const row = f.tree.at(list).children.items[0];
+        f.tree.remove(row);
+        f.removed(list, row);
+        try f.tree.insertBefore(other, row, 0);
+        f.inserted(other, row);
+    }
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    try testing.expectEqual(visits + many_rows, f.visits());
+    try testing.expectEqual(@as(f64, many_rows), (try f.rect(after)).y);
+    try testing.expectEqual(@as(f64, many_rows), (try f.rect(other)).height);
+}
+
 /// How a node moved into a level another report generates first makes no
 /// box there (GitHub #671): the cases of box_tree.Builder.childOf.
 const NoBox = enum { contents, none, outside_marker, no_style };
