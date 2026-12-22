@@ -777,6 +777,61 @@ pub fn wrapperAcquire(instance: *runtime.Instance) ?*anyopaque {
     return node;
 }
 
+/// `wrapperAcquire` for a node an adapter has in hand, whose own words it has
+/// read (`NodeBase.wrapsPlainly`: it stands, its teardown has not begun, it has
+/// no wrapper): the new wrapper's reference, in place. The V8 adapter's one
+/// entry calls it (plain_node_wrap.zig; GitHub #650).
+pub inline fn wrapperTakes(node: *NodeBase) void {
+    refcount_audit.checkRead(node, .reference, @returnAddress());
+    if (builtin.mode == .debug) invariant.assert(!node.rc_flags.destroying and node.wrapper.isEmpty(), @src());
+    if (node.rc_flags.creator) {
+        // Adopted: the count already holds it.
+        node.rc_flags.creator = false;
+        return;
+    }
+    takeReference(node);
+}
+
+/// The engine dropped `node`'s wrapper in a collection that may free nothing
+/// and run nothing (V8's young ones): the wrapper's reference goes here and
+/// now when that is all there is to it. True when it went. False, with
+/// nothing changed, when it may be the last hold of the node's tree - which is
+/// then queued for its teardown - or the node is a Document, whose reference
+/// let go has work to do (`refcount_teardown.documentDereffed`): the caller
+/// keeps it for its agent's safe point (`wrapperRelease`).
+///
+/// On the agent's thread, wherever the engine may collect. What it writes is
+/// the node's count, and the words up to the first ancestor something else
+/// keeps: never a root's to zero, so no document's count. The code a
+/// collection interrupts stands between two of its own changes to the counts,
+/// or has made its change to these words already: a link writes them with no
+/// allocation between (`linkChild`, `unlink`, `moveChild`, `hostAttached`), and
+/// what it writes after the platform's layout or a rendering request was told -
+/// a document's foreign holds - is about a root whose word this leaves as it
+/// was.
+pub fn wrapperLeaves(node: *NodeBase) bool {
+    const count_before = node.rc;
+    if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
+    if (count_before >= 2 * NodeBase.rc_one) {
+        node.rc = count_before - NodeBase.rc_one;
+        return true;
+    }
+    // Its only reference, which should be there.
+    if (count_before < NodeBase.rc_one) return false;
+    // Up to the first of the node and its ancestors that something else keeps.
+    var keeper: *NodeBase = node;
+    while (keeper.subtree_holds == 1) keeper = up(null, keeper) orelse return false;
+    if (keeper.subtree_holds == 0) return false;
+    node.rc = count_before - NodeBase.rc_one;
+    keeper.subtree_holds -= 1;
+    var kept_by_it: *NodeBase = node;
+    while (kept_by_it != keeper) {
+        kept_by_it.subtree_holds = 0;
+        kept_by_it = up(null, kept_by_it) orelse invariant.fail(@src(), "a node's keeper is above it");
+    }
+    return true;
+}
+
 /// runtime.lifetime's release hook: the wrapper that took a reference on
 /// `target` (what `wrapperAcquire` answered) lets it go.
 pub fn wrapperRelease(target: *anyopaque) void {
@@ -885,6 +940,11 @@ fn unledgeredRef(node: *NodeBase, comptime who: []const u8) void {
         violate(null, "the reference count of node {*} overflowed", .{node});
         return;
     }
+    takeReference(node);
+}
+
+/// One reference more on `node`, whatever took it.
+inline fn takeReference(node: *NodeBase) void {
     const was_held = isHeld(node);
     node.rc += NodeBase.rc_one;
     if (!was_held) if (raise(null, node)) |tree_root| treeHeld(tree_root);
@@ -1398,15 +1458,19 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
     const was_foreign = hosted_root.rc_flags.foreign;
     hosted_root.rc_flags.foreign = false;
     hosted_root.rc_flags.hosted = true;
+    // The host's word first: from the flag on, the hosted tree's holds climb
+    // through the host, and a collection may let one go (`wrapperLeaves`).
+    const held = hosted_root.subtree_holds != 0;
+    const now_held: ?*NodeBase = if (held) raise(null, host) else null;
     // A shadow root attached: the host's flat-tree children are its own now
     // (no tree version moves; a laid-out document's layout is told).
     if (host.registeredInstance()) |host_instance| @import("layout_source.zig").changed(host_instance, .tree);
     const own_counts = if (was_foreign) countsOfNodeDocument(hosted_root) else null;
     // No longer a detached root of its document.
     if (was_foreign) foreignRootLeft(own_counts, hosted_root.documentBase());
-    if (hosted_root.subtree_holds == 0) return;
+    if (!held) return;
     // The host's tree before the tree it was, as linkChild.
-    if (raise(null, host)) |tree_root| treeHeld(tree_root);
+    if (now_held) |tree_root| treeHeld(tree_root);
     if (own_counts) |counts| {
         addTo(&counts.foreign_holds, -1, "foreign_holds");
         documentLowered(hosted_root);

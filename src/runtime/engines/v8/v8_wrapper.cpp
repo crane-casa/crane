@@ -3698,6 +3698,10 @@ constexpr CppHeapPointerTagRange kGlobalAnchorRange{tag(kGlobalAnchor), tag(kGlo
 constexpr CppHeapPointerTagRange kPlatformObjectAnchorRange{tag(kHolderAnchor), tag(kPlatformAnchor)};
 static_assert(kPlatformAnchor == kHolderAnchor + 1 && kPlatformAnchor < kTestProbeAnchor,
               "a platform object's anchors are two adjacent tags below the test probe's");
+/// The tags of every wrapper V8 may drop in a young collection - a node's, a
+/// holder's, a plain platform object's - with the unused ones between them
+/// (NodeWrapperRootsHandler::ResetRoot).
+constexpr CppHeapPointerTagRange kDroppableAnchorRange{tag(kNodeAnchor), tag(kPlatformAnchor)};
 }  // namespace crane_tags
 
 class CraneWrappable : public v8::Object::Wrappable {
@@ -4332,6 +4336,12 @@ class PlatformAnchor : public CraneWrappable {
 };
 
 static_assert(sizeof(PlatformAnchor) == 3 * sizeof(void*), "a platform anchor is the vptr, its link and its [SameObject] owner: 24 bytes");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, link_);
+static_assert(kPlatformAnchorLinkOffset == offsetof(NodeAnchor, roots_) && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::roots_),
+              "an anchor's last word says which kind it is (NodeWrapperRootsHandler::namesCell)");
+#pragma clang diagnostic pop
 
 /// What a HOLDER's wrapper points at (the wrapper redesign's P6, design 4.4
 /// "Holders"): the platform anchor of an object that holds nodes for script
@@ -5002,11 +5012,18 @@ struct IsolateData {
     void* node_wrappers = nullptr;
     /// A node wrapper's anchor was found dead in a collection's atomic pause
     /// (NodeWrapperRegistry::ProcessWeak), or a young-generation collection
-    /// dropped its wrapper (NodeWrapperRootsHandler::ResetRoot): `slot` is
-    /// its node's slot. Zig bookkeeping only - the slot written empty (raw:
-    /// V8 frees the TracedNode itself), the release recorded. No V8 call, no
-    /// count change, no free.
+    /// dropped its wrapper and its reference has to wait
+    /// (`node_wrapper_dropped`): `slot` is its node's slot. Zig bookkeeping
+    /// only - the slot written empty (raw: V8 frees the TracedNode itself),
+    /// the release recorded. No V8 call, no count change, no free.
     void (*node_wrapper_collected)(void* registry, void* slot) = nullptr;
+    /// A young-generation collection dropped the wrapper of the node whose
+    /// slot, emptied by now, `slot` is (NodeWrapperRootsHandler::ResetRoot):
+    /// whether the wrapper's reference on the node went there and then. False
+    /// when it may be the last hold of the node's tree, or a document's:
+    /// nothing changed, and `node_wrapper_collected` records it. Counts only,
+    /// on the agent's thread: no V8 call, no allocation, no free.
+    bool (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
     /// (its drain).
@@ -6920,9 +6937,14 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 // Here ResetRoot clears the anchor's slot (the dead wrapper reaches no node),
 // Resets the node's slot - which V8 requires: the Reset is what frees the
 // TracedNode (TracedHandles::Destroy -> FreeNode; 15.7 then zaps the node and
-// DCHECKs it is no longer in use, :587-590; 13.1.203 CHECKed it) - and records the
-// wrapper's release for the drain, exactly as a full collection's weak
-// processing does (NodeWrapperRegistry::ProcessWeak). The anchor is the next
+// DCHECKs it is no longer in use, :587-590; 13.1.203 CHECKed it) - and lets the
+// wrapper's reference on the node go, by counting (plain_node_wrap.zig
+// `dropped`; GitHub #650): WebKit's wrapper owns a Ref on its node, and its
+// destructor drops it (bindings/js/JSDOMWrapper.h `m_wrapped`). Only the
+// reference that may be its tree's last hold is recorded for the drain
+// instead, as every reference a full collection finds is
+// (NodeWrapperRegistry::ProcessWeak): a tree with no hold is queued for its
+// teardown, and a collection queues and frees nothing. The anchor is the next
 // node wrap's from there (SpareAnchors).
 // Kept nodes are never dropped: a keep's root makes the slot non-droppable
 // (v8_NodeWrapper_Root) - a cppgc::Persistent is not consulted in a scavenge.
@@ -6984,14 +7006,15 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
 #endif
         const TracedReference<Object>& traced = handle.As<Object>();
         // Two kinds of reference are droppable: a node's slot and a wrapper
-        // cache record's (v8_WrapperCell_Attach), each wrapped under its own
-        // anchors' tags. The dying wrapper's CppHeap pointer still reads its
-        // anchor (Blink's ToAnyScriptWrappable, the same read).
-        if (PlatformAnchor* platform = Object::Unwrap<PlatformAnchor>(isolate_, traced, crane_tags::kPlatformObjectAnchorRange)) {
-            resetPlatformRoot(platform, traced);
+        // cache record's (v8_WrapperCell_Attach). One read answers the anchor
+        // of either (Blink's ToAnyScriptWrappable, the same read; the dying
+        // wrapper's CppHeap pointer still reads it), and the anchor says which.
+        CraneWrappable* found = Object::Unwrap<CraneWrappable>(isolate_, traced, crane_tags::kDroppableAnchorRange);
+        if (found && namesCell(found)) {
+            resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
             return;
         }
-        NodeAnchor* anchor = Object::Unwrap<NodeAnchor>(isolate_, traced, kNodeAnchorTagRange);
+        NodeAnchor* anchor = static_cast<NodeAnchor*>(found);
         void* slot = anchor ? anchor->slot_ : nullptr;
         TracedReference<Object>* reference = static_cast<TracedReference<Object>*>(slot);
         // V8 found the handle, so the node's slot must hold it (Blink:
@@ -7010,20 +7033,43 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
             abort();
         }
 #endif
-        anchor->slot_ = nullptr;
-        reference->Reset();
         IsolateData* record = isolateData(isolate_);
-        if (!record) return;
-        record->node_wrappers_dropped += 1;
-        // The anchor names nothing now and nothing names it - its wrapper is
-        // dead, no root holds it - so the next wrap of a node may have it
+        if (!record) {
+            anchor->slot_ = nullptr;
+            reference->Reset();
+            return;
+        }
+        // The anchor names nothing from here and nothing names it - its wrapper
+        // is dead, no root holds it - so the next wrap of a node may have it
         // (two words written: no V8 call and no C++-heap allocation, which V8
         // forbids here).
         record->spare_anchors.add(anchor);
-        if (record->node_wrappers && record->node_wrapper_collected) record->node_wrapper_collected(record->node_wrappers, slot);
-        // The wrapper's release is owed to the agent's next safe point (one
-        // flag and one byte: no V8 call, no allocation).
+        reference->Reset();
+        record->node_wrappers_dropped += 1;
+        if (!record->node_wrappers) return;
+        // The wrapper's reference: in place, or recorded for the agent's next
+        // safe point (one flag and one byte: no V8 call, no allocation). That
+        // safe point has V8 told of what the dropped wrappers left
+        // (reportDroppedTableEntries), so a collection that dropped any owes
+        // it, once.
+        if (record->node_wrapper_dropped(record->node_wrappers, slot)) {
+            if (record->node_wrappers_collected) return;
+        } else {
+            record->node_wrapper_collected(record->node_wrappers, slot);
+        }
         noteNodeWrappersCollected(record);
+    }
+
+    /// Which kind of anchor a droppable reference's wrapper points at, by its
+    /// last word: a platform anchor's names its cache's record, with its low
+    /// bit set (PlatformAnchor::kCellBit - the record holds the reference, so
+    /// the anchor is attached); a node anchor's counts the keeps' roots on it,
+    /// and is 0 here, for a kept node's slot is not droppable
+    /// (v8_NodeWrapper_Root).
+    static bool namesCell(const CraneWrappable* anchor) {
+        uintptr_t word;
+        memcpy(&word, reinterpret_cast<const char*>(anchor) + kPlatformAnchorLinkOffset, sizeof word);
+        return word & PlatformAnchor::kCellBit;
     }
 
     /// ResetRoot for a non-node platform object's wrapper (lane wrap1 b3):
@@ -7487,7 +7533,8 @@ extern "C" void* v8_Isolate_NodeWrappers(Isolate* isolate) {
 /// False for an isolate with no record or no C++ heap (the snapshot
 /// creator's): no node is wrapped there.
 extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, void (*collected)(void*, void*),
-                                           void (*drain)(void*), void (*end)(void*), void* (*instance_of)(void*)) {
+                                           bool (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
+                                           void* (*instance_of)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
     CppHeap* heap = isolate->GetCppHeap();
@@ -7498,6 +7545,7 @@ extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, voi
     isolate->AddGCPrologueCallback(droppedWrappersPrologue, record, kGCTypeMarkSweepCompact);
     record->node_wrappers = registry;
     record->node_wrapper_collected = collected;
+    record->node_wrapper_dropped = dropped;
     record->node_wrappers_drain = drain;
     record->node_wrappers_end = end;
     record->node_wrapper_instance = instance_of;
@@ -8354,7 +8402,7 @@ V8_INLINE static void linkNodeWrapper(Isolate* isolate, IsolateData* record, Loc
     } else {
         anchor = newNodeAnchor(isolate, record, slot);
     }
-    NODE_ANCHOR_IN_FRAME(isolate);
+    // (No NODE_ANCHOR_IN_FRAME: nothing below can ask for a collection.)
     // 4. The wrapper points at it (while a collection marks,
     //    WriteBarrier::ForCppHeapPointer marks it: SpareAnchors).
     Object::Wrap<kNodeAnchorTag>(isolate, object, anchor);

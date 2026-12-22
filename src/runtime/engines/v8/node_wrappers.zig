@@ -25,8 +25,10 @@
 //!   processing hands each dead anchor's slot here (`collected`): the slot
 //!   written empty (raw: V8 frees the TracedNode in the same pause), the
 //!   release recorded - no V8 call, no count change, no free. A
-//!   young-generation collection that drops an unmodified wrapper does the
-//!   same from its roots handler (v8_wrapper.cpp NodeWrapperRootsHandler).
+//!   young-generation collection that drops an unmodified wrapper lets the
+//!   reference go itself, from its roots handler (v8_wrapper.cpp
+//!   NodeWrapperRootsHandler, plain_node_wrap.zig `dropped`), and records only
+//!   what may be the last hold of its node's tree.
 //!   After the collection, at the agent's safe point (v8_wrapper.cpp
 //!   `runQueuedFinalizers`, never inside the collector: lane v8up's
 //!   finalizer queue, which the releases join where the collection records
@@ -211,6 +213,9 @@ pub const Registry = struct {
     allocator: std.mem.Allocator,
     /// Wrappers whose anchor holds their slot now.
     live: usize = 0,
+    /// Wrappers a young collection dropped whose reference went there and then
+    /// (plain_node_wrap.zig `dropped`), cumulative (diagnostics, tests).
+    left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
     /// Inside a full collection's atomic pause, from its marking (the
     /// anchors' registry's Trace, `traceKeeps`) to the end of its weak
@@ -436,7 +441,7 @@ fn ensureRegistry(isolate: *ffi.Isolate) error{ OutOfMemory, NoIsolateRecord }!*
     const registry = try alloc.create(Registry);
     errdefer alloc.destroy(registry);
     registry.* = .{ .isolate = isolate, .allocator = alloc, .holds = protocol_agents.teardownHoldsOf(isolate) };
-    if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
+    if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &@import("plain_node_wrap.zig").dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
     _ = ffi.v8_Isolate_SetNodeWrapperTracing(isolate, &traceAnchor, &traceKeeps, &markedCallback, if (wrapper_trace_check) &checkWalk else null, &traceHolder);
     return registry;
 }

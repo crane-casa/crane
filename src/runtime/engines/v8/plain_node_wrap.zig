@@ -1,4 +1,6 @@
-//! A plain node's wrapper, made in one entry into V8 (GitHub #650).
+//! A plain node's wrapper, made in one entry into V8, and the end of one V8
+//! drops in a young collection (GitHub #650): the two ends of a wrapper script
+//! looks at once.
 //!
 //! What a wrapper of a node is made from is known before the node is asked
 //! for: its realm's prepared object of its interface (v8_wrapper.cpp
@@ -41,6 +43,17 @@
 //! The prepared object is the context's, in its embedder data; the table's
 //! handle on it is weak, so it keeps no realm alive - and never empty while
 //! the table is open, because an attached realm's context is held strongly.
+//!
+//! ## The death
+//!
+//! V8 drops a wrapper script cannot tell from a new one, in a young collection
+//! (v8_wrapper.cpp "The young generation"). The wrapper's reference on its node
+//! then goes inside the collection, by counting alone, unless it may be the
+//! last hold of the node's tree (`dropped`, dom.refcount.wrapperLeaves): such a
+//! tree is freed, and a collection frees nothing, so that reference waits on
+//! the registry's list for the agent's next safe point (node_wrappers.
+//! collected), as every reference of a wrapper a full collection found dead
+//! does.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -154,12 +167,33 @@ pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Obj
     if (comptime builtin.mode == .debug) audit(isolate, cache, registry, instance, node);
     // The wrapper's reference first, before anything can see the wrapper
     // (node_wrappers.adopt, design 4.2 step 1).
-    if (runtime.lifetime.wrapperAcquired(instance) == null) return null;
-    const slot = dom.refcount.wrapperSlotOf(node);
+    dom.refcount.wrapperTakes(node);
+    const slot = &node.wrapper;
     ffi.v8_NodeWrapper_MakePlain(isolate, prepared, @ptrCast(slot));
     runtime.instance_lifecycle.markWrapped(instance);
     registry.live += 1;
     return @ptrCast(slot);
+}
+
+/// A young collection dropped the wrapper of the node whose slot `raw_slot` is,
+/// and the caller has emptied it: whether the wrapper's reference went with it,
+/// in place. False, with nothing changed, when it is the agent's safe point's to
+/// let go (node_wrappers.collected records it). Inside the collection, on the
+/// agent's thread (v8_wrapper.cpp NodeWrapperRootsHandler::ResetRoot): counts and
+/// one byte, no V8 call, no allocation, no free.
+pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) bool {
+    const registry: *node_wrappers.Registry = @ptrCast(@alignCast(raw_registry.?));
+    const slot: *node_wrappers.NodeWrapperSlot = @ptrCast(@alignCast(raw_slot.?));
+    const node = dom.refcount.nodeOfWrapperSlot(slot);
+    // The node stands: its wrapper's reference held it until now.
+    const instance = node.registeredInstance() orelse return false;
+    if (!dom.refcount.wrapperLeaves(node)) return false;
+    registry.live -= 1;
+    registry.left_in_place += 1;
+    // No engine object reaches the node from here ([wrap_tracking]), as
+    // `collected` says of the recorded ones.
+    runtime.instance_lifecycle.markWrapperGone(instance);
+    return true;
 }
 
 /// Debug builds: what the long way would have found for a node that says its
