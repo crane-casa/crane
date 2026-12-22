@@ -127,11 +127,12 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
         while (at.lastChild()) |child| at = child;
         if (at == root) break;
         const parent = at.parent_node orelse break;
-        unlinkLastChild(parent, at);
-        if (at.registeredInstance()) |instance| {
-            if (!slice.free(at, instance)) {
+        const instance = at.registeredInstance();
+        if (instance == null or !slice.free(parent, at, instance.?)) {
+            unlinkLastChild(parent, at);
+            if (instance) |chained| {
                 slice.settle();
-                free(instance);
+                free(chained);
                 slice.chainRan();
             }
         }

@@ -171,13 +171,22 @@ pub const SlabAllocator = struct {
         heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), state, size, alignment);
     }
 
-    /// `freeWithState` of an Instance torn down without its destruction chain
-    /// (dom.plain_teardown): its slot's lifecycle flags say, as after the
-    /// chain, that its teardown ran (runtime.instance_lifecycle).
-    pub fn freeTornDown(inst: *Instance, size: usize, alignment: usize) void {
+    /// `inst` was torn down without its destruction chain
+    /// (dom.plain_teardown): its slot reads dead from here, its lifecycle flags
+    /// saying, as after the chain, that its teardown ran
+    /// (runtime.instance_lifecycle). `freeTornDown` gives its storage back.
+    pub inline fn markTornDown(inst: *Instance) void {
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((@as(u64, torn_down) << generation_bits) | dead_generation);
-        heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), @ptrCast(inst.state), size, alignment);
+    }
+
+    /// `freeWithState` of Instances of one Browser marked torn down, together:
+    /// one heap lock for all of them.
+    pub fn freeTornDown(instances: []const *Instance) void {
+        if (instances.len == 0) return;
+        var frees = heap.Engine.of(browser_heap.heapOf(instances[0])).beginInstanceFrees();
+        defer frees.end();
+        for (instances) |inst| frees.free(@ptrCast(inst), @ptrCast(inst.state), inst.vtable.state_size, inst.vtable.state_align);
     }
 
     const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });

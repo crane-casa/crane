@@ -3880,11 +3880,47 @@ pub const Engine = struct {
     /// free outside a task - goes the two calls' way, which says what is wrong
     /// with either: nothing was changed before.
     pub fn freeInstanceWith(self: *Engine, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
-        const thread = platform.currentThreadToken();
-        if (self.holds(thread) and self.freeBothHeld(slot, state, size, alignment, thread)) return;
-        self.free(state, size, alignment);
-        self.freeInstance(slot);
+        var frees = self.beginInstanceFrees();
+        defer frees.end();
+        frees.free(slot, state, size, alignment);
     }
+
+    /// `freeInstanceWith` of several Instances, one after the other: the lock
+    /// is taken once and the task asked about once for all of them (a dropped
+    /// tree's nodes, dom.plain_teardown). Between `beginInstanceFrees` and `end`
+    /// the caller asks nothing else of this heap.
+    pub fn beginInstanceFrees(self: *Engine) InstanceFrees {
+        const thread = platform.currentThreadToken();
+        const held = self.holds(thread);
+        if (held) std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        return .{ .engine = self, .thread = thread, .held = held };
+    }
+
+    pub const InstanceFrees = struct {
+        engine: *Engine,
+        thread: usize,
+        /// Whether the frees are held in their spans (the window agent's
+        /// thread, inside its task): then, and only then, the objects lock is.
+        held: bool,
+
+        pub inline fn free(self: *InstanceFrees, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
+            if (self.held and self.engine.freeBothHeld(slot, state, size, alignment, self.thread)) return;
+            self.freeEach(slot, state, size, alignment);
+        }
+
+        /// The two calls' way, each with its own lock.
+        noinline fn freeEach(self: *InstanceFrees, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
+            if (self.held) std.Io.Threaded.mutexUnlock(&self.engine.objects.mutex);
+            defer if (self.held) std.Io.Threaded.mutexLockUncancelable(&self.engine.objects.mutex);
+            self.engine.free(state, size, alignment);
+            self.engine.freeInstance(slot);
+        }
+
+        pub fn end(self: *InstanceFrees) void {
+            if (self.held) std.Io.Threaded.mutexUnlock(&self.engine.objects.mutex);
+            self.* = undefined;
+        }
+    };
 
     inline fn offsetOf(self: *Engine, address: usize) ?usize {
         const base = self.heap.reserved.base;
@@ -3995,12 +4031,10 @@ pub const Engine = struct {
     /// `freeHeld` of a State block and `freeInstanceHeld` of its slot, one after
     /// the other in every count, with one lock, one question about the task and
     /// one about the next pass (lane parse2, GitHub #735: every node that dies
-    /// comes here). Each is checked before either is changed. The caller holds
-    /// nothing.
+    /// comes here). Each is checked before either is changed. The objects lock
+    /// held.
     inline fn freeBothHeld(self: *Engine, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize, thread: usize) bool {
         const q = &self.quarantine;
-        std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
         const g = self.spanFreesOf(state, thread, true) orelse return false;
         if (g.state_bytes != classes.blockBytesOf(size, alignment) orelse return false) return false;
         const state_slot = g.div.at(@intFromPtr(state) & (span_bytes - 1)) orelse return false;

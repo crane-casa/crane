@@ -107,8 +107,6 @@ pub const Level = union(enum) {
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
-                .state_size = shape.size,
-                .state_align = shape.alignment,
                 .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
                 .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
                 .flags = @bitCast(Flags{ .live = live, .leaf = @intFromBool(what == .text), .element = if (what == .text) 0 else uncustomized }),
@@ -129,10 +127,8 @@ pub const ElementFields = struct {
 /// A node type's plain teardown (VTable.plain_teardown).
 pub const Plain = struct {
     content: Content,
-    /// The State block, and what the node's storage counts for in its Browser's DOM memory
+    /// What the node's storage counts for in its Browser's DOM memory
     /// (instance_bridge.storageBytes).
-    state_size: usize,
-    state_align: usize,
     storage_bytes: usize,
     /// Where the type keeps the object its [SameObject] attribute answers, in bytes from the
     /// NodeBase; 0 for a type that keeps none.
@@ -285,15 +281,18 @@ pub const Slice = struct {
     document: u64 = 0,
     counts: ?*refcount.DocumentCounts = null,
     referencing: u32 = 0,
+    /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
+    storage: [16]*runtime.Instance = undefined,
+    waiting: usize = 0,
 
     /// For a walk below `root`, a node that stands.
     pub fn begin(root: *const NodeBase) Slice {
         return .{ .scope = runtime.BrowserScope.ofInstance(root.instance()), .allowed = allowed() };
     }
 
-    /// Free `node` - of the walk's tree, out of its parent's links, with no children left - the
-    /// plain way; false, and nothing changed, when it has to go through its chain.
-    pub inline fn free(self: *Slice, node: *NodeBase, instance: *runtime.Instance) bool {
+    /// Free `node`, `parent`'s last child, of the walk's tree, with no children left, the plain
+    /// way; false, and nothing changed, when it has to go through its chain.
+    pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) bool {
         if (!self.allowed) return false;
         const plain = plainOf(node, instance, flags_mask) orelse {
             if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
@@ -305,9 +304,19 @@ pub const Slice = struct {
         self.unsettled += 1;
         self.bytes += plain.storage_bytes;
         self.plain += 1;
+        dropLastChild(parent, node);
+        if (audits) refcount.unlinkForTeardown(node);
         releaseContent(node, plain, self.scope);
-        SlabAllocator.freeTornDown(instance, plain.state_size, plain.state_align);
+        SlabAllocator.markTornDown(instance);
+        self.storage[self.waiting] = instance;
+        self.waiting += 1;
+        if (self.waiting == self.storage.len) self.freeStorage();
         return true;
+    }
+
+    fn freeStorage(self: *Slice) void {
+        SlabAllocator.freeTornDown(self.storage[0..self.waiting]);
+        self.waiting = 0;
     }
 
     /// Of a node of another document than the last one's.
@@ -327,6 +336,7 @@ pub const Slice = struct {
     /// node freed through its own chain, the root's teardown, the walk's end.
     pub fn settle(self: *Slice) void {
         if (self.unsettled == 0) return;
+        self.freeStorage();
         self.leaveDocument();
         instance_bridge.nodesFreed(self.scope, self.unsettled, self.bytes);
         self.unsettled = 0;
@@ -354,8 +364,27 @@ pub fn freeRoot(root: *NodeBase) bool {
     releaseContent(root, plain, scope);
     refcount.nodeFreed(root, documentCountsOf(root));
     instance_bridge.nodesFreed(scope, 1, plain.storage_bytes);
-    SlabAllocator.freeTornDown(instance, plain.state_size, plain.state_align);
+    SlabAllocator.markTornDown(instance);
+    SlabAllocator.freeTornDown(&.{instance});
     return true;
+}
+
+/// Take `child`, the last child of `parent`, out of its children: NodeBase.unlinkChild's part for
+/// the nodes that stay. The child's own links go with its storage.
+inline fn dropLastChild(parent: *NodeBase, child: *NodeBase) void {
+    // A parent with a rare block may keep an index of its children.
+    if (parent.rare.block != null) return parent.unlinkChild(child);
+    const first = parent.firstChild().?;
+    if (child == first) {
+        parent.child_or_leaf.first_child = null;
+    } else {
+        const previous = child.previous_or_last.?;
+        previous.next_sibling = null;
+        // The first child holds the last.
+        first.previous_or_last = previous;
+    }
+    // The audit runs the chain of a node in no tree.
+    if (audits) child.previous_or_last = null;
 }
 
 /// The counts of `node`'s node document, null when it names none or one freed under it.
