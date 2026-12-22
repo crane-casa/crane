@@ -881,6 +881,34 @@ test "a relatively positioned box's inset changed moves it and its subtree, and 
     try testing.expectEqual(@as(f64, 20), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
 }
 
+test "a <br>'s clear changed moves the lines after it, and its block's height, in place (GitHub #709)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    var float = sized(test_tree.block(), 50, 80);
+    float.float = .left;
+    _ = try f.tree.element(p, "div", float);
+    _ = try f.tree.text(p, "XXX");
+    const br = try f.tree.element(p, "br", test_tree.inlineBox());
+    const line = try f.tree.text(p, "XX");
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 10), (try f.rect(line)).y);
+    f.tree.at(br).style.clear = .both;
+    f.restyled(br);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 80), (try f.rect(line)).y);
+    try testing.expectEqual(@as(f64, 90), (try f.rect(after)).y);
+    f.tree.at(br).style.clear = .right;
+    f.restyled(br);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(line)).y);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(after)).y);
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 test "a change nothing reported (the tree's version moved alone) lays out the whole document; a document-wide one too" {
     var f = try Fixture.init();
     defer f.deinit();

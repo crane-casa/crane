@@ -1137,3 +1137,74 @@ test "position: relative on an inline box moves its fragments and what is in it:
     try expectRect(.{ .x = 69, .y = 5, .width = 5, .height = 5 }, try f.rect(absolute));
     try expectRect(.{ .x = 60, .y = 0, .width = 10, .height = 10 }, try f.rect(tail));
 }
+
+/// A 300px wide block with a 50x80 left float and a 60x110 right one, then
+/// "XXX" and a <br> with `clear`: the block and what ends it.
+fn floatsThenBreak(f: *Fixture, body: u64, clear: platform.LayoutStyle.Clear) !struct { u64, u64 } {
+    const p = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.element(p, "div", floated(sized(test_tree.block(), 50, 80), .left));
+    _ = try f.tree.element(p, "div", floated(sized(test_tree.block(), 60, 110), .right));
+    _ = try f.tree.text(p, "XXX");
+    var br = test_tree.inlineBox();
+    br.clear = clear;
+    return .{ p, try f.tree.element(p, "br", br) };
+}
+
+test "a <br>'s clear puts the next line below the floats it names - left, right, both, none - where Chrome, Firefox and Safari put it (HTML 15.3.4 <br clear>, CSS 2 9.5.2; GitHub #709)" {
+    const Case = struct { clear: platform.LayoutStyle.Clear, x: f64, y: f64 };
+    for ([_]Case{
+        .{ .clear = .none, .x = 50, .y = 10 },
+        .{ .clear = .left, .x = 0, .y = 80 },
+        .{ .clear = .right, .x = 0, .y = 110 },
+        .{ .clear = .both, .x = 0, .y = 110 },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const p, _ = try floatsThenBreak(&f, body, case.clear);
+        const after = try f.tree.text(p, "XX");
+        f.start();
+        try expectRect(.{ .x = case.x, .y = case.y, .width = 20, .height = 10 }, try f.rect(after));
+        try testing.expectEqual(case.y + 10, (try f.rect(p)).height);
+    }
+}
+
+test "a <br clear> that ends its block makes the block contain the floats; one before a float leaves it, one of the other side clears nothing, one in an inline box clears too (GitHub #709)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const last, _ = try floatsThenBreak(&f, body, .both);
+    var both = test_tree.inlineBox();
+    both.clear = .both;
+    var other = test_tree.inlineBox();
+    other.clear = .right;
+    const float = floated(sized(test_tree.block(), 50, 80), .left);
+    // Met after the <br>: not above its line, and not cleared by it.
+    const early = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.text(early, "XXX");
+    _ = try f.tree.element(early, "br", both);
+    const later_float = try f.tree.element(early, "div", float);
+    const beside = try f.tree.text(early, "XX");
+    const gap = try f.tree.element(body, "div", sized(test_tree.block(), null, 100));
+    // Only a left float: clear: right names none.
+    const one_side = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.element(one_side, "div", float);
+    _ = try f.tree.text(one_side, "XXX");
+    _ = try f.tree.element(one_side, "br", other);
+    const wrapped = try f.tree.text(one_side, "XX");
+    const second_gap = try f.tree.element(body, "div", sized(test_tree.block(), null, 100));
+    const nested = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.element(nested, "div", float);
+    const bold = try f.tree.element(nested, "b", test_tree.inlineBox());
+    _ = try f.tree.text(bold, "XXX");
+    _ = try f.tree.element(bold, "br", both);
+    const below = try f.tree.text(nested, "XX");
+    f.start();
+    try testing.expectEqual(@as(f64, 110), (try f.rect(last)).height);
+    try expectRect(.{ .x = 0, .y = 120, .width = 50, .height = 80 }, try f.rect(later_float));
+    try expectRect(.{ .x = 50, .y = 120, .width = 20, .height = 10 }, try f.rect(beside));
+    try testing.expectEqual(@as(f64, 130), (try f.rect(gap)).y);
+    try expectRect(.{ .x = 50, .y = 240, .width = 20, .height = 10 }, try f.rect(wrapped));
+    try testing.expectEqual(@as(f64, 250), (try f.rect(second_gap)).y);
+    try expectRect(.{ .x = 0, .y = 430, .width = 20, .height = 10 }, try f.rect(below));
+}
