@@ -4661,6 +4661,9 @@ pub const CallbackCall = extern struct {
     /// Out: 1 when the callback's context was already the entered and the
     /// current one, and was not entered again.
     context_was_entered: i32 = 0,
+    /// `this` is the callback's context's global - a Window's WindowProxy -
+    /// and `receiver` is null (v8_Callback_Call only).
+    receiver_is_global: i32 = 0,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
 /// realm entered (unless it is the entered and current one already),

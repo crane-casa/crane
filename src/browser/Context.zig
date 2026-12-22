@@ -518,15 +518,30 @@ fn windowReporter(realm: runtime.Context) engine.Reporter {
 
 /// HTML timer initialization steps 8.4: "invoke handler given arguments and
 /// "report", and with callback this value set to thisArg" - the WindowProxy.
-/// The handler is TimerHandler's Function arm, so its generated invoker
-/// converts the arguments as its `any...`. Long Animation Frames names the
-/// script "TimerHandler:setTimeout" (or ":setInterval") through "record
-/// timing info for timer handler", which the timer's task ran before this
-/// (script_timing.recordTimingInfoForTimerHandler): the Function invoke's own
-/// "record timing info for user callback" is then a nested entry point and
-/// records nothing.
-pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arguments: []const runtime.JSValue) void {
-    invokeReportingAs(callbacks.call.Function, realm, callback, .global_this, .{ .arguments = arguments });
+/// The handler is TimerHandler's Function arm; the arguments are its `any...`
+/// and what it returns, an `any`, is not looked at.
+///
+/// Called as an operation-less callback interface value is, with the timer's
+/// realm for a hint (engine.CallbackInterface.realm): most handlers are
+/// functions of the window that set them, which the engine then calls in one
+/// call (lane evt657, GitHub #665). WebIDL's two algorithms are the same for
+/// a callable ("invoke a callback function" 3.12, "call a user object's
+/// operation" 3.11: step 10 is for an object that is not). A bound function's,
+/// a proxy's or another realm's function's realm is the engine's to find.
+///
+/// Long Animation Frames names the script "TimerHandler:setTimeout" (or
+/// ":setInterval") through "record timing info for timer handler", which the
+/// timer's task ran before this (script_timing.
+/// recordTimingInfoForTimerHandler): the invocation's own "record timing info
+/// for user callback" is then a nested entry point that records nothing, and
+/// is left out where the first opened one in this realm (`timing_recorded`).
+pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arguments: []const runtime.JSValue, timing_recorded: bool) void {
+    // BORROWED: the timer keeps the function. No callback context was
+    // recorded when it was converted.
+    const handler: engine.CallbackInterface = .{ .object = .{ .value = callback }, .context = null, .realm = realm, .timing_recorded = timing_recorded };
+    // Where an exception is reported: `invokeReportingAs`.
+    var lazy: CallbackRealmReport = .{ .realm = realm, .callback = callback };
+    finishReported(realm, engine.callUserObjectOperationAs(void, .{ .identifier = "Function" }, realm, &handler, "", .global_this, arguments, lazy.behavior(), realm.allocator));
 }
 
 /// HTML "run the animation frame callbacks" step 3.3: "Invoke callback with «
@@ -558,7 +573,13 @@ fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, callback: 
     // reporter synchronously, inside the invocation, so the borrowed callback
     // is still alive then.
     var lazy: CallbackRealmReport = .{ .realm = realm, .callback = callback };
-    const returned = Callback.invoke(realm, &function, this_arg, args, .{ .report = .{ .report = CallbackRealmReport.report, .host = &lazy } }, realm.allocator) catch |err| {
+    finishReported(realm, Callback.invoke(realm, &function, this_arg, args, lazy.behavior(), realm.allocator));
+}
+
+/// The end of a timer or animation frame callback's invocation, whose
+/// exception is reported already: what it returned goes unread.
+fn finishReported(realm: runtime.Context, invoked: anytype) void {
+    const returned = invoked catch |err| {
         log.debug("a timer or animation frame callback was not invoked: {}", .{err});
         return;
     };
@@ -575,6 +596,10 @@ const CallbackRealmReport = struct {
     realm: runtime.Context,
     /// BORROWED for the invocation's duration.
     callback: runtime.JSValue,
+
+    fn behavior(self: *CallbackRealmReport) engine.ExceptionBehavior {
+        return .{ .report = .{ .report = report, .host = self } };
+    }
 
     fn report(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         const self: *CallbackRealmReport = @ptrCast(@alignCast(host orelse return));
@@ -1371,7 +1396,7 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
         .function => |function| {
             const monitor = dom_mod.performance_monitor.active(data.realm);
             const started: ?i64 = if (monitor) |m| m.willCallback(true) else null;
-            invokeTimerHandler(data.realm, function, data.arguments);
+            invokeTimerHandler(data.realm, function, data.arguments, timing != null);
             if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(data.realm, if (data.is_interval) "setInterval" else "setTimeout", true, duration);
         },
         // Step 8.5: create a classic script from the string - with the

@@ -22843,6 +22843,10 @@ struct CraneCallbackCall {
     /// Out: 1 when the callback's context was already the entered and the
     /// current context, and was not entered again.
     int32_t context_was_entered;
+    /// `this` is the callback's context's global - a Window's WindowProxy -
+    /// and `receiver` is null (v8_Callback_Call only; lane evt657 round 5: a
+    /// timer's handler).
+    int32_t receiver_is_global;
 };
 
 /// Enter `context` unless `skip` - it is the entered and the current context
@@ -22871,6 +22875,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // call, when the caller left it here (it had only a realm hint).
     if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
     Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
+    if (call->receiver_is_global) this_value = context->Global();
     // 9. X is O.
     Local<Value> function = object;
     // 10. A callback interface value that is not callable: X is O[opName],

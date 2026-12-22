@@ -437,8 +437,42 @@ const Arguments = ArgumentsWith(max_arguments);
 /// on every declaration: three 32-entry arrays were a 1,280-byte fill per
 /// listener call, and three 8-entry ones still 320 bytes (lane evt657 round
 /// 3); a listener's one argument is 40.
+///
+/// A slice of values, a timer's `any...`: the handles the caller keeps, passed
+/// BORROWED (`directValues` said they all are handles).
 fn DirectArguments(comptime Args: type) type {
+    if (Args == []const JSValue) return struct {
+        const Self = @This();
+
+        pointers: [max_direct_arguments]*ffi.Value = undefined,
+        count: usize = 0,
+
+        fn convertTuple(self: *Self, _: *ffi.Isolate, _: *ffi.Context, args: []const JSValue) Error!void {
+            for (args) |value| {
+                self.pointers[self.count] = support.handleOf(value) orelse return error.OperationFailed;
+                self.count += 1;
+            }
+        }
+
+        fn slice(self: *const Self) []const *ffi.Value {
+            return self.pointers[0..self.count];
+        }
+
+        fn release(_: *Self) void {}
+    };
     return ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+}
+
+/// v8_Callback_Call reads the arguments into as many locals.
+const max_direct_arguments = 8;
+
+/// Whether the one call can pass `values` as they are: handles, and no more
+/// than it has room for. A number or a string would be made in the callback's
+/// realm, which the generic path enters for it.
+fn directValues(values: []const JSValue) bool {
+    if (values.len > max_direct_arguments) return false;
+    for (values) |value| if (support.handleOf(value) == null) return false;
+    return true;
 }
 
 /// WebIDL 3.2.27 for a typed `sequence<T>` argument whose T is an interface
@@ -1852,14 +1886,14 @@ fn DirectAnswer(comptime R: type) type {
 /// `support.relevantWrapper`, which enters that realm itself), and sequences
 /// of them (a new Array of the callback's realm, made in it:
 /// `sequenceOfPlatformObjects`) - an event, an observer's records and the
-/// observer, nothing at all. Anything else (a string, a number, `any`) the
+/// observer, nothing at all - or a slice of values, whose elements decide at
+/// the call (`directValues`). Anything else (a string, a number, `any`) the
 /// generic path converts in the entered callback realm.
 fn directArgs(comptime Args: type) bool {
-    if (Args == []const JSValue) return false;
+    if (Args == []const JSValue) return true;
     const info = @typeInfo(Args);
     if (info != .@"struct") return false;
-    // At most eight: v8_Callback_Call reads them into eight locals.
-    if (info.@"struct".field_types.len > 8) return false;
+    if (info.@"struct".field_types.len > max_direct_arguments) return false;
     inline for (info.@"struct".field_types) |T| {
         if (T != *runtime.Instance and T != ?*runtime.Instance and T != []const *runtime.Instance) return false;
     }
@@ -1930,8 +1964,9 @@ const DirectHint = struct {
 /// the invocation (`deferred`).
 ///
 /// Null - the generic path runs everything - for what it does not cover: a
-/// return to convert, an argument that is no platform object, a `this` that
-/// is neither undefined nor a platform object, another thread, a realm the
+/// return to convert, an argument that is neither a platform object nor a
+/// handle in a slice of values, a `this` that is a value of another kind - or
+/// the global of a realm the callback is not known to be of - another thread, a realm the
 /// context manager does not host, a Browser that made an isolated world
 /// (whose conversions read the converting world from the entered context),
 /// an agent with a stale cached `document` (realm_entry.enter points it
@@ -1951,13 +1986,14 @@ fn invokeDirect(
     deferred: *DeferredReport,
 ) DirectAnswer(R) {
     if (comptime R != void or !directArgs(@TypeOf(args))) return null;
+    if (comptime @TypeOf(args) == []const JSValue) if (!directValues(args)) return null;
+    const this_global = this_arg == .global_this;
     const this_instance: ?*runtime.Instance = switch (this_arg) {
-        .undefined => null,
+        .undefined, .global_this => null,
         .value => |v| switch (v) {
             .instance => |instance| instance,
             else => return null,
         },
-        .global_this => return null,
     };
     const isolate = realm_entry.agentOf(realm) orelse return null;
     const record = protocol_agents.fastRecordOf(isolate) orelse return null;
@@ -1976,13 +2012,18 @@ fn invokeDirect(
         const hinted_context: *ffi.Context = @ptrCast(@alignCast(hinted.engine_ctx orelse break :hinted));
         if (protocol_worlds.realmMayHaveWorlds(hinted)) break :hinted;
         if (refusalOf(record, hinted) != null) break :hinted;
+        // `this` is `realm`'s global, which the call takes from the context it
+        // confirmed: a timer's window's WindowProxy (lane evt657 round 5).
+        if (this_global and hinted != realm) break :hinted;
         if (comptime R == void and directArgs(@TypeOf(args))) {
             const recorded = hint.timing_recorded;
-            const how: DirectRealm = if (hint.script_function) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
-            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
+            const how: DirectRealm = if (hint.script_function and !this_global) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
+            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this_instance, this_global, args, behavior, deferred) catch |err| return err;
             if (confirmed) |answer| return answer;
         }
     }
+    // The callback is of another realm than the global that is its `this`.
+    if (this_global) return null;
     // 3-5. The callback's object, and its associated realm.
     var is_function = false;
     const id = ffi.v8_Callback_RealmId(isolate, callable, &is_function);
@@ -2000,7 +2041,7 @@ fn invokeDirect(
     // comptime): the generic path's types never reach invokeDirectIn.
     if (comptime R == void and directArgs(@TypeOf(args))) {
         // With no hint to confirm, v8_Callback_Call never answers status 3.
-        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
+        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this_instance, false, args, behavior, deferred) catch |err| return err;
         if (found) |answer| return answer;
         return error.OperationFailed;
     }
@@ -2033,6 +2074,7 @@ fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance) Error!Rece
 
 /// The one call in `callback_realm` (its context `context`), known as `how`
 /// says. Null - nothing ran - when `how` is a hint the call did not confirm.
+/// `this_global`: `this` is that realm's global, a WindowProxy for a Window's.
 fn invokeDirectIn(
     comptime R: type,
     comptime identifier: []const u8,
@@ -2046,6 +2088,7 @@ fn invokeDirectIn(
     callback_context: ?Context,
     op: ?[]const u8,
     this_instance: ?*runtime.Instance,
+    this_global: bool,
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
@@ -2116,6 +2159,7 @@ fn invokeDirectIn(
         .clean_up = if (nested) null else &DirectCleanUp.run,
         .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
+        .receiver_is_global = @intFromBool(this_global),
     };
     if (how == .script_function) {
         // The backup incumbent is seen while no script function newer than it
