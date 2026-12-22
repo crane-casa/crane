@@ -15127,6 +15127,67 @@ test "mg733: a recorded test bug's lost subtest is known in the A/B too, one of 
     }
 }
 
+/// The same records for files wpt serves as other pages.
+const served_file_dispositions =
+    \\[url/abort.any.js]
+    \\generation = 247
+    \\kind = test-bug
+    \\why = the test looks after the connection is closed
+    \\upstream = https://github.com/web-platform-tests/wpt/issues/2
+    \\issue = #376
+    \\control = crane/abort.any.js
+    \\subtest.1 = closed after abort
+    \\
+    \\[url/tick.window.js]
+    \\generation = 247
+    \\kind = timing-bound
+    \\why = z
+    \\
+;
+
+test "a record of an .any.js or .window.js file is found from every page wpt serves it as (GitHub #768)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "show " ++ sha_n ++ ":tools/wpt_loss_dispositions.txt", served_file_dispositions);
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    // Between the builds: each page's one flip is known by itself.
+    const Case = struct { new: []const []const u8, ok: []const []const u8 = &.{}, refused: ?[]const u8 = null, problems: u32 };
+    for ([_]Case{
+        .{
+            .new = &.{ "/url/abort.any.html\tclosed after abort\tPASS\tFAIL", "/url/abort.any.worker.html\tclosed after abort\tPASS\tFAIL" },
+            .ok = &.{ "/url/abort.any.html\tclosed after abort: known test bug (disposition 247, #376", "/url/abort.any.worker.html\tclosed after abort: known test bug (disposition 247, #376" },
+            .problems = 0,
+        },
+        .{ .new = &.{"/url/tick.window.html\tt\tPASS\tFAIL"}, .ok = &.{"/url/tick.window.html\tt: known timing-bound (disposition 247)"}, .problems = 0 },
+        // Two of one page's subtests, another subtest, another file's page: a ruling, as before.
+        .{ .new = &.{ "/url/abort.any.html\tclosed after abort\tPASS\tFAIL", "/url/abort.any.html\tthe default\tPASS\tFAIL" }, .refused = "NEW difference /url/abort.any.html\tclosed after abort without a ruling", .problems = 3 },
+        .{ .new = &.{"/url/abort.any.worker.html\tthe default\tPASS\tFAIL"}, .refused = "NEW difference /url/abort.any.worker.html\tthe default without a ruling", .problems = 2 },
+        .{ .new = &.{"/url/abort.window.html\tclosed after abort\tPASS\tFAIL"}, .refused = "NEW difference /url/abort.window.html\tclosed after abort without a ruling", .problems = 2 },
+    }) |cs| {
+        const files = [_]EvidenceFile{.{ .path = "ab/bug-compare.txt", .text = try newDifferences(ar, cs.new, null, false) }};
+        const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
+        var good = r.problems == cs.problems;
+        for (cs.ok) |k| good = good and reportHas(&r, "OK bug-finding gate: NEW difference", k);
+        if (cs.refused) |k| good = good and reportHas(&r, "REFUSED bug-finding gate", k);
+        if (!good) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.new[0]});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // The A/B's lost subtest names the page too.
+    const lost = [_]EvidenceFile{.{ .path = "ab/ab-compare.txt", .text = "==== THE A/B 3:14 PM ET: base 1111111111 against tip aaaaaaaaaa\n  files whose record changed: 1 (1 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: 1; changed files: 1\n" ++
+        "  LOST  url/abort.any.js: OK 7 -> OK 6\n    /url/abort.any.worker.html :: closed after abort  PASS -> FAIL\n" }};
+    const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &lost, rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
+    if (r.problems != 0 or !reportHas(&r, "OK A/B subtest loss, known test bug (disposition 247, #376", "/url/abort.any.worker.html :: closed after abort")) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+}
+
 /// The lane's evidence at sha_a with its targeted A/B's list `list`, and in
 /// full/ an A/B of the lane's older tree sha_w (lane mg733).
 const FullAb = struct {
