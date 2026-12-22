@@ -1078,18 +1078,30 @@ pub fn cloningMayActOnPlain(node: *const NodeBase) bool {
 /// Whether this build audits the dispatch: Debug, the unit tests and the bug-finding runner.
 pub const audits = builtin.mode == .debug;
 
-/// Process-wide, written once at start-up (hook.zig): whether a Debug build audits. Only a test
-/// turns it off (`overrideAuditForTest`) - one that counts how often a step of its own is called,
-/// which the audit's own calls of the steps it skipped would count too.
-var auditing: hook.Hook(bool) = .init(true);
+/// What a Debug build does, and only a test turns off.
+const Debugging = struct {
+    /// Audit the dispatch. Off in a test that counts how often a step of its own is called, which the
+    /// audit's own calls of the steps it skipped would count too.
+    audit: bool = true,
+    /// Let the binding's direct writers write. Off where a test compares what the generic members do.
+    direct: bool = true,
+};
+
+/// Process-wide, written once at start-up (hook.zig).
+var auditing: hook.Hook(Debugging) = .init(.{});
 
 pub fn overrideAuditForTest(on: bool) @TypeOf(auditing).Override {
-    return auditing.overrideForTest(on);
+    return auditing.overrideForTest(.{ .audit = on, .direct = auditing.get().direct });
+}
+
+/// Give every write to the generic member, or let them be direct again.
+pub fn overrideDirectForTest(on: bool) @TypeOf(auditing).Override {
+    return auditing.overrideForTest(.{ .audit = auditing.get().audit, .direct = on });
 }
 
 /// Whether this build checks, now, what a dispatch skipped: Debug, unless a test turned it off.
 pub inline fn auditingNow() bool {
-    return audits and auditing.get();
+    return audits and auditing.get().audit;
 }
 
 /// One level's declared steps and the interface that declares them.

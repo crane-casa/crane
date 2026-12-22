@@ -99,6 +99,7 @@
 //! only, no code.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -113,6 +114,30 @@ const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
 const engine_mod = @import("engine.zig");
 const layout_source = @import("../layout_source.zig");
+
+/// How often a change asked the invalidation about a name or a value as text: an element's or an attribute's name compared,
+/// a class or an ID looked up by its bytes. A Browser's count, which a Debug build keeps (runtime.BrowserScope) and no other.
+pub const TextQuestions = struct {
+    asked: if (counts_texts) u64 else void = if (counts_texts) 0 else {},
+
+    const counts_texts = builtin.mode == .debug;
+
+    pub fn init(_: Allocator) TextQuestions {
+        return .{};
+    }
+
+    pub fn deinit(_: *TextQuestions) void {}
+
+    inline fn count(scope: *runtime.BrowserScope) void {
+        if (comptime counts_texts) (scope.of(TextQuestions) catch return).asked += 1;
+    }
+
+    /// `scope`'s count so far; 0 outside Debug.
+    pub fn read(scope: *runtime.BrowserScope) u64 {
+        if (comptime !counts_texts) return 0;
+        return if (scope.existing(TextQuestions)) |self| self.asked else 0;
+    }
+};
 
 /// Which elements besides the changed one a name's selectors can reach.
 pub const Relation = packed struct(u8) {
@@ -1016,6 +1041,7 @@ const xlink_ns = "http://www.w3.org/1999/xlink";
 const xml_ns = "http://www.w3.org/XML/1998/namespace";
 
 fn readersOf(element: *runtime.Instance, local_name: []const u8, namespace: ?[]const u8, old: ?[]const u8, new: ?[]const u8) Readers {
+    TextQuestions.count(runtime.BrowserScope.ofInstance(element));
     const data = element_data.of(element) orelse return .{ .document = true };
     const element_ns = data.namespaceSlice() orelse "";
     const html = std.mem.eql(u8, element_ns, html_ns);
@@ -2007,6 +2033,7 @@ fn listHolds(list: []const slot_helpers.NodeRef, node: *NodeBase) bool {
 }
 
 fn documentWideElement(element: *runtime.Instance) ?DocumentWide {
+    TextQuestions.count(runtime.BrowserScope.ofInstance(element));
     const data = element_data.of(element) orelse return null;
     const ns = data.namespaceSlice() orelse return null;
     if (!std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml")) return null;
@@ -2066,6 +2093,7 @@ fn metaReachesDocument(data: element_data.View) bool {
 }
 
 fn documentWideParent(element: *runtime.Instance) bool {
+    TextQuestions.count(runtime.BrowserScope.ofInstance(element));
     const data = element_data.of(element) orelse return true;
     const ns = data.namespaceSlice() orelse return false;
     if (!std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml")) return false;
@@ -2131,6 +2159,7 @@ fn textReaders(parent: *NodeBase) TextReaders {
         // themselves, any such slot of its shadow tree may.
         if (node.is_shadow_host and node == parent and hasAutoDirectionSlot(node)) return .document_wide;
         const element = node.registeredInstance() orelse return .document_wide;
+        TextQuestions.count(runtime.BrowserScope.ofInstance(element));
         const data = element_data.of(element) orelse return .document_wide;
         const html = if (data.namespaceSlice()) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false;
         const name = data.localName();
