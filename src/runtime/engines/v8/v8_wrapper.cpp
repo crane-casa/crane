@@ -22632,8 +22632,8 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
 }
 
 /// Hand `isolate`'s promise jobs' own exceptions to the process's
-/// dispatcher, for the isolate's life: once its agent has ended the
-/// dispatcher finds none, and V8, with a listener, prints nothing.
+/// dispatcher, until its agent's end takes the listener off
+/// (v8_Isolate_RemoveProtocolPromiseJobExceptionListener).
 ///
 /// With the isolate entered: V8 keeps the listeners in an array on its heap,
 /// and writes to a heap only on the thread's current isolate (Check failed:
@@ -22642,6 +22642,24 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
 void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
     Isolate::Scope isolate_scope(isolate);
     isolate->AddMessageListener(ProtocolMessageListener);
+}
+
+/// Take that listener off, with the isolate entered as above. What a promise
+/// job ends with from here on is dropped, and not printed either:
+/// Isolate::RemoveMessageListeners leaves the listener's place in V8's list,
+/// empty (15.7.112.43 src/api/api.cc:11172-11192), and V8 prints for a list
+/// with no place in it (src/execution/messages.cc MessageHandler::
+/// ReportMessageNoExceptions).
+///
+/// Not left for the isolate's end to drop: V8 keeps the listener's address in
+/// a Foreign, whose entry holds a segment of the isolate's external pointer
+/// table - 8,192 entries, about 120,000 instructions for every full
+/// collection to sweep - and an agent's end makes eight of those
+/// (protocol_agents.endAgent): 1.09 million of the 13.7 million instructions
+/// of a worker started and stopped.
+void v8_Isolate_RemoveProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    Isolate::Scope isolate_scope(isolate);
+    isolate->RemoveMessageListeners(ProtocolMessageListener);
 }
 
 /// V8's IsJSApiWrapperNativeErrorCallback, asked by Error.isError for an API
