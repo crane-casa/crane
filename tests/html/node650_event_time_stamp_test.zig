@@ -93,7 +93,7 @@ fn everyEvent() !void {
     }
 }
 
-test "an event's timeStamp is on the scale of performance.now(), whichever interface made it" {
+test "an event's timeStamp is a time since its global's time origin, whichever interface made it" {
     try h.onFreshThread(everyEvent);
 }
 
