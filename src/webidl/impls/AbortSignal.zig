@@ -209,6 +209,11 @@ pub fn get_aborted(instance: *runtime.Instance) anyerror!bool {
     return internal.aborted;
 }
 
+/// `get_aborted`, a direct member (codegen direct_members.zig).
+pub fn direct_aborted(state: *const State) error{AskGeneric}!bool {
+    return (state.own._internal orelse return error.AskGeneric).aborted;
+}
+
 /// Getter for reason
 ///
 /// Spec: "return this's abort reason."

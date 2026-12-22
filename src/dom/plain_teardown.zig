@@ -109,7 +109,7 @@ pub const Level = union(enum) {
                 .content = what,
                 .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
                 .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
-                .flags = @bitCast(Flags{ .live = live, .leaf = @intFromBool(what == .text), .element = if (what == .text) 0 else uncustomized }),
+                .flags = @bitCast(Flags{ .live = live, .child_facts = @bitCast(NodeBase.ChildFacts{ .leaf = what == .text }), .element = if (what == .text) 0 else uncustomized }),
             };
         }
     }
@@ -161,7 +161,7 @@ const Flags = packed struct(u64) {
     traces_held: u8 = 0,
     rc_flags: u8 = 0,
     element: u8 = 0,
-    leaf: u8 = 0,
+    child_facts: u8 = 0,
 
     comptime {
         isWordOf(Flags, "node_type");
@@ -184,15 +184,16 @@ fn isWordOf(comptime Packed: type, comptime first: []const u8) void {
 const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) });
 
 /// The bits of the flag bytes that say how a node is freed. Not asked: its node type (its type
-/// answers), whether it was connected (nothing in a teardown reads it), and what the wrapper walk
-/// asks it (`traces_held`: the values behind that bit are in the rare block). And which of the two
-/// unremarkable places an element's registry is in.
+/// answers), whether it was connected (nothing in a teardown reads it), what the wrapper walk
+/// asks it (`traces_held`: the values behind that bit are in the rare block), and what is known of
+/// its children (`child_facts`, but for its leaf bit). And which of the two unremarkable places an
+/// element's registry is in.
 const flags_mask: u64 = @bitCast(Flags{
     .live = 0xff,
     .is_shadow_host = 0xff,
     .rc_flags = 0xff,
     .element = ~@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })),
-    .leaf = 0xff,
+    .child_facts = @bitCast(NodeBase.ChildFacts{ .leaf = true }),
 });
 
 /// The mark a detached tree's root carries (its document counts it): its own to lose.

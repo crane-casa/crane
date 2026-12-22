@@ -63,6 +63,73 @@ fn echoNode(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     }
 }
 
+/// What the wrapper of a platform object that is no node names: true for one whose cache's record says so.
+fn receiverIsObject(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    const link = layout.receiverPlatformLink(isolate, info);
+    const instance: ?*const runtime.Instance = @ptrCast(link.instance());
+    agree((instance != null) == (link.word != 0));
+    if (instance) |object| {
+        agree(@as(*const anyopaque, object) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info));
+        agree(link.isRecord(v8.wrapper_cache_mod.mainRecordOf(object) orelse return agree(false)));
+    }
+    layout.returnBool(isolate, info, instance != null);
+}
+
+/// What `this` is the own wrapper of, compared with the C++ API's instance: 1 a node, 2 another platform object, 0 neither.
+fn whatThis(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    const wrapped = layout.receiverWrapped(isolate, info);
+    const through_api = ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info);
+    // The one object of the C++ read's that is no wrapper of either kind is a realm's global: the frame's says neither.
+    const global = if (through_api) |instance| @as(*const runtime.Instance, @ptrCast(@alignCast(instance))).vtable == &interfaces.Window.vtable else false;
+    agree(if (global) wrapped == .none else instanceOf(wrapped) == through_api);
+    layout.returnInteger(info, kindOf(wrapped));
+}
+
+/// Argument 1 the way a parameter of each type reads it, compared with what v8_FunctionCallbackInfo_ReadArgument says of it:
+/// `kindOf` it, plus 10 for undefined, 20 for null, 30 for a missing one, 40 for false, 50 for true, 60 for a Smi.
+fn whatArgument(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    var read: ffi.ArgumentRead = undefined;
+    var buffer: [8]u8 = undefined;
+    ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, 1, &read, &buffer, buffer.len);
+    const wrapped = layout.wrappedArgument(isolate, info, 1);
+    if (wrapped != .none) agree(read.kind == .object and instanceOf(wrapped) == read.instance);
+    var answer = kindOf(wrapped);
+    switch (layout.nullishArgument(isolate, info, 1)) {
+        .undefined => answer += 10,
+        .null => answer += 20,
+        .missing => answer += 30,
+        .other => {},
+    }
+    if (layout.booleanArgument(isolate, info, 1)) |boolean| {
+        agree(read.kind == .boolean and read.boolean == boolean);
+        answer += if (boolean) 50 else 40;
+    }
+    if (layout.smiArgument(info, 1)) |integer| {
+        agree(read.kind == .number and read.number == @as(f64, @floatFromInt(integer)));
+        answer += 60;
+    }
+    layout.returnInteger(info, answer);
+}
+
+fn kindOf(wrapped: layout.Wrapped) i32 {
+    return switch (wrapped) {
+        .none => 0,
+        .node => 1,
+        .object => 2,
+    };
+}
+
+fn instanceOf(wrapped: layout.Wrapped) ?*const anyopaque {
+    return switch (wrapped) {
+        .none => null,
+        .node => |slot| v8.node_wrappers.instanceOfSlot(@ptrCast(slot orelse return null)),
+        .object => |link| link.instance(),
+    };
+}
+
 /// What each moved constant's comparison said.
 // process-wide: a test's verdicts, set and read by one test at a time
 var noticed: [moved_constants.len]bool = @splat(false);
@@ -70,12 +137,14 @@ var noticed: [moved_constants.len]bool = @splat(false);
 /// The constants a reader can be given wrong and still read memory it owns. A wrong handle offset, or a wrong table,
 /// names memory nobody mapped: the read itself is the fault.
 const moved_constants = [_][]const u8{
-    "argc_index",              "isolate_index",                "return_value_index",   "receiver_index",
-    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset", "map_instance_type_offset",
-    "node_anchor_slot_offset", "true_root_index",
+    "argc_index",              "isolate_index",                "return_value_index",           "receiver_index",
+    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset",         "map_instance_type_offset",
+    "node_anchor_slot_offset", "platform_anchor_link_offset",  "platform_anchor_owner_offset", "true_root_index",
+    "string_length_offset",    "string_characters_offset",
 };
 
-/// Called as `movedReads.call(node, {}, 1)`: each reader on a layout with one constant a word out of place.
+/// Called as `movedReads.call(node, {}, 1, text)` and as `movedReads.call(object, {}, 1, text)`, `object` a [SameObject] child
+/// and `text` a flat String: each reader on a layout with one constant a word out of place.
 fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const isolate = layout.isolateOf(info);
     const frame: [*]usize = @ptrCast(@alignCast(@constCast(info)));
@@ -85,10 +154,19 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         _ = Moved.argumentCount(info);
         inline for (0..4) |slot| _ = Moved.isolateData(isolate, slot);
         _ = Moved.receiverNodeSlot(isolate, info);
-        _ = Moved.nodeArgument(isolate, info, 0);
+        _ = Moved.receiverPlatformLink(isolate, info);
+        _ = Moved.heapObjectArgument(info, 0);
+        _ = Moved.receiverWrapped(isolate, info);
+        _ = Moved.nullishArgument(isolate, info, 0);
+        _ = Moved.booleanArgument(isolate, info, 0);
+        _ = Moved.oneByteArgument(info, 2);
         // A result written a word out of place would be somebody else's word: put it back.
         const kept = frame[0..11].*;
         Moved.returnBool(isolate, info, true);
+        if (comptime !std.mem.eql(u8, name, "receiver_index")) {
+            const object = frame[9];
+            _ = Moved.returnLinkedChild(isolate, info, @ptrCast(&@as(*const usize, &object)), isolate);
+        }
         frame[0..11].* = kept;
     }
 }
@@ -114,7 +192,7 @@ const Install = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt } } ++
+        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject }, .{ "whatThis", whatThis }, .{ "whatArgument", whatArgument } } ++
             if (layout.compared) .{.{ "movedReads", movedReads }} else .{}) |native|
         {
             install(native[0], native[1]) catch |err| {
@@ -210,6 +288,37 @@ test "the receiver of a call is read as the C++ API reads it: a node's own wrapp
     );
 }
 
+test "the receiver of a call is read as the C++ API reads it: any other platform object's own wrapper, or not" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk(objects ++
+        \\const wrappers = ["url", "event", "target", "collection", "tokens", "style"];
+        \\for (const k of wrappers) if (receiverIsObject.call(others[k]) !== true) wrong.push(k);
+        \\for (const k in others) if (!wrappers.includes(k) && receiverIsObject.call(others[k]) !== false) wrong.push(k);
+        \\for (const k in nodes) if (receiverIsObject.call(nodes[k]) !== false) wrong.push(k);
+        \\wrong.length === 0 ? "ok" : wrong.join()
+    );
+}
+
+test "a receiver or an argument is a node's wrapper, another platform object's, or neither, from one look" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk(objects ++
+        \\const wrappers = ["url", "event", "target", "collection", "tokens", "style"];
+        \\const is = (what, k, got, want) => { if (got !== want) wrong.push(what + " " + k + ": " + got + " not " + want); };
+        \\for (const k in nodes) { is("this", k, whatThis.call(nodes[k]), 1); is("argument", k, whatArgument(0, nodes[k]), 1); }
+        \\for (const k in others) {
+        \\  const want = wrappers.includes(k) ? 2 : 0;
+        \\  is("this", k, whatThis.call(others[k]), want); is("argument", k, whatArgument(0, others[k]), want);
+        \\}
+        \\for (const [v, want] of [[undefined, 10], [null, 20], [false, 40], [true, 50], [0, 60], [-1, 60], [1073741823, 60], [-1073741824, 60], [1073741824, 0], [1.5, 0],
+        \\  [NaN, 0], [-0, 0], ["", 0], ["s", 0], [Symbol("y"), 0], [10n, 0]]) is("argument", String(v), whatArgument(0, v), want);
+        \\is("argument", "missing", whatArgument(0), 30);
+        \\is("argument", "none at all", whatArgument(), 30);
+        \\wrong.length === 0 ? "ok" : wrong.join()
+    );
+}
+
 test "a constant a word out of place is noticed by the comparison with the C++ API, whichever read has it" {
     if (!layout.compared) return error.SkipZigTest;
     const page = try Page.open();
@@ -218,7 +327,8 @@ test "a constant a word out of place is noticed by the comparison with the C++ A
     // Of every kind of node: a type read from the wrong word of a map is part of a pointer, and is an API object's by
     // chance once in some sixty maps. Each kind of node has a map of its own.
     try page.expectOk(objects ++
-        \\for (const k in nodes) movedReads.call(nodes[k], {}, 1);
+        \\for (const k in nodes) movedReads.call(nodes[k], {}, 1, 'sixteen letters.');
+        \\movedReads.call(others.tokens, {}, 1, 'sixteen letters.');
         \\"ok"
     );
     for (noticed, moved_constants) |was, name| {

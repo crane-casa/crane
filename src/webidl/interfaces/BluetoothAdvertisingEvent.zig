@@ -238,13 +238,16 @@ pub const BluetoothAdvertisingEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_device(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_device orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_device_generation)) cached else null;
+    }
+
     pub fn get_device(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_device) @compileError("BluetoothAdvertisingEventImpl declares no get_device: BluetoothAdvertisingEvent.device is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_device) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_device_generation)) return cached;
-        }
+        if (kept_device(state)) |cached| return cached;
         const value = try BluetoothAdvertisingEventImpl.get_device(instance);
         try @import("dom").same_object_cache.made(instance, value, "device", .impl_keeps);
         state.own.cached_device = value;
@@ -278,13 +281,16 @@ pub const BluetoothAdvertisingEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_manufacturerData(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_manufacturerData orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_manufacturerData_generation)) cached else null;
+    }
+
     pub fn get_manufacturerData(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_manufacturerData) @compileError("BluetoothAdvertisingEventImpl declares no get_manufacturerData: BluetoothAdvertisingEvent.manufacturerData is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_manufacturerData) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_manufacturerData_generation)) return cached;
-        }
+        if (kept_manufacturerData(state)) |cached| return cached;
         const value = try BluetoothAdvertisingEventImpl.get_manufacturerData(instance);
         try @import("dom").same_object_cache.made(instance, value, "manufacturerData", .impl_keeps);
         state.own.cached_manufacturerData = value;
@@ -293,13 +299,16 @@ pub const BluetoothAdvertisingEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_serviceData(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_serviceData orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceData_generation)) cached else null;
+    }
+
     pub fn get_serviceData(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_serviceData) @compileError("BluetoothAdvertisingEventImpl declares no get_serviceData: BluetoothAdvertisingEvent.serviceData is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_serviceData) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceData_generation)) return cached;
-        }
+        if (kept_serviceData(state)) |cached| return cached;
         const value = try BluetoothAdvertisingEventImpl.get_serviceData(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceData", .impl_keeps);
         state.own.cached_serviceData = value;

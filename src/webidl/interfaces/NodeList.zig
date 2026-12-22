@@ -184,6 +184,11 @@ pub const NodeList = struct {
         return try NodeListImpl.call_item(instance, index);
     }
 
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_length = NodeListImpl.direct_length;
+    pub const direct_item = NodeListImpl.direct_item;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

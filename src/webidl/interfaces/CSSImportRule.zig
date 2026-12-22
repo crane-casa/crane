@@ -198,13 +198,16 @@ pub const CSSImportRule = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=mediaText]
+    pub inline fn kept_media(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_media orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_media_generation)) cached else null;
+    }
+
     pub fn get_media(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_media) @compileError("CSSImportRuleImpl declares no get_media: CSSImportRule.media is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_media) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_media_generation)) return cached;
-        }
+        if (kept_media(state)) |cached| return cached;
         const value = try CSSImportRuleImpl.get_media(instance);
         try @import("dom").same_object_cache.made(instance, value, "media", .per_miss);
         state.own.cached_media = value;

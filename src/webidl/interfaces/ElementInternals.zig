@@ -503,13 +503,16 @@ pub const ElementInternals = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_states(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_states orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_states_generation)) cached else null;
+    }
+
     pub fn get_states(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_states) @compileError("ElementInternalsImpl declares no get_states: ElementInternals.states is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_states) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_states_generation)) return cached;
-        }
+        if (kept_states(state)) |cached| return cached;
         const value = try ElementInternalsImpl.get_states(instance);
         try @import("dom").same_object_cache.made(instance, value, "states", .impl_keeps);
         state.own.cached_states = value;

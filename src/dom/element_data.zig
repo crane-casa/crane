@@ -1053,7 +1053,7 @@ pub const View = struct {
     /// the list through the header's index (lane nd2 N3), BORROWED: the
     /// value record's bytes - valid until that attribute next changes.
     /// Blink's Element::GetIdAttribute reads the attribute the same way.
-    pub fn idValue(self: View) []const u8 {
+    pub inline fn idValue(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
         return list.valueAt(self, self.valuesTable(), list.id_index, id_name);
     }
@@ -1068,7 +1068,7 @@ pub const View = struct {
     /// The class attribute's value in no namespace, or "": what the class
     /// selector, classList and getElementsByClassName read. Borrowed, like
     /// `idValue`.
-    pub fn classValue(self: View) []const u8 {
+    pub inline fn classValue(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
         return list.valueAt(self, self.valuesTable(), list.class_index, class_name);
     }
@@ -1446,6 +1446,19 @@ pub inline fn ofNode(node: *const NodeBase) ?View {
     return view;
 }
 
+/// `ofNode` of a node its caller KNOWS is an element: a direct member's receiver, whose interface elements alone
+/// implement (engines/v8 direct_members.zig). No type to test again, and no optional to build, which put the view in
+/// memory and read it back (`NodeReader.viewOf`): 53 instructions of `el.id` (lane bind621, GitHub #621).
+pub inline fn ofElement(node: *const NodeBase) View {
+    if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
+    const instance = node.instance();
+    const layout = &implementation.read().*.?;
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset());
+    const view: View = .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) };
+    if (debug_checks) checkOfNode(instance, view);
+    return view;
+}
+
 /// `ofNode` for a reader of many elements of ONE Browser in one step - a
 /// DOM query's walk, a style resolution's candidate rules (lane sel667,
 /// GitHub #672, [ruling sel667-3] B3a): the installed offsets composed and
@@ -1486,6 +1499,19 @@ pub const NodeReader = struct {
         const read: View = .{ .data = data, .name = data.name, .scope = self.scope };
         if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);
         return read;
+    }
+
+    /// `viewOf(node).classId()`, with no view made: a walk that asks each
+    /// element for its class value alone (closest()'s, lane sel667 round 6).
+    pub inline fn classIdOf(self: NodeReader, node: *const NodeBase) ValueId {
+        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const list = data.attrs orelse return .empty;
+        const index = list.class_index;
+        if (index == AttributeList.no_index) return .empty;
+        if (index == AttributeList.saturated_index) return self.viewOf(node).classId();
+        const id = list.items()[index].value;
+        if (debug_checks) invariant.assert(id == self.viewOf(node).classId(), @src());
+        return id;
     }
 };
 

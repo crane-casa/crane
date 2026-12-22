@@ -80,13 +80,16 @@ pub const NavigatorPlugins = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_plugins(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_plugins orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) cached else null;
+    }
+
     pub fn get_plugins(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_plugins) @compileError("NavigatorPluginsImpl declares no get_plugins: NavigatorPlugins.plugins is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_plugins) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) return cached;
-        }
+        if (kept_plugins(state)) |cached| return cached;
         const value = try NavigatorPluginsImpl.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .per_miss);
         state.own.cached_plugins = value;
@@ -95,13 +98,16 @@ pub const NavigatorPlugins = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_mimeTypes(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_mimeTypes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mimeTypes_generation)) cached else null;
+    }
+
     pub fn get_mimeTypes(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_mimeTypes) @compileError("NavigatorPluginsImpl declares no get_mimeTypes: NavigatorPlugins.mimeTypes is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mimeTypes) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mimeTypes_generation)) return cached;
-        }
+        if (kept_mimeTypes(state)) |cached| return cached;
         const value = try NavigatorPluginsImpl.get_mimeTypes(instance);
         try @import("dom").same_object_cache.made(instance, value, "mimeTypes", .per_miss);
         state.own.cached_mimeTypes = value;

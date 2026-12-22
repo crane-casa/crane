@@ -1343,6 +1343,10 @@ pub const HTMLElement = struct {
     pub const set_style = mixins.ElementCSSInlineStyle.set_style;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_attributeStyleMap(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .attribute_style_map);
+    }
+
     pub fn get_attributeStyleMap(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // [SameObject] - Return the instance the element's rare data keeps
         if (@import("dom").same_object_cache.elementGet(instance, .attribute_style_map)) |cached| {
@@ -1694,6 +1698,10 @@ pub const HTMLElement = struct {
     pub const set_virtualKeyboardPolicy = mixins.ElementContentEditable.set_virtualKeyboardPolicy;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_dataset(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .dataset);
+    }
+
     pub fn get_dataset(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // [SameObject] - Return the instance the element's rare data keeps
         if (@import("dom").same_object_cache.elementGet(instance, .dataset)) |cached| {

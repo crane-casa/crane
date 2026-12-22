@@ -379,13 +379,16 @@ pub const SVGPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_pathLength(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_pathLength orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pathLength_generation)) cached else null;
+    }
+
     pub fn get_pathLength(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_pathLength) @compileError("SVGPathElementImpl declares no get_pathLength: SVGPathElement.pathLength is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_pathLength) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pathLength_generation)) return cached;
-        }
+        if (kept_pathLength(state)) |cached| return cached;
         const value = try SVGPathElementImpl.get_pathLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "pathLength", .per_miss);
         state.own.cached_pathLength = value;
