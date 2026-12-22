@@ -127,8 +127,31 @@ const CallbackRealm = struct {
         return realmRunnable(self.realm orelse return true);
     }
 
-    /// `runnable` for `realm` (`invokeDirect`'s refusal too).
+    /// `runnable` for `realm` (`invokeDirect`'s refusal too): one compare
+    /// while the realm's Browser's activity epoch stands where it was found
+    /// (runtime.ActivityMemo.callbacks_run; lane evt657 round 4, GitHub
+    /// #657: finding it looked the realm up in its agent's and, for a
+    /// frame's, walked the Browser's navigables, on every callback). Only
+    /// "it may run" is kept. The epoch moves with a realm's parent and its
+    /// detached record (protocol_realms.activityChanged) and with its
+    /// document's activity.
     fn realmRunnable(realm: Context) bool {
+        const scope = realm.browser_scope orelse return findRunnable(realm);
+        const epoch = scope.activityEpoch();
+        if (false and realm.activity.epoch == epoch and realm.activity.callbacks_run) { // Not wired yet.
+            if (comptime builtin.mode == .debug) {
+                invariant.assert(findRunnable(realm), @src());
+                if (protocol_agents.fastRecordOf(@ptrCast(@alignCast(realm.agent orelse return true)))) |record| record.read_path_counts.callback_runnable_kept += 1;
+            }
+            return true;
+        }
+        if (!findRunnable(realm)) return false;
+        realm.activity.at(epoch).callbacks_run = true;
+        return true;
+    }
+
+    /// `realmRunnable`, found.
+    fn findRunnable(realm: Context) bool {
         switch (protocol_realms.frameRunState(realm)) {
             .detached => return false,
             // Only a frame's realm stays attached after its document is

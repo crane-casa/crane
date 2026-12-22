@@ -22304,6 +22304,19 @@ uintptr_t v8_Value_FunctionRealmId(Isolate* isolate, Global<Value>* value, bool*
     return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
 }
 
+/// Whether `value` is a function whose code is a script's. V8 answers a
+/// script id for such a function (Function::ScriptId reads the function's
+/// SharedFunctionInfo's Script) and kNoScriptId for a function with no
+/// Script: a built-in's, one made from a FunctionTemplate (a platform
+/// object's operation), a WebAssembly export's; a bound function and a
+/// callable proxy are no JSFunction, and answer it too.
+bool v8_Value_IsScriptFunction(Isolate* isolate, Global<Value>* value) {
+    if (!isolate || !value || value->IsEmpty()) return false;
+    HandleScope handle_scope(isolate);
+    Local<Value> held = value->Get(isolate);
+    return held->IsFunction() && held.As<Function>()->ScriptId() != UnboundScript::kNoScriptId;
+}
+
 /// The one call's inputs and outputs (protocol_callbacks.DirectCall, an
 /// extern struct of the same fields in this order).
 struct CraneCallbackCall {

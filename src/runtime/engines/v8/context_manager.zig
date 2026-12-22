@@ -1320,6 +1320,9 @@ fn retireEntry(state: *Realms, entry: *ContextEntry) void {
     entry.runtime_ctx.clearV8WrapperCacheStorage();
     entry.runtime_ctx.engine_ctx = null;
     entry.runtime_ctx.engine_gone = true;
+    // Its document is not fully active from here on (runtime.BrowserScope.
+    // activity_epoch).
+    if (entry.runtime_ctx.browser_scope) |scope| scope.activityChanged();
     entry.runtime_ctx.realm = null;
     entry.runtime_ctx.event_loop = null;
     entry.runtime_ctx.timer = null;

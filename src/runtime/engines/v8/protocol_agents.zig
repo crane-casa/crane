@@ -235,8 +235,12 @@ pub const ReadPathCounts = struct {
     /// Lane evt657 round 3: one-call invokes made with the callback's context
     /// already the entered and current one - no Context::Scope of their own.
     callback_context_reentries_skipped: DebugCount = debug_zero,
+    /// Lane evt657 round 4: callbacks whose realm was known to be able to run
+    /// one (runtime.ActivityMemo.callbacks_run), with neither the realm's
+    /// state nor its document's activity looked up.
+    callback_runnable_kept: DebugCount = debug_zero,
 
-    /// Round 3's counters are nothing outside Debug ([ruling evt657-11]):
+    /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
     pub const DebugCount = if (builtin.mode == .debug) u64 else void;
     const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};

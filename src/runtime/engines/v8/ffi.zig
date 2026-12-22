@@ -4553,6 +4553,7 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// functions and proxies), with no handle made; 0 for none, `revoked_proxy`
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
+pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
 pub const CallbackCall = extern struct {
     isolate: *Isolate,

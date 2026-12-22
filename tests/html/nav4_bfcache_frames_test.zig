@@ -230,6 +230,51 @@ test "a page with a frame is kept with its frame, and a traversal back shows bot
     try testing.expect(turns < 200);
 }
 
+test "evt657 r4: a kept answer about a page and its frame ends as the cache takes the page, gives it back and evicts it" {
+    // Lane evt657 round 4 (GitHub #657): "fully active" is kept on the realm
+    // until the Browser's activity epoch moves; the cache's store, take and
+    // eviction each change it for the page's documents and Windows and for
+    // its frames', whose navigables say nothing of it.
+    const activityOf = struct {
+        fn of(window: *runtime.Instance) dom.document_activity.Activity {
+            return dom.document_activity.activity(window, runtime.SlabAllocator.generationOf(window));
+        }
+    }.of;
+    const fixture = try Fixture.start(.{ .back_forward_cache_ttl_seconds = 1 });
+    defer fixture.stop();
+    const bc = try fixture.openTop();
+    const top_a = activeRealm(bc).?;
+    const frame_a = frameRealm(bc).?;
+    const top_window: *runtime.Instance = @ptrCast(@alignCast(top_a.getRealm().?.global_object.?));
+    const frame_window: *runtime.Instance = @ptrCast(@alignCast(frame_a.getRealm().?.global_object.?));
+    const dispatch = "globalThis.n = 0; addEventListener('ping', () => { n++; }); for (let i = 0; i < 3; i++) dispatchEvent(new Event('ping')); String(n)";
+    for ([_]*runtime.Instance{ top_window, frame_window }) |window| {
+        try expectIn(window.ctx, dispatch, "3");
+        try testing.expectEqual(.fully_active, activityOf(window));
+        try testing.expect(dom.document_activity.knownActiveWindow(window.ctx) != null);
+    }
+    try fixture.goTo(bc, "location.href = '/b.html'", "/b.html");
+    try testing.expectEqual(@as(usize, 1), fixture.cached());
+    for ([_]*runtime.Instance{ top_window, frame_window }) |window| {
+        try testing.expect(dom.document_activity.knownActiveWindow(window.ctx) == null);
+        try testing.expectEqual(.inactive, activityOf(window));
+        // Not fully active: DOM inner invoke steps 2.6-2.8 skip its listener.
+        try expectIn(window.ctx, "dispatchEvent(new Event('ping')); String(n)", "3");
+    }
+    try fixture.goTo(bc, "history.back()", "/top.html");
+    try testing.expectEqual(top_a, activeRealm(bc).?);
+    for ([_]*runtime.Instance{ top_window, frame_window }) |window| {
+        try testing.expectEqual(.fully_active, activityOf(window));
+        try expectIn(window.ctx, "dispatchEvent(new Event('ping')); String(n)", "4");
+    }
+    const generations = [_]u64{ runtime.SlabAllocator.generationOf(top_window), runtime.SlabAllocator.generationOf(frame_window) };
+    try fixture.goTo(bc, "location.href = '/c.html'", "/c.html");
+    try testing.expectEqual(@as(usize, 1), fixture.cached());
+    try fixture.awaitEmptyCache();
+    try testing.expectEqual(.gone, dom.document_activity.activity(top_window, generations[0]));
+    try testing.expectEqual(.gone, dom.document_activity.activity(frame_window, generations[1]));
+}
+
 test "a kept page with a frame leaves the cache with its frame: by time to live, and with the Browser's end" {
     {
         const fixture = try Fixture.start(.{ .back_forward_cache_ttl_seconds = 1 });

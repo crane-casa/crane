@@ -270,9 +270,32 @@ pub const Kind = enum(u1) { listener, handler };
 /// ("This does not deactivate the event handler").
 pub const HandlerValue = enum(u2) { none, compiled, raw };
 
-/// The highest id a listener can have: ids come from EventTarget's
-/// process-wide counter, from 1.
-pub const max_id = std.math.maxInt(u56);
+/// A listener's id: from EventTarget's process-wide counter, from 1.
+pub const Id = u54;
+
+/// The highest id a listener can have.
+pub const max_id = std.math.maxInt(Id);
+
+/// Whether a listener's callback is a script function of its callback
+/// context's realm: then the function's realm - which DOM inner invoke asks
+/// before every call - is `Listener.context`, with nothing looked up (lane
+/// evt657 round 4, GitHub #657). Found once, before the listener's first
+/// call. It cannot change: the callback is this one object for the
+/// listener's life (an event handler's new value starts at `unknown`
+/// again), and a function's [[Realm]] and its code are fixed when it is
+/// made (ECMA-262 OrdinaryFunctionCreate).
+pub const ScriptCallback = enum(u2) {
+    /// Not asked yet.
+    unknown,
+    /// A function whose code is a script's (engine.isScriptFunction: not a
+    /// bound function, a proxy, a built-in function or a platform object's
+    /// operation - another window's postMessage), made in the realm
+    /// `Listener.context` names.
+    of_context,
+    /// Anything else: an object with a handleEvent, a function of another
+    /// realm, the kinds above. Its realm is looked up at each call.
+    other,
+};
 
 pub const Bits = packed struct(u64) {
     /// Unique in the process, and increasing along a list: a listener is
@@ -280,7 +303,7 @@ pub const Bits = packed struct(u64) {
     /// another. An event handler's listener keeps its id while its value is
     /// replaced; a handler deactivated and activated again is a new listener
     /// with a new id.
-    id: u56,
+    id: Id,
     /// capture (a boolean, initially false)
     capture: bool = false,
     /// passive, resolved when the listener is added ("add an event
@@ -302,6 +325,8 @@ pub const Bits = packed struct(u64) {
     /// walk's trace_held_nodes) - not a strong hold. A realm's global and a
     /// lazily made entry keep strong holds (EventTarget's `Kept`).
     traced: bool = false,
+    /// A listener's callback (`kind` listener only).
+    script: ScriptCallback = .unknown,
 };
 
 /// One event listener (DOM 2.7), 32 bytes, BY VALUE: what the list hands
@@ -525,6 +550,15 @@ pub const List = struct {
         return old;
     }
 
+    /// Record what the callback of the listener visited last - `next`'s last
+    /// answer, with nothing run since - is (`Bits.script`).
+    pub fn setScriptCallback(self: List, cursor: Cursor, id: Id, script: ScriptCallback) void {
+        const header = self.header orelse return;
+        if (cursor.index == 0 or cursor.index > header.len) return;
+        const listener = &entries(header)[cursor.index - 1];
+        if (listener.bits.id == id) listener.bits.script = script;
+    }
+
     /// Forget every listener, keeping the block (its owner has released
     /// what they owned).
     pub fn clearRetainingCapacity(self: *List) void {
@@ -541,14 +575,14 @@ pub const List = struct {
 
     /// The index of the listener whose id is `id`, if it is still in the
     /// list: ids increase along it, so a binary search.
-    pub fn indexOfId(self: List, id: u56) ?usize {
+    pub fn indexOfId(self: List, id: Id) ?usize {
         if (id == 0) return null;
         return firstAfter(self.view(), id - 1, id);
     }
 
     /// The index of the first listener whose id is greater than `after`,
     /// if that id is at most `limit`.
-    fn firstAfter(items: []const Listener, after: u56, limit: u56) ?usize {
+    fn firstAfter(items: []const Listener, after: Id, limit: Id) ?usize {
         var low: usize = 0;
         var high: usize = items.len;
         while (low < high) {
@@ -599,24 +633,26 @@ pub const List = struct {
         return .{ .limit = items[items.len - 1].bits.id };
     }
 
-    /// The next listener of the clone `cursor` walks, BY VALUE, or null at
-    /// its end. Reads the list as it is now: the caller may have run script
-    /// since the last call.
-    pub fn next(self: List, cursor: *Cursor) ?Listener {
+    /// The next listener of the clone `cursor` walks, or null at its end.
+    /// Reads the list as it is now: the caller may have run script since the
+    /// last call. BORROWED: in place, valid until the list next changes - the
+    /// caller tells a listener's type and phase through it, and copies one it
+    /// calls before anything can run.
+    pub inline fn next(self: List, cursor: *Cursor) ?*const Listener {
         const items = self.view();
-        var index: usize = cursor.index;
-        // The list shifted under the walk - a listener at or before the last
-        // one visited was removed - or nothing was visited yet: find the
-        // place again by id.
-        if (index == 0 or index > items.len or items[index - 1].bits.id != cursor.last) {
-            index = firstAfter(items, cursor.last, cursor.limit) orelse return null;
-        } else if (index == items.len or items[index].bits.id > cursor.limit) {
-            return null;
-        }
-        const listener = items[index];
-        cursor.index = index + 1;
-        cursor.last = listener.bits.id;
-        return listener;
+        const index = cursor.index;
+        // Nothing visited yet is the list's first listener (its id is above
+        // 0). Otherwise the list may have shifted under the walk - a listener
+        // at or before the last one visited was removed: the place is found
+        // again by id.
+        if (index != 0 and (index > items.len or items[index - 1].bits.id != cursor.last)) return nextById(items, cursor);
+        if (index == items.len or items[index].bits.id > cursor.limit) return null;
+        return cursor.visit(items, index);
+    }
+
+    fn nextById(items: []const Listener, cursor: *Cursor) ?*const Listener {
+        @branchHint(.cold);
+        return cursor.visit(items, firstAfter(items, cursor.last, cursor.limit) orelse return null);
     }
 };
 
@@ -632,15 +668,16 @@ pub const DispatchCounts = struct {
         /// Path items invoke visited with no listener and no local step:
         /// returned from before currentTarget and inner invoke.
         listless_visits: std.atomic.Value(u64) = .init(0),
-        /// targetGlobal's window found for a document (inner invoke step
-        /// 2.6): once per inner invoke and node document, not per listener.
-        target_window_lookups: std.atomic.Value(u64) = .init(0),
+        /// A listener's callback realm asked of the engine: once per
+        /// listener for a script function of its callback context's realm
+        /// (`ScriptCallback`), at every call for any other.
+        listener_realm_lookups: std.atomic.Value(u64) = .init(0),
         /// Listeners whose owned type was told apart from the event's by its
         /// length and first word, with no byte compare.
         type_word_rejects: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, target_window_lookups, type_word_rejects };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};
@@ -650,8 +687,13 @@ pub const DispatchCounts = struct {
 
     /// Count one `counter` for `instance`'s Browser. Debug builds only.
     pub inline fn count(instance: *const runtime.Instance, comptime counter: Counter) void {
+        if (comptime builtin.mode == .debug) countIn(instance.ctx, counter);
+    }
+
+    /// `count` for `realm`'s Browser (none for a null realm).
+    pub inline fn countIn(realm: ?runtime.Context, comptime counter: Counter) void {
         if (comptime builtin.mode == .debug) {
-            const scope = instance.ctx.browser_scope orelse return;
+            const scope = (realm orelse return).browser_scope orelse return;
             const self = scope.of(DispatchCounts) catch return;
             _ = @field(self.counts, @tagName(counter)).fetchAdd(1, .monotonic);
         }
@@ -677,10 +719,18 @@ comptime {
 pub const Cursor = struct {
     /// One past the listener visited last, when the list has not shifted.
     index: usize = 0,
-    /// The id of the listener visited last; 0 before the first.
-    last: u56 = 0,
+    /// The id of the listener visited last; 0 (and `index` 0) before the
+    /// first.
+    last: Id = 0,
     /// The clone's last listener's id.
-    limit: u56,
+    limit: Id,
+
+    inline fn visit(self: *Cursor, items: []const Listener, index: usize) *const Listener {
+        const listener = &items[index];
+        self.index = index + 1;
+        self.last = listener.bits.id;
+        return listener;
+    }
 };
 
 comptime {
@@ -693,11 +743,11 @@ comptime {
 
 const testing = std.testing;
 
-fn testListener(id: u56, @"type": EventType) Listener {
+fn testListener(id: Id, @"type": EventType) Listener {
     return .{ .type = @"type", .object = @ptrFromInt(id * 16), .context = null, .bits = .{ .id = id } };
 }
 
-fn ids(list: List, buffer: []u56) []u56 {
+fn ids(list: List, buffer: []Id) []Id {
     for (list.view(), 0..) |listener, i| buffer[i] = listener.bits.id;
     return buffer[0..list.len()];
 }
@@ -770,9 +820,9 @@ test "removeAt keeps the order of the rest; indexOfId finds by id" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
     for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id * 10), try EventType.init(testing.allocator, "click")));
-    var buffer: [8]u56 = undefined;
+    var buffer: [8]Id = undefined;
     _ = list.removeAt(2);
-    try testing.expectEqualSlices(u56, &.{ 10, 20, 40, 50, 60 }, ids(list, &buffer));
+    try testing.expectEqualSlices(Id, &.{ 10, 20, 40, 50, 60 }, ids(list, &buffer));
     try testing.expectEqual(@as(?usize, 2), list.indexOfId(40));
     try testing.expectEqual(@as(?usize, null), list.indexOfId(30));
     try testing.expectEqual(@as(?usize, 4), list.indexOfId(60));
@@ -785,11 +835,11 @@ test "the clone visits the listeners present when it was taken, in order, and no
     defer list.deinit(testing.allocator);
     for (1..4) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
     var cursor = list.clone().?;
-    try testing.expectEqual(@as(u56, 1), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 1), list.next(&cursor).?.bits.id);
     // Appended during the walk - the list reallocates and moves.
     for (4..20) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
-    try testing.expectEqual(@as(u56, 2), list.next(&cursor).?.bits.id);
-    try testing.expectEqual(@as(u56, 3), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 2), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 3), list.next(&cursor).?.bits.id);
     try testing.expect(list.next(&cursor) == null);
     try testing.expect(list.next(&cursor) == null);
 }
@@ -799,15 +849,15 @@ test "the clone skips a listener removed before it is reached, and survives the 
     defer list.deinit(testing.allocator);
     for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
     var cursor = list.clone().?;
-    try testing.expectEqual(@as(u56, 1), list.next(&cursor).?.bits.id);
-    try testing.expectEqual(@as(u56, 2), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 1), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 2), list.next(&cursor).?.bits.id);
     // The current one (a once listener, or one removing itself) and one ahead.
     _ = list.removeAt(list.indexOfId(2).?);
     _ = list.removeAt(list.indexOfId(4).?);
-    try testing.expectEqual(@as(u56, 3), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 3), list.next(&cursor).?.bits.id);
     // One behind: the list shifts left under the walk.
     _ = list.removeAt(list.indexOfId(1).?);
-    try testing.expectEqual(@as(u56, 5), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 5), list.next(&cursor).?.bits.id);
     // Removed and appended again: a new listener, past the clone.
     _ = list.removeAt(list.indexOfId(6).?);
     try list.append(testing.allocator, testListener(7, try EventType.init(testing.allocator, "click")));
@@ -845,7 +895,7 @@ test "an event handler's listener keeps its place and id when its value is repla
     const old = list.replaceAt(index, replacement);
     try testing.expectEqual(handler.object, old.object);
     const reached = list.next(&cursor).?;
-    try testing.expectEqual(@as(u56, 2), reached.bits.id);
+    try testing.expectEqual(@as(Id, 2), reached.bits.id);
     try testing.expectEqual(replacement.object, reached.object);
 }
 

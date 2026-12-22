@@ -33,6 +33,7 @@ const ffi = v8.ffi;
 const fixture = @import("evt657_page.zig");
 
 const DispatchCounts = dom.event_listener_list.DispatchCounts;
+const document_activity = dom.document_activity;
 
 fn domCount(page: *fixture.Page, comptime counter: DispatchCounts.Counter) u64 {
     return DispatchCounts.read(page.browser, counter);
@@ -113,21 +114,26 @@ test "evt657 r3: a dispatch through targets with no listener returns from each v
 }
 
 // ----------------------------------------------------------------------------
-// Change 3: targetGlobal's window, once per node document
+// Change 3: targetGlobal, asked for each listener off the node document
 // ----------------------------------------------------------------------------
 
-test "evt657 r3: inner invoke finds the target's window once for its listeners, and finds it again after the target is adopted" {
+test "evt657 r3: inner invoke asks the target's node document's global before each listener, and the new one's after the target is adopted" {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm,
         \\globalThis.el = document.body.appendChild(document.createElement('div'));
         \\globalThis.seen = [];
         \\for (let k = 0; k < 4; k++) el.addEventListener('ping', () => seen.push(k));
+        \\el.addEventListener('warm', () => {});
+        \\el.dispatchEvent(new Event('warm'));
         \\'ok'
     );
-    const before = domCount(&page, .target_window_lookups);
+    // Round 4 keeps whether a realm's Window is fully active on the realm
+    // (dom.document_activity), so a dispatch finds nothing at all where round
+    // 3 looked the window up once per inner invoke.
+    const found = document_activity.Counts.read(page.browser, .found);
     try fixture.expect(page.realm, "el.dispatchEvent(new Event('ping')); seen.join('')", "0123");
-    if (builtin.mode == .debug) try testing.expectEqual(before + 1, domCount(&page, .target_window_lookups));
+    try testing.expectEqual(found, document_activity.Counts.read(page.browser, .found));
     // A listener that adopts the target into another document: the next
     // listener's targetGlobal is the new node document's (DOM inner invoke
     // step 2.6, per listener). A document made by createHTMLDocument is the
@@ -141,7 +147,7 @@ test "evt657 r3: inner invoke finds the target's window once for its listeners, 
         \\moved.dispatchEvent(new Event('ping'));
         \\log.join(' ')
     , "a b:true");
-    if (builtin.mode == .debug) try testing.expectEqual(before + 3, domCount(&page, .target_window_lookups));
+    try testing.expectEqual(found, document_activity.Counts.read(page.browser, .found));
 }
 
 // ----------------------------------------------------------------------------

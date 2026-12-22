@@ -1878,6 +1878,19 @@ pub inline fn functionRealm(value: JSValue) ?Context {
     return impl.functionRealm(value);
 }
 
+/// Whether `value` is a function whose code is a script's: an ECMAScript
+/// function object script made, whose [[Realm]] is `functionRealm(value)`
+/// for as long as it lives. False for every other callable - a bound
+/// function, a Proxy, a built-in function, a platform object's operation
+/// (another window's postMessage) - whose code is not script, so that a
+/// caller who keeps "yes" keeps it only for a function that runs in its own
+/// realm and is its own incumbent (lane evt657 round 4, GitHub #657).
+/// BORROWED; runs no script.
+pub inline fn isScriptFunction(value: JSValue) bool {
+    comptime gate(.exact_function_realm, "isScriptFunction");
+    return impl.isScriptFunction(value);
+}
+
 /// Bind a Window's timers and animation frames on `realm`'s global (and on
 /// its frames' as they are created); the host keeps their state.
 /// `operations` BORROWED until the realm is destroyed.

@@ -169,6 +169,14 @@ pub fn isDetached(realm: Context) bool {
     return state.detached != null;
 }
 
+/// A realm's parent, its detached record or its engine context changed, which
+/// says whether it may run a callback (`frameRunState`) and whether its
+/// document can be fully active: its Browser's activity epoch moves
+/// (runtime.BrowserScope.activity_epoch, the duty of every such write).
+fn activityChanged(realm: Context) void {
+    if (realm.browser_scope) |scope| scope.activityChanged();
+}
+
 /// `isDetached` and `isAttachedFrame` in one lookup of the realm's state
 /// (lane evt657, GitHub #665): a callback's refusal check asks both on every
 /// call.
@@ -528,6 +536,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
         // ends a popup.
         if (old_state.parent == null and !old_state.auxiliary) {
             old_state.parent = realm;
+            activityChanged(realm);
             state.children.appendAssumeCapacity(predecessor_realm.?);
         }
     }
@@ -1181,6 +1190,7 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     notifyContextDisposed(state.isolate, context, state);
     ffi.v8_Context_SetWeak(context, record, realmCollected);
     state.detached = record;
+    activityChanged(realm);
     // A navigation gave a MAIN frame's navigable a new Window - this realm's
     // WindowProxy went on to it, so the frame is reused (Blink's
     // WindowProxy::kFrameWillBeReused): the agent's next engine-task step
@@ -1218,6 +1228,7 @@ fn realmCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     // Every liveness test reads "ended" from here.
     record.realm.engine_ctx = null;
     record.realm.engine_gone = true;
+    activityChanged(record.realm);
     if (record.realm.realm) |r| r.engine_realm = null;
     // And its wrapper cache keeps what the collector took with the realm
     // until the realm's end (WrapperCache.realm_collected says why).
@@ -1266,6 +1277,7 @@ fn passChildrenToParent(realm: Context) void {
         parent_state.children.appendAssumeCapacity(child);
         if (realms.get(child)) |child_state| child_state.parent = parent;
     }
+    activityChanged(realm);
     state.children.clearRetainingCapacity();
 }
 
@@ -1534,6 +1546,17 @@ pub fn functionRealm(value: JSValue) ?Context {
     }
     var revoked = false;
     return realmOfOwnedContext(ffi.v8_Value_GetFunctionRealm(handle, &revoked));
+}
+
+/// Whether `value` is a function whose code is a script's (engine protocol:
+/// isScriptFunction): V8 names the script of one, and none for any other.
+pub fn isScriptFunction(value: JSValue) bool {
+    const handle: *ffi.Value = switch (value) {
+        .handle => |h| @ptrCast(@alignCast(h.ptr)),
+        else => return false,
+    };
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
+    return ffi.v8_Value_IsScriptFunction(isolate, handle);
 }
 
 // ============================================================================

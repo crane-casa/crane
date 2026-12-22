@@ -158,6 +158,43 @@ pub const ConsoleState = struct {
     }
 };
 
+/// What a realm knows about its own activity (lane evt657 round 4, GitHub
+/// #657): the answers last found, good while its Browser's activity epoch is
+/// still `epoch` (BrowserScope.activity_epoch, which says what moves it).
+/// Only "yes" is kept - fully active, may run a callback: a "no" is rare and
+/// is found again. Read and filled by dom.document_activity and, for
+/// `callbacks_run`, by the engine adapter's callback check; no one else
+/// reads it. On the realm's own thread.
+pub const ActivityMemo = struct {
+    /// The epoch the answers below were found at; 0, which no epoch is,
+    /// before the first.
+    epoch: u64 = 0,
+    /// The realm's global object, when it is a Window whose associated
+    /// Document was fully active then; null when that is not known.
+    window: ?*anyopaque = null,
+    /// The Document of this realm that was fully active then, and its slab
+    /// generation; null when that is not known.
+    ///
+    /// Why the address of a Document freed since is never believed when a
+    /// new one takes it: a Document leaves its window, is destroyed or loses
+    /// its place as a navigable's active document before it can be freed,
+    /// and each of those moves the epoch first, so `epoch` is over by the
+    /// time the slot is given out again. The generation is the second
+    /// answer: the slab gives a slot a new one with each object.
+    document: ?*anyopaque = null,
+    document_generation: u64 = 0,
+    /// Whether a callback of this realm might run then: its realm was not
+    /// detached, and its Window's Document could still be fully active
+    /// (v8 protocol_callbacks.realmRunnable).
+    callbacks_run: bool = false,
+
+    /// These answers, emptied when they are not `epoch`'s.
+    pub fn at(self: *ActivityMemo, epoch: u64) *ActivityMemo {
+        if (self.epoch != epoch) self.* = .{ .epoch = epoch };
+        return self;
+    }
+};
+
 /// Runtime context data structure
 ///
 /// This struct contains all runtime services: logging, memory management,
@@ -308,6 +345,10 @@ pub const ContextData = struct {
     /// still known as that world's after the realm ended, when
     /// engine.worldOf answers the main world for it.
     world: u32 = 0,
+
+    /// The last answers about this realm's activity, with the epoch of its
+    /// Browser they were found at (`ActivityMemo`; lane evt657 round 4).
+    activity: ActivityMemo = .{},
 
     console_state: ConsoleState,
 

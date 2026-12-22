@@ -876,6 +876,9 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     @import("html").script_execution.discardDocumentScripts(instance);
     // Clean up internal state from registry
     if (Registry.get(instance)) |internal| {
+        // A document that goes while a window still names it (its realm's
+        // end frees both) is fully active no more.
+        if (internal.default_view != null) @import("dom").document_activity.changed(instance.ctx);
         // Shadow mode (refcount step 3): what the counts would have said.
         // Nodes outside this document's own tree that still name it are
         // the ones step 7 makes its storage wait for.
@@ -1779,6 +1782,7 @@ pub fn get_defaultView(instance: *runtime.Instance) anyerror!?typedefs.WindowPro
 pub fn setDefaultView(instance: *runtime.Instance, window: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     internal.default_view = window;
+    @import("dom").document_activity.changed(instance.ctx);
     // traced-edges: leak-shape: a document with a default view is never freed by its wrapper (wrapper_cache engineHoldsWrapper, document_internals.hasDefaultView), and the default-view rule holds the wrapper, so a lost edge frees nothing
     engine.traceChild(window, instance, .{ .name = "document" });
     // The window keeps the document's wrapper for as long as it is the
@@ -1811,6 +1815,7 @@ fn clearDefaultView(instance: *runtime.Instance) void {
     // HTML 3.1.6: the tree becomes browsing-context disconnected.
     internal.render_blocking_elements.clear();
     internal.default_view = null;
+    @import("dom").document_activity.changed(instance.ctx);
     // The window's keep ends here (refcount step 5i), and the release makes
     // the wrapper cache read the wrapper's strength again; a document that
     // never had the keep re-reads it with a keep and its release.
@@ -5459,6 +5464,7 @@ fn lifecycleDestroy(document: *runtime.Instance) void {
     if (@import("dom").document_resources.of(document)) |resources| resources.clear();
     internal.salvageable = false;
     internal.destroyed = true;
+    @import("dom").document_activity.changed(document.ctx);
     internal.kept_in_bfcache = false;
     @import("html").script_execution.discardDocumentScripts(document);
     discardDocumentParser(internal);
