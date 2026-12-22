@@ -24,6 +24,7 @@ const objects =
     \\globalThis.kids = el.childNodes;
     \\globalThis.list = document.querySelectorAll('p');
     \\globalThis.listed = [...list];
+    \\globalThis.heir = Object.create(kids);
     \\globalThis.classes = el.classList;
     \\globalThis.event = new CustomEvent('hello', { bubbles: true });
     \\el.dispatchEvent(event);
@@ -43,6 +44,11 @@ const direct_members = [_][]const u8{
     "if (list.item(2) === null) k++;",
     // An `unsigned long` is modulo 2^32: -1 is an index no list has.
     "if (list.item(-1) === null) k++;",
+    // The indexed getter is the same read: V8 asks the list's interceptor.
+    "if (kids[0] === span) k++;",
+    "if (list[1] === listed[1]) k++;",
+    "if (Reflect.get(kids, 0, el) === span) k++;",
+    "if (heir[0] === span) k++;",
     "if (classes.length === 1) k++;",
     "if (classes.contains('x')) k++;",
     "if (!classes.contains('y')) k++;",
@@ -101,6 +107,10 @@ const generic_calls = [_][]const u8{
     "if (kids.item({ valueOf() { return 0; } }) === span) k++;",
     "try { classes.contains(); } catch (e) { k++; }",
     "if (!classes.contains(7)) k++;",
+    // An index no list has is no property: nothing is answered, and the prototype chain is asked.
+    "if (kids[3] === undefined) k++;",
+    "if (list[4294967294] === undefined) k++;",
+    "if (classes[0] === 'x') k++;",
 };
 
 test "a call an object's direct member does not know never counts" {
@@ -151,6 +161,7 @@ test "an isolated world's object gives a boolean or a number at once, and its ow
         \\for (let i = 0; i < 50; i++) {
         \\  if (e.childNodes.mark !== undefined || e.classList.mark !== undefined) bad.push('a list');
         \\  if (e.childNodes.item(0).mark !== undefined || document.querySelectorAll('p').item(0).mark !== undefined) bad.push('a node of a list');
+        \\  if (e.childNodes[0].mark !== undefined || document.querySelectorAll('p')[0].mark !== undefined || e.childNodes[0] !== e.firstChild) bad.push('a node at an index');
         \\  if (e.childNodes !== e.childNodes || e.childNodes.item(0) !== e.firstChild || e.childNodes.length !== 3) bad.push('its own');
         \\  const c = new AbortController();
         \\  if (c.signal !== c.signal || c.signal.aborted) bad.push('a signal');
@@ -206,8 +217,8 @@ test "a list's length and items follow the tree, and a token list's the attribut
         \\const fixed = el.querySelectorAll('span, b');
         \\const check = (when) => {
         \\  let n = 0;
-        \\  for (let c = box.firstChild; c !== null; c = c.nextSibling) if (kids.item(n++) !== c) bad.push('item after ' + when);
-        \\  if (kids.length !== n || kids.item(n) !== null || kids !== box.childNodes) bad.push('length after ' + when);
+        \\  for (let c = box.firstChild; c !== null; c = c.nextSibling) if (kids[n] !== c || kids.item(n++) !== c) bad.push('item after ' + when);
+        \\  if (kids.length !== n || kids.item(n) !== null || kids[n] !== undefined || n in kids || kids !== box.childNodes) bad.push('length after ' + when);
         \\};
         \\check('nothing');
         \\for (let i = 0; i < 20; i++) { box.append(i % 2 ? doc.createTextNode('t') : doc.createElement('i')); if (i % 5 === 0) check('append ' + i); }
@@ -223,12 +234,20 @@ test "a list's length and items follow the tree, and a token list's the attribut
         \\box.removeAttribute('class');
         \\if (classes.length !== 0 || classes.contains('b')) bad.push('none');
         \\for (const node of [...fixed]) node.remove();
-        \\if (fixed.length !== 2 || fixed.item(0).localName !== 'span' || fixed.item(1).localName !== 'b') bad.push('a static list');
+        \\if (fixed.length !== 2 || fixed.item(0).localName !== 'span' || fixed.item(1).localName !== 'b' || fixed[0] !== fixed.item(0) || fixed[2] !== undefined) bad.push('a static list');
+        \\// What stands behind the list answers an index the list has not.
+        \\Object.prototype[99] = 'behind';
+        \\if (kids[99] !== 'behind' || fixed[99] !== 'behind' || fixed[1].localName !== 'b') bad.push('the prototype chain');
+        \\delete Object.prototype[99];
         \\// A live list whose members only a walk knows.
         \\const named = doc.getElementsByName('q');
         \\if (named.length !== 0) bad.push('no name');
         \\box.innerHTML = '<input name=q><input name=q>'; doc.body.append(box);
-        \\if (named.length !== 2 || named.item(1) !== box.lastChild) bad.push('two names');
+        \\if (named.length !== 2 || named.item(1) !== box.lastChild || named[1] !== box.lastChild || named[2] !== undefined) bad.push('two names');
+        \\// Nodes script never saw: the first read of each makes its wrapper.
+        \\box.innerHTML = '<i></i><b></b><u></u>';
+        \\const [i, b, u] = [box.childNodes[0], box.childNodes[1], box.childNodes[2]];
+        \\if (i.localName + b.localName + u.localName !== 'ibu' || i !== box.firstChild || box.childNodes[1] !== b) bad.push('a first read');
         \\bad.length === 0 ? 'ok' : bad.join('; ');
         \\}
     );
@@ -276,7 +295,7 @@ test "an object of a realm that is gone, and an object whose wrapper a collectio
             \\if (goneEvent.type !== 'x' || goneEvent.target !== null) bad.push('the gone event');
             \\if (goneList.length !== 0 || goneList.item(0) !== null) bad.push('the gone list');
             \\// Only the element holds its lists' objects from here: script keeps none of them.
-            \\if (el.childNodes.length !== el.childNodes.length || el.childNodes.item(0) !== el.firstChild || !el.classList.contains('x')) bad.push('a list nothing keeps');
+            \\if (el.childNodes.length !== el.childNodes.length || el.childNodes.item(0) !== el.firstChild || el.childNodes[2] !== el.lastChild || !el.classList.contains('x')) bad.push('a list nothing keeps');
             \\bad.length === 0 ? 'ok' : bad.join('; ');
             \\}
         );
