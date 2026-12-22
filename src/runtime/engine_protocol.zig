@@ -4703,7 +4703,53 @@ pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
 /// the owner's `Trace` visits. A key, never a property: script cannot see or
 /// reach it. One child per (owner, slot); a name is unique within its owner's
 /// interface, not across interfaces.
-pub const TracedSlot = struct { name: []const u8 };
+pub const TracedSlot = struct {
+    name: []const u8,
+
+    /// Why this slot's edge keeps a NODE. An object that keeps a node for
+    /// script holds it by a counted hold its `traceHeldNodes` names to the
+    /// collector (dom.node_holds): an edge to it writes a private property at
+    /// each change, 4,500 instructions, and makes a wrapper for a node nobody
+    /// asked for (GitHub #785). So a slot keeps none unless it says why: in
+    /// Debug an edge to a node from any other panics (`expectAdmits`). The
+    /// slots that say it are counted, each with its reason
+    /// (`zig build lint-traced-edges`), and the count only goes down.
+    to_node: ToNode = .no,
+
+    /// Kept in Debug, where it is asked; no bits of a slot anywhere else.
+    pub const ToNode = if (@import("builtin").mode == .debug) enum {
+        /// The edge keeps no node.
+        no,
+        /// The node keeps the owner, natively or by an edge of its own, which
+        /// is a strong hold while the node has no wrapper: a counted hold back
+        /// would be a cycle.
+        kept_by_the_node,
+        /// The edge is drawn once for each node the owner is given, never at
+        /// a change.
+        written_once,
+    } else struct {
+        pub const no: @This() = .{};
+        pub const kept_by_the_node: @This() = .{};
+        pub const written_once: @This() = .{};
+    };
+
+    /// Whether this slot's edge may keep `child`: anything but a node, or a
+    /// node it says why of. Always, outside Debug.
+    pub fn admits(self: TracedSlot, child: *const Instance) bool {
+        if (comptime @import("builtin").mode != .debug) return true;
+        return self.to_node != .no or child.vtable.counted == null;
+    }
+
+    inline fn expectAdmits(self: TracedSlot, owner: *const Instance, child: *const Instance) void {
+        if (comptime @import("builtin").mode != .debug) return;
+        if (!self.admits(child)) std.debug.panic("an edge keeps a node: {s}'s \"{s}\", a {s}: hold it by a counted hold its owner's traceHeldNodes names (dom.node_holds), or say in the slot why not (engine.TracedSlot.to_node)", .{ owner.vtable.name, self.name, child.vtable.name });
+    }
+};
+
+// What a slot says of a node costs the shipped build nothing.
+comptime {
+    if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf([]const u8)) @compileError("a TracedSlot is its name alone outside Debug");
+}
 
 /// `owner` keeps `child` alive: `child`'s wrapper lives for exactly as long as
 /// `owner`'s wrapper does - an edge the collector traces, never a root, so an
@@ -4766,6 +4812,7 @@ pub const TracedSlot = struct { name: []const u8 };
 /// of it: the caller never keeps a pointer to a child whose edge failed. An
 /// owner whose realm has no engine realm left draws nothing and succeeds.
 pub inline fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) Error!void {
+    slot.expectAdmits(owner, child);
     return impl.traceChildChecked(owner, child, slot);
 }
 
@@ -4831,6 +4878,7 @@ pub const TracedFrom = enum {
 /// collector does. JavaScriptCore and QuickJS: `.none` (no edges, no
 /// worlds).
 pub inline fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) Error!TracedFrom {
+    slot.expectAdmits(owner, child);
     return impl.traceChildFromWrappers(owner, child, slot);
 }
 
