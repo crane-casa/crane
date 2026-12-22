@@ -552,6 +552,14 @@ pub const Table = struct {
         return self.recordAt(slot);
     }
 
+    /// Debug builds: whether `id` still names the record it was handed out
+    /// for. A caller that compares an id it did not hold a reference for asks
+    /// this: its slot reused, the id is another value's outside Debug.
+    pub fn isCurrent(self: *const Table, id: ValueId) bool {
+        const slot = id.slot();
+        return self.ids.isLive(slot) and self.ids.generation(slot) == id.generation();
+    }
+
     /// The record in `slot` (counted in Debug: `slot_reads`).
     inline fn recordAt(self: *const Table, slot: u32) *Value {
         if (debug_checks) @constCast(self).slot_reads += 1;
@@ -762,8 +770,9 @@ pub const Table = struct {
     /// The ClassNames of value `id` (a counted record), made on its first
     /// class read: Blink's SpaceSplitString::Data::Create, WebKit's
     /// SpaceSplitStringData::create - the value split once, whatever reads it
-    /// after.
-    pub fn classNames(self: *Table, id: ValueId) error{OutOfMemory}!*const ClassNames {
+    /// after. In line: a class test of a value of several tokens reads its
+    /// list on every element (lane sel667 round 5, GitHub #689).
+    pub inline fn classNames(self: *Table, id: ValueId) error{OutOfMemory}!*const ClassNames {
         if (self.classNamesAt(id.slot())) |names| return names;
         return self.makeClassNames(id);
     }
@@ -772,7 +781,7 @@ pub const Table = struct {
     /// whitespace", then each token appended unless the set has it), every
     /// token interned. Interning never frees a record, so the bytes being
     /// split - the record's own - stay put throughout.
-    fn makeClassNames(self: *Table, id: ValueId) error{OutOfMemory}!*ClassNames {
+    noinline fn makeClassNames(self: *Table, id: ValueId) error{OutOfMemory}!*ClassNames {
         const slot = id.slot();
         const value = self.get(id);
         // Only a counted record is read as classes (an element's value, a
