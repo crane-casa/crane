@@ -13,6 +13,8 @@
 //! the test lets it go, and it counts the connections the client closed on
 //! it meanwhile. The page watches the Response with a WeakRef and allocates
 //! until it is gone, so every check comes after the collection.
+//!
+//! Also what clone() makes of such a body (GitHub #751).
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -88,6 +90,10 @@ const Server = struct {
         var output: [0]u8 = .{};
         var writer = stream.writer(testing.io, &output);
         const out = &writer.interface;
+        if (std.mem.startsWith(u8, request, "GET /empty")) {
+            try out.writeAll("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return out.flush();
+        }
         if (!std.mem.startsWith(u8, request, "GET /drip")) {
             const doc = "<!doctype html><link rel=\"icon\" href=\"data:,\"><title>page</title>";
             try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ doc.len, doc });
@@ -298,42 +304,136 @@ test "fetch739: a clone that cancels its body ends the transfer once the other R
     }.check);
 }
 
-/// Clone a Response, cancel the copy, then keep the original or drop it:
-/// the cancel's promise a moment later, what became of the original, and the
+/// Which of the two copies script cancels.
+const Copy = enum { clone, original };
+
+/// Clone a Response, cancel one copy, then keep the other or drop it: the
+/// cancel's promise a moment later, what became of the other copy, and the
 /// promise after that. `read`: script asked for `body` before clone().
-fn cancelCopy(fixture: *Fixture, where: Where, comptime read: bool, comptime keep: bool, want: []const u8) !void {
-    try fixture.expect(where, "const read = " ++ (if (read) "true" else "false") ++ ", keep = " ++ (if (keep) "true" else "false") ++ ";" ++
+fn cancelCopy(fixture: *Fixture, where: Where, comptime cancelled: Copy, comptime read: bool, comptime keep: bool, want: []const u8) !void {
+    try fixture.expect(where, std.fmt.comptimePrint("const which = '{t}', read = {}, keep = {};", .{ cancelled, read, keep }) ++
         \\let ref, promise = 'pending';
-        \\self.kept = await fetch(base + 'drip?' + read + keep).then(r => {
+        \\self.kept = await fetch(base + 'drip?' + [which, read, keep]).then(r => {
         \\  if (read) r.body;
-        \\  ref = new WeakRef(r);
-        \\  self.copy = r.clone();
-        \\  return keep ? r : null;
+        \\  const c = r.clone();
+        \\  const other = which === 'clone' ? r : c;
+        \\  self.cancelled = which === 'clone' ? c : r;
+        \\  ref = new WeakRef(other);
+        \\  return keep ? other : null;
         \\});
-        \\copy.body.cancel().then(() => { promise = 'settled'; }, e => { promise = 'rejected'; });
+        \\cancelled.body.cancel().then(() => { promise = 'settled'; }, () => { promise = 'rejected'; });
         \\await new Promise(r => setTimeout(r, 20));
         \\const before = promise;
-        \\const original = keep ? 'kept' : await collected(ref);
+        \\const other = keep ? 'kept' : await collected(ref);
         \\await new Promise(r => setTimeout(r, 20));
-        \\return [before, original, promise].join();
+        \\return [before, other, promise].join();
     , want);
 }
 
-test "fetch739: a cancelled copy's promise reads the same whether the other copy is kept or collected" {
+// GitHub #751, [ruling bst598-34]: a cancelled copy settles at once, whether
+// or not script read `body` before clone(). (These rows said "pending" for a
+// body read before, which was teed as a stream.)
+test "fetch739: a cancelled copy's promise settles at once, whether the other copy is kept or collected and whether body was read before clone()" {
     try eachPlace(struct {
         fn check(fixture: *Fixture, where: Where) !void {
-            // One stream, teed: the promise waits for a cancel of both copies
-            // (Streams ReadableStreamDefaultTee), and a collection is none.
-            try cancelCopy(fixture, where, true, true, "pending,kept,pending");
-            try cancelCopy(fixture, where, true, false, "pending,collected,pending");
-            // clone() before any stream: each copy has its own, and the
-            // cancel settles by itself (fetch_body.PipeStream.cancel).
-            try cancelCopy(fixture, where, false, true, "settled,kept,settled");
+            inline for (.{ Copy.clone, Copy.original }) |cancelled| inline for (.{ true, false }) |read| {
+                try cancelCopy(fixture, where, cancelled, read, true, "settled,kept,settled");
+            };
+            // The other copy lives: no transfer ends.
             try fixture.expectStillOpen();
-            try cancelCopy(fixture, where, false, false, "settled,collected,settled");
-            // Only there does the collection leave a body nobody reads and
-            // somebody cancelled: it ends (body_pipe.zig, `let_go`).
+            comptime var ended: u32 = 0;
+            inline for (.{ Copy.clone, Copy.original }) |cancelled| inline for (.{ true, false }) |read| {
+                try cancelCopy(fixture, where, cancelled, read, false, "settled,collected,settled");
+                // Nobody can read the rest and somebody cancelled it: it ends
+                // (body_pipe.zig, `let_go`).
+                ended += 1;
+                try fixture.awaitClosed(ended);
+            };
+        }
+    }.check);
+}
+
+test "clone751: a page that awaits one copy's cancel reads the other to its end" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            // Half of the body is here before each clone, half comes after.
+            inline for (.{ "const s = r.body, c = r.clone(); self.one = c; self.other = r;", "const s = r.body, c = r.clone(); self.one = r; self.other = c;" }, 1..) |copies, n| {
+                try fixture.expect(where, std.fmt.comptimePrint("const r = await fetch(base + 'drip?{d}'); await new Promise(r => setTimeout(r, 20));", .{n}) ++ copies ++ ";" ++
+                    \\return await Promise.race([one.body.cancel().then(() => 'settled'), new Promise(r => setTimeout(r, 2000, 'hangs'))]);
+                , "settled");
+                try fixture.expectStillOpen();
+                fixture.server.release();
+                try fixture.expect(where, "return (await other.text()).length;", std.fmt.comptimePrint("{d}", .{body_len}));
+                fixture.server.released.store(false, .release);
+                try testing.expectEqual(@as(u32, n), fixture.server.drips.load(.acquire));
+            }
+        }
+    }.check);
+}
+
+test "clone751: a copy of an empty body, ended before the clone, settles its cancel too" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where,
+                \\const r = await fetch(base + 'empty');
+                \\await r.clone().text();
+                \\await new Promise(r => setTimeout(r, 20));
+                \\r.body;
+                \\await new Promise(r => setTimeout(r, 20));
+                \\const c = r.clone();
+                \\const settled = await Promise.race([c.body.cancel().then(() => 'settled'), new Promise(r => setTimeout(r, 2000, 'hangs'))]);
+                \\return settled + ',' + (await r.text()).length;
+            , "settled,0");
+        }
+    }.check);
+}
+
+test "clone751: after clone() the stream script held is locked, body is a new one, and both copies read the whole body" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where,
+                \\const r = await fetch(base + 'drip');
+                \\await new Promise(r => setTimeout(r, 20));
+                \\const held = r.body, c = r.clone();
+                \\self.r = r; self.c = c;
+                \\let reader = 'given', cancel = 'settled';
+                \\try { held.getReader(); } catch (e) { reader = e.name; }
+                \\await held.cancel().catch(e => { cancel = e.name; });
+                \\return [held.locked, reader, cancel, r.body !== held, r.body === r.body, c.body !== r.body, r.body.locked, c.body.locked, r.bodyUsed, c.bodyUsed].join();
+            , "true,TypeError,TypeError,true,true,true,false,false,false,false");
+            fixture.server.release();
+            try fixture.expect(where, "return (await Promise.all([r.text(), c.text()])).map(t => t.length).join();", std.fmt.comptimePrint("{d},{d}", .{ body_len, body_len }));
+            try testing.expectEqual(@as(u32, 0), fixture.server.closed.load(.acquire));
+        }
+    }.check);
+}
+
+test "clone751: cancelling both copies ends the transfer, cancelling one does not" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where, "const r = await fetch(base + 'drip'); r.body; self.r = r; self.c = r.clone(); c.body.cancel(); return 'one';", "one");
+            try fixture.expectStillOpen();
+            try fixture.expect(where, "r.body.cancel(); return 'both';", "both");
             try fixture.awaitClosed(1);
+        }
+    }.check);
+}
+
+test "clone751: a body made from the page's own stream keeps the Streams tee: a cancelled copy waits for the other" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where,
+                \\const reasons = [];
+                \\const r = new Response(new ReadableStream({ cancel(reason) { reasons.push(String(reason)); } }));
+                \\const c = r.clone();
+                \\let promise = 'pending';
+                \\c.body.cancel('b').then(() => { promise = 'settled'; });
+                \\await new Promise(r => setTimeout(r, 20));
+                \\const before = promise;
+                \\await r.body.cancel('a');
+                \\await new Promise(r => setTimeout(r, 0));
+                \\return [before, promise, reasons.join('|')].join(';');
+            , "pending;settled;a,b");
         }
     }.check);
 }
