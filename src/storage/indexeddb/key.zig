@@ -46,6 +46,17 @@ pub const IDBKeyType = enum(u8) {
     }
 };
 
+/// How many arrays a key nests. The specification sets no bound, so a page's
+/// script could make a key of any depth, and the calls that copy, compare,
+/// free and store a key, one in another for each array, ended the process
+/// (GitHub #835). Whatever makes a key from outside - a value of script's, the
+/// bytes of a database file - refuses a deeper one, so that every key there is
+/// stays within this. Blink's bound and WebKit's (IndexedDBKey::kMaximumDepth,
+/// third_party/blink/public/common/indexeddb/indexeddb_key.h; maximumDepth,
+/// WebCore/bindings/js/IDBBindingUtilities.cpp); Gecko's is 64
+/// (Key::kMaxRecursionDepth, dom/indexedDB/Key.h).
+pub const max_nesting = 2000;
+
 /// IndexedDB Key
 /// https://w3c.github.io/IndexedDB/#key-construct
 ///

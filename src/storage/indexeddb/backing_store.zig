@@ -64,6 +64,7 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const IDBKey = @import("key.zig").IDBKey;
+const max_nesting = @import("key.zig").max_nesting;
 const sequence_mod = @import("../sequence.zig");
 const server_mod = @import("server.zig");
 
@@ -233,6 +234,12 @@ pub const Reader = struct {
 
     /// One encoded key, decoded and owned (`allocator`).
     pub fn key(self: *Reader, allocator: Allocator) (error{Corrupt} || Allocator.Error)!IDBKey {
+        return self.keyIn(allocator, 0);
+    }
+
+    /// `key`, in `arrays` arrays. More of them than a key nests are no key
+    /// that was ever written: corrupt.
+    fn keyIn(self: *Reader, allocator: Allocator, arrays: usize) (error{Corrupt} || Allocator.Error)!IDBKey {
         switch (try self.byte()) {
             tag_number => return IDBKey.number(numberFromSortable(try self.u64Be())),
             tag_date => return IDBKey.date(@bitCast((try self.u64Be()) ^ (@as(u64, 1) << 63))),
@@ -254,6 +261,7 @@ pub const Reader = struct {
                 return .{ .key_type = .binary, .value = .{ .binary = try raw.toOwnedSlice(allocator) }, .allocator = allocator };
             },
             tag_array => {
+                if (arrays >= max_nesting) return error.Corrupt;
                 var elements: std.ArrayListUnmanaged(IDBKey) = .empty;
                 errdefer {
                     for (elements.items) |*element| element.deinit();
@@ -265,7 +273,7 @@ pub const Reader = struct {
                         self.at += 1;
                         break;
                     }
-                    var element = try self.key(allocator);
+                    var element = try self.keyIn(allocator, arrays + 1);
                     elements.append(allocator, element) catch |err| {
                         element.deinit();
                         return err;
@@ -277,20 +285,25 @@ pub const Reader = struct {
         }
     }
 
-    /// Skip one encoded key.
+    /// Skip one encoded key: what `key` reads, and corrupt where it is.
     pub fn skipKey(self: *Reader) error{Corrupt}!void {
-        switch (try self.byte()) {
-            tag_number, tag_date => _ = try self.take(8),
-            tag_string, tag_binary => try self.skipEscaped(),
-            tag_array => while (true) {
-                if (self.at >= self.bytes.len) return error.Corrupt;
-                if (self.bytes[self.at] == array_end) {
-                    self.at += 1;
-                    return;
-                }
-                try self.skipKey();
-            },
-            else => return error.Corrupt,
+        // The arrays begun and not ended.
+        var arrays: usize = 0;
+        while (true) {
+            switch (try self.byte()) {
+                tag_number, tag_date => _ = try self.take(8),
+                tag_string, tag_binary => try self.skipEscaped(),
+                tag_array => {
+                    if (arrays >= max_nesting) return error.Corrupt;
+                    arrays += 1;
+                },
+                array_end => {
+                    if (arrays == 0) return error.Corrupt;
+                    arrays -= 1;
+                },
+                else => return error.Corrupt,
+            }
+            if (arrays == 0) return;
         }
     }
 };
