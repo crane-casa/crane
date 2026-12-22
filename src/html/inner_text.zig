@@ -14,7 +14,7 @@ const css = dom.style.css;
 const TextTransform = css.style_values.TextTransform;
 const TextFacts = dom.style.TextFacts;
 const Whitespace = TextFacts.Whitespace;
-const UserSelect = TextFacts.UserSelect;
+const UserSelect = enum { auto, text, none, contain, all };
 
 /// What one innerText call kept besides its answer (GitHub #669), for the
 /// tests that pin the collection's structure.
@@ -221,7 +221,7 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
             .next_child = if (style.skips_contents) null else context.node.firstChild(),
             .language = ownLanguage(element) orelse inheritedLanguage(context.style_node),
             .flags = .{ .language_known = true },
-            .used_user_select = usedUserSelect(element, style.facts.user_select, try inheritedUserSelect(context.style_node)),
+            .used_user_select = usedUserSelect(element, style.user_select, try inheritedUserSelect(context.style_node)),
         });
     }
     try collector.collectFrames(.bounded);
@@ -421,7 +421,7 @@ fn inheritedUserSelect(node: *NodeBase) !UserSelect {
         const element = instanceOf(parent) orelse return .text;
         if (editableElement(element)) return .text; // contain is not inherited
         const style = (try Style.read(element, false)) orelse return .text;
-        switch (style.facts.user_select) {
+        switch (style.user_select) {
             .auto => {},
             .none, .all => |used| return used,
             else => return .text,
@@ -587,11 +587,13 @@ const Style = struct {
     /// UI 4 §6.3: only Selection consults inertness. Host inertness cannot
     /// be undone by an explicit interactivity:auto child.
     selectable: bool = true,
+    /// Selection's too.
+    user_select: UserSelect = .auto,
 
     fn read(element: *runtime.Instance, comptime bounded: bool) !?Style {
         const style_hold = (try dom.style.computedStyle(element, null)) orelse return null;
         defer style_hold.release();
-        return of(element, .of(style_hold.style), bounded);
+        return of(element, style_hold.style, bounded);
     }
 
     /// `read` through the walk's reader (GitHub #655: its pointer read with
@@ -600,14 +602,14 @@ const Style = struct {
     fn readWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, comptime bounded: bool) !?Style {
         const r = reader orelse return read(element, bounded);
         const style = (try r.walkStyle(element)) orelse return null;
-        return of(element, .of(style), bounded);
+        return of(element, style, bounded);
     }
 
     /// `readWith` in a walk the document proved (GitHub #669 B1): the
     /// cached style, by pointer (TreeStyleReader.provenStyle).
     inline fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
         const style = (try reader.provenStyle(element, node)) orelse return null;
-        return of(element, .of(style), bounded);
+        return of(element, style, bounded);
     }
 
     /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
@@ -620,17 +622,31 @@ const Style = struct {
             r.walkChild(element, node, parent.node, parent.entry)
         else
             r.walkStyle(element)) orelse return null;
-        return of(element, .of(style), bounded);
+        return of(element, style, bounded);
     }
 
-    /// The style of `element` whose facts are `facts`.
-    inline fn of(element: *runtime.Instance, facts: TextFacts, comptime bounded: bool) Style {
+    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+        var read_: Style = ofFacts(element, .of(style));
+        if (bounded) {
+            read_.selectable = style.keywordAt(.interactivity) != .inert and !@import("focus.zig").isHostInert(element);
+            read_.user_select = switch (style.keywordAt(.user_select)) {
+                .text => .text,
+                .none => .none,
+                .contain => .contain,
+                .all => .all,
+                else => .auto,
+            };
+        }
+        return read_;
+    }
+
+    /// The style of `element`, of innerText's walk, whose facts are `facts`.
+    inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
         return .{
             .facts = facts,
             // Only content-visibility: hidden skips, and not every box's
             // contents (CSS Contain 2 section 4).
             .skips_contents = facts.contents_hidden and dom.style.content_visibility.applies(element, facts.display()),
-            .selectable = !bounded or (!facts.inert and !@import("focus.zig").isHostInert(element)),
         };
     }
 };
@@ -1091,7 +1107,7 @@ const Collector = struct {
                         // parent; it does not collect the shadow tree.
                         assigned_text_style = (try Style.readWith(self.reader, slot_element, bounded)) orelse continue;
                         if (assigned_text_style.?.skips_contents) continue;
-                        if (bounded) assigned_user_select = usedUserSelect(slot_element, assigned_text_style.?.facts.user_select, try inheritedUserSelect(slot));
+                        if (bounded) assigned_user_select = usedUserSelect(slot_element, assigned_text_style.?.user_select, try inheritedUserSelect(slot));
                     }
                 }
                 if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
@@ -1160,7 +1176,7 @@ const Collector = struct {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
-                break :style if (facts.contents_hidden) .of(instanceOf(node) orelse return, facts, false) else .{ .facts = facts };
+                break :style if (facts.contents_hidden) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
             },
             .bounded, .reader => style: {
                 const element = instanceOf(node) orelse return;
@@ -1251,7 +1267,7 @@ const Collector = struct {
                 parent.?.used_user_select
             else
                 try inheritedUserSelect(node);
-            frame.used_user_select = usedUserSelect(element, facts.user_select, inherited);
+            frame.used_user_select = usedUserSelect(element, style.user_select, inherited);
         }
         const used_user_select: UserSelect = if (bounded) frame.used_user_select else .text;
         const option = kind == .option;
@@ -1371,7 +1387,7 @@ const Collector = struct {
                             const parent_node = parentElement(node) orelse break :selection_allowed false;
                             const parent_element = instanceOf(parent_node) orelse break :selection_allowed false;
                             const parent_style = (try Style.read(parent_element, true)) orelse break :selection_allowed false;
-                            const specified = parent_style.facts.user_select;
+                            const specified = parent_style.user_select;
                             const inherited = if (specified == .auto) try inheritedUserSelect(parent_node) else .text;
                             break :selection_allowed parent_style.selectable and usedUserSelect(parent_element, specified, inherited) != .none;
                         };

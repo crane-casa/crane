@@ -75,7 +75,8 @@ const ua_sheet = @import("ua_sheet.zig");
 const element_style = @import("element_style.zig");
 const held_style = @import("held_style.zig");
 const read_environment = @import("read_environment.zig");
-const TextFacts = @import("text_facts.zig").TextFacts;
+const text_facts = @import("text_facts.zig");
+const TextFacts = text_facts.TextFacts;
 pub const HeldStyle = held_style.HeldStyle;
 // H-R3-ENGINE-KEY / H-R3-ENGINE-RESOLVE (lane rendering3): Web Animations.
 const animations = struct {
@@ -2909,9 +2910,16 @@ pub const WalkedStyles = struct {
         const state = slot.* orelse return null;
         const cached = if (state.cached) |*c| c else return null;
         if (cached.invalidated or cached.@"volatile") return null;
-        if (!cached.text.known) cached.text = .of(cached.style);
-        if (builtin.mode == .debug) invariant.assert(cached.text == TextFacts.of(cached.style), @src());
-        return cached.text;
+        const facts = cached.text.facts();
+        if (!facts.known) return make(cached);
+        if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(cached.style), @src());
+        return facts;
+    }
+
+    noinline fn make(cached: *element_style.Cached) TextFacts {
+        const facts: TextFacts = .of(cached.style);
+        if (cached.text == text_facts.Code.unknown) cached.text = .of(facts);
+        return facts;
     }
 };
 

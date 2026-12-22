@@ -1,20 +1,21 @@
 //! What HTML's rendered text collection (HTML 3.2.7, innerText; the text of a
 //! selection) asks of an element's computed style, in one word (GitHub #598).
 //!
-//! The collection reads nine values of every element it visits: `display`,
+//! The collection reads seven values of every element it visits: `display`,
 //! `visibility`, `white-space-collapse`, `text-transform`, `position`,
-//! `float`, `user-select`, `content-visibility` and `interactivity`. Read one
-//! by one from the style's groups they were 44 instructions an element, and
-//! what is decided from them as many again. Here they are bits of one word,
-//! with the four questions the walk asks of nearly every element answered in
-//! it (`ordinary`, `block`, `atomic`, `flex_or_grid`).
+//! `float` and `content-visibility` (a selection's two more). Read one by one
+//! from the style's groups they were 44 instructions an element, and what is
+//! decided from them as many again. Here they are bits of one word, with the
+//! questions the walk asks of nearly every element answered in it
+//! (`ordinary`, `block`, `atomic`, `flex_or_grid`, `table_container`).
 //!
-//! An element's cached style keeps its word (element_style.Cached.text). The
-//! first innerText that reads the element with nothing prepared makes it
-//! (engine.WalkedStyles), never the style: a page that reads no text pays
-//! nothing, and the word lies in bytes the record padded. Blink's walk reads
-//! the bit fields of its layout objects' styles the same way
-//! (ComputedStyleBase; ElementInnerTextCollector, core/editing/
+//! An element's cached style keeps its word as a one-byte code
+//! (element_style.Cached.text): nearly every element's is one of 192 (`Code`),
+//! read back with one load. The first innerText that reads the element with
+//! nothing prepared makes it (engine.WalkedStyles), never the style: a page
+//! that reads no text pays nothing, and the byte is one the record padded.
+//! Blink's walk reads the bit fields of its layout objects' styles the same
+//! way (ComputedStyleBase; ElementInnerTextCollector, core/editing/
 //! element_inner_text.cc).
 
 const std = @import("std");
@@ -26,15 +27,12 @@ const TextTransform = values.TextTransform;
 const ComputedStyle = css.computed_style.ComputedStyle;
 
 pub const TextFacts = packed struct(u32) {
-    /// Whether this word was made: a cached style's is not before a walk
-    /// asks for it.
+    /// Whether this is some style's word: `Code.facts` has none for a code
+    /// that stands for no word.
     known: bool = false,
 
     visible: bool = true,
     whitespace: Whitespace = .collapse,
-    user_select: UserSelect = .auto,
-    /// `interactivity: inert`.
-    inert: bool = false,
     /// `content-visibility: hidden`: whether it skips the contents is the
     /// element's to say too (content_visibility.applies).
     contents_hidden: bool = false,
@@ -70,8 +68,9 @@ pub const TextFacts = packed struct(u32) {
     /// makes no box (CSS Tables 3's anonymous boxes).
     table_container: bool = false,
 
+    _: u4 = 0,
+
     pub const Whitespace = enum(u3) { collapse, discard, preserve, preserve_breaks, preserve_spaces, break_spaces };
-    pub const UserSelect = enum(u3) { auto, text, none, contain, all };
     const Case = enum(u2) { none, capitalize, uppercase, lowercase };
     const Box = enum(u2) { normal, none, contents, internal };
     const Outer = enum(u2) { block, inline_, run_in };
@@ -93,24 +92,31 @@ pub const TextFacts = packed struct(u32) {
 
     /// `style`'s facts.
     pub fn of(style: *const ComputedStyle) TextFacts {
-        const display_ = style.at(.display).display;
         const transform_ = transform: {
             const value = style.at(.text_transform);
             break :transform if (value.* == .text_transform) value.text_transform else TextTransform{};
         };
         const position = style.keywordAt(.position);
-        const visible = style.keywordAt(.visibility) == .visible;
-        const contents_hidden = style.keywordAt(.content_visibility) == .hidden;
+        return make(
+            style.at(.display).display,
+            style.keywordAt(.visibility) == .visible,
+            style.keywordAt(.content_visibility) == .hidden,
+            same(Whitespace, style.keywordAt(.white_space_collapse)) orelse .collapse,
+            position == .absolute or position == .fixed,
+            style.keywordAt(.float) != .none,
+            transform_,
+        );
+    }
+
+    fn make(display_: Display, visible: bool, contents_hidden: bool, whitespace: Whitespace, out_of_flow: bool, floating: bool, transform_: TextTransform) TextFacts {
         const normal = display_.box == .normal;
         return .{
             .known = true,
             .visible = visible,
-            .whitespace = same(Whitespace, style.keywordAt(.white_space_collapse)) orelse .collapse,
-            .user_select = same(UserSelect, style.keywordAt(.user_select)) orelse .auto,
-            .inert = style.keywordAt(.interactivity) == .inert,
+            .whitespace = whitespace,
             .contents_hidden = contents_hidden,
-            .out_of_flow = position == .absolute or position == .fixed,
-            .floating = style.keywordAt(.float) != .none,
+            .out_of_flow = out_of_flow,
+            .floating = floating,
             .case = same(Case, transform_.case).?,
             .full_width = transform_.full_width,
             .full_size_kana = transform_.full_size_kana,
@@ -155,6 +161,81 @@ pub const TextFacts = packed struct(u32) {
     }
 };
 
+/// A word in one byte: that of a visible element with no text-transform and
+/// its contents not hidden, one of sixteen displays and one of three
+/// white-space-collapse values. Any other word is made from the style again
+/// at every walk (`uncommon`).
+pub const Code = packed struct(u8) {
+    display: u4 = 0,
+    whitespace: enum(u2) { collapse, preserve, preserve_breaks, none } = .none,
+    out_of_flow: bool = false,
+    floating: bool = false,
+
+    /// No walk asked yet.
+    pub const unknown: Code = .{};
+    pub const uncommon: Code = .{ .display = 1 };
+
+    /// The word this code stands for: one that is not `known` for the two
+    /// codes that stand for none.
+    pub inline fn facts(self: Code) TextFacts {
+        return words[@as(u8, @bitCast(self))];
+    }
+
+    /// The code of `word`, or `uncommon`.
+    pub fn of(word: TextFacts) Code {
+        for (0..displays.len) |i| {
+            const code: Code = .{
+                .display = @intCast(i),
+                .whitespace = switch (word.whitespace) {
+                    .collapse => .collapse,
+                    .preserve => .preserve,
+                    .preserve_breaks => .preserve_breaks,
+                    else => return uncommon,
+                },
+                .out_of_flow = word.out_of_flow,
+                .floating = word.floating,
+            };
+            if (code.facts() == word) return code;
+        }
+        return uncommon;
+    }
+
+    const displays = [16]Display{
+        .inline_flow,
+        .block_flow,
+        .{ .outer = .inline_, .inner = .flow_root },
+        .{ .outer = .block, .inner = .flow_root },
+        .{ .outer = .block, .inner = .flex },
+        .{ .outer = .inline_, .inner = .flex },
+        .{ .outer = .block, .inner = .grid },
+        .{ .outer = .inline_, .inner = .grid },
+        .none,
+        .contents,
+        .{ .outer = .block, .inner = .table },
+        .{ .box = .internal, .internal = .table_row },
+        .{ .box = .internal, .internal = .table_row_group },
+        .{ .box = .internal, .internal = .table_header_group },
+        .{ .box = .internal, .internal = .table_cell },
+        .{ .box = .internal, .internal = .table_caption },
+    };
+
+    const words: [256]TextFacts = words: {
+        @setEvalBranchQuota(20_000);
+        var made: [256]TextFacts = @splat(.{});
+        for (&made, 0..) |*word, i| {
+            const code: Code = @bitCast(@as(u8, i));
+            const whitespace: TextFacts.Whitespace = switch (code.whitespace) {
+                .collapse => .collapse,
+                .preserve => .preserve,
+                .preserve_breaks => .preserve_breaks,
+                .none => continue,
+            };
+            word.* = .make(displays[code.display], true, false, whitespace, code.out_of_flow, code.floating, .{});
+        }
+        break :words made;
+    };
+};
+
 /// The value of `To` that has `from`'s name: null when none has.
 fn same(comptime To: type, from: anytype) ?To {
     return switch (from) {
@@ -172,10 +253,6 @@ test "a style's text facts are its values, every one of each" {
     inline for (.{ Keyword.collapse, .discard, .preserve, .preserve_breaks, .preserve_spaces, .break_spaces }) |keyword| {
         try style.set(.white_space_collapse, .{ .keyword = keyword });
         try testing.expectEqualStrings(@tagName(keyword), @tagName(TextFacts.of(style).whitespace));
-    }
-    inline for (.{ Keyword.auto, .text, .none, .contain, .all }) |keyword| {
-        try style.set(.user_select, .{ .keyword = keyword });
-        try testing.expectEqualStrings(@tagName(keyword), @tagName(TextFacts.of(style).user_select));
     }
     inline for (.{ Keyword.static, .relative, .absolute, .fixed, .sticky }) |keyword| {
         try style.set(.position, .{ .keyword = keyword });
@@ -197,10 +274,6 @@ test "a style's text facts are its values, every one of each" {
         try testing.expectEqual(keyword == .visible, TextFacts.of(style).ordinary);
     }
     try style.set(.visibility, .{ .keyword = .visible });
-    inline for (.{ Keyword.auto, .inert }) |keyword| {
-        try style.set(.interactivity, .{ .keyword = keyword });
-        try testing.expectEqual(keyword == .inert, TextFacts.of(style).inert);
-    }
     for (std.enums.values(TextTransform.Case)) |case| for ([_]bool{ false, true }) |full_width| for ([_]bool{ false, true }) |kana| {
         const transform: TextTransform = .{ .case = case, .full_width = full_width, .full_size_kana = kana, .math_auto = kana };
         try style.set(.text_transform, .{ .text_transform = transform });
@@ -224,5 +297,35 @@ test "a style's text facts are its values, every one of each" {
         try testing.expectEqual(box == .internal and internal == .table_cell, facts.isInternal(.table_cell));
         const rows = internal == .table_row or internal == .table_row_group or internal == .table_header_group or internal == .table_footer_group;
         try testing.expectEqual((box == .normal and inner == .table) or (box == .internal and rows), facts.table_container);
+        // Its byte gives it back, or says that it does not.
+        const code = Code.of(facts);
+        try testing.expect(code == Code.uncommon or code.facts() == facts);
     };
+}
+
+test "a word's code gives the word back, and the ordinary displays each have one" {
+    const testing = std.testing;
+    try testing.expect(!Code.unknown.facts().known and !Code.uncommon.facts().known);
+    var words: usize = 0;
+    for (0..256) |i| {
+        const code: Code = @bitCast(@as(u8, @intCast(i)));
+        const word = code.facts();
+        if (!word.known) continue;
+        words += 1;
+        // Two displays may be one word (a run-in's), never one code two.
+        try testing.expect(Code.of(word).facts() == word);
+    }
+    try testing.expectEqual(@as(usize, 192), words);
+    const style = try ComputedStyle.initial(testing.allocator);
+    defer style.destroy();
+    for ([_]Display{ .inline_flow, .block_flow, .{ .outer = .block, .list_item = true }, .none, .contents, .{ .outer = .inline_, .inner = .flow_root }, .{ .outer = .block, .inner = .flex } }) |display_| {
+        try style.set(.display, .{ .display = display_ });
+        try testing.expect(Code.of(TextFacts.of(style)) != Code.uncommon);
+    }
+    // What a code does not hold makes a word uncommon.
+    try style.set(.visibility, .{ .keyword = .hidden });
+    try testing.expect(Code.of(TextFacts.of(style)) == Code.uncommon);
+    try style.set(.visibility, .{ .keyword = .visible });
+    try style.set(.text_transform, .{ .text_transform = .{ .case = .uppercase } });
+    try testing.expect(Code.of(TextFacts.of(style)) == Code.uncommon);
 }
