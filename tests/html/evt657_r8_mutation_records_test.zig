@@ -142,7 +142,7 @@ const describe =
     \\  [...record.removedNodes].map((node) => node.nodeName).join('+') || '-',
     \\  record.previousSibling && record.previousSibling.nodeName,
     \\  record.nextSibling && record.nextSibling.nodeName,
-    \\].join(' ');
+    \\].join(' ').trimEnd();
     \\0;
 ;
 

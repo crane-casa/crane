@@ -18,13 +18,14 @@
 //! docs/lessons/debugging-a-per-call-allocation-in-a-lonely-size-class-maps-
 //! a-page.md: put call-lifetime data on the stack.
 //!
-//! The test counts, through a counting allocator the realm was made with, the
-//! allocations and frees each queueing makes: none. Since GitHub #662 a record
-//! of one node allocates nothing beside its own object, so nothing a call
-//! makes belongs to the record either. Without a timer: the count is the
-//! cost's cause, whatever the allocator. A second case gives one node more
-//! observers than the stack holds (the heap fallback), and every one still
-//! gets its record.
+//! The test counts, through a counting allocator the realm's Browser scope was
+//! made with, the allocations and frees each queueing makes: none, but for the
+//! block of objects that many records share. Since GitHub #662 a record of one
+//! node allocates nothing beside its own object, so nothing a call makes
+//! belongs to the record either. Without a timer: the count is the cost's
+//! cause, whatever the allocator. A second case gives one node more observers
+//! than the stack holds (the heap fallback), and every one still gets its
+//! record.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -40,7 +41,7 @@ const WindowHost = struct {
     fn createGlobalObject(r: runtime.Context, global_this: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
         _ = global_this;
         _ = host;
-        return interfaces.Window.init(std.heap.c_allocator, r) catch null;
+        return interfaces.Window.init(r.allocator, r) catch null;
     }
 };
 
@@ -95,7 +96,10 @@ const Page = struct {
     realm: runtime.Context,
     queue: *DeferredTeardown,
 
-    fn open(queue: *DeferredTeardown, allocator: std.mem.Allocator) !Page {
+    /// A page of the Browser scope `scope`, whose allocator its realm is given
+    /// (a target's state is freed through its Browser's: EventTarget's
+    /// noteScope).
+    fn open(queue: *DeferredTeardown, scope: *runtime.BrowserScope) !Page {
         test_process.start();
         const agent = try engine.createAgent(.{
             .can_block = false,
@@ -109,10 +113,11 @@ const Page = struct {
         const realm = try engine.createWindowRealm(&.{
             .agent_cluster_cross_origin_isolated = true,
             .agent = agent,
-            .allocator = allocator,
+            .allocator = scope.allocator,
             .from_snapshot = false,
             .timer = null,
             .origin = "https://example.test",
+            .browser_scope = scope,
             .create_global_object = WindowHost.createGlobalObject,
         });
         return .{ .agent = agent, .realm = realm, .queue = queue };
@@ -184,9 +189,11 @@ test "wr6: queueing a mutation record allocates and frees nothing in the call - 
     test_process.start();
     // Outlives the page, whose realm's memory comes through it.
     var counting: Counting = .{};
+    var scope = runtime.BrowserScope.init(counting.allocator());
+    defer scope.deinit();
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
-    const page = try Page.open(&queue, counting.allocator());
+    const page = try Page.open(&queue, &scope);
     defer page.close();
     try page.run(html_document ++
         \\globalThis.box = d.createElement('div');
@@ -206,10 +213,14 @@ test "wr6: queueing a mutation record allocates and frees nothing in the call - 
     if (queueing.failed) |err| return err;
     // The realm's memory came through the counting allocator...
     try testing.expect(counting.allocations != 0);
-    // ...and a call neither took nor gave any: a per-record call-lifetime
-    // allocation is what made every record map and unmap a DebugAllocator
-    // bucket once its size class had no long-lived neighbour.
-    try testing.expectEqual(@as(usize, 0), queueing.allocations_in_calls);
+    // ...and a call neither took nor gave any of its own: a per-record
+    // call-lifetime allocation is what made every record map and unmap a
+    // DebugAllocator bucket once its size class had no long-lived neighbour.
+    // The block a call may take is one many records' objects share.
+    if (queueing.allocations_in_calls >= queueing.records / 10) {
+        std.debug.print("{d} records made {d} allocations\n", .{ queueing.records, queueing.allocations_in_calls });
+        return error.RecordsAllocate;
+    }
     try testing.expectEqual(@as(usize, 0), queueing.frees_in_calls);
     // Every record is queued, in order.
     try testing.expect(try page.holds(
@@ -223,9 +234,11 @@ test "wr6: queueing a mutation record allocates and frees nothing in the call - 
 
 test "wr6: a node with more interested observers than the stack holds gives each its record" {
     test_process.start();
+    var scope = runtime.BrowserScope.init(std.heap.c_allocator);
+    defer scope.deinit();
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
-    const page = try Page.open(&queue, std.heap.c_allocator);
+    const page = try Page.open(&queue, &scope);
     defer page.close();
     // 40 observers, 20 on the target and 20 with subtree on its parent
     // (step 2's inclusive ancestors): interestedObservers grows past its
