@@ -1699,7 +1699,7 @@ fn namesAny(complex: *const selector.ComplexSelector) bool {
             return false;
         }
     }.stop;
-    return !(eachNamed(complex, {}, stop) catch unreachable);
+    return !(eachNamed(complex, {}, stop) catch |err| invariant.unexpected(err, @src()));
 }
 
 /// ::before, ::after and ::marker: the pseudo-elements that make a box of
@@ -2045,8 +2045,9 @@ test "a sheet keeps the rules that name an attribute or an ID, and eachNamed fin
     };
     var found: Found = .{};
     defer found.text.deinit(testing.allocator);
+    // The nested rule names its own attribute, then what its `&` stands for.
     for (contents.naming.items) |index| try testing.expect(try eachNamed(contents.rules.items[index].complex, &found, Found.take));
-    try testing.expectEqualStrings("[data-a] #one [data-b] [data-c] #two [data-d] [data-e] #three [data-f] #four [data-g] [data-h] ", found.text.items);
+    try testing.expectEqualStrings("[data-a] #one [data-b] [data-c] #two [data-d] [data-e] #three [data-f] #four [data-g] #four [data-h] ", found.text.items);
     // Every other rule names none.
     for (contents.rules.items, 0..) |*rule, index| {
         const kept = std.mem.indexOfScalar(u32, contents.naming.items, @intCast(index)) != null;
