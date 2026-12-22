@@ -208,7 +208,9 @@
 //! passes in every one of the A/B's re-runs (three at least, read from
 //! `rerun<N>-tip/journal.jsonl` beside its log) needs no member's tree: it is
 //! ruled at once as a chance failure (`rerunsPass`, lane rerun1, GitHub
-//! #786). The cost pair is never a train's: a cost row must be attributable
+//! #786). So is a file only the bug-finding run failed, by that build's own
+//! re-runs (`bug-rerun<N>-tip/journal.jsonl`, each with every subtest passing,
+//! GitHub #810). The cost pair is never a train's: a cost row must be attributable
 //! to one lane's diff (`costRunProblem`). The red and the targeted runs are
 //! each lane's own.
 //!
@@ -2813,7 +2815,8 @@ pub const BugGate = struct {
     /// Whether NEW line `i` is a subtest PASS in one build and FAIL in the other.
     new_flips: []const bool = &.{},
     /// Whether NEW line `i` is a result the bug-finding build passed and the
-    /// production build did not: the production run's own failure.
+    /// production build did not, or one the production run does not have:
+    /// the production run's own failure.
     new_production: []const bool = &.{},
     /// A `WRONG BUILD` line: a journal is not the side it was given as.
     wrong_build: bool = false,
@@ -2893,7 +2896,8 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
             const production = it.next() orelse "";
             const bug_finding = it.next() orelse "";
             try new_flips.append(arena, (mem.eql(u8, production, "PASS") and mem.eql(u8, bug_finding, "FAIL")) or (mem.eql(u8, production, "FAIL") and mem.eql(u8, bug_finding, "PASS")));
-            try new_production.append(arena, passedStatus(bug_finding) and !passedStatus(production));
+            // No result at all in the production run (its file timed out) is that run's failure, whatever the other says (GitHub #810).
+            try new_production.append(arena, !passedStatus(production) and (passedStatus(bug_finding) or mem.eql(u8, production, "MISSING")));
         }
     }
     g.crashes = crashes.items;
@@ -2930,6 +2934,9 @@ pub const AbRun = struct {
     /// beside the log, in order (lane rerun1, GitHub #786): the files the A/B
     /// changed, run again on the production build in the same window.
     reruns: []const []const RerunRecord = &.{},
+    /// The same for the files only the bug-finding run failed, on that build:
+    /// `bug-rerun<N>-tip/journal.jsonl` (GitHub #810).
+    bug_reruns: []const []const RerunRecord = &.{},
 
     pub fn hasStep(r: AbRun, s: []const u8) bool {
         for (r.steps) |x| if (mem.eql(u8, x, s)) return true;
@@ -2942,7 +2949,15 @@ pub const RerunRecord = struct {
     path: []const u8 = "",
     status: []const u8 = "",
     passed: u64 = 0,
+    failed: u64 = 0,
+    timed_out: u64 = 0,
+    notrun: u64 = 0,
     build: []const u8 = "",
+
+    /// Every subtest passed, and there is one.
+    fn clean(r: RerunRecord) bool {
+        return mem.eql(u8, r.status, "OK") and r.passed > 0 and r.failed + r.timed_out + r.notrun == 0;
+    }
 };
 
 /// A journal's records, one JSON object a line. A line that is none (a run
@@ -4493,7 +4508,8 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
             continue;
         }
         // An A/B's re-runs are read with its log, below.
-        if (mem.eql(u8, base, "journal.jsonl") and mem.startsWith(u8, std.fs.path.basename(dir), "rerun")) {
+        const run_name = std.fs.path.basename(dir);
+        if (mem.eql(u8, base, "journal.jsonl") and (mem.startsWith(u8, run_name, "rerun") or mem.startsWith(u8, run_name, "bug-rerun"))) {
             if (dirs.contains(std.fs.path.dirname(dir) orelse ".")) continue;
         }
         if (dirs.contains(dir)) {
@@ -4537,13 +4553,14 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
                     run.bug = try parseBugGate(arena, f.text, 1);
                     run.bug_file = f.path;
                 }
-                var reruns: std.ArrayList([]const RerunRecord) = .empty;
-                while (true) {
-                    const name = try std.fmt.allocPrint(arena, "rerun{d}-tip/journal.jsonl", .{reruns.items.len + 1});
-                    const t = text_of(files, try j(arena, dir, name)) orelse break;
-                    try reruns.append(arena, try parseRerun(arena, t));
+                inline for (.{ "rerun{d}-tip/journal.jsonl", "bug-rerun{d}-tip/journal.jsonl" }, .{ &run.reruns, &run.bug_reruns }) |name, to| {
+                    var reruns: std.ArrayList([]const RerunRecord) = .empty;
+                    while (true) {
+                        const t = text_of(files, try j(arena, dir, try std.fmt.allocPrint(arena, name, .{reruns.items.len + 1}))) orelse break;
+                        try reruns.append(arena, try parseRerun(arena, t));
+                    }
+                    to.* = reruns.items;
                 }
-                run.reruns = reruns.items;
                 try abs.append(arena, run);
             } else if (mem.eql(u8, base, "cost-tip-vs-base.txt")) {
                 var run: CostRun = .{ .dir = dir };
@@ -6508,9 +6525,21 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
 /// or when the re-runs cannot say: a crash, a result the bug-finding build
 /// alone failed, a file no base record names, or one that also gained a
 /// subtest in the A/B (a record is counts, which would hide the swap).
-fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?usize {
-    if (f.kind == .crash or !f.production or run.reruns.len < 3) return null;
+fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8 {
+    if (f.kind == .crash) return null;
     const body = try findingPath(arena, f.path);
+    if (!f.production) {
+        // Only the bug-finding run failed it: that build's own re-runs, each with every subtest of the file passing.
+        if (run.bug_reruns.len < 3) return null;
+        for (run.bug_reruns) |records| {
+            const r = for (records) |r| {
+                if (mem.eql(u8, testPathBody(r.path), body)) break r;
+            } else return null;
+            if (!mem.eql(u8, r.build, "bug-finding") or !r.clean()) return null;
+        }
+        return try std.fmt.allocPrint(arena, "{d} re-runs of the bug-finding build", .{run.bug_reruns.len});
+    }
+    if (run.reruns.len < 3) return null;
     const was = for (run.compare.files) |*x| {
         if (mem.eql(u8, try findingPath(arena, x.path), body)) break x;
     } else return null;
@@ -6521,7 +6550,7 @@ fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?usize {
         } else return null;
         if (!mem.eql(u8, r.build, "production") or !mem.eql(u8, r.status, was.base_status) or r.passed < was.base_passed) return null;
     }
-    return run.reruns.len;
+    return try std.fmt.allocPrint(arena, "{d} re-runs of the A/B", .{run.reruns.len});
 }
 
 /// Attributes finding `f` of train `t`'s A/B (base `base`) for member
@@ -6551,7 +6580,7 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         return .{ .other = try std.fmt.allocPrint(arena, "{s}, not {s}'s", .{ areas.items, lane }) };
     }
     const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
-    if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree passes its file in all {d} re-runs of the A/B: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
+    if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree passes its file in all {s}: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
     // Several members' areas, or none: each candidate's own tree decides.
     var cands: std.ArrayList(TrainMember) = .empty;
     for (t.members) |m| {
