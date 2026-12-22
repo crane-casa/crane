@@ -178,6 +178,9 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
+| `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
+| `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
 | `dom.document-read` | `document` alone: a Window attribute of the global object (GitHub #556; workloads/document-reads.html) | |
 | `dom.document-body` | `d.body` with `d = document` hoisted: a Document attribute read through Document's named-property handling (GitHub #559) | |
 | `dom.document-get-element-by-id` | `document.getElementById(id)`, 16 ids in turn: the global read, the method's lookup and the call (GitHub #551) | |
