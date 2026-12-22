@@ -1351,7 +1351,7 @@ fn cloneInto(
     // specifications and pass node, copy, and subtree as parameters." A
     // script's copy inherits "already started" here, so a clone of a script
     // that has run does not run again when it is inserted.
-    try dom_module.cloning_steps.run(node, copy, subtree);
+    try dom_module.node_steps.runCloning(node, copy, subtree);
 
     // Step 4: "If parent is non-null, then append copy to parent." A copy of
     // this clone's appends with every step of "append" that can act on two

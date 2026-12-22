@@ -811,9 +811,8 @@ fn setInitialVisibilityStateFromHook(document: *runtime.Instance, state: @import
 
 /// DOM "clone a single node" step 3.1, for a Document: "set copy's encoding,
 /// content type, URL, origin, type, and mode to those of node" - and its
-/// allow declarative shadow roots. (Installed through dom.cloning_steps, as
-/// Node's clone algorithm may not reach Document's state; a no-op for any
-/// other node.)
+/// allow declarative shadow roots. (A step of dom.node_steps, as Node's clone
+/// algorithm may not reach Document's state; it runs for a Document alone.)
 fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!void {
     _ = subtree;
     const source = getInternal(node) orelse return;
