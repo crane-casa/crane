@@ -124,6 +124,10 @@ pub const Hold = struct {
     }
 };
 
+/// Whether the engine keeps node tracing's edges, so that a holder draws one
+/// beside its hold (`keepMemberOf`).
+const keeps_node_edges = engine.capabilities.wrapper_tracing == .emulated;
+
 /// `owner`'s wrapper keeps `member` while the engine keeps node tracing's
 /// edges (`.emulated` wrapper tracing: V8 until the redesign's P7; the
 /// JavaScriptCore public-API path, design 5.2): engine.keepOpaqueRoot, an
@@ -134,7 +138,7 @@ pub const Hold = struct {
 /// taken (the slot may hold an edge to forget).
 fn keepMemberOf(owner: *runtime.Instance, member: *runtime.Instance, is_node: bool, slot: engine.TracedSlot) bool {
     if (!owner.ctx.hasEngine() or !member.ctx.hasEngine()) return false;
-    if (is_node and engine.capabilities.wrapper_tracing != .emulated) return false;
+    if (is_node and !keeps_node_edges) return false;
     // traced-edges: leak-shape: a member that is not a node is named with its slab generation (MemberHold.get answers null once it is freed), and a node member is held and walked, so a lost edge never reads a freed member
     engine.keepOpaqueRoot(owner, member, slot);
     return true;
@@ -203,15 +207,15 @@ pub const MemberHold = struct {
 /// traces held nodes itself, half a MemberHold, for a holder script makes in
 /// numbers - every getComputedStyle's declaration names its element with one
 /// (GitHub #598), as Blink's CSSComputedStyleDeclaration does with its
-/// `Member<Element> element_`. The same counted reference, the same trace,
-/// and - while the engine keeps node edges - the same keep.
+/// `Member<Element> element_` - and for a member that changes often: a
+/// TreeWalker's current node, a NodeIterator's reference (GitHub #785).
+/// The same counted reference, the same trace, and - while the engine keeps
+/// node edges - the same keep.
 pub const NodeMemberHold = struct {
     hold: Hold = .{},
     /// Whether a keep was taken (`keepMemberOf`): never on an engine that
     /// traces held nodes itself.
     kept: if (keeps_node_edges) bool else void = if (keeps_node_edges) false else {},
-
-    const keeps_node_edges = engine.capabilities.wrapper_tracing == .emulated;
 
     /// Hold `member`, a node, from `owner`, and keep its opaque root in
     /// `slot`. Holds nothing yet.
@@ -219,8 +223,20 @@ pub const NodeMemberHold = struct {
         invariant.assert(self.hold.node == null, @src());
         const base = instance_bridge.getNodeBase(@ptrCast(member)) orelse invariant.fail(@src(), "a NodeMemberHold's member is a node");
         self.hold.link(member, base);
-        const kept = keepMemberOf(owner, member, true, slot);
-        if (keeps_node_edges) self.kept = kept;
+        if (keeps_node_edges) self.kept = keepMemberOf(owner, member, true, slot);
+    }
+
+    /// Hold `member`, a node, from now on - or nothing, for null - and let go
+    /// of what this held. The new one first: the two may be in one tree that
+    /// nothing else holds, and a tree with no hold at all is garbage. Holding
+    /// the node it holds already changes nothing.
+    pub fn set(self: *NodeMemberHold, owner: *runtime.Instance, member: ?*runtime.Instance, slot: engine.TracedSlot) void {
+        const node = member orelse return self.release(owner, slot);
+        if (self.hold.node == node and Hold.stillHeld(node, self.hold.generation)) return;
+        var before = self.hold;
+        self.hold = .{};
+        self.take(owner, node, slot);
+        before.unlink();
     }
 
     /// The member, or null once it was freed (a teardown net).
@@ -248,10 +264,11 @@ pub const NodeMemberHold = struct {
 // ============================================================================
 
 /// One node a holder names, held by one counted reference and nothing more:
-/// the refcount design's `Ref(T)` / `?Ref(T)` (section 1.6) in shadow mode,
-/// for a holder that already keeps the node for script some other way - an
-/// edge from its wrapper (engine.traceChild), a pin - and keeps that way
-/// until refcount step 9b deletes it. WebKit's holders keep these as plain
+/// the refcount design's `Ref(T)` / `?Ref(T)` (section 1.6). A holder whose
+/// member may be no node (an event's target) keeps such a member some other
+/// way, an edge from its wrapper (engine.traceChild), and a node for script
+/// by its `traceHeldNodes` (`trace`; `keepsForScript` says which); the ones
+/// that still draw an edge for a node too are GitHub #785's. WebKit's holders keep these as plain
 /// members: RangeBoundaryPoint `Ref<Node> m_container`
 /// (Source/WebCore/dom/RangeBoundaryPoint.h), NodeIteratorBase `const
 /// Ref<Node> m_root` (dom/Traversal.h), TreeWalker `Ref<Node> m_current`
@@ -292,6 +309,18 @@ pub const RefHold = struct {
     /// it was held at.
     pub fn holds(self: *const RefHold, member: *runtime.Instance) bool {
         return self.hold.node == member and Hold.stillHeld(member, self.hold.generation);
+    }
+
+    /// Whether the node this holds is kept for script by the holder's
+    /// `traceHeldNodes` alone (`trace`): false while it holds none - a member
+    /// that is no node - and on an engine whose holders draw an edge.
+    pub fn keepsForScript(self: *const RefHold) bool {
+        return !keeps_node_edges and self.hold.node != null;
+    }
+
+    /// The collector's pause (a holder's `traceHeldNodes`): `Hold.trace`.
+    pub fn trace(self: *const RefHold, tracer: *engine.Tracer) void {
+        self.hold.trace(tracer);
     }
 
     /// Let the node go. Safe on a hold never taken, and to repeat.

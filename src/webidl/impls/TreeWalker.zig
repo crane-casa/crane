@@ -29,6 +29,7 @@ const NodeFilter = struct {
 };
 const node_filter = @import("node_filter");
 const dom_module = @import("dom");
+const NodeMemberHold = dom_module.node_holds.NodeMemberHold;
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = TreeWalker.State;
@@ -68,18 +69,19 @@ pub const InternalState = struct {
     /// Active flag to prevent recursive invocations
     active_flag: bool,
 
-    /// Whether the root edge was drawn, and the current node the current
-    /// edge holds (null while it is the root): see `setCurrent`.
-    root_traced: bool = false,
-    traced_current: ?*runtime.Instance = null,
-
-    /// One counted reference each on the root and the current node (refcount
-    /// step 5f): WebKit's NodeIteratorBase holds `const Ref<Node> m_root`
-    /// (Source/WebCore/dom/Traversal.h) and TreeWalker `Ref<Node> m_current`
-    /// (dom/TreeWalker.h). Set with the edges, in setUp and `setCurrent`.
-    /// SHADOW MODE: the edges keep the nodes until refcount step 9b.
-    root_hold: dom_module.node_holds.RefHold = .{},
-    current_hold: dom_module.node_holds.RefHold = .{},
+    /// What keeps the root and the current node, for the walker and for
+    /// script (GitHub #785): one counted reference on each, named to the
+    /// collector (`traceHeldNodes`), so a walker script holds keeps them, and
+    /// through them their trees and documents. A step is two counts; nothing
+    /// is written on the walker's wrapper, and no wrapper is made for a node.
+    /// WebKit: NodeIteratorBase's `const Ref<Node> m_root` (Source/WebCore/
+    /// dom/Traversal.h), TreeWalker's `Ref<Node> m_current` (dom/TreeWalker.h)
+    /// and JSTreeWalker::visitAdditionalChildrenInGCThread; Blink traces
+    /// `Member<Node>`s (NodeIteratorBase::Trace, TreeWalker::Trace). They were
+    /// bare pointers once (lane ownerdoc, crane/od-tree-walker-keeps-its-
+    /// nodes.html), then an edge from the walker's wrapper each.
+    root_hold: NodeMemberHold = .{},
+    current_hold: NodeMemberHold = .{},
 
     pub fn init(allocator: std.mem.Allocator) InternalState {
         return .{
@@ -97,12 +99,14 @@ pub const InternalState = struct {
         _ = self;
     }
 
-    /// VTable.trace_held_nodes (lane rc9, item 15): trace the walker's
-    /// NodeFilter callback hold from the walker's wrapper.
+    /// VTable.trace_held_nodes: what the walker's wrapper keeps - its root,
+    /// its current node, and its NodeFilter callback (lane rc9, item 15).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const state = instance.stateAs(State) orelse return;
         const raw = state.own._internal orelse return;
         const internal: *const InternalState = @ptrCast(@alignCast(raw));
+        internal.root_hold.trace(tracer);
+        internal.current_hold.trace(tracer);
         node_filter.trace(tracer, internal.filter);
     }
 };
@@ -115,29 +119,16 @@ fn getInternal(instance: *runtime.Instance) *InternalState {
     return Accessor.getCast(instance);
 }
 
-/// The members a walker keeps its nodes in (engine.traceChild): its root, and
-/// its current node while that is another node - script can set it to any
-/// node, in any tree. A walker script holds keeps them, and through them
-/// their trees and documents. Blink: NodeIteratorBase::Trace visits root_,
-/// TreeWalker::Trace visits current_ (core/dom/tree_walker.cc). They were
-/// bare pointers (lane ownerdoc, crane/od-tree-walker-keeps-its-nodes.html).
-///
-/// A walker is made only by createTreeWalker(), which the binding wraps as it
-/// returns: until then traceChild holds the nodes strongly for the wrapper it
-/// waits for, and `deinit` lets that hold go if the walker is freed unwrapped.
+/// The edges an engine that traces no held node keeps in the holds' place
+/// (`NodeMemberHold`).
 const root_slot: engine.TracedSlot = .{ .name = "root" };
 const current_slot: engine.TracedSlot = .{ .name = "currentNode" };
 
-/// Set `instance`'s current node to `node`, keeping it (`current_slot`) when
-/// it is not the root.
+/// Set `instance`'s current node to `node`, and keep it. Script can set it to
+/// any node, in any tree.
 fn setCurrent(instance: *runtime.Instance, internal: *InternalState, node: *runtime.Instance) void {
     internal.current = node;
-    internal.current_hold.set(node);
-    const kept: ?*runtime.Instance = if (node == internal.root) null else node;
-    if (kept == internal.traced_current) return;
-    internal.traced_current = kept;
-    // traced-edges: leak-shape: the node is held natively by its counted hold (node_holds, refcount step 7: counts decide frees), so a lost edge only loses its wrapper's identity, never frees it
-    if (kept) |n| engine.traceChild(instance, n, current_slot) else engine.forgetTracedChild(instance, current_slot);
+    internal.current_hold.set(instance, node, current_slot);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -173,13 +164,11 @@ pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal_ptr| {
         const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
-        // A walker its wrapper's collection frees has no edges left to end;
-        // one freed unwrapped lets go of what waits for its wrapper.
-        if (internal.root_traced) engine.forgetTracedChild(instance, root_slot);
-        if (internal.traced_current != null) engine.forgetTracedChild(instance, current_slot);
+        // One freed unwrapped lets go of the filter that waits for its
+        // wrapper (node_filter.store).
         engine.forgetUnwrappedTracedOwner(instance);
-        internal.root_hold.release();
-        internal.current_hold.release();
+        internal.root_hold.release(instance, root_slot);
+        internal.current_hold.release(instance, current_slot);
         node_filter.release(internal.filter);
         internal.filter = null;
         internal.deinit();
@@ -198,10 +187,8 @@ fn setUp(
     const internal = getInternal(instance);
     // Step 2: Set walker's root and walker's current to root.
     internal.root = root;
-    internal.root_hold.set(root);
+    internal.root_hold.set(instance, root, root_slot);
     setCurrent(instance, internal, root);
-    try engine.traceChildChecked(instance, root, root_slot);
-    internal.root_traced = true;
     // Step 3: Set walker's whatToShow to whatToShow.
     internal.what_to_show = what_to_show;
     // Step 4: Set walker's filter to filter.

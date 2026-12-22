@@ -486,22 +486,26 @@ pub const Phase = struct {
     pub const bubbling: u8 = 3;
 };
 
-/// The member an event keeps its target in (engine.traceChild): the target
-/// dispatch left it with, which script reads after dispatch (`event.target`,
-/// `srcElement`). Blink: Event::Trace visits target_ (core/dom/events/
-/// event.cc); it was a bare pointer here, and a held event read a freed node
-/// once the target's tree was collected (lane ownerdoc,
-/// crane/od-event-keeps-its-targets.html).
+/// The member an event keeps its target in when the target is no node - a
+/// Window, an XMLHttpRequest (engine.traceChild): the target dispatch left it
+/// with, which script reads after dispatch (`event.target`, `srcElement`). A
+/// node is kept by the event's counted hold on it, which the event's wrapper
+/// names to the collector (`EventState.traceHeldNodes`; GitHub #785). Blink:
+/// Event::Trace visits target_ (core/dom/events/event.cc); WebKit:
+/// JSEvent::visitAdditionalChildrenInGCThread. It was a bare pointer here
+/// once, and a held event read a freed node when the target's tree had been
+/// collected (lane ownerdoc, crane/od-event-keeps-its-targets.html).
 pub const target_slot: engine.TracedSlot = .{ .name = "target" };
 
-/// The member an event keeps its relatedTarget in (engine.traceChild). The
-/// relatedTarget is DOM's (2.2), one per event, which the relatedTarget
-/// attributes of MouseEvent, FocusEvent and their subclasses return
-/// (UI Events): dispatch retargets it item by item and can leave it on a
-/// different object than the one it was initialized to - a shadow host
-/// instead of a node in its shadow tree - so the event keeps the one it
-/// holds. Blink: Event::Trace visits the related target (MouseEvent::Trace
-/// related_target_, FocusEvent's); WebKit: RefPtr<EventTarget>.
+/// The member an event keeps its relatedTarget in when that is no node, as
+/// `target_slot` its target. The relatedTarget is DOM's (2.2), one per
+/// event, which the relatedTarget attributes of MouseEvent, FocusEvent and
+/// their subclasses return (UI Events): dispatch retargets it item by item
+/// and can leave it on a different object than the one it was initialized
+/// to - a shadow host instead of a node in its shadow tree - so the event
+/// keeps the one it holds. Blink: Event::Trace visits the related target
+/// (MouseEvent::Trace related_target_, FocusEvent's); WebKit:
+/// RefPtr<EventTarget>.
 pub const related_target_slot: engine.TracedSlot = .{ .name = "relatedTarget" };
 
 /// What keeps the relatedTarget an event holds safe to read: its place in
@@ -512,17 +516,21 @@ pub const related_target_slot: engine.TracedSlot = .{ .name = "relatedTarget" };
 /// (MouseEvent::related_target_; WebKit's MouseEvent's and FocusEvent's
 /// m_relatedTarget); Gecko keeps one on every WidgetEvent (mRelatedTarget).
 pub const RelatedKeep = struct {
-    /// The related target `related_target_slot`'s edge holds, with its slab
-    /// generation and realm: the teardown net - a realm's teardown frees
-    /// its Instances whatever points at them, and the getter then reads
-    /// null, never a freed object.
+    /// The related target the event keeps, with its slab generation and
+    /// realm: the teardown net - a realm's teardown frees its Instances
+    /// whatever points at them, and the getter then reads null, never a
+    /// freed object.
     kept: KeptInstance,
-    /// One counted reference on it (refcount step 5g): WebKit's MouseEvent
-    /// and FocusEvent hold `RefPtr<EventTarget> m_relatedTarget`. Taken
-    /// whether or not script has wrapped the event; a related target that
-    /// is not a node is not counted (decision D3). SHADOW MODE: the edge
-    /// keeps it until refcount step 9b; this decides nothing yet.
+    /// One counted reference on it, a node, which keeps it for script too
+    /// (`EventState.traceHeldNodes`): WebKit's MouseEvent and FocusEvent hold
+    /// `RefPtr<EventTarget> m_relatedTarget`. One that is not a node is not
+    /// counted (decision D3), and an edge keeps it (`related_target_slot`).
     hold: node_holds.RefHold = .{},
+
+    /// Whether that edge is drawn, or waits for the event's wrapper.
+    fn byEdge(self: *const RelatedKeep) bool {
+        return !self.hold.keepsForScript();
+    }
 };
 
 /// The bytes of an event type kept in the event itself (`EventState.
@@ -592,7 +600,8 @@ pub const EventState = struct {
     /// DOM 2.2 "touch target list", initially the empty list.
     touch_target_list: TouchTargetList = .{},
 
-    /// The target `target_slot`'s edge holds, or null for none (`keepTarget`).
+    /// The target `target_slot`'s edge holds, or null for none: a node has
+    /// none (`keepTarget`).
     traced_target: ?*runtime.Instance = null,
 
     /// What keeps the relatedTarget the event holds (`RelatedKeep`), or
@@ -601,13 +610,12 @@ pub const EventState = struct {
     /// when the event stops keeping one and at its teardown.
     related_keep: ?*RelatedKeep = null,
 
-    /// One counted reference on the target the event keeps (refcount step
-    /// 5g): WebKit's Event holds `RefPtr<EventTarget> m_target`
-    /// (Source/WebCore/dom/Event.h). Taken whether or not script has
-    /// wrapped the event (`keepTarget`); a target that is not a node is not
-    /// counted (decision D3). SHADOW MODE: the edge keeps it until refcount
-    /// step 9b; this decides nothing yet. The relatedTarget's is in its
-    /// `RelatedKeep`.
+    /// One counted reference on the target the event keeps, a node, which
+    /// keeps it for script too (`traceHeldNodes`): WebKit's Event holds
+    /// `RefPtr<EventTarget> m_target` (Source/WebCore/dom/Event.h). Taken
+    /// whether or not script has wrapped the event (`keepTarget`); a target
+    /// that is not a node is not counted (decision D3). The relatedTarget's
+    /// is in its `RelatedKeep`.
     target_hold: node_holds.RefHold = .{},
 
     /// A new event's state. The allocator is not kept (lane ev1 step 2:
@@ -630,6 +638,15 @@ pub const EventState = struct {
         self.touch_target_list.deinit(allocator);
     }
 
+    /// VTable.trace_held_nodes: an event whose wrapper is kept keeps the
+    /// wrappers of its target and its related target, and of their trees.
+    /// Reads only; no wrapper is made for a node that has none.
+    pub fn traceHeldNodes(event: *runtime.Instance, tracer: *engine.Tracer) void {
+        const state = of(event) orelse return;
+        state.target_hold.trace(tracer);
+        if (state.related_keep) |keep| keep.hold.trace(tracer);
+    }
+
     /// Set `event`'s target (and so its srcElement) to `target`, and keep it
     /// while script can reach the event (`keepTarget`).
     pub fn setTarget(self: *EventState, event: *runtime.Instance, target: ?*runtime.Instance) void {
@@ -637,23 +654,29 @@ pub const EventState = struct {
         self.keepTarget(event);
     }
 
-    /// Keep the event's current target (`target_slot`) while script can
-    /// reach the event, and let a target it no longer has go.
+    /// Keep the event's current target while script can reach the event, and
+    /// let a target it no longer has go.
     ///
-    /// Only an event script can reach keeps it: one with a wrapper. An event
-    /// script has not seen - the engine fires most of them, and nobody hears
-    /// most of those - keeps nothing: tracing would wrap every target the
-    /// engine fires at (docs/lessons/architecture-tracing-a-holders-nodes-
-    /// makes-a-wrapper-per-node.md) and hold it strongly until the event is
-    /// freed. The dispatcher holds the target while it runs; a listener that
-    /// sees the event wraps it, and the end of dispatch (`endDispatch`) draws
-    /// the edge then.
+    /// A node is kept by the counted hold alone: the event's wrapper, once
+    /// there is one, names it (`traceHeldNodes`). An edge to it took 4,500
+    /// instructions at the end of every dispatch of an event script holds,
+    /// and wrapped a target nobody had asked for (GitHub #785).
+    ///
+    /// Any other target is kept by an edge (`target_slot`), and only for an
+    /// event script can reach: one with a wrapper. An event script has not
+    /// seen - the engine fires most of them, and nobody hears most of those -
+    /// draws none: it would wrap every target the engine fires at
+    /// (docs/lessons/architecture-tracing-a-holders-nodes-makes-a-wrapper-
+    /// per-node.md) and hold it strongly until the event is freed. The
+    /// dispatcher holds the target while it runs; a listener that sees the
+    /// event wraps it, and the end of dispatch (`endDispatch`) draws the edge
+    /// then.
     pub fn keepTarget(self: *EventState, event: *runtime.Instance) void {
         self.target_hold.set(self.target);
-        const target = self.target;
-        self.target_generation = if (target) |t| runtime.SlabAllocator.generationOf(t) else 0;
-        if (target == self.traced_target) return;
-        if (target) |t| {
+        self.target_generation = if (self.target) |t| runtime.SlabAllocator.generationOf(t) else 0;
+        const by_edge = if (self.target_hold.keepsForScript()) null else self.target;
+        if (by_edge == self.traced_target) return;
+        if (by_edge) |t| {
             if (!engine.hasWrapper(event)) return;
             // Kept only once the edge is drawn (lane traceerr1); the target
             // is read with its slab generation (`target_generation`), and
@@ -724,13 +747,14 @@ pub const EventState = struct {
         return related;
     }
 
-    /// Keep `related_target`, and let go of one the event no longer holds.
+    /// Keep `related_target`, and let go of one the event no longer holds: a
+    /// node by its counted hold, any other by an edge, as the target is.
     ///
-    /// Unlike the target's edge, this one is drawn whether or not script has
-    /// wrapped the event (an owner script has not seen holds it until its
-    /// wrapper is made): the constructors set it before the binding wraps
-    /// the event, and the events that carry one - focus, mouse and drag
-    /// events - are few, so nothing wraps a node per fired event.
+    /// Unlike the target, this one is kept for script whether or not script
+    /// has wrapped the event, since the constructors set it before the
+    /// binding wraps the event: an event with no wrapper yet is noted with
+    /// the collector, which asks it until it gets one, and an edge from it
+    /// waits for its wrapper.
     ///
     /// The keep's record is allocated the first time the event keeps one
     /// (`RelatedKeep`, from the event's Browser's allocator). An event that
@@ -749,35 +773,47 @@ pub const EventState = struct {
     pub fn keepRelatedTargetWith(self: *EventState, event: *runtime.Instance, allocator: std.mem.Allocator) void {
         const related = self.related_target orelse {
             // The event keeps none now: its record, hold and edge go.
-            return self.forgetRelatedTarget(event);
+            return self.releaseRelatedTarget(event);
         };
         if (self.related_keep) |keep| {
-            keep.hold.set(related);
-            if (keep.kept.instance == related) return;
+            if (keep.kept.instance == related) return keep.hold.set(related);
+            if (keep.byEdge()) engine.forgetTracedChild(event, related_target_slot);
             keep.kept = KeptInstance.of(related);
-            // traced-edges: leak-shape: the related target is named by a generation KeptInstance (read as gone once it is freed), so a lost edge never reads a freed node
-            engine.traceChild(event, related, related_target_slot);
-            return;
+        } else {
+            const made = allocator.create(RelatedKeep) catch {
+                self.related_target = null;
+                return;
+            };
+            made.* = .{ .kept = KeptInstance.of(related) };
+            self.related_keep = made;
         }
-        const keep = allocator.create(RelatedKeep) catch {
-            self.related_target = null;
-            return;
-        };
-        keep.* = .{ .kept = KeptInstance.of(related) };
+        const keep = self.related_keep.?;
         keep.hold.set(related);
-        self.related_keep = keep;
-        // traced-edges: leak-shape: the related target is named by a generation KeptInstance (read as gone once it is freed), so a lost edge never reads a freed node
-        engine.traceChild(event, related, related_target_slot);
+        if (keep.byEdge()) {
+            // traced-edges: leak-shape: the related target is named by a generation KeptInstance (read as gone once it is freed), so a lost edge never reads a freed object
+            return engine.traceChild(event, related, related_target_slot);
+        }
+        // Out of memory, the node is held all the same: only its wrapper,
+        // with what the page put on it, may be made anew.
+        engine.noteUnwrappedTracedOwner(event) catch {};
     }
 
-    /// End `event`'s edge to its relatedTarget and free the keep's record,
-    /// at the event's teardown.
-    pub fn forgetRelatedTarget(self: *EventState, event: *runtime.Instance) void {
+    /// Let go of `event`'s relatedTarget, and free the keep's record. An
+    /// event noted with the collector stays noted: it is found holding none,
+    /// and another keep of the event's may need the note.
+    fn releaseRelatedTarget(self: *EventState, event: *runtime.Instance) void {
         const keep = self.related_keep orelse return;
         self.related_keep = null;
-        engine.forgetTracedChild(event, related_target_slot);
+        if (keep.byEdge()) engine.forgetTracedChild(event, related_target_slot);
         keep.hold.release();
         runtime.allocatorOf(event).destroy(keep);
+    }
+
+    /// `releaseRelatedTarget` at the event's teardown, which ends its note.
+    pub fn forgetRelatedTarget(self: *EventState, event: *runtime.Instance) void {
+        if (self.related_keep == null) return;
+        engine.forgetUnwrappedTracedOwner(event);
+        self.releaseRelatedTarget(event);
     }
 
     /// DOM 2.2 "set the canceled flag" given the event, whose cancelable
