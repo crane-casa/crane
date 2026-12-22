@@ -1,0 +1,141 @@
+//! `VTable.plain_teardown` at comptime (lane parse2, GitHub #680): how a node type whose teardown
+//! has nothing to do but give back what every node of it holds is freed without running its
+//! destruction chain.
+//!
+//! AN ALLOWLIST. A type is plain only when EVERY level of its State chain declares it, on its
+//! impl's InternalState: `pub const plain_teardown: dom.plain_teardown.Level = ...` says what that
+//! level's own teardown does. The default - a level that says nothing, a level kept in a block of
+//! its own, one whose generated State has fields but the objects its [SameObject] attributes
+//! answer, a hand-written State - is null, and the type goes through its destruction chain as
+//! every other does. A level that later owns
+//! something to free takes its declaration away; a Debug build checks every plain free against
+//! the chain (dom.plain_teardown's audit).
+
+const std = @import("std");
+const Instance = @import("instance.zig").Instance;
+
+/// What a composed teardown is told of the State it is for, beside its levels' declarations.
+pub const Shape = struct {
+    /// The State block.
+    size: usize,
+    alignment: usize,
+    /// Per level, in the order the declarations are given (base first): whether the level's state
+    /// is kept in the State block, so that the chain has a live bit for it (runtime.OwnState).
+    kept: []const bool,
+    /// Where in the State block the generated levels keep the objects their [SameObject]
+    /// attributes answer (`own.cached_*`, `?*Instance`), once something read them: the chain ends
+    /// each one's edge (dom.same_object_cache.end).
+    objects: []const usize,
+};
+
+/// The VTable's `plain_teardown` for an interface whose generated State is `State`: its levels'
+/// declarations, joined BASE FIRST by the declarations' own type (`T.compose`,
+/// dom.plain_teardown.Level): runtime names no DOM type. Null when a level declares none, or when
+/// `compose` answers null.
+pub fn plainTeardownOf(comptime State: type) ?*const anyopaque {
+    comptime {
+        const levels = levelsOf(State) orelse return null;
+        const T = @TypeOf(levels[0].internal.plain_teardown);
+        var values: [levels.len]T = undefined;
+        var kept: [levels.len]bool = undefined;
+        // `levels` is most derived first: the composition runs base first.
+        var objects: []const usize = &.{};
+        for (levels, 0..) |level, i| {
+            if (@TypeOf(level.internal.plain_teardown) != T) @compileError("plain_teardown of two types in one State chain: " ++ @typeName(level.internal));
+            values[levels.len - 1 - i] = level.internal.plain_teardown;
+            kept[levels.len - 1 - i] = level.kept;
+            objects = objects ++ level.objects;
+        }
+        const final_values = values;
+        const final_kept = kept;
+        const final_objects = objects[0..objects.len].*;
+        const composed = T.compose(&final_values, .{
+            .size = @sizeOf(State),
+            .alignment = @alignOf(State),
+            .kept = &final_kept,
+            .objects = &final_objects,
+        }) orelse return null;
+        const Holder = struct {
+            const plain = composed;
+        };
+        return @ptrCast(&Holder.plain);
+    }
+}
+
+/// The InternalState types of `State`'s chain, most derived first, when every level declares
+/// `plain_teardown` - the level it leaves out (`FlattenedState.absent_base`: a node's EventTarget)
+/// among them; null when one does not. What a test reads a type's levels by.
+pub fn declaringLevels(comptime State: type) ?[]const type {
+    comptime {
+        const levels = levelsOf(State) orelse return null;
+        var types: [levels.len]type = undefined;
+        for (levels, 0..) |level, i| types[i] = level.internal;
+        const final = types;
+        return &final;
+    }
+}
+
+const Level = struct {
+    /// The level's impl InternalState.
+    internal: type,
+    kept: bool,
+    objects: []const usize,
+};
+
+fn levelsOf(comptime State: type) ?[]const Level {
+    comptime {
+        var found: []const Level = &.{};
+        var Cur: type = State;
+        var absent = false;
+        // Where `Cur` starts in the State block.
+        var at: usize = 0;
+        while (true) {
+            // hasdecl: a generated State level (runtime.FlattenedState declares internal_state pub; a hand-written State does not)
+            if (@typeInfo(Cur) != .@"struct" or !@hasDecl(Cur, "internal_state")) return null;
+            const Internal = Cur.internal_state orelse return null;
+            // hasdecl: a level's impl InternalState (src/webidl/impls/*.zig, dom.character_data.Head) - the plain node types declare plain_teardown pub, every other one has none
+            if (@typeInfo(Internal) != .@"struct" or !@hasDecl(Internal, "plain_teardown")) return null;
+            // Kept by value in the State or with nothing to keep: a block of its own has to be freed.
+            switch (Cur.internal_kind) {
+                .embedded, .empty => {},
+                .pointer, .none => return null,
+            }
+            // Fields the generated State keeps beside it: nobody declared what a mixin's hold, nor what
+            // the level's own do but the objects of its [SameObject] attributes.
+            if (@sizeOf(@FieldType(Cur, "mixins")) != 0) return null;
+            const objects = objectsOf(@FieldType(Cur, "own"), at + @offsetOf(Cur, "own")) orelse return null;
+            found = found ++ [_]Level{.{ .internal = Internal, .kept = !absent and Cur.internal_kind == .embedded, .objects = objects }};
+            const Base = @FieldType(Cur, "base");
+            if (Base != void) {
+                at += @offsetOf(Cur, "base");
+                Cur = Base;
+                continue;
+            }
+            // The chain's root. The interface above it that it nests no State of is a level too:
+            // its teardown is part of the chain.
+            if (absent) break;
+            Cur = Cur.absent_base orelse break;
+            absent = true;
+        }
+        const final = found[0..found.len].*;
+        return &final;
+    }
+}
+
+/// Where the [SameObject] attributes' objects of a level's own fields, `Own` at `at`, are kept;
+/// null when it has a field that is anything else.
+fn objectsOf(comptime Own: type, comptime at: usize) ?[]const usize {
+    comptime {
+        var found: []const usize = &.{};
+        const info = @typeInfo(Own).@"struct";
+        for (info.field_names, info.field_types) |name, Field| {
+            if (@sizeOf(Field) == 0) continue;
+            // The slab generation of the object kept beside it, a live collection's.
+            if (Field == u64 and std.mem.startsWith(u8, name, "cached_") and std.mem.endsWith(u8, name, "_generation")) continue;
+            if (Field != ?*Instance or !std.mem.startsWith(u8, name, "cached_")) return null;
+            found = found ++ [_]usize{at + @offsetOf(Own, name)};
+        }
+        const final = found[0..found.len].*;
+        return &final;
+    }
+}

@@ -24,6 +24,9 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+
     // Nothing here (lane perf2 batch 6): its one field was an allocator copy
     // nothing read, 16 bytes on every Comment.
 

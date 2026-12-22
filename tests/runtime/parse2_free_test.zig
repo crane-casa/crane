@@ -12,7 +12,9 @@
 //!   two, and holds nothing twice;
 //! - F5: what is held never passes the cap with nodes freed whole, and the pair
 //!   just freed is held;
-//! - F6: outside a task nothing is held.
+//! - F6: outside a task nothing is held;
+//! - F7: several nodes freed under one lock are held, filled and counted one by
+//!   one, and one that is not valid is named and leaves the rest.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -31,17 +33,18 @@ fn freeWithState(instance: *runtime.Instance, size: usize, alignment: usize) voi
     } else SlabAllocator.ownerOf(instance).freeWithState(instance, size, alignment);
 }
 
-/// A State of `words` words, a node's or not.
+/// A State whose block is of `words` words, a node's or not: an object that is no node has the engine's word there, before its
+/// State.
 fn StateOf(comptime words: usize, comptime node: bool) type {
     const Internal = if (node) struct {
         pub const counted_node = true;
         pub const heap_kind: heap.NodeKind = .element;
         words: [words]u64 = @splat(0),
-    } else struct { words: [words]u64 = @splat(0) };
+    } else struct { words: [words - 1]u64 = @splat(0) };
     return struct {
         _embedded: Internal,
 
-        const vtable: runtime.VTable = .{ .name = "Parse2Free", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(@This()), .state_align = @alignOf(@This()) };
+        const vtable: runtime.VTable = .{ .name = "Parse2Free", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(@This()), .state_align = @alignOf(@This()), .counted = runtime.lifetime.countedOf(@This()) };
 
         fn make(scope: *BrowserScope) !*runtime.Instance {
             return scope.slab.allocWithState(&vtable, @This());
@@ -50,10 +53,19 @@ fn StateOf(comptime words: usize, comptime node: bool) type {
         fn free(instance: *runtime.Instance) void {
             freeWithState(instance, @sizeOf(@This()), @alignOf(@This()));
         }
+
+        /// What its State block has before the State: the engine's word, in an object that is no node.
+        const head = if (node) 0 else @sizeOf(usize);
+
+        /// The block of the State of an instance of this type.
+        fn blockOf(state: *anyopaque) [*]u8 {
+            return @as([*]u8, @ptrCast(state)) - head;
+        }
     };
 }
 
 const Element = StateOf(14, true);
+const Text = StateOf(9, true);
 const Event = StateOf(14, false);
 
 fn productionScope(scope: *BrowserScope) !*heap.Engine {
@@ -124,14 +136,18 @@ test "F3: a State block and its Instance freed together in a task are held, fill
                     const state: *State = @ptrCast(@alignCast(instance.state));
                     if (apart == 0) {
                         State.free(instance);
-                    } else {
+                    } else if (node) {
                         scope.arena.destroy(State, state);
                         scope.slab.free(instance);
+                    } else {
+                        // The slab frees such an object whole: the heap's two frees are what it is compared with.
+                        engine.free(State.blockOf(state), State.head + @sizeOf(State), @alignOf(State));
+                        engine.freeInstance(@ptrCast(instance));
                     }
-                    try testing.expect(engine.isQuarantined(state) and engine.isQuarantined(instance));
+                    try testing.expect(engine.isQuarantined(State.blockOf(state)) and engine.isQuarantined(instance));
                     try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), 0));
                     try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(instance)[0..heap.instance_fill_bytes], 0));
-                    try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
+                    if (apart == 0 or node) try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
                 }
                 after.* = engine.stats();
                 try testing.expectEqual(@as(usize, 60), after.quarantine_blocks);
@@ -163,16 +179,21 @@ test "F4: a free of the two that is not valid is named as before, and frees what
 
     engine.beginTask();
     defer engine.endTask();
-    // Twice.
+    // Twice: whole, and through the call that is given the Instance alone.
     const twice = try Element.make(&scope);
-    const twice_state = twice.state;
-    Element.free(twice);
-    try testing.expectEqual(none, engine.takeViolation());
-    const held = engine.stats().quarantine_blocks;
-    twice.state = twice_state;
-    Element.free(twice);
-    try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
-    try testing.expectEqual(held, engine.stats().quarantine_blocks);
+    inline for (.{ Element, Event }, 0..) |State, i| {
+        const instance = if (i == 0) twice else try State.make(&scope);
+        const state = instance.state;
+        State.free(instance);
+        try testing.expectEqual(none, engine.takeViolation());
+        const held = engine.stats().quarantine_blocks;
+        instance.state = state;
+        State.free(instance);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        scope.slab.free(instance);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        try testing.expectEqual(held, engine.stats().quarantine_blocks);
+    }
 
     const Case = struct { state: ?*anyopaque, size: usize, violation: heap.Violation };
     const wrong = try Large.make(&scope);
@@ -208,7 +229,8 @@ test "F4: a free of the two that is not valid is named as before, and frees what
         try testing.expectEqual(none, engine.takeViolation());
     }
     // What was named is still whole, and its own free is valid.
-    for ([_]*runtime.Instance{ wrong, another }) |instance| try testing.expect(!engine.isQuarantined(instance) and !engine.isQuarantined(instance.state));
+    for ([_]*runtime.Instance{ wrong, another }) |instance| try testing.expect(!engine.isQuarantined(instance));
+    try testing.expect(!engine.isQuarantined(wrong.state) and !engine.isQuarantined(Small.blockOf(another.state)));
     Large.free(wrong);
     Small.free(another);
     scope.slab.free(freed_before);
@@ -233,8 +255,8 @@ test "F5: with nodes freed whole, what is held never passes the cap and the node
     var most: usize = 0;
     for (0..3 * cap / (@sizeOf(Element) + heap.instance_slot_bytes)) |i| {
         const instance = if (i % 3 == 0) try Event.make(&scope) else try Element.make(&scope);
-        const state = instance.state;
-        Element.free(instance);
+        const state = if (i % 3 == 0) Event.blockOf(instance.state) else Element.blockOf(instance.state);
+        if (i % 3 == 0) Event.free(instance) else Element.free(instance);
         const held = engine.stats().quarantine_bytes;
         most = @max(most, held);
         if (held > cap or !engine.isQuarantined(instance) or !engine.isQuarantined(state)) return error.NotHeld;
@@ -264,4 +286,54 @@ test "F6: outside a task, and in one after its end, the two go back to their spa
     try testing.expectEqual(state, again.state);
     Element.free(again);
     try testing.expectEqual(none, engine.takeViolation());
+}
+
+test "F7: Instances freed together, under one lock, are held, filled and counted as one by one, and one that is not valid leaves the rest" {
+    if (comptime !@hasDecl(heap.Engine, "beginInstanceFrees")) return error.OneLockEach;
+    // Of nodes alone, of two sizes: `freeTornDown` frees what dom.plain_teardown
+    // tears down, whose State is its block's start (an object that is no node
+    // has the engine's word before it).
+    // Together in the first heap; one by one in the second.
+    var stats: [2]heap.Stats = undefined;
+    for (&stats, 0..) |*after, apart| {
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const engine = try productionScope(&scope);
+        var instances: [40]*runtime.Instance = undefined;
+        var states: [40]*anyopaque = undefined;
+        for (&instances, &states, 0..) |*instance, *state, i| {
+            instance.* = if (i % 3 == 0) try Text.make(&scope) else try Element.make(&scope);
+            state.* = instance.*.state;
+        }
+        engine.beginTask();
+        // Of the twentieth its State is freed already: the rest are still freed.
+        scope.arena.destroy(Element, @ptrCast(@alignCast(states[19])));
+        if (apart == 0) {
+            for (&instances) |instance| SlabAllocator.markTornDown(instance);
+            SlabAllocator.freeTornDown(&instances);
+        } else for (&instances) |instance| SlabAllocator.freeWithState(instance, instance.vtable.state_size, instance.vtable.state_align);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        for (instances, states, 0..) |instance, state, i| {
+            try testing.expect(engine.isQuarantined(state) and engine.isQuarantined(instance));
+            const size: usize = if (i % 3 == 0) @sizeOf(Text) else @sizeOf(Element);
+            try testing.expect(std.mem.allEqual(u8, @as([*]const u8, @ptrCast(state))[0..size], 0));
+            try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
+            // Marked before the heap had it: torn down, as after its chain.
+            try testing.expectEqual(apart == 0, runtime.instance_lifecycle.isCleanedUp(instance));
+        }
+        after.* = engine.stats();
+        try testing.expectEqual(@as(usize, 80), after.quarantine_blocks);
+        // The lock was let go: the objects partition serves the next.
+        const next = try Event.make(&scope);
+        Event.free(next);
+        engine.endTask();
+        SlabAllocator.freeTornDown(&.{});
+        // And outside a task each goes back at once.
+        const last = [2]*runtime.Instance{ try Element.make(&scope), try Text.make(&scope) };
+        SlabAllocator.freeTornDown(&last);
+        for (last) |instance| try testing.expect(!engine.isQuarantined(instance));
+        try testing.expectEqual(@as(usize, 0), scope.slab.stats().currently_allocated);
+        try testing.expectEqual(none, engine.takeViolation());
+    }
+    try testing.expectEqualDeep(stats[1], stats[0]);
 }

@@ -35,6 +35,7 @@
 //! loop.queueMicrotask(.{
 //!     .callback = myCallback,
 //!     .context = &data,
+//!     .drop = null,
 //! });
 //! loop.runMicrotasks();
 //!
@@ -462,6 +463,7 @@ pub const V8EventLoop = struct {
             // and we can't propagate errors through the EventLoop interface.
             // Dropping is better than crashing the entire runtime.
             std.log.err("V8EventLoop: Failed to allocate microtask context (OOM), dropping microtask", .{});
+            if (task.drop) |drop| drop(task.context);
             return;
         };
 

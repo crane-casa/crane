@@ -51,6 +51,10 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing of its own to end: what an HTML element has more is in the
+    /// node's rare block (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing;
+
     // Nothing here (lane perf3 D2): every field it kept - the nonce, the
     // ElementInternals and element.style objects with their edges, the
     // internals flags, 88 bytes on every HTML element - is in the element's

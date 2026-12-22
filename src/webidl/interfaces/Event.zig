@@ -383,6 +383,20 @@ pub const Event = struct {
         return try EventImpl.call_preventDefault(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_type = EventImpl.direct_type;
+    pub const direct_target = EventImpl.direct_target;
+    pub const direct_srcElement = EventImpl.direct_srcElement;
+    pub const direct_currentTarget = EventImpl.direct_currentTarget;
+    pub const direct_eventPhase = EventImpl.direct_eventPhase;
+    pub const direct_cancelBubble = EventImpl.direct_cancelBubble;
+    pub const direct_bubbles = EventImpl.direct_bubbles;
+    pub const direct_cancelable = EventImpl.direct_cancelable;
+    pub const direct_returnValue = EventImpl.direct_returnValue;
+    pub const direct_defaultPrevented = EventImpl.direct_defaultPrevented;
+    pub const direct_composed = EventImpl.direct_composed;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

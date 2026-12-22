@@ -247,7 +247,7 @@ test "the answers follow the tree as IDs come, go and repeat" {
     try expectMatchesAgree(&f);
 }
 
-test "a document parses a selector string once while it keeps it, and keeps at most 256" {
+test "a document parses a selector string once while it keeps it, and keeps at most 512" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -260,10 +260,10 @@ test "a document parses a selector string once while it keeps it, and keeps at m
     for (0..2) |_| try testing.expectError(error.SyntaxError, queryFirst(f.document, "##"));
     try testing.expectError(error.SyntaxError, interfaces.Element.call_matches(f.get("b"), str("a[")));
     try testing.expectEqual(before + 1, dom.tree_ordered_map.cachedSelectors(f.document));
-    // Blink's bound: 256 selectors, one entry evicted for each new one past it.
+    // WebKit's bound (SelectorQueryCache::add): 512 selectors, one entry evicted for each new one past it.
     var buffer: [32]u8 = undefined;
-    for (0..300) |i| _ = try queryFirst(f.document, try std.fmt.bufPrint(&buffer, "#n-{d} .leaf", .{i}));
-    try testing.expectEqual(@as(usize, 256), dom.tree_ordered_map.cachedSelectors(f.document));
+    for (0..600) |i| _ = try queryFirst(f.document, try std.fmt.bufPrint(&buffer, "#n-{d} .leaf", .{i}));
+    try testing.expectEqual(@as(usize, 512), dom.tree_ordered_map.cachedSelectors(f.document));
     try expectAllAgree(&f);
 }
 

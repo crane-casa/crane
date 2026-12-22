@@ -748,6 +748,13 @@ pub fn invokeCallbackFunctionToPromise(comptime resolution: engine.PromiseResolu
     return protocol_callbacks.invokeCallbackFunctionToPromise(resolution, identifier, realm, callback, this_arg, args);
 }
 
+pub fn invokeCallbackFunctionToResult(comptime identifier: []const u8, realm: Context, callback: *const engine.CallbackFunction, this_arg: engine.CallbackThis, args: anytype) Error!?Owned {
+    forbidScriptInHold(realm);
+    const algorithm = dom_algorithm.enterCallback(realm);
+    defer dom_algorithm.leaveCallback(algorithm);
+    return protocol_callbacks.invokeCallbackFunctionToResult(identifier, realm, callback, this_arg, args);
+}
+
 pub fn constructCallbackFunctionAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackFunction, args: anytype, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     const algorithm = dom_algorithm.enterCallback(realm);
@@ -778,8 +785,8 @@ pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: eng
 
 /// In `realm`'s agent: a realm that cannot be entered reads nothing.
 pub fn isCallable(realm: Context, value: JSValue) bool {
-    const entered = enter(realm) catch return false;
-    defer entered.leave();
+    const agent = support.InAgent.of(realm) orelse return false;
+    defer agent.leave();
     return worker_realm.isCallable(value);
 }
 
@@ -1741,6 +1748,10 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
         .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
+        .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
+        .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
+        .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
+        .{ .name = "argument_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_api_reads) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },

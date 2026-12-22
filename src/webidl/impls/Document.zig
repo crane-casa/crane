@@ -509,7 +509,7 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     errdefer Document.deinit(owner);
     const owner_internal = getInternal(owner) orelse return error.InvalidStateError;
     owner_internal.is_template_owner_document = true;
-    owner_internal.doc_type = internal.doc_type;
+    try @import("dom").document_internals.setDocumentType(owner, internal.doc_type);
     owner_internal.scripting_enabled = false;
     // The document keeps it from its wrapper - the edge first (lane
     // traceerr1): a failed one is undone by the errdefer above, before the
@@ -890,7 +890,7 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     // The copy's origin IS the original's: shared, resolved first so the
     // copy - which has no window - can serialize it.
     try shareOriginInto(target, node);
-    target.doc_type = source.doc_type;
+    try @import("dom").document_internals.setDocumentType(copy, source.doc_type);
     target.mode = source.mode;
     // HTML 3.1.5: cloning creates a non-navigation document. Readiness and
     // a source modification time are not among DOM clone step 3.1's copies.
@@ -6494,8 +6494,7 @@ pub fn call_measureText(instance: *runtime.Instance, text: runtime.DOMString, st
 
 /// Set the document type (html or xml)
 pub fn setDocumentType(instance: *runtime.Instance, doc_type: DocType) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    internal.doc_type = doc_type;
+    return @import("dom").document_internals.setDocumentType(instance, doc_type);
 }
 
 /// Set the content type (e.g., "text/html", "application/xml")

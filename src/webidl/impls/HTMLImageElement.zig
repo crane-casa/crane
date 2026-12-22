@@ -347,6 +347,7 @@ const Selection = enum { fetch, no_source, bad_url, select_source };
 /// This is allocated on the heap and freed after the microtask executes
 const LoadMicrotaskContext = struct {
     instance: *runtime.Instance,
+    realm: runtime.Context,
     instance_generation: u64,
     generation: u64,
     selection: Selection,
@@ -1193,6 +1194,7 @@ fn startLoad(instance: *runtime.Instance, selection: Selection, url_str: []const
     const ctx = try allocator.create(LoadMicrotaskContext);
     ctx.* = .{
         .instance = instance,
+        .realm = instance.ctx,
         .instance_generation = runtime.SlabAllocator.generationOf(instance),
         .generation = current_generation,
         .selection = selection,
@@ -1207,6 +1209,7 @@ fn startLoad(instance: *runtime.Instance, selection: Selection, url_str: []const
     event_loop.queueMicrotask(.{
         .callback = &loadMicrotaskCallback,
         .context = ctx,
+        .drop = &loadMicrotaskDropped,
         .realm = instance.ctx,
     });
 }
@@ -1430,6 +1433,20 @@ fn performSynchronousLoad(instance: *runtime.Instance, selection: Selection, url
 
 /// Microtask callback - runs the "update the image data" algorithm
 /// This executes after the current script completes but before the next task
+/// The update's microtask will never run (Microtask.drop): the image it
+/// would have loaded is loaded by nothing, so its delay of the load event
+/// and its keep end with it - unless the element's realm ended already, and
+/// they with it.
+fn loadMicrotaskDropped(data: ?*anyopaque) void {
+    const ctx: *LoadMicrotaskContext = @ptrCast(@alignCast(data.?));
+    defer ctx.deinit();
+    // Realm first: its teardown may already have freed the slab ledger.
+    if (!ctx.realm.hasEngine()) return;
+    if (runtime.SlabAllocator.generationOf(ctx.instance) != ctx.instance_generation) return;
+    const internal = getInternal(ctx.instance) orelse return;
+    if (internal.load_generation == ctx.generation) internal.releaseLoad(ctx.instance);
+}
+
 fn loadMicrotaskCallback(data: ?*anyopaque) void {
     const ctx: *LoadMicrotaskContext = @ptrCast(@alignCast(data.?));
     defer ctx.deinit();

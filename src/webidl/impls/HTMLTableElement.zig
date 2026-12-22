@@ -31,6 +31,10 @@ pub const InternalState = struct {
 
     pub const embedded_in_state = true;
 
+    /// Made by the first read of a collection; nothing to end until then
+    /// (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+
     /// What the state owns, with no element, realm or engine call: the
     /// final sweep's (`sweepRemaining`).
     pub fn deinit(self: *InternalState) void {

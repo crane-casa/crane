@@ -228,6 +228,27 @@ pub fn call_contains(instance: *runtime.Instance, token: runtime.DOMString) anye
     return set.indexOf(token.asSlice()) != null;
 }
 
+/// The token set, for a direct member (codegen direct_members.zig): an element's. A list with no element is the generic
+/// callback's, and so is a value whose tokens could not be recorded.
+fn readForDirect(state: *const State, set: *TokenSet) error{AskGeneric}!void {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    set.readElement(internal, internal.element orelse return error.AskGeneric) catch return error.AskGeneric;
+}
+
+/// `get_length`, a direct member.
+pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    var set: TokenSet = .{};
+    try readForDirect(state, &set);
+    return @intCast(set.ids.len);
+}
+
+/// `call_contains`, a direct member.
+pub fn direct_contains(state: *const State, token: dom.CallText) error{AskGeneric}!bool {
+    var set: TokenSet = .{};
+    try readForDirect(state, &set);
+    return set.indexOf(token.bytes) != null;
+}
+
 /// Operation: add(tokens...)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-add
 pub fn call_add(instance: *runtime.Instance, tokens: []const runtime.DOMString) anyerror!void {
@@ -362,17 +383,19 @@ const TokenSet = struct {
     /// Read in place: `ids` may point into this TokenSet.
     fn read(self: *TokenSet, internal: *InternalState, instance: *runtime.Instance) !void {
         self.* = .{};
-        var value: attribute_values.ValueId = internal.own_value;
-        var scope: *runtime.BrowserScope = undefined;
-        if (internal.element) |element| {
-            const data = dom.element_data.of(element) orelse return;
-            const name = (internal.attr_name orelse return).asSlice();
-            // The class attribute through its header index (lane nd2 N3).
-            value = if (std.mem.eql(u8, name, "class")) data.classId() else (data.findValueId(null, name) orelse .empty);
-            scope = data.scope;
-        } else {
-            scope = runtime.BrowserScope.ofInstance(instance);
-        }
+        if (internal.element) |element| return self.readElement(internal, element);
+        return self.readValue(internal.own_value, runtime.BrowserScope.ofInstance(instance));
+    }
+
+    /// `read` for the list of `element`'s attribute.
+    fn readElement(self: *TokenSet, internal: *const InternalState, element: *runtime.Instance) !void {
+        const data = dom.element_data.of(element) orelse return;
+        const name = (internal.attr_name orelse return).asSlice();
+        // The class attribute through its header index (lane nd2 N3).
+        return self.readValue(if (std.mem.eql(u8, name, "class")) data.classId() else (data.findValueId(null, name) orelse .empty), data.scope);
+    }
+
+    fn readValue(self: *TokenSet, value: attribute_values.ValueId, scope: *runtime.BrowserScope) !void {
         if (value == .empty) return;
         const table = attribute_values.classTable(scope) orelse return;
         self.table = table;

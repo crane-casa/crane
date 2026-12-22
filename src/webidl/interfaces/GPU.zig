@@ -179,13 +179,16 @@ pub const GPU = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_wgslLanguageFeatures(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_wgslLanguageFeatures orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_wgslLanguageFeatures_generation)) cached else null;
+    }
+
     pub fn get_wgslLanguageFeatures(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_wgslLanguageFeatures) @compileError("GPUImpl declares no get_wgslLanguageFeatures: GPU.wgslLanguageFeatures is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_wgslLanguageFeatures) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_wgslLanguageFeatures_generation)) return cached;
-        }
+        if (kept_wgslLanguageFeatures(state)) |cached| return cached;
         const value = try GPUImpl.get_wgslLanguageFeatures(instance);
         try @import("dom").same_object_cache.made(instance, value, "wgslLanguageFeatures", .impl_keeps);
         state.own.cached_wgslLanguageFeatures = value;

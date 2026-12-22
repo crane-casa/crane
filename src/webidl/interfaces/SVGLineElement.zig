@@ -377,13 +377,16 @@ pub const SVGLineElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x1_generation)) cached else null;
+    }
+
     pub fn get_x1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x1) @compileError("SVGLineElementImpl declares no get_x1: SVGLineElement.x1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x1_generation)) return cached;
-        }
+        if (kept_x1(state)) |cached| return cached;
         const value = try SVGLineElementImpl.get_x1(instance);
         try @import("dom").same_object_cache.made(instance, value, "x1", .per_miss);
         state.own.cached_x1 = value;
@@ -392,13 +395,16 @@ pub const SVGLineElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y1_generation)) cached else null;
+    }
+
     pub fn get_y1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y1) @compileError("SVGLineElementImpl declares no get_y1: SVGLineElement.y1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y1_generation)) return cached;
-        }
+        if (kept_y1(state)) |cached| return cached;
         const value = try SVGLineElementImpl.get_y1(instance);
         try @import("dom").same_object_cache.made(instance, value, "y1", .per_miss);
         state.own.cached_y1 = value;
@@ -407,13 +413,16 @@ pub const SVGLineElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x2(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x2_generation)) cached else null;
+    }
+
     pub fn get_x2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x2) @compileError("SVGLineElementImpl declares no get_x2: SVGLineElement.x2 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x2) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x2_generation)) return cached;
-        }
+        if (kept_x2(state)) |cached| return cached;
         const value = try SVGLineElementImpl.get_x2(instance);
         try @import("dom").same_object_cache.made(instance, value, "x2", .per_miss);
         state.own.cached_x2 = value;
@@ -422,13 +431,16 @@ pub const SVGLineElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y2(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y2_generation)) cached else null;
+    }
+
     pub fn get_y2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y2) @compileError("SVGLineElementImpl declares no get_y2: SVGLineElement.y2 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y2) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y2_generation)) return cached;
-        }
+        if (kept_y2(state)) |cached| return cached;
         const value = try SVGLineElementImpl.get_y2(instance);
         try @import("dom").same_object_cache.made(instance, value, "y2", .per_miss);
         state.own.cached_y2 = value;

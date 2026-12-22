@@ -201,13 +201,16 @@ pub const RTCErrorEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_error(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_error orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_error_generation)) cached else null;
+    }
+
     pub fn get_error(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_error) @compileError("RTCErrorEventImpl declares no get_error: RTCErrorEvent.error is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_error) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_error_generation)) return cached;
-        }
+        if (kept_error(state)) |cached| return cached;
         const value = try RTCErrorEventImpl.get_error(instance);
         try @import("dom").same_object_cache.made(instance, value, "error", .impl_keeps);
         state.own.cached_error = value;

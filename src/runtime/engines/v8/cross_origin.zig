@@ -180,6 +180,7 @@ const location_members = membersOf(V8Interface(interfaces.Location), &location_p
 
 const dispatch: v8.CrossOriginDispatch = .{
     .same_origin = sameOrigin,
+    .ended_same_origin = endedSameOrigin,
     .throw_security_error = throwSecurityError,
     .child_at = context_manager.windowIndexedPropertyGetter,
     .child_count = childCount,
@@ -234,14 +235,18 @@ fn instanceOf(ptr: ?*anyopaque) ?*runtime.Instance {
 /// IsPlatformObjectSameOrigin(object) for a current realm that is not the
 /// object's (the C++ half answers that one): the object's realm's host,
 /// asked now. A realm made without a host check reaches and is reached as a
-/// same-origin one; a current realm the context manager does not know is
-/// refused.
-fn sameOrigin(isolate: *v8.Isolate, current_realm: ?*anyopaque, object_ptr: ?*anyopaque) callconv(.c) bool {
+/// same-origin one. `ended`: the context manager knows the current realm no
+/// more, and what its context kept is asked (`endedSameOrigin`).
+fn sameOrigin(isolate: *v8.Isolate, current_realm: ?*anyopaque, object_ptr: ?*anyopaque) callconv(.c) v8.CrossOriginAnswer {
     _ = isolate;
-    const object = instanceOf(object_ptr) orelse return true;
-    const check = protocol_realms.sameOriginCheckOf(object.ctx) orelse return true;
-    const key = current_realm orelse return false;
-    const current = context_manager.getByKey(@intFromPtr(key)) orelse return false;
+    const object = instanceOf(object_ptr) orelse return .same;
+    const check = protocol_realms.sameOriginCheckOf(object.ctx) orelse return .same;
+    const key = current_realm orelse return .other;
+    const current = context_manager.getByKey(@intFromPtr(key)) orelse return .ended;
+    return if (hostSameOrigin(&check, current, object)) .same else .other;
+}
+
+fn hostSameOrigin(check: *const protocol_realms.SameOriginCheck, current: runtime.Context, object: *runtime.Instance) bool {
     // An isolated world's script (protocol_worlds.zig): a world made with
     // universal access reaches every origin's objects - Blink's isolated
     // world security origin, which Page.createIsolatedWorld's
@@ -255,6 +260,16 @@ fn sameOrigin(isolate: *v8.Isolate, current_realm: ?*anyopaque, object_ptr: ?*an
         return check.is_platform_object_same_origin(check.host, protocol_worlds.mainRealmOf(current), object);
     }
     return check.is_platform_object_same_origin(check.host, current, object);
+}
+
+/// The same for a current realm that ended, whose context kept `origin`
+/// (protocol_realms.keepOrigin; the C++ half reads it, and refuses a context
+/// that kept none): the object's realm's host compares.
+fn endedSameOrigin(origin: [*]const u8, origin_len: usize, object_ptr: ?*anyopaque) callconv(.c) bool {
+    const object = instanceOf(object_ptr) orelse return true;
+    const check = protocol_realms.sameOriginCheckOf(object.ctx) orelse return true;
+    const ended = check.ended_origin orelse return false;
+    return ended.is_platform_object_same_origin(check.host, origin[0..origin_len], object);
 }
 
 /// Which access a SecurityError refused (v8_wrapper.cpp's

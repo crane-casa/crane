@@ -1513,13 +1513,20 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
 pub fn hostTornDown(hosted_root: *NodeBase) bool {
     if (!hosted_root.rc_flags.hosted) return false;
     if (hosted_root.subtree_holds == 0 and refcount_teardown.inCountsTeardown(hosted_root)) {
-        // Unhosted, and never a detached root of its document: its free is
-        // the host's teardown's next step.
-        hosted_root.rc_flags.hosted = false;
+        hostedGoes(hosted_root);
         return true;
     }
     hostGone(hosted_root);
     return false;
+}
+
+/// `hosted_root` goes with its host, whose teardown frees it as its next step:
+/// unhosted, and never a detached root of its document (`hostGone`). Made one,
+/// it was garbage, and the deferred teardown queue was handed a tree about to
+/// be freed: its bytes left the DOM memory figure at the queueing and again at
+/// the free, and came back once, with the item (lane parse2).
+pub fn hostedGoes(hosted_root: *NodeBase) void {
+    hosted_root.rc_flags.hosted = false;
 }
 
 /// The host of a shadow root or of a template's contents is torn down, and
@@ -1633,6 +1640,14 @@ pub fn nodeFreed(node: *NodeBase, counts: ?*DocumentCounts) void {
     // tree may be garbage now (decision D6), as a release of the hold would
     // have told it (adjustForeign).
     if (lowers) documentLowered(node);
+}
+
+/// `n` nodes of a document's trees, whose counts these are, were freed the
+/// plain way (dom.plain_teardown), none of them a root: `nodeFreed`'s part for
+/// all of them at once. No node of them was held, hosted or a detached root,
+/// so nothing but the reference each had on its node document ends.
+pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
+    addTo(&counts.referencing_nodes, -@as(i64, n), "referencing_nodes");
 }
 
 /// Whether `tree_root` is `node`'s node document (a key compare: no read

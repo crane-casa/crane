@@ -32,7 +32,10 @@ const engine = @import("engine");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const test_process = @import("test_process.zig");
-const ffi = @import("v8").ffi;
+const v8 = @import("v8");
+const ffi = v8.ffi;
+const WorldRecords = v8.wrapper_cache_mod.WorldRecords;
+const WrapperCache = v8.wrapper_cache_mod.WrapperCache;
 
 const Host = struct {
     fn window(r: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
@@ -243,6 +246,28 @@ test "a world's wrappers are collected when nothing keeps them, and a node's wor
     // left to leak (the agent's end checks the caches and the counts).
     try expect(world, "for (let i = 0; i < 2000; i++) { const e = document.createElement('span'); e.x = i; } 'ok'", "ok");
     engine.requestGarbageCollection(page.agent);
+}
+
+test "the host's critical memory-pressure notice brings down every world's table of wrappers, and the wrappers left are found" {
+    var page = try Page.make();
+    defer page.end();
+    var tables: [2]*WorldRecords = undefined;
+    for (&tables, 1..) |*table, id| {
+        const world = try page.world(@intCast(id));
+        const cache: *WrapperCache = @ptrCast(@alignCast(world.getV8WrapperCacheStorage() orelse return error.NoCache));
+        table.* = &cache.world_records;
+        try expect(world, "globalThis.stays = new Event('stays'); stays.mark = 1; globalThis.keep = []; for (let i = 0; i < 30000; i++) keep.push(new Event('x')); 'ok'", "ok");
+        try testing.expect(table.*.map.capacity() >= 65536);
+        try expect(world, "globalThis.keep = null; 'ok'", "ok");
+    }
+    // Nothing of the page runs from here: no wrapper is made or dropped, so no epoch can end quiet (node650, GitHub #650).
+    engine.requestGarbageCollection(page.agent);
+    engine.notifyMemoryPressure(page.agent, .critical);
+    for (tables, 1..) |table, id| {
+        try testing.expect(table.map.count() < 64);
+        try testing.expect(table.map.capacity() <= 1024);
+        try expect(engine.worldRealmFor(page.realm, @intCast(id)).?, "stays.mark + ' ' + stays.type + ' ' + (new Event('z') instanceof Event)", "1 stays true");
+    }
 }
 
 /// `n` young-generation collections of `page`'s agent, finished.

@@ -5944,9 +5944,14 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // not the tree that merges); the train is main plus its members and nothing
 // else (every path that differs between main and the train is a member's,
 // and none of a member's paths differs between its tip and the train); the
-// members' files are disjoint (their WPT areas, each one's A/B plan from the
-// A/B map at the merge base, are read only to attribute the train A/B's
-// findings: [ruling train2-5]); five members at most. Docs
+// members' files are disjoint. Since GitHub #794 the last two bend: a file
+// two members change, or a member and main since it last merged main, stands
+// where every merge the train is made of is git's own (`notGitsOwn`). Until
+// then each train that landed sent the other lanes back to merge it and to
+// run their lints and whole directories again. The members' WPT areas, each
+// one's A/B plan from the A/B map at the merge base, are read only to
+// attribute the train A/B's findings: [ruling train2-5]. Five members at
+// most. Docs
 // (`isDocsPath`) are no gate's, and no part of those file checks: the merge
 // commits add the members' lessons index lines, and two members may each
 // change a section of one AGENTS.md. A run
@@ -6164,12 +6169,15 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
         out.problem = try std.fmt.allocPrint(a, "{s} is not an ancestor of the train tree: main moved after the train was built, so the train is not the tree that merges (rebuild it on main and run its gates again)", .{c.main_ref});
         return out;
     }
-    // The members' files are disjoint. Docs are no gate's (`isDocsPath`:
-    // every kind of evidence stands across them), so two members may share
-    // one - an AGENTS.md section each - and the merge commits may add their
-    // own: the integrator writes each member's lessons index line in its
-    // merge commit (10 of main's last 12 merges did, 2026-12-14).
+    // The members' files, and the ones two of them change (`shared`: allowed
+    // where git joins them by itself, below). Docs are no gate's
+    // (`isDocsPath`: every kind of evidence stands across them), so two
+    // members may share one - an AGENTS.md section each - and the merge
+    // commits may add their own: the integrator writes each member's lessons
+    // index line in its merge commit (10 of main's last 12 merges did,
+    // 2026-12-14).
     var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var shared: std.ArrayList(SharedFile) = .empty;
     var member_paths: std.ArrayList([]const []const u8) = .empty;
     for (t.members, tips.items) |m, tip| {
         const paths = try sortedPaths(a, try c.laneSet(tip));
@@ -6179,8 +6187,8 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
             if (isDocsPath(p)) continue;
             const gop = try owner.getOrPut(a, p);
             if (gop.found_existing) {
-                out.problem = try std.fmt.allocPrint(a, "{s} is changed by both {s} and {s}: a train's members change disjoint files", .{ p, gop.value_ptr.*, m.lane });
-                return out;
+                try shared.append(a, .{ .path = p, .sides = .{ gop.value_ptr.*, m.lane }, .why = "a train's members change disjoint files, or files git joins by itself" });
+                continue;
             }
             gop.value_ptr.* = m.lane;
         }
@@ -6212,9 +6220,33 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     for (t.members, tips.items) |m, tip| {
         const set = try c.laneSet(tip);
         for (try c.git.names(a, tip, tree, null)) |p| if (set.contains(p) and !isDocsPath(p)) {
-            out.problem = try std.fmt.allocPrint(a, "{s}, a file {s} changes, differs between its tip and the train tree (main changed it too, or the train's merge did): merge main into {s} and rebuild the train", .{ p, m.lane, m.lane });
-            return out;
+            const known = for (shared.items) |f| {
+                if (mem.eql(u8, f.path, p)) break true;
+            } else false;
+            if (known) continue;
+            try shared.append(a, .{ .path = p, .sides = .{ m.lane, "main" }, .why = try std.fmt.allocPrint(a, "it differs between {s}'s tip and the train tree, as main changed it too or the train's merge did", .{m.lane}) });
         };
+    }
+    // A file with changes on two sides stands where git alone joined them
+    // (GitHub #794): the train's jobs run the whole of every check on the
+    // joined file, so only what a hand wrote into a merge would be nobody's.
+    var joined: []const u8 = "";
+    if (shared.items.len > 0) {
+        if (try notGitsOwn(a, c.git, c.main_ref, tree)) |why| {
+            const f = shared.items[0];
+            out.problem = try std.fmt.allocPrint(a, "{s} is changed by both {s} and {s} ({s}), and the train's merges are not git's own: {s}. Merge main or the other member into one of them, and rebuild the train", .{ f.path, f.sides[0], f.sides[1], f.why, why });
+            return out;
+        }
+        var text: std.ArrayList(u8) = .empty;
+        try text.print(a, "; {d} file(s) changed on two sides, each as git's own merge joins it:", .{shared.items.len});
+        for (shared.items, 0..) |f, k| {
+            if (k == shared_shown) {
+                try text.print(a, " and {d} more", .{shared.items.len - k});
+                break;
+            }
+            try text.print(a, "{s} {s} ({s}, {s})", .{ if (k > 0) "," else "", f.path, f.sides[0], f.sides[1] });
+        }
+        joined = text.items;
     }
     // Each member's WPT areas, for attributing a train A/B's findings - no
     // longer a qualification ([ruling train2-5]: the train's A/B runs at the
@@ -6255,8 +6287,49 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     for (t.members, tips.items) |m, tip| try resolved.append(a, .{ .lane = m.lane, .tip = tip });
     out.members = resolved.items;
     out.how = try std.fmt.allocPrint(a, "the train {s} (members {s}): the tree that merges", .{ tree[0..10], members_text.items });
-    out.detail = try std.fmt.allocPrint(a, "{s} plus its members, their files disjoint (docs, which no gate reads, aside: {d} docs path(s) no member changes, as the lessons index lines the merge commits add){s}; {s}", .{ c.main_ref, docs_added, try craneText(a, crane.files), areas });
+    out.detail = try std.fmt.allocPrint(a, "{s} plus its members{s} (docs, which no gate reads, aside: {d} docs path(s) no member changes, as the lessons index lines the merge commits add){s}{s}; {s}", .{ c.main_ref, if (shared.items.len == 0) ", their files disjoint" else "", docs_added, joined, try craneText(a, crane.files), areas });
     return out;
+}
+
+/// A file with changes on two sides of a train: two members', or a member's
+/// and main's since that member last merged it.
+const SharedFile = struct { path: []const u8, sides: [2][]const u8, why: []const u8 };
+
+/// How many of them a report names; it counts the rest.
+const shared_shown = 12;
+
+/// Why the train's commits (`main..tree`, the first parents) are not all
+/// git's own merges, or null: each is a merge of two sides whose tree is what
+/// `git merge-tree` makes of them - documents aside, and the WPT pin with its
+/// lists, which `trainCrane` reads - or a commit that changes documents alone
+/// (GitHub #794). A merge git cannot finish by itself has a conflict, and
+/// what a hand made of it is in no lane's evidence.
+fn notGitsOwn(a: Allocator, git: Git, main_ref: []const u8, tree: []const u8) !?[]const u8 {
+    const listed = (try git.run(a, &.{ "rev-list", "--first-parent", "--parents", try std.fmt.allocPrint(a, "{s}..{s}", .{ main_ref, tree }) })) orelse "";
+    if (mem.trim(u8, listed, " \r\n").len == 0) return "git does not list the train's commits";
+    var lines = mem.tokenizeAny(u8, listed, "\r\n");
+    while (lines.next()) |line| {
+        var words = mem.tokenizeScalar(u8, line, ' ');
+        const commit = words.next() orelse continue;
+        const first = words.next() orelse return try std.fmt.allocPrint(a, "{s} has no parent", .{shaHead(commit)});
+        const second = words.next() orelse {
+            for (try git.names(a, first, commit, null)) |p| if (!isDocsPath(p))
+                return try std.fmt.allocPrint(a, "{s} changes {s} and is no merge", .{ shaHead(commit), p });
+            continue;
+        };
+        if (words.next() != null) return try std.fmt.allocPrint(a, "{s} merges more than two sides", .{shaHead(commit)});
+        const made = (try git.run(a, &.{ "merge-tree", "--write-tree", "--no-messages", first, second })) orelse
+            return try std.fmt.allocPrint(a, "git's own merge of {s} and {s} has a conflict", .{ shaHead(first), shaHead(second) });
+        for (try git.names(a, mem.trim(u8, made, " \r\n"), commit, null)) |p| {
+            if (isDocsPath(p) or mem.eql(u8, p, ab_dirs.gitlink) or isWptList(p)) continue;
+            return try std.fmt.allocPrint(a, "{s} holds {s} otherwise than git's own merge of its two sides", .{ shaHead(commit), p });
+        }
+    }
+    return null;
+}
+
+fn shaHead(sha: []const u8) []const u8 {
+    return sha[0..@min(sha.len, 10)];
 }
 
 /// The worklist and its crashtest index, which tools/wpt_subset.py writes.
@@ -13621,7 +13694,7 @@ test "the check: a train counts for a member only when git shows it is main plus
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .drop = "merge-base --is-ancestor " ++ sha_c ++ " " ++ sha_t, .needle = "lane2's tip cccccccccc is not in the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
-        .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig, a file lane1 changes, differs between its tip and the train tree" },
+        .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig is changed by both lane1 and main (it differs between lane1's tip and the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig is changed by both lane1 and lane2" },
     };
     for (cases) |cs| {
@@ -14049,6 +14122,82 @@ test "train2: a train A/B refuses exactly as a train does - a member is not a me
         const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, cs.train, abCompareAt(sha_n, sha_t), bug_text));
         const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, policy);
         if (!reportHas(&r, "MISSING A/B", cs.needle) or !reportHas(&r, "MISSING zig build test on linux", cs.needle) or !reportHas(&r, "MISSING test-verify (-Dsanitize-thread) on linux", cs.needle)) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// The train of `trainRepo` where lane2 changes lane1's src/dom/a.zig too (GitHub #794): its two merge
+/// commits (sha_j merges lane1 into main, sha_t lane2 into sha_j), and what git's own merge of each one's
+/// two sides gives. The second commit holds a lessons index line beside it.
+const sha_j = "7171717171717171717171717171717171717171";
+const share_tree1 = "7272727272727272727272727272727272727272";
+const share_tree2 = "7373737373737373737373737373737373737373";
+const share_list_key = "rev-list --first-parent --parents main.." ++ sha_t;
+const share_merge2_key = "merge-tree --write-tree --no-messages " ++ sha_j ++ " " ++ sha_c;
+const share_made2_key = "diff --name-only --no-renames -z " ++ share_tree2 ++ " " ++ sha_t;
+fn shareRepo(ar: Allocator, g: *FakeGit) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    const lane2 = "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00";
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, lane2);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, lane2);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, lane2);
+    // lane2 asks for a cost pair now, and reads lane1's: another lane's tree.
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/dom/a_test.zig\x00");
+    try g.put(ar, share_list_key, sha_t ++ " " ++ sha_j ++ " " ++ sha_c ++ "\n" ++ sha_j ++ " " ++ sha_n ++ " " ++ sha_b ++ "\n");
+    try g.put(ar, "merge-tree --write-tree --no-messages " ++ sha_n ++ " " ++ sha_b, share_tree1 ++ "\n");
+    try g.put(ar, share_merge2_key, share_tree2 ++ "\n");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ share_tree1 ++ " " ++ sha_j, "");
+    try g.put(ar, share_made2_key, "docs/lessons/README.md\x00");
+}
+
+test "share1: a train's members may change one file, and main a member's, where its merge commits are git's own merges (GitHub #794)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    // Both members change src/dom/a.zig.
+    var g: FakeGit = .{};
+    try shareRepo(ar, &g);
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, train_policy);
+        errdefer reportPrint(&r);
+        try testing.expect(reportHas(&r, "OK zig build test on linux", "the tree that merges"));
+        try testing.expect(reportHas(&r, "NOTE train 3333333333", "1 file(s) changed on two sides, each as git's own merge joins it: src/dom/a.zig (lane1, lane2)"));
+    }
+    // Main changes a file of lane1's after lane1 last merged it.
+    var g2: FakeGit = .{};
+    try shareRepo(ar, &g2);
+    try train2Lane2(ar, &g2);
+    try g2.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00tests/css/c_test.zig\x00");
+    const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    errdefer reportPrint(&r2);
+    try testing.expect(reportHas(&r2, "OK zig build test on linux", "the tree that merges"));
+    try testing.expect(reportHas(&r2, "NOTE train 3333333333", "src/dom/a.zig (lane1, main)"));
+}
+
+test "share1: a merge with a conflict, one that holds anything but git's own merge, and a commit of code that is no merge refuse a train whose members share a file (GitHub #794)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    const Case = struct { put: ?[2][]const u8 = null, drop: ?[]const u8 = null, needle: []const u8 };
+    for ([_]Case{
+        .{ .drop = share_merge2_key, .needle = "git's own merge of 7171717171 and cccccccccc has a conflict" },
+        .{ .put = .{ share_made2_key, "src/dom/a.zig\x00" }, .needle = "3333333333 holds src/dom/a.zig otherwise than git's own merge of its two sides" },
+        .{ .put = .{ share_list_key, sha_t ++ " " ++ sha_j ++ "\n" ++ sha_j ++ " " ++ sha_n ++ " " ++ sha_b ++ "\n" }, .needle = "3333333333 changes src/dom/a.zig and is no merge" },
+        .{ .drop = share_list_key, .needle = "git does not list the train's commits" },
+    }) |cs| {
+        var g: FakeGit = .{};
+        try shareRepo(ar, &g);
+        try g.put(ar, "diff --name-only --no-renames -z " ++ sha_j ++ " " ++ sha_t, "src/dom/a.zig\x00");
+        if (cs.put) |kv| try g.put(ar, kv[0], kv[1]);
+        if (cs.drop) |k| _ = g.answers.remove(k);
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+        if (!reportHas(&r, "MISSING zig build test on linux", cs.needle) or !reportHas(&r, "MISSING zig build test on linux", "src/dom/a.zig is changed by both lane1 and lane2")) {
             reportPrint(&r);
             std.debug.print("case: {s}\n", .{cs.needle});
             return error.TestUnexpectedResult;

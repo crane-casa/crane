@@ -194,6 +194,40 @@ test "queued when its realm ends: dropped exactly once, and a later checkpoint r
     try std.testing.expectEqual(@as(usize, 1), continuation.total());
 }
 
+test "its steps end their own realm: they run to their end in it, and what is queued behind them still runs" {
+    defer test_agent.close();
+    const Ends = struct {
+        realm: runtime.Context,
+        log: *Log,
+        behind: *Continuation,
+
+        fn onFulfilled(data: ?*anyopaque, _: runtime.JSValue) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            protocol.queueRealmMicrotask(self.realm, &Continuation.steps, self.behind) catch self.log.push('!');
+            protocol.destroyWindowRealm(self.realm, .global_detached);
+            // The realm's own handle of its context went; the context these
+            // steps run in did not (GitHub #658: the scope exited through it).
+            const context = ffi.v8_Isolate_GetCurrentContext(ffi.v8_Isolate_GetCurrent().?);
+            self.log.push(if (context != null) 'e' else '?');
+            if (context) |c| ffi.v8_Context_Dispose(c);
+        }
+        const steps: protocol.PromiseReactionSteps = .{ .fulfilled = onFulfilled };
+    };
+    const other = try windowRealm();
+    defer protocol.destroyWindowRealm(other, .global_detached);
+    var log: Log = .{};
+    var behind: Continuation = .{};
+    var ends: Ends = .{ .realm = try windowRealm(), .log = &log, .behind = &behind };
+    var last: Continuation = .{ .log = &log, .mark = 'z' };
+    try protocol.queueRealmMicrotask(ends.realm, &Ends.steps, &ends);
+    try protocol.queueRealmMicrotask(other, &Continuation.steps, &last);
+    try protocol.performMicrotaskCheckpoint(other.agent.?);
+    try std.testing.expectEqualStrings("ez", log.slice());
+    // Its own realm's end dropped it.
+    try std.testing.expectEqual(@as(usize, 1), behind.dropped);
+    try std.testing.expectEqual(@as(usize, 1), behind.total());
+}
+
 /// A microtask that aborts the agent's script. The abort is seen at the next
 /// interrupt check in JavaScript - a native microtask and an API reaction
 /// function make none - so `queueAbortingCheckpoint` follows it with a

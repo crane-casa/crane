@@ -94,7 +94,7 @@ pub fn cleanUpAfterRunningScript(scope: ScriptScope) void {
         break :blk count.*;
     } else 0;
     const isolate = scope.isolate;
-    ffi.v8_Context_Exit(scope.scope.context);
+    scope.scope.exitContext();
     // 3. If the agent's JavaScript execution context stack is now empty - no
     // realm execution context the host pushed, no JavaScript frame - perform
     // a microtask checkpoint. The agent stays entered for it, and the scope's
@@ -108,7 +108,7 @@ pub fn cleanUpAfterRunningScript(scope: ScriptScope) void {
         // window agent's queue alone (protocol_agents.cleanUpCheckpoint).
         protocol_agents.cleanUpCheckpoint(isolate, scope.scope.context);
     }
-    ffi.v8_HandleScope_Dispose(scope.scope.handle_scope);
+    scope.scope.deinit();
     if (scope.entered_isolate) ffi.v8_Isolate_Exit(isolate);
 }
 
@@ -116,17 +116,13 @@ pub fn cleanUpAfterRunningScript(scope: ScriptScope) void {
 /// from inside the job: the reaction function V8 is calling, whose own
 /// context - the job's realm's - is the current one.
 ///
-/// Unlike prepareToRunScript, it holds a handle of its OWN to the context:
-/// the job's steps may end the realm they run in (a media element's stable
+/// The job's steps may end the realm they run in (a media element's stable
 /// state callback retiring its realm, parser_stable_activity_test's
 /// self-retirement case), and the realm's end disposes the realm's own
-/// handle (context_manager.retireEntry) - which the clean up after would
-/// otherwise exit through. The clean up reads nothing of the realm.
+/// handle (context_manager.retireEntry): the scope holds the context by a
+/// handle of its own, and the clean up reads nothing of the realm.
 pub const JobScope = struct {
-    isolate: *ffi.Isolate,
-    /// OWNED: disposed by cleanUpAfterRunningJob.
-    context: *ffi.Context,
-    handle_scope: *ffi.HandleScope,
+    scope: *ffi.RealmScope,
     /// The agent's count of open prepares (ScriptScope.prepared).
     prepared: ?*u32,
 };
@@ -134,17 +130,11 @@ pub const JobScope = struct {
 /// `prepareToRunScript` for the promise job running now, in its realm
 /// (see JobScope). Null when no context is current (no job runs).
 pub fn prepareToRunJob(isolate: *ffi.Isolate) ?JobScope {
-    // 1. The job's realm execution context: the current context, held by a
-    // handle of this scope's own.
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return null;
-    const handle_scope = ffi.v8_HandleScope_New(isolate) orelse {
-        ffi.v8_Context_Dispose(context);
-        return null;
-    };
-    ffi.v8_Context_Enter(context);
+    // 1. The job's realm execution context: the current context.
+    const scope = ffi.v8_RealmScope_Enter(isolate, null) orelse return null;
     const prepared = protocol_agents.preparedScriptsOf(isolate);
     if (prepared) |count| count.* += 1;
-    return .{ .isolate = isolate, .context = context, .handle_scope = handle_scope, .prepared = prepared };
+    return .{ .scope = scope, .prepared = prepared };
 }
 
 /// "Clean up after running script" for a promise job: steps 1-2 only. The
@@ -154,9 +144,7 @@ pub fn prepareToRunJob(isolate: *ffi.Isolate) ?JobScope {
 /// walk per job. Reads nothing of the job's realm, which may have ended.
 pub fn cleanUpAfterRunningJob(scope: JobScope) void {
     if (scope.prepared) |count| count.* -|= 1;
-    ffi.v8_Context_Exit(scope.context);
-    ffi.v8_HandleScope_Dispose(scope.handle_scope);
-    ffi.v8_Context_Dispose(scope.context);
+    ffi.v8_RealmScope_Leave(scope.scope);
 }
 
 // ============================================================================

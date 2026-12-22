@@ -61,6 +61,10 @@ pub const InternalState = struct {
     /// both places.
     pub const may_be_absent = true;
 
+    /// A node's listeners are in its rare block, so its EventTarget level has
+    /// nothing to end (dom.plain_teardown; only a node type is ever plain).
+    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing;
+
     // No allocator copy (lane perf2 batch 6): what the state owns is
     // allocated from its target's Browser's allocator, runtime.allocatorOf -
     // the allocator a chained target is made with (asserted in initOwn), and

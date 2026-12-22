@@ -204,13 +204,16 @@ pub const BlobEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_data(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_data orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_data_generation)) cached else null;
+    }
+
     pub fn get_data(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_data) @compileError("BlobEventImpl declares no get_data: BlobEvent.data is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_data) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_data_generation)) return cached;
-        }
+        if (kept_data(state)) |cached| return cached;
         const value = try BlobEventImpl.get_data(instance);
         try @import("dom").same_object_cache.made(instance, value, "data", .impl_keeps);
         state.own.cached_data = value;

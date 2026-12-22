@@ -267,6 +267,14 @@ pub fn unregister(instance: *anyopaque) void {
     bridge.nodesGone(scope, 1, storageBytes(@ptrCast(@alignCast(instance))));
 }
 
+/// `n` nodes of `scope`'s Browser, `bytes` of storage among them
+/// (`storageBytes`), were freed the plain way (dom.plain_teardown):
+/// `unregister`'s counts for all of them at once.
+pub fn nodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+    if (scope.existingTable(.node_bases, Bridge)) |bridge| _ = bridge.live.fetchSub(n, .monotonic);
+    scope.dom_memory.sub(bytes);
+}
+
 /// Get the NodeBase for a runtime.Instance
 ///
 /// Returns null if the instance is no node, its NodeBase is gone, or its

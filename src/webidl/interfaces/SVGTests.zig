@@ -73,13 +73,16 @@ pub const SVGTests = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_requiredExtensions(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_requiredExtensions orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_requiredExtensions_generation)) cached else null;
+    }
+
     pub fn get_requiredExtensions(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_requiredExtensions) @compileError("SVGTestsImpl declares no get_requiredExtensions: SVGTests.requiredExtensions is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_requiredExtensions) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_requiredExtensions_generation)) return cached;
-        }
+        if (kept_requiredExtensions(state)) |cached| return cached;
         const value = try SVGTestsImpl.get_requiredExtensions(instance);
         try @import("dom").same_object_cache.made(instance, value, "requiredExtensions", .per_miss);
         state.own.cached_requiredExtensions = value;
@@ -88,13 +91,16 @@ pub const SVGTests = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_systemLanguage(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_systemLanguage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_systemLanguage_generation)) cached else null;
+    }
+
     pub fn get_systemLanguage(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_systemLanguage) @compileError("SVGTestsImpl declares no get_systemLanguage: SVGTests.systemLanguage is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_systemLanguage) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_systemLanguage_generation)) return cached;
-        }
+        if (kept_systemLanguage(state)) |cached| return cached;
         const value = try SVGTestsImpl.get_systemLanguage(instance);
         try @import("dom").same_object_cache.made(instance, value, "systemLanguage", .per_miss);
         state.own.cached_systemLanguage = value;

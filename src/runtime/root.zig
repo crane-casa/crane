@@ -171,6 +171,10 @@ pub const buildVTableWithDeinit = @import("vtable_builder.zig").buildVTableWithD
 /// The levels of a State chain that declare DOM steps (VTable.node_steps), most derived first:
 /// what a test pins a kind's step order by (lane ins653).
 pub const nodeStepsLevels = @import("node_steps_of.zig").declaringLevels;
+/// A State chain's plain teardown (VTable.plain_teardown): what its declarations are composed with,
+/// and its levels, for a test (lane parse2).
+pub const PlainTeardownShape = @import("plain_teardown_of.zig").Shape;
+pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration
@@ -178,6 +182,11 @@ pub const gc = @import("gc_integration.zig");
 /// The holds native frames take on what script must not see change (a
 /// held computed style), counted and checked in Debug (lane cs1).
 pub const native_holds = @import("native_holds.zig");
+/// The keep pending work has on an object it will touch (lane str652).
+pub const ObjectHold = @import("object_hold.zig").ObjectHold;
+/// A promise of a specification's own that script can never reach (lane
+/// str652).
+pub const InternalPromise = @import("internal_promise.zig").InternalPromise;
 /// The wrapper's counted reference (refcount design 2.1): which types count
 /// (`VTable.counted`) and how the adapter takes and releases the reference.
 pub const lifetime = @import("lifetime.zig");

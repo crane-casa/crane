@@ -211,13 +211,16 @@ pub const StorageBucket = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_indexedDB(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_indexedDB orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_indexedDB_generation)) cached else null;
+    }
+
     pub fn get_indexedDB(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_indexedDB) @compileError("StorageBucketImpl declares no get_indexedDB: StorageBucket.indexedDB is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_indexedDB) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_indexedDB_generation)) return cached;
-        }
+        if (kept_indexedDB(state)) |cached| return cached;
         const value = try StorageBucketImpl.get_indexedDB(instance);
         try @import("dom").same_object_cache.made(instance, value, "indexedDB", .impl_keeps);
         state.own.cached_indexedDB = value;
@@ -226,13 +229,16 @@ pub const StorageBucket = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_caches(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_caches orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_caches_generation)) cached else null;
+    }
+
     pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_caches) @compileError("StorageBucketImpl declares no get_caches: StorageBucket.caches is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_caches) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_caches_generation)) return cached;
-        }
+        if (kept_caches(state)) |cached| return cached;
         const value = try StorageBucketImpl.get_caches(instance);
         try @import("dom").same_object_cache.made(instance, value, "caches", .impl_keeps);
         state.own.cached_caches = value;

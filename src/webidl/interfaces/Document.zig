@@ -1255,13 +1255,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_implementation(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_implementation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_implementation_generation)) cached else null;
+    }
+
     pub fn get_implementation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_implementation) @compileError("DocumentImpl declares no get_implementation: Document.implementation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_implementation) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_implementation_generation)) return cached;
-        }
+        if (kept_implementation(state)) |cached| return cached;
         const value = try DocumentImpl.get_implementation(instance);
         try @import("dom").same_object_cache.made(instance, value, "implementation", .per_miss);
         state.own.cached_implementation = value;
@@ -1492,13 +1495,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_images(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_images orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_images_generation)) cached else null;
+    }
+
     pub fn get_images(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_images) @compileError("DocumentImpl declares no get_images: Document.images is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_images) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_images_generation)) return cached;
-        }
+        if (kept_images(state)) |cached| return cached;
         const value = try DocumentImpl.get_images(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "images", .per_miss);
         state.own.cached_images = value;
@@ -1507,13 +1513,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_embeds(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_embeds orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_embeds_generation)) cached else null;
+    }
+
     pub fn get_embeds(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_embeds) @compileError("DocumentImpl declares no get_embeds: Document.embeds is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_embeds) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_embeds_generation)) return cached;
-        }
+        if (kept_embeds(state)) |cached| return cached;
         const value = try DocumentImpl.get_embeds(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "embeds", .per_miss);
         state.own.cached_embeds = value;
@@ -1522,13 +1531,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_plugins(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_plugins orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) cached else null;
+    }
+
     pub fn get_plugins(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_plugins) @compileError("DocumentImpl declares no get_plugins: Document.plugins is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_plugins) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) return cached;
-        }
+        if (kept_plugins(state)) |cached| return cached;
         const value = try DocumentImpl.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .impl_keeps);
         state.own.cached_plugins = value;
@@ -1537,13 +1549,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_links(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_links orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_links_generation)) cached else null;
+    }
+
     pub fn get_links(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_links) @compileError("DocumentImpl declares no get_links: Document.links is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_links) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_links_generation)) return cached;
-        }
+        if (kept_links(state)) |cached| return cached;
         const value = try DocumentImpl.get_links(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "links", .per_miss);
         state.own.cached_links = value;
@@ -1552,13 +1567,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_forms(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_forms orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_forms_generation)) cached else null;
+    }
+
     pub fn get_forms(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_forms) @compileError("DocumentImpl declares no get_forms: Document.forms is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_forms) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_forms_generation)) return cached;
-        }
+        if (kept_forms(state)) |cached| return cached;
         const value = try DocumentImpl.get_forms(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "forms", .per_miss);
         state.own.cached_forms = value;
@@ -1567,13 +1585,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_scripts(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_scripts orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_scripts_generation)) cached else null;
+    }
+
     pub fn get_scripts(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_scripts) @compileError("DocumentImpl declares no get_scripts: Document.scripts is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_scripts) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_scripts_generation)) return cached;
-        }
+        if (kept_scripts(state)) |cached| return cached;
         const value = try DocumentImpl.get_scripts(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "scripts", .per_miss);
         state.own.cached_scripts = value;
@@ -1720,13 +1741,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_anchors(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_anchors orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_anchors_generation)) cached else null;
+    }
+
     pub fn get_anchors(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_anchors) @compileError("DocumentImpl declares no get_anchors: Document.anchors is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_anchors) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_anchors_generation)) return cached;
-        }
+        if (kept_anchors(state)) |cached| return cached;
         const value = try DocumentImpl.get_anchors(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "anchors", .per_miss);
         state.own.cached_anchors = value;
@@ -1735,13 +1759,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_applets(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_applets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_applets_generation)) cached else null;
+    }
+
     pub fn get_applets(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_applets) @compileError("DocumentImpl declares no get_applets: Document.applets is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_applets) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_applets_generation)) return cached;
-        }
+        if (kept_applets(state)) |cached| return cached;
         const value = try DocumentImpl.get_applets(instance);
         try @import("dom").same_object_cache.made(instance, value, "applets", .per_miss);
         state.own.cached_applets = value;
@@ -1750,13 +1777,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_all(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_all orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_all_generation)) cached else null;
+    }
+
     pub fn get_all(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_all) @compileError("DocumentImpl declares no get_all: Document.all is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_all) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_all_generation)) return cached;
-        }
+        if (kept_all(state)) |cached| return cached;
         const value = try DocumentImpl.get_all(instance);
         try @import("dom").same_object_cache.made(instance, value, "all", .impl_keeps);
         state.own.cached_all = value;
@@ -1790,13 +1820,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_permissionsPolicy(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_permissionsPolicy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissionsPolicy_generation)) cached else null;
+    }
+
     pub fn get_permissionsPolicy(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_permissionsPolicy) @compileError("DocumentImpl declares no get_permissionsPolicy: Document.permissionsPolicy is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_permissionsPolicy) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissionsPolicy_generation)) return cached;
-        }
+        if (kept_permissionsPolicy(state)) |cached| return cached;
         const value = try DocumentImpl.get_permissionsPolicy(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissionsPolicy", .impl_keeps);
         state.own.cached_permissionsPolicy = value;
@@ -1845,13 +1878,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_fragmentDirective(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_fragmentDirective orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fragmentDirective_generation)) cached else null;
+    }
+
     pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_fragmentDirective) @compileError("DocumentImpl declares no get_fragmentDirective: Document.fragmentDirective is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_fragmentDirective) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fragmentDirective_generation)) return cached;
-        }
+        if (kept_fragmentDirective(state)) |cached| return cached;
         const value = try DocumentImpl.get_fragmentDirective(instance);
         try @import("dom").same_object_cache.made(instance, value, "fragmentDirective", .impl_keeps);
         state.own.cached_fragmentDirective = value;
@@ -1865,13 +1901,16 @@ pub const Document = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_modelContext(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_modelContext orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_modelContext_generation)) cached else null;
+    }
+
     pub fn get_modelContext(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_modelContext) @compileError("DocumentImpl declares no get_modelContext: Document.modelContext is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_modelContext) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_modelContext_generation)) return cached;
-        }
+        if (kept_modelContext(state)) |cached| return cached;
         const value = try DocumentImpl.get_modelContext(instance);
         try @import("dom").same_object_cache.made(instance, value, "modelContext", .impl_keeps);
         state.own.cached_modelContext = value;
@@ -1884,12 +1923,15 @@ pub const Document = struct {
     pub const get_customElementRegistry = mixins.DocumentOrShadowRoot.get_customElementRegistry;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_styleSheets(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_styleSheets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) cached else null;
+    }
+
     pub fn get_styleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_styleSheets) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) return cached;
-        }
+        if (kept_styleSheets(state)) |cached| return cached;
         const value = try mixins.DocumentOrShadowRoot.get_styleSheets(instance);
         try @import("dom").same_object_cache.made(instance, value, "styleSheets", .impl_keeps);
         state.own.cached_styleSheets = value;
@@ -1911,12 +1953,15 @@ pub const Document = struct {
     pub const get_pointerLockElement = mixins.DocumentOrShadowRoot.get_pointerLockElement;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_children(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_children orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) cached else null;
+    }
+
     pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_children) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) return cached;
-        }
+        if (kept_children(state)) |cached| return cached;
         const value = try mixins.ParentNode.get_children(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "children", .per_miss);
         state.own.cached_children = value;
@@ -2695,14 +2740,16 @@ pub const Document = struct {
         } },
     };
 
-    /// Direct members (codegen direct_members.zig): each reads its node and
-    /// nothing else, as a function of the node, which the binding answers with.
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
     pub const direct_documentElement = DocumentImpl.direct_documentElement;
     pub const direct_body = DocumentImpl.direct_body;
     pub const direct_head = DocumentImpl.direct_head;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
+    pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
+    pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

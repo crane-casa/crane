@@ -209,13 +209,16 @@ pub const XRInputSourceEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_frame(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_frame orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_frame_generation)) cached else null;
+    }
+
     pub fn get_frame(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_frame) @compileError("XRInputSourceEventImpl declares no get_frame: XRInputSourceEvent.frame is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_frame) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_frame_generation)) return cached;
-        }
+        if (kept_frame(state)) |cached| return cached;
         const value = try XRInputSourceEventImpl.get_frame(instance);
         try @import("dom").same_object_cache.made(instance, value, "frame", .impl_keeps);
         state.own.cached_frame = value;
@@ -224,13 +227,16 @@ pub const XRInputSourceEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_inputSource(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_inputSource orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSource_generation)) cached else null;
+    }
+
     pub fn get_inputSource(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_inputSource) @compileError("XRInputSourceEventImpl declares no get_inputSource: XRInputSourceEvent.inputSource is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_inputSource) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSource_generation)) return cached;
-        }
+        if (kept_inputSource(state)) |cached| return cached;
         const value = try XRInputSourceEventImpl.get_inputSource(instance);
         try @import("dom").same_object_cache.made(instance, value, "inputSource", .impl_keeps);
         state.own.cached_inputSource = value;

@@ -346,12 +346,15 @@ pub const SVGMPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_href(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
+    }
+
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_href) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) return cached;
-        }
+        if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;

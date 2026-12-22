@@ -7,6 +7,7 @@ const callbacks = @import("callbacks");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const core = @import("html_core");
+const infra = @import("infra");
 const ce = dom.custom_elements;
 pub const AgentState = ce.AgentState;
 pub const Definition = ce.Definition;
@@ -71,11 +72,18 @@ pub fn begin(instance: ?*runtime.Instance) runtime.CEReactions.Scope {
     const agent = realm.agent orelse return .{};
     const state = stateForRealm(realm) orelse return .{};
     state.begin();
-    return .{ .agent = agent, .agent_state = state };
+    return .{ .agent = agent, .scopes = &state.queues.scopes };
+}
+
+/// The state a scope was counted in: `scopes` is its stack's (`begin`, and
+/// ContextData.reaction_scopes, which the Window sets to the same field).
+fn stateOfScopes(scopes: *infra.ReactionScopes) *AgentState {
+    const queues: *@FieldType(AgentState, "queues") = @alignCast(@fieldParentPtr("scopes", scopes));
+    return @alignCast(@fieldParentPtr("queues", queues));
 }
 
 pub fn end(scope: runtime.CEReactions.Scope) void {
-    const state: *AgentState = @ptrCast(@alignCast(scope.agent_state orelse return));
+    const state = stateOfScopes(scope.scopes orelse return);
     // [CEReactions] step 3 invokes even after abrupt completion. Empty queues
     // make no exception operation, which is the common no-definition path.
     if (!state.hasCurrentQueue()) {

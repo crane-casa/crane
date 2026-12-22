@@ -252,13 +252,16 @@ pub const Gamepad = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_vibrationActuator(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_vibrationActuator orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_vibrationActuator_generation)) cached else null;
+    }
+
     pub fn get_vibrationActuator(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_vibrationActuator) @compileError("GamepadImpl declares no get_vibrationActuator: Gamepad.vibrationActuator is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_vibrationActuator) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_vibrationActuator_generation)) return cached;
-        }
+        if (kept_vibrationActuator(state)) |cached| return cached;
         const value = try GamepadImpl.get_vibrationActuator(instance);
         try @import("dom").same_object_cache.made(instance, value, "vibrationActuator", .impl_keeps);
         state.own.cached_vibrationActuator = value;

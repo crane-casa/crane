@@ -3606,7 +3606,17 @@ pub fn generateCallback(
             \\    return engine.invokeCallbackFunctionToPromise(.promise_resolve, "{s}", realm, callback, this_arg, args);
             \\}}
             \\
-        , .{ callback.name, callback.name });
+            \\/// `invoke` for a caller that only waits for the promise: null, and none made, for one resolved with a value that is no object.
+            \\pub fn invokeResult(
+            \\    realm: engine.Context,
+            \\    callback: *const engine.CallbackFunction,
+            \\    this_arg: engine.CallbackThis,
+            \\    args: Args,
+            \\) engine.Error!?engine.Owned {{
+            \\    return engine.invokeCallbackFunctionToResult("{s}", realm, callback, this_arg, args);
+            \\}}
+            \\
+        , .{ callback.name, callback.name, callback.name });
     } else {
         try w.writeAll(
             \\/// WebIDL 3.12 "invoke a callback function" with typed arguments and return conversion.

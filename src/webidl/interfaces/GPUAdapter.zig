@@ -189,13 +189,16 @@ pub const GPUAdapter = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_features(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_features orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_features_generation)) cached else null;
+    }
+
     pub fn get_features(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_features) @compileError("GPUAdapterImpl declares no get_features: GPUAdapter.features is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_features) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_features_generation)) return cached;
-        }
+        if (kept_features(state)) |cached| return cached;
         const value = try GPUAdapterImpl.get_features(instance);
         try @import("dom").same_object_cache.made(instance, value, "features", .impl_keeps);
         state.own.cached_features = value;
@@ -204,13 +207,16 @@ pub const GPUAdapter = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_limits(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_limits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limits_generation)) cached else null;
+    }
+
     pub fn get_limits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_limits) @compileError("GPUAdapterImpl declares no get_limits: GPUAdapter.limits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_limits) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limits_generation)) return cached;
-        }
+        if (kept_limits(state)) |cached| return cached;
         const value = try GPUAdapterImpl.get_limits(instance);
         try @import("dom").same_object_cache.made(instance, value, "limits", .impl_keeps);
         state.own.cached_limits = value;
@@ -219,13 +225,16 @@ pub const GPUAdapter = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_info(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_info orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_info_generation)) cached else null;
+    }
+
     pub fn get_info(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_info) @compileError("GPUAdapterImpl declares no get_info: GPUAdapter.info is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_info) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_info_generation)) return cached;
-        }
+        if (kept_info(state)) |cached| return cached;
         const value = try GPUAdapterImpl.get_info(instance);
         try @import("dom").same_object_cache.made(instance, value, "info", .impl_keeps);
         state.own.cached_info = value;

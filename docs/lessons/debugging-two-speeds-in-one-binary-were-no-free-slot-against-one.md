@@ -1,6 +1,7 @@
 # Debugging: Two speeds in one binary were no free slot against one
 
 **Date**: 2026-10-23
+**Status (2026-12-21, lane bind621, GitHub #663)**: the table of this lesson is an isolated world's only: the main world's record is a word of its object, with no key, no miss and no tombstone. tests/v8/wrapper_cache_tombstones_test.zig became tests/v8/world_records_test.zig, which keeps the guard's tests on a world's map.
 **Lesson**: gc_bench's append/remove exited in about 1.4 s in some runs and 2.7 s in others, same binary. The two speeds were a std hash map with ONE free slot left against one with NONE. A miss probes until it meets a free slot, or `capacity` slots when there is none, so one free slot halves every miss and none doubles it.
 
 **Why**: Each realm's wrapper cache maps an instance's address to its entry in a `std.AutoHashMap`. std deletes by tombstone and never counts a tombstone against its load (lib/std/hash_map.zig `removeByIndex`, `growIfNeeded`), so a map whose puts and removes balance never grows. Growing was the only thing that cleared tombstones.

@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <v8.h>
 #include <v8-snapshot.h>
 #include <libplatform/libplatform.h>
@@ -1711,15 +1712,17 @@ bool v8_RunCatching(Isolate* isolate, void (*body)(void*), void* data, Global<Va
 // is in the isolate's record in slot 2 (kIsolateDataSlot).
 static constexpr uint32_t kBindingCatchScopeSlot = 3;
 
-/// Run `body(data)` in a binding catch scope. A caught exception is rethrown
-/// when the scope ends (ReThrow keeps the throw's message).
-void v8_RunInBindingCatchScope(Isolate* isolate, void (*body)(void*), void* data) {
-    TryCatch try_catch(isolate);
-    void* outer = isolate->GetData(kBindingCatchScopeSlot);
-    isolate->SetData(kBindingCatchScopeSlot, &try_catch);
-    body(data);
-    isolate->SetData(kBindingCatchScopeSlot, outer);
-    if (try_catch.HasCaught()) try_catch.ReThrow();
+/// The scope itself is catch_scope.zig's: it keeps the TryCatch in the binding
+/// call's own frame and sets the slot. These two construct and end that
+/// TryCatch there; a caught exception is rethrown when it ends (ReThrow keeps
+/// the throw's message).
+void v8_TryCatch_Begin(void* storage, Isolate* isolate) {
+    ::new (storage) TryCatch(isolate);
+}
+void v8_TryCatch_End(void* storage) {
+    TryCatch* try_catch = static_cast<TryCatch*>(storage);
+    if (try_catch->HasCaught()) try_catch->ReThrow();
+    try_catch->~TryCatch();
 }
 
 /// engine.withPendingExceptionSetAside on V8: run `steps(data)` with what the
@@ -3727,10 +3730,12 @@ static_assert(!std::is_trivially_destructible_v<CraneWrappable>,
 // ----------------------------------------------------------------------------
 
 struct IsolateData;
+struct RealmScope;
 
 
 static IsolateData* isolateData(Isolate* isolate);
 static void traceAnchorTree(IsolateData* record, void* slot, cppgc::Visitor* visitor);
+static void freeRealmScopes(IsolateData* record);
 
 /// The record of the isolate whose collection's atomic pause runs a Trace
 /// of `object` (a node anchor or the anchors' registry, on that isolate's
@@ -3868,90 +3873,6 @@ class NodeAnchor final : public CraneWrappable {
 
 static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, its registry index and its roots: 24 bytes");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
-
-// ----------------------------------------------------------------------------
-// v8_layout.h: what v8_layout.zig reads and writes of a binding call without
-// calling here (lane bind621, GitHub #621). This block is that file's C++
-// half: every constant it uses checked against V8's headers, the build
-// configuration its reads assume, and - for builds whose Zig is Debug - the
-// API's own answers, which each read is compared with.
-// ----------------------------------------------------------------------------
-
-#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
-#error "v8_layout.zig reads compressed tagged fields in one shared cage"
-#endif
-#if !defined(V8_ENABLE_SANDBOX)
-#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
-#endif
-#if V8_STATIC_ROOTS_BOOL
-#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
-#endif
-#if defined(V8_MAP_PACKING)
-#error "v8_layout.zig reads a map word as the map's address"
-#endif
-#if defined(V8_ENABLE_DIRECT_HANDLE)
-#error "v8_layout.zig reads a TracedReference as the address of its handle"
-#endif
-
-/// Where a NodeAnchor keeps its node's slot. The class is not standard-layout
-/// (it has a vptr), so the language only conditionally supports offsetof on
-/// it; clang does, for a class with no virtual base.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Winvalid-offsetof"
-static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
-#pragma clang diagnostic pop
-
-/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
-/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
-/// so each is checked by one: `Name` only keeps the instantiations apart.
-extern "C++" {
-template <typename Name, int kActual, int kExpected>
-struct V8FrameConstant {
-    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo frame index moved; v8_layout.zig reads the call's frame with it");
-};
-#define CRANE_V8_FRAME(name, value, constant) \
-    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
-#define CRANE_V8_LAYOUT(name, value, expression) \
-    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
-                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
-#include "v8_layout.h"
-#undef CRANE_V8_FRAME
-#undef CRANE_V8_LAYOUT
-}  // extern "C++"
-
-/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
-/// comparisons only.
-uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
-    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
-}
-
-/// The tagged value in the call's return slot, as GetReturnValue reads it.
-/// Debug comparisons only.
-uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
-    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
-}
-
-/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
-bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
-    Local<Value> value = (*info)[index];
-    if (!value->IsInt32()) return false;
-    *out = value.As<Int32>()->Value();
-    return true;
-}
-
-/// Whether the call's return value is what a v8_layout.zig setter just put
-/// there (its ReturnKind). Debug comparisons only.
-bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
-    Local<Value> value = info->GetReturnValue().Get();
-    switch (kind) {
-        case 0: return value->IsUndefined();
-        case 1: return value->IsNull();
-        case 2: return value->IsTrue();
-        case 3: return value->IsFalse();
-        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
-        default: return false;
-    }
-}
 
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
 /// with: a holder of nodes' (crane_tags::kHolderAnchor) and every other's
@@ -4364,6 +4285,195 @@ class HolderAnchor final : public PlatformAnchor {
 };
 
 static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor adds only its Trace");
+
+// ----------------------------------------------------------------------------
+// v8_layout.h: what v8_layout_reads.zig reads and writes of a binding call without
+// calling here (lane bind621, GitHub #621). This block is that file's C++
+// half: every constant it uses checked against V8's headers, the build
+// configuration its reads assume, and - for builds whose Zig is Debug - the
+// API's own answers, which each read is compared with.
+// ----------------------------------------------------------------------------
+
+#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
+#error "v8_layout.zig reads compressed tagged fields in one shared cage"
+#endif
+#if !defined(V8_ENABLE_SANDBOX)
+#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
+#endif
+#if V8_STATIC_ROOTS_BOOL
+#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
+#endif
+#if defined(V8_MAP_PACKING)
+#error "v8_layout.zig reads a map word as the map's address"
+#endif
+#if defined(V8_ENABLE_DIRECT_HANDLE)
+#error "v8_layout.zig reads a TracedReference as the address of its handle"
+#endif
+
+/// Where a NodeAnchor keeps its node's slot, and a PlatformAnchor its link and
+/// its [SameObject] owner. The classes are not standard-layout (they have a
+/// vptr), so the language only conditionally supports offsetof on them; clang
+/// does, for a class with no virtual base.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
+static constexpr size_t kPlatformAnchorOwnerOffset = offsetof(PlatformAnchor, same_object_owner_);
+static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, link_);
+#pragma clang diagnostic pop
+
+/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
+/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
+/// so each is checked by one: `Name` only keeps the instantiations apart.
+extern "C++" {
+template <typename Name, int kActual, int kExpected>
+struct V8FrameConstant {
+    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo or PropertyCallbackInfo index moved; v8_layout.zig reads the call's words with it");
+};
+#define CRANE_V8_FRAME(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_PROPERTY(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(PropertyCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_LAYOUT(name, value, expression) \
+    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
+                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
+#include "v8_layout.h"
+#undef CRANE_V8_FRAME
+#undef CRANE_V8_PROPERTY
+#undef CRANE_V8_LAYOUT
+}  // extern "C++"
+
+/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
+/// comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
+    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
+}
+
+/// The tagged value in the call's return slot, as GetReturnValue reads it.
+/// Debug comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// A property callback's holder and the value in its return slot, tagged.
+/// Debug comparisons only.
+uintptr_t v8_PropertyCallbackInfo_DebugHolder(const PropertyCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->Holder());
+}
+uintptr_t v8_PropertyCallbackInfo_DebugReturnValue(const PropertyCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
+    Local<Value> value = (*info)[index];
+    if (!value->IsInt32()) return false;
+    *out = value.As<Int32>()->Value();
+    return true;
+}
+
+/// Argument `index` as v8_layout.zig's Nullish: 0 missing, 1 undefined,
+/// 2 null, 3 anything else - but a Boolean, 4 false and 5 true. Debug
+/// comparisons only.
+int v8_FunctionCallbackInfo_DebugArgumentKind(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index < 0 || index >= info->Length()) return 0;
+    Local<Value> value = (*info)[index];
+    if (value->IsUndefined()) return 1;
+    if (value->IsNull()) return 2;
+    if (value->IsFalse()) return 4;
+    if (value->IsTrue()) return 5;
+    return 3;
+}
+
+/// Whether the call's return value is what a v8_layout.zig setter just put
+/// there (its ReturnKind). Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
+    Local<Value> value = info->GetReturnValue().Get();
+    switch (kind) {
+        case 0: return value->IsUndefined();
+        case 1: return value->IsNull();
+        case 2: return value->IsTrue();
+        case 3: return value->IsFalse();
+        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
+        case 5: return value->IsString() && value.As<String>()->Length() == 0;
+        default: return false;
+    }
+}
+
+/// The anchor of the non-node platform object whose own wrapper `address` is
+/// - an object's tagged address - as Object::Unwrap reads it; null for any
+/// other object.
+static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
+    // A handle is the address of a slot that holds the object: this one, for as long as nothing collects.
+    uintptr_t* slot = &address;
+    Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
+    if (!object->IsApiWrapper()) return nullptr;
+    return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+}
+
+/// Its link, and its [SameObject] owner; 0 for any other object. Debug
+/// comparisons only.
+uintptr_t v8_Debug_PlatformLink(Isolate* isolate, uintptr_t address) {
+    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
+    return anchor ? anchor->link_ : 0;
+}
+uintptr_t v8_Debug_PlatformOwner(Isolate* isolate, uintptr_t address) {
+    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
+    return anchor ? reinterpret_cast<uintptr_t>(anchor->same_object_owner_) : 0;
+}
+
+// string_caches.zig: the Strings an agent passes and is given back, kept for the next call.
+
+/// The first field of string_caches.zig's Arguments, which the collector's prologue empties (noteCollectionBegins):
+/// the compressed address of the String in each slot, 0 for none, and whether any was set since.
+struct CraneArgumentKeys {
+    uint32_t used;
+    uint32_t keys[256];
+};
+
+size_t v8_ArgumentKeys_Size() {
+    return sizeof(CraneArgumentKeys);
+}
+
+/// The Strings string_caches.zig's Results keeps. Not in the live-handle counters: a table of 256, its agent's.
+struct CraneResultStrings {
+    Global<String> strings[256];
+};
+static_assert(sizeof(Global<String>) == sizeof(void*), "v8_layout.zig returnKeptString reads a Global<String> as its handle's address");
+static_assert(offsetof(CraneResultStrings, strings) == 0, "v8_layout.zig returnKeptString reads the table as an array");
+
+CraneResultStrings* v8_ResultStrings_New() {
+    return new (std::nothrow) CraneResultStrings();
+}
+
+/// On the isolate's thread, before it is disposed: each Global is released.
+void v8_ResultStrings_Delete(CraneResultStrings* kept) {
+    delete kept;
+}
+
+void v8_ResultStrings_Clear(CraneResultStrings* kept) {
+    for (Global<String>& string : kept->strings) string.Reset();
+}
+
+/// Keep the String the call returns in `slot`, in place of the one there. False when it returns no String.
+bool v8_ResultStrings_Keep(CraneResultStrings* kept, int slot, const FunctionCallbackInfo<Value>* info) {
+    if (slot < 0 || slot >= 256) return false;
+    Local<Value> value = info->GetReturnValue().Get();
+    if (!value->IsString()) return false;
+    kept->strings[slot].Reset(info->GetIsolate(), value.As<String>());
+    return true;
+}
+
+/// Whether the call returns a String that is `length` bytes of WTF-8. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIsText(const FunctionCallbackInfo<Value>* info, const char* bytes, int length) {
+    Local<Value> value = info->GetReturnValue().Get();
+    if (!value->IsString()) return false;
+    Isolate* isolate = info->GetIsolate();
+    Local<String> string = value.As<String>();
+    if (string->Utf8Length(isolate) != static_cast<size_t>(length)) return false;
+    std::vector<char> text(static_cast<size_t>(length) + 1);
+    string->WriteUtf8(isolate, text.data(), text.size(), String::WriteFlags::kNone, nullptr);
+    return memcmp(text.data(), bytes, static_cast<size_t>(length)) == 0;
+}
 
 /// The agent's node anchors, for weak processing (design 4.5): a cppgc
 /// object rooted by its record (IsolateData::node_anchors), whose Trace only
@@ -4823,6 +4933,20 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// The realm scopes no entry is using, a list through RealmScope::next
+    /// (v8_RealmScope_Enter takes one, v8_RealmScope_Leave gives it back):
+    /// OWNED, freed with the record. As many exist as realms were ever
+    /// entered inside one another. Isolate's thread only.
+    RealmScope* spare_realm_scopes = nullptr;
+    /// The realm scopes made for this isolate (v8_Debug_RealmScopesMade).
+    uint64_t realm_scopes_made = 0;
+#ifndef NDEBUG
+    /// Debug: the scope entered last and not left yet, which must be the next
+    /// one left (giveBackRealmScope).
+    RealmScope* innermost_realm_scope = nullptr;
+    /// Debug: the contexts realm scopes entered (v8_Debug_RealmContextsEntered).
+    uint64_t realm_contexts_entered = 0;
+#endif
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
     std::shared_ptr<ForegroundTasks> foreground_tasks = std::make_shared<ForegroundTasks>();
@@ -4972,6 +5096,10 @@ struct IsolateData {
     /// `last_full_epoch` (an incremental one's runs twice: at its marking's
     /// start and before its atomic pause, where it queues).
     uint32_t collection_serial = 0;
+    /// The agent's cached argument Strings' addresses (string_caches.zig,
+    /// v8_Isolate_SetArgumentKeys), BORROWED: emptied as each collection
+    /// begins, a young one too.
+    CraneArgumentKeys* argument_keys = nullptr;
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -5554,7 +5682,21 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     record->collection_serial += 1;
+    // A String may move or be freed from here, and its address name another.
+    if (CraneArgumentKeys* strings = record->argument_keys; strings && strings->used) {
+        memset(strings->keys, 0, sizeof strings->keys);
+        strings->used = 0;
+    }
     if (full) record->last_full_epoch = record->collection_serial;
+}
+
+/// Hand the isolate its agent's argument keys (string_caches.zig), or take them back with null. False for an isolate
+/// with no record, whose collections nobody would tell the table of.
+bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    record->argument_keys = keys;
+    return true;
 }
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
@@ -9515,6 +9657,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
         // the blob", v8-isolate.h CreateParams::snapshot_blob). The bytes it
         // points at are the caller's, freed by the caller after this. Its C++
         // heap is gone already: Dispose deleted it (IsolateData::cpp_heap).
+        if (record) freeRealmScopes(record);
         delete record;
     }
 }
@@ -10186,10 +10329,14 @@ enum CraneContextSlot : int {
     /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
     /// lane bind621), an aligned pointer.
     kRealmEntryIndex,
+    /// The origin of the context's realm once that ended, for a function
+    /// script still holds (v8_Context_KeepEndedOrigin): a String whose
+    /// characters are the host's bytes, or true for every origin.
+    kEndedOriginIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kRealmEntryIndex == 4,
-              "a context's embedder-data slots are 1..4, one user each");
+                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5,
+              "a context's embedder-data slots are 1..5, one user each");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -10238,6 +10385,23 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+}
+
+/// The context's realm ends: `origin`, `len` bytes of the host's, stays with
+/// the context for the access checks of its functions
+/// (CrossOriginAccessCheck); null for one every object is same origin with.
+/// Without the memory for it the context keeps none, and is refused.
+void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* origin, size_t len) {
+    if (g_snapshot_mode) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Value> kept = True(isolate);
+    if (origin) {
+        Local<String> bytes;
+        if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
+        kept = bytes;
+    }
+    context_handle->Get(isolate)->SetEmbedderDataV2(kEndedOriginIndex, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -10367,6 +10531,22 @@ void v8_Context_Exit(Global<Context>* context) {
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
     local_context->Exit();
+}
+
+/// `steps(data)` with `context` entered, in a handle scope of its own. One call
+/// where a scope entered piece by piece takes eight: both scopes are on this
+/// stack, and the handle keeps the context though `steps` end its realm and
+/// dispose `context`. False: nothing ran, `context` holds none. Lane str652
+/// (GitHub #652): what every realm microtask runs in.
+bool v8_Context_Run(Isolate* isolate, Global<Context>* context, void (*steps)(void*), void* data) {
+    std::optional<Isolate::Scope> isolate_scope;
+    if (Isolate::TryGetCurrent() != isolate) isolate_scope.emplace(isolate);
+    HandleScope handle_scope(isolate);
+    Local<Context> local_context = context->Get(isolate);
+    if (local_context.IsEmpty()) return false;
+    Context::Scope context_scope(local_context);
+    steps(data);
+    return true;
 }
 
 // ============================================================================
@@ -10814,6 +10994,22 @@ Global<String>* v8_String_Empty(Isolate* isolate) {
 // ============================================================================
 // Value Functions
 // ============================================================================
+
+/// ECMAScript Type(`value`), as engine.ValueType numbers it (protocol_support.
+/// typeOfValue names each number): one call in place of one per type. No
+/// context: nothing here runs script. The isolate is current.
+int32_t v8_Value_TypeOf(Global<Value>* value) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    const Local<Value> v = value->Get(isolate);
+    if (v->IsUndefined()) return 0;
+    if (v->IsNull()) return 1;
+    if (v->IsObject()) return 7;
+    if (v->IsString()) return 3;
+    if (v->IsNumber()) return 5;
+    if (v->IsBoolean()) return 2;
+    return v->IsSymbol() ? 4 : 6;
+}
 
 bool v8_Value_IsUndefined(Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -13990,6 +14186,18 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
     return anchor ? anchor->slot_ : nullptr;
 }
 
+/// The wrapper slot of the node whose own wrapper `address` is - an object's
+/// tagged address - as Object::Unwrap reads it; null for any other object, one
+/// of Crane's proxies too. Debug comparisons only (v8_layout.zig wrappedOf).
+void* v8_Debug_NodeSlot(Isolate* isolate, uintptr_t address) {
+    uintptr_t* slot = &address;
+    Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
+    if (!object->IsApiWrapper()) return nullptr;
+    NODE_ANCHOR_IN_FRAME(isolate);
+    NodeAnchor* anchor = Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
+    return anchor ? anchor->slot_ : nullptr;
+}
+
 /// The lean member path's one adapter call (lane lean1, GitHub #621;
 /// binding_plumbing.leanNodeReceiver): the callback's isolate and its
 /// embedder data in slot `data_slot` (the adapter's IsolateTemplates, whose
@@ -14304,6 +14512,13 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else {
         out->kind = 7;
     }
+}
+
+/// Argument `index`'s length in code units when it is a String, else -1.
+int v8_FunctionCallbackInfo_ArgumentStringLength(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index < 0 || index >= info->Length()) return -1;
+    Local<Value> value = (*info)[index];
+    return value->IsString() ? value.As<String>()->Length() : -1;
 }
 
 /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by UTF-8
@@ -19044,6 +19259,161 @@ void v8_HandleScope_Dispose(void* scope_ptr) {
 }
 
 // ============================================================================
+// Realm scopes: a realm the host is inside (js_scope.zig)
+// ============================================================================
+
+/// A realm entered from Zig: a handle scope, and in it the realm's context,
+/// entered. Every engine operation Zig starts is inside one, so what an entry
+/// costs is paid by all of them (GitHub #652): entered piece by piece it was
+/// a HandleScope from the C++ heap, two handle scopes more to read the
+/// context's Global on the way in and again on the way out, and six calls.
+///
+/// Its address is fixed from the entry to the leave, and nothing copies it: a
+/// HandleScope is V8's own stack-shaped object, and the context's handle is a
+/// slot of it. The record is the isolate's, not the caller's stack: an entry
+/// is a value the Zig side returns through several functions
+/// (realm_entry.Entered, engine.EnteredRealm, protocol_scripts.ScriptScope,
+/// each inside the next), and a value that is returned has no address yet.
+/// Entries end in the reverse of their order, as handle scopes and entered
+/// contexts must (a Debug build checks it), so the next entry takes the record
+/// last left, still in the processor's cache.
+///
+/// WHAT IT KEEPS: a record is 56 bytes, and an isolate keeps as many as its
+/// realms were ever entered inside one another, until it ends. Each entry
+/// inside another has native frames between them, and script's too when script
+/// recurses through the host, so V8's stack limit bounds the count: on a
+/// 1 MB stack a few thousand records, a few hundred kilobytes at the very most.
+struct RealmScope {
+    std::optional<HeapHandleScope> handles;
+    /// The context entered, held by a handle of `handles`: the steps inside
+    /// may end their realm and dispose its Global, and the leave still exits
+    /// the context the entry entered. Empty: nothing to exit - exited already
+    /// (v8_RealmScope_ExitContext), or never entered, being the current and
+    /// the entered context before (v8_RealmScope_Enter).
+    Local<Context> context;
+    /// Null for an isolate this file did not make (a snapshot creator's):
+    /// the scope goes back to the C++ heap.
+    IsolateData* record = nullptr;
+    /// The next record nobody uses; in a Debug build, while this one is in
+    /// use, the scope it was entered inside.
+    RealmScope* next = nullptr;
+};
+static_assert(sizeof(RealmScope) == 56, "what an isolate keeps for each nested entry (the comment above says it)");
+
+static void giveBackRealmScope(RealmScope* scope) {
+    scope->handles.reset();
+    IsolateData* record = scope->record;
+    if (!record) {
+        delete scope;
+        return;
+    }
+#ifndef NDEBUG
+    if (record->innermost_realm_scope != scope) {
+        fprintf(stderr, "v8_wrapper: a realm was left before one entered inside it\n");
+        abort();
+    }
+    record->innermost_realm_scope = scope->next;
+#endif
+    scope->next = record->spare_realm_scopes;
+    record->spare_realm_scopes = scope;
+}
+
+/// The isolate has ended: every record goes, and in a Debug build every one is
+/// there - no entry is open.
+static void freeRealmScopes(IsolateData* record) {
+    uint64_t freed = 0;
+    while (RealmScope* scope = record->spare_realm_scopes) {
+        record->spare_realm_scopes = scope->next;
+        delete scope;
+        freed += 1;
+    }
+#ifndef NDEBUG
+    if (freed != record->realm_scopes_made) {
+        fprintf(stderr, "v8_wrapper: an isolate ended inside %llu of the realms it entered\n",
+                static_cast<unsigned long long>(record->realm_scopes_made - freed));
+        abort();
+    }
+#else
+    (void)freed;
+#endif
+}
+
+/// Enter `context` - null: the current context - of `isolate`, the current
+/// isolate. Null when there is no context to enter, and nothing is entered.
+/// Ended by v8_RealmScope_Leave, the innermost first.
+RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
+    IsolateData* record = isolateData(isolate);
+    RealmScope* scope = record ? record->spare_realm_scopes : nullptr;
+    if (scope) {
+        record->spare_realm_scopes = scope->next;
+    } else {
+        scope = new RealmScope();
+        scope->record = record;
+        if (record) record->realm_scopes_made += 1;
+    }
+#ifndef NDEBUG
+    if (record) {
+        scope->next = record->innermost_realm_scope;
+        record->innermost_realm_scope = scope;
+    }
+#endif
+    scope->handles.emplace(isolate);
+    const Local<Context> current = isolate->GetCurrentContext();
+    const Local<Context> entering = context ? context->Get(isolate) : current;
+    if (entering.IsEmpty()) {
+        giveBackRealmScope(scope);
+        return nullptr;
+    }
+    // Already both the current context and the entered one (HTML's entry
+    // realm): entering it again changes neither, so the scope enters nothing
+    // and has nothing to exit - most operations a binding's steps start are in
+    // the realm script called from. Only one of the two is not enough: a
+    // function of this realm that another realm's script called runs in it,
+    // and script this scope prepares makes it the entry realm. The one-call
+    // path's rule (v8_Callback_Call, [ruling evt657-12]).
+    if (current == entering && isolate->GetEnteredOrMicrotaskContext() == entering) return scope;
+    scope->context = entering;
+    scope->context->Enter();
+#ifndef NDEBUG
+    if (record) record->realm_contexts_entered += 1;
+#endif
+    return scope;
+}
+
+/// Exit the scope's context, if it entered one, its handle scope still open: HTML "clean up
+/// after running script" performs its microtask checkpoint there.
+void v8_RealmScope_ExitContext(RealmScope* scope) {
+    if (scope->context.IsEmpty()) return;
+    scope->context->Exit();
+    scope->context.Clear();
+}
+
+/// End the scope: its context exited, if it is not yet, and its handles gone.
+void v8_RealmScope_Leave(RealmScope* scope) {
+    v8_RealmScope_ExitContext(scope);
+    giveBackRealmScope(scope);
+}
+
+/// How many realm scopes `isolate` ever made: its deepest nesting of entries.
+/// For the tests; 0 for an isolate this file did not make.
+uint64_t v8_Debug_RealmScopesMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->realm_scopes_made : 0;
+}
+
+/// How many contexts `isolate`'s realm scopes entered. For the tests; Debug
+/// builds count, any other answers 0.
+uint64_t v8_Debug_RealmContextsEntered(Isolate* isolate) {
+#ifndef NDEBUG
+    IsolateData* record = isolateData(isolate);
+    return record ? record->realm_contexts_entered : 0;
+#else
+    (void)isolate;
+    return 0;
+#endif
+}
+
+// ============================================================================
 // V8 Proxy API - For ObservableArray Exotic Objects
 // ============================================================================
 //
@@ -22606,8 +22976,14 @@ struct CraneCallbackCall {
     void (*record_function)(void* data, Global<Value>* function);
     /// HTML "clean up after running script", step 3's checkpoint.
     void (*clean_up)(void* data);
+    /// What a normal return leaves in `value`: 0 nothing, 1 the result's
+    /// Global. 2, for a callback whose return type is a promise (a function,
+    /// never an operation): `value` is a promise of the callback's realm,
+    /// resolved with an object the call returned or rejected with what it
+    /// threw, and null for a result that is no object (promiseOfCompletion);
+    /// status 0 for all three.
     int32_t want_result;
-    /// 0 a normal return (`value` its Global when want_result), 1 thrown
+    /// 0 a normal return (`value` as want_result says), 1 thrown
     /// (`value` and `site`, which may be null), 2 ended by the host's abort,
     /// 3 `expected_context` is not the callback's creation context (nothing
     /// ran: the caller finds the realm itself), -1 nothing ran.
@@ -22643,6 +23019,28 @@ private:
     Local<Context> context_;
     bool entered_;
 };
+
+/// WebIDL 3.12 step 13 and steps 14.7-14.9 for a callback whose return type
+/// is a promise (`want_result` 2), after its call has been cleaned up:
+/// `completion` is what the call returned, or threw, converted to a promise of
+/// `context`, the callback's realm, still entered and with its backup incumbent
+/// still pushed, since resolving with an object reads its `then`. No promise is
+/// made for a result that is no object: a promise resolved with one is
+/// fulfilled there and then, and the caller, who alone would have it, is told
+/// so by a null `value` (engine.invokeCallbackFunctionToResult).
+static void promiseOfCompletion(CraneCallbackCall* call, Local<Context> context, Local<Value> completion, bool threw) {
+    if (!threw && !completion->IsObject()) return;
+    Isolate* isolate = call->isolate;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint
+    Local<Promise::Resolver> resolver;
+    if (!Promise::Resolver::New(context).ToLocal(&resolver) ||
+        (threw ? resolver->Reject(context, completion) : resolver->Resolve(context, completion)).IsNothing()) {
+        // V8 settles or it is terminating: the host's abort ended the `then`.
+        call->status = 2;
+        return;
+    }
+    call->value = trackHandle(new Global<Value>(isolate, resolver->GetPromise()));
+}
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
 /// incumbent pushed (v8_Callback_Call).
@@ -22717,9 +23115,11 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
     }
     // 12. Call(X, thisArg, jsArgs).
+    Local<Value> completion;
+    bool threw = false;
     {
         TryCatch try_catch(isolate);
-        try_catch.SetCaptureMessage(true);
+        try_catch.SetCaptureMessage(call->want_result != 2);
         MaybeLocal<Value> result;
         {
             // The call depth held above zero, as v8_Function_CallCatchingWithSite.
@@ -22729,6 +23129,10 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         if (try_catch.HasCaught()) {
             if (!try_catch.CanContinue()) {
                 call->status = 2;
+            } else if (call->want_result == 2) {
+                call->status = 0;
+                completion = try_catch.Exception();
+                threw = true;
             } else {
                 call->status = 1;
                 call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
@@ -22738,12 +23142,14 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
             call->status = 2;
         } else {
             call->status = 0;
-            if (call->want_result) call->value = trackHandle(new Global<Value>(isolate, result.ToLocalChecked()));
+            completion = result.ToLocalChecked();
+            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
         }
     }
     // HTML "clean up after running script", in the callback's realm with the
     // backup incumbent still pushed, where the generic path runs it.
     if (call->clean_up) call->clean_up(call->data);
+    if (call->want_result == 2 && call->status == 0) promiseOfCompletion(call, context, completion, threw);
 }
 
 void v8_Callback_Call(CraneCallbackCall* call) {
@@ -22799,6 +23205,8 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
     }
     // 12. Call(X, thisArg, jsArgs), as callbackCallIn makes it.
+    Local<Value> completion;
+    bool threw = false;
     {
         TryCatch try_catch(isolate);
         MaybeLocal<Value> result;
@@ -22815,7 +23223,12 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         }
         if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
             call->status = 0;
-            if (call->want_result) call->value = trackHandle(new Global<Value>(isolate, result.ToLocalChecked()));
+            completion = result.ToLocalChecked();
+            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+        } else if (try_catch.HasCaught() && try_catch.CanContinue() && call->want_result == 2) {
+            call->status = 0;
+            completion = try_catch.Exception();
+            threw = true;
         } else if (try_catch.HasCaught() && try_catch.CanContinue()) {
             call->status = 1;
             call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
@@ -22825,6 +23238,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         }
     }
     if (call->clean_up) call->clean_up(call->data);
+    if (call->want_result == 2 && call->status == 0) promiseOfCompletion(call, context, completion, threw);
 }
 
 /// v8_Callback_Call for a callback the caller knows to be a function whose
@@ -24988,8 +25402,11 @@ struct CrossOriginMember {
 struct CrossOriginDispatch {
     /// IsPlatformObjectSameOrigin(O) for a current realm that is not O's:
     /// the current realm's Crane id (v8_Context_GetRawAddress) and the
-    /// platform object (a Window or a Location).
-    bool (*same_origin)(Isolate* isolate, void* current_realm, void* object);
+    /// platform object (a Window or a Location). A kCrossOriginAnswer*.
+    int32_t (*same_origin)(Isolate* isolate, void* current_realm, void* object);
+    /// The same for a current realm that has ended, which kept `origin`
+    /// (v8_Context_KeepEndedOrigin).
+    bool (*ended_same_origin)(const uint8_t* origin, size_t origin_len, void* object);
     /// Throw a SecurityError DOMException in the current realm, for the
     /// access `access` (kCrossOriginAccess*) of the property `name` (UTF-8;
     /// an index in decimal; empty when there is none) of a `kind` object
@@ -25076,6 +25493,27 @@ void* CrossOriginPlatformObject(Isolate* isolate, Local<Object> object) {
     return instanceOfObject(isolate, object);
 }
 
+/// CrossOriginDispatch.same_origin's answers (ffi.CrossOriginAnswer): not
+/// same origin-domain, same, or - the current realm has ended - not known
+/// without its origin.
+constexpr int32_t kCrossOriginAnswerSame = 1;
+constexpr int32_t kCrossOriginAnswerEnded = 2;
+
+/// Whether `accessing_context`, whose realm has ended, is same origin-domain
+/// with the platform object `object` of another realm, by the origin it kept
+/// (v8_Context_KeepEndedOrigin). False when it kept none.
+bool EndedRealmIsSameOrigin(Isolate* isolate, const CrossOriginDispatch* dispatch, Local<Context> accessing_context, void* object) {
+    if (accessing_context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kEndedOriginIndex)) return false;
+    Local<Value> kept = accessing_context->GetEmbedderDataV2(kEndedOriginIndex).As<Value>();
+    if (kept.IsEmpty()) return false;
+    if (kept->IsTrue()) return true;
+    if (!kept->IsString() || !dispatch->ended_same_origin) return false;
+    Local<String> text = kept.As<String>();
+    std::string origin(static_cast<size_t>(text->Length()), '\0');
+    text->WriteOneByte(isolate, 0, static_cast<uint32_t>(origin.size()), reinterpret_cast<uint8_t*>(origin.data()));
+    return dispatch->ended_same_origin(reinterpret_cast<const uint8_t*>(origin.data()), origin.size(), object);
+}
+
 /// IsPlatformObjectSameOrigin (7.2.1.3.3) as V8's access check: whether the
 /// current realm, `accessing_context`, may use `accessed_object` as an
 /// ordinary object.
@@ -25095,7 +25533,11 @@ bool CrossOriginAccessCheck(Local<Context> accessing_context, Local<Object> acce
     // Nothing behind it to compare - its Window went with its page: the
     // ordinary methods, which find no Window, as before.
     if (!object) return true;
-    return dispatch->same_origin(isolate, CraneContextIdOf(accessing_context), object);
+    const int32_t answer = dispatch->same_origin(isolate, CraneContextIdOf(accessing_context), object);
+    // Script holds a function of a page that was navigated away: its origin
+    // is that page's still (GitHub #749).
+    if (answer == kCrossOriginAnswerEnded) return EndedRealmIsSameOrigin(isolate, dispatch, accessing_context, object);
+    return answer == kCrossOriginAnswerSame;
 }
 
 /// The isolate's failed-access-check callback: what V8 does not hand to an
