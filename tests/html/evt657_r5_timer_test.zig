@@ -141,7 +141,7 @@ test "evt657 r5: a worker's timers follow the same rule: one that a microtask se
         \\      for (let i = 0; i < (name === 'handler' ? 3 : 50) && seen !== 'not clamped'; i++) seen = await new Promise(run);
         \\      postMessage(name + ': ' + seen);
         \\    }
-        \\    // `open` waits for the page's loop, and an open worker is work.
+        \\    // The page's loop is idle only once no worker is open.
         \\    close();
         \\  })();
         \\`;

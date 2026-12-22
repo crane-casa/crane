@@ -196,3 +196,27 @@ test "a host that aborts the agent's script while it reports ends the checkpoint
         }
     }.body);
 }
+
+test "an agent made on a thread that runs another's hears its own promise jobs, and the other its own" {
+    try inRealm(struct {
+        fn body(first: *Heard, first_realm: runtime.Context) !void {
+            // The first agent's isolate is the thread's current one, as a
+            // Browser's is while a second Browser starts beside it.
+            const isolate: *ffi.Isolate = @ptrCast(@alignCast(first_realm.agent.?));
+            ffi.v8_Isolate_Enter(isolate);
+            defer ffi.v8_Isolate_Exit(isolate);
+            const hooks: engine.HostHooks = .{ .reportPromiseJobException = Heard.report };
+            var second: Heard = .{};
+            const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &hooks, .host = &second, .allocator = std.testing.allocator });
+            defer engine.destroyAgent(agent);
+            const realm = try engine.createWindowRealm(&.{ .agent_cluster_cross_origin_isolated = true, .agent = agent, .allocator = std.testing.allocator, .from_snapshot = false, .timer = null, .origin = "https://evt657-r5.test", .create_global_object = createGlobal });
+            defer engine.destroyWindowRealm(realm, .global_detached);
+            (try evaluate(realm, comptime throwingJob("new Error('the second')"))).release();
+            try std.testing.expectEqualStrings("Error: the second", second.text());
+            try std.testing.expectEqual(@as(usize, 0), first.count);
+            (try evaluate(first_realm, comptime throwingJob("new Error('the first')"))).release();
+            try std.testing.expectEqualStrings("Error: the first", first.text());
+            try std.testing.expectEqual(@as(usize, 1), second.count);
+        }
+    }.body);
+}
