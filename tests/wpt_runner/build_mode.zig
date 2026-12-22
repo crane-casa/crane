@@ -79,6 +79,14 @@ pub const RunnerModes = struct {
     pub fn needsUbsanRuntime(self: RunnerModes) bool {
         return needsUbsanRuntimeFor(self.root, self.sanitize_c, self.c_libraries, self.sanitize_c);
     }
+
+    /// How the linker optimizes a build's executable for a target whose
+    /// object files are `format`.
+    pub fn linkTimeOptimization(self: RunnerModes, format: std.Target.ObjectFormat) ?std.zig.LtoMode {
+        _ = self;
+        _ = format;
+        return null;
+    }
 };
 
 /// Whether a binary needs Zig's UBSan runtime: some C or C++ in it is
@@ -136,6 +144,23 @@ pub const LinkedUbsanRuntime = struct {
     links: bool,
     needs: bool,
 };
+
+/// How one build's executable is optimized at link time, as build.zig finds it
+/// (its compile step's `lto`; null: Zig's default, none), and what its modes
+/// say (`RunnerModes.linkTimeOptimization`).
+pub const LinkedExecutable = struct {
+    build: []const u8,
+    has: ?std.zig.LtoMode,
+    want: ?std.zig.LtoMode,
+};
+
+/// The executables whose link-time optimization is not their modes': one line
+/// each, naming the build. Returns how many.
+pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedExecutable) std.Io.Writer.Error!usize {
+    _ = w;
+    _ = executables;
+    return 0;
+}
 
 /// The check build.zig runs at the end of every configuration (lane
 /// buildfix1, 2026-11-10). Zig memoizes a dependency by its arguments, so the
@@ -682,6 +707,47 @@ test "the production runner, spelled out: ReleaseSafe throughout, ReleaseSafe's 
         "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc",
         try describe(&buf, p.modes),
     );
+}
+
+test "the release crane and the production runner are optimized at link time, as one setting, where the toolchain's linker can; no other build is" {
+    // One setting (`releaseRunner`), read for both executables, so the runner
+    // that counts and the crane that ships cannot differ in it.
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        const runner = runnerBuild(.production, release, null, .Debug, false).modes;
+        const crane = releaseCrane(release orelse .safe).modes;
+        try testing.expectEqual(@as(?std.zig.LtoMode, .full), crane.linkTimeOptimization(.elf));
+        try testing.expectEqual(@as(?std.zig.LtoMode, .full), runner.linkTimeOptimization(.elf));
+        // The toolchain refuses it for Mach-O, whose linker is its own.
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), crane.linkTimeOptimization(.macho));
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), runner.linkTimeOptimization(.macho));
+    }
+    // The bug-finding runner is never timed, so it does not pay for the link.
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerBuild(.bug_finding, release, null, .Debug, false).modes.linkTimeOptimization(.elf));
+    }
+    try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerModes(.ReleaseFast, .ReleaseFast, true).linkTimeOptimization(.elf));
+}
+
+test "the link-time check names each executable that is not linked as its modes say, in both directions" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(usize, 0), try checkLinkTimeOptimization(&out.writer, &.{
+        .{ .build = "crane", .has = .full, .want = .full },
+        .{ .build = "wpt_runner_bug_finding", .has = null, .want = null },
+        // Zig's default, none, said and not said.
+        .{ .build = "gc_bench", .has = .none, .want = null },
+    }));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 2), try checkLinkTimeOptimization(&out.writer, &.{
+        .{ .build = "crane", .has = .full, .want = .full },
+        .{ .build = "wpt_runner", .has = null, .want = .full },
+        .{ .build = "wpt_runner_bug_finding", .has = .thin, .want = null },
+    }));
+    try testing.expectEqualStrings(
+        \\wpt_runner is linked with link-time optimization none; its modes say full
+        \\wpt_runner_bug_finding is linked with link-time optimization thin; its modes say none
+        \\
+    , out.written());
 }
 
 test "the bug-finding runner differs from production only in detection: same platform graph, debug allocator, Debug checks, the full C sanitizer" {
