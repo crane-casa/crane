@@ -188,6 +188,13 @@ fn moveCursor(parent: *NodeBase, known: Index, child: *NodeBase, index: u32) voi
     kept.cursor = std.math.cast(u30, index) orelse return;
     // This read walked here from what `check` just compared.
     kept.checked = builtin.mode == .debug;
+    // The block has both slots, as it does from the second read on: two
+    // stores, and nothing looked up (196 of the 312 instructions this took
+    // were the block's allocators, for a block that never grows).
+    if (cursorOf(parent) != null and rare_data.get(parent.rare, .child_index) != null) {
+        rare_data.putReserved(&parent.rare, .child_cursor, child);
+        return write(parent, kept);
+    }
     // The child's slot first: the index alone names no child.
     rare_data.put(parent.rareContext(), &parent.rare, .child_cursor, child) catch return;
     rare_data.put(parent.rareContext(), &parent.rare, .child_index, @as(u64, @bitCast(kept))) catch rare_data.clear(&parent.rare, .child_cursor);
