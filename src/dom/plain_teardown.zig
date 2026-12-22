@@ -27,7 +27,8 @@
 //!                shadow host, a level's state made on first use (a table's `rows`), its place in
 //!                the reference counting, an intersection or a resize observer's target.
 //!     `object` - on a type that keeps one in its State, the object a [SameObject] attribute
-//!                answers (an a's relList), once something read it.
+//!                answers (an a's relList), once something read it; or a level's state made on
+//!                first use in a block of its own (a button's validity).
 //!
 //! A NODE THAT HAD A WRAPPER (GitHub #650) goes this way like any other once the wrapper is gone:
 //! no more can be true of it than of a node script never reached, or a word says so. What the full
@@ -91,8 +92,9 @@ const SlabAllocator = runtime.SlabAllocator;
 pub const Level = union(enum) {
     /// Nothing: no field of the level's state owns anything, whatever the node went through.
     nothing,
-    /// Nothing while its state is not made. The level makes it on first use (a table's `rows`),
-    /// so its live bit is clear on every other node.
+    /// Nothing while its state is not made. The level makes it on first use: in the State (a
+    /// table's `rows`), so that its live bit is clear on every other node, or in a block of its own
+    /// (a button's validity), so that its pointer to one is null.
     nothing_until_made,
     /// Node's: what `Slice` and the node's words cover.
     node,
@@ -105,14 +107,21 @@ pub const Level = union(enum) {
 
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
     /// base first. Null for a chain that is no node's, for a node that is neither an element nor
-    /// character data, and for one with two [SameObject] objects of its own (no type here has).
+    /// character data, for one with a level that makes a block of its own with the node, and for
+    /// one with two words `keepsObject` would have to read (no type here has).
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
             var content: ?Plain.Content = null;
             // The live bits a node of the type has from its construction to its teardown.
             var live: u8 = 0;
-            for (levels, 0..) |level, i| {
+            // The words of its State that are null in a new node and until something asks for what they name.
+            var asked: []const usize = shape.objects;
+            for (levels, shape.blocks, 0..) |level, block, i| {
+                if (block) |at| {
+                    if (level != .nothing_until_made) return null;
+                    asked = asked ++ [_]usize{at};
+                }
                 switch (level) {
                     .nothing, .nothing_until_made => {},
                     .node => node_level = i,
@@ -124,13 +133,13 @@ pub const Level = union(enum) {
             }
             if (node_level == null) return null;
             const what = content orelse return null;
-            if (shape.objects.len > 1) return null;
+            if (asked.len > 1) return null;
             // The audit keeps a copy of the State on its stack.
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
                 .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
-                .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
+                .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
                 .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
             };
         }
@@ -152,8 +161,9 @@ pub const Plain = struct {
     /// What the node's storage counts for in its Browser's DOM memory
     /// (instance_bridge.storageBytes).
     storage_bytes: usize,
-    /// Where the type keeps the object its [SameObject] attribute answers, in bytes from the
-    /// NodeBase; 0 for a type that keeps none.
+    /// Where the type keeps the object its [SameObject] attribute answers, or the pointer to a
+    /// level's state made on first use in a block of its own, in bytes from the NodeBase; 0 for a
+    /// type that keeps neither.
     object: usize,
     /// What the node's flag bytes read, under `flags_mask`.
     flags: u64,
@@ -165,10 +175,11 @@ pub const Plain = struct {
         return @ptrCast(@alignCast(instance.vtable.plain_teardown orelse return null));
     }
 
-    /// Whether `node`, of the type, keeps the object of its [SameObject] attribute.
+    /// Whether `node`, of the type, keeps the object of its [SameObject] attribute, or has made the state that is made on
+    /// first use: a pointer to either is no longer null.
     inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
         if (self.object == 0) return false;
-        return @as(*const ?*runtime.Instance, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;
+        return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;
     }
 };
 

@@ -11,11 +11,14 @@ const runtime = @import("runtime");
 /// A stand-in for dom.plain_teardown.Level: a name, and a compose that records what it was given.
 const FakeLevel = struct {
     name: []const u8,
+    /// A state of its own is a block nobody has made for a new object.
+    made_later: bool = false,
 
     pub const Composed = struct {
         names: []const u8,
         kept: []const bool,
         objects: []const usize,
+        blocks: []const ?usize,
         size: usize,
         alignment: usize,
     };
@@ -23,11 +26,13 @@ const FakeLevel = struct {
     pub fn compose(comptime levels: []const FakeLevel, comptime shape: runtime.PlainTeardownShape) ?Composed {
         comptime {
             var names: []const u8 = "";
-            for (levels) |level| {
+            for (levels, shape.blocks) |level, block| {
                 if (std.mem.eql(u8, level.name, "never")) return null;
+                // A block that is there from the start has to be freed.
+                if (block != null and !level.made_later) return null;
                 names = names ++ level.name;
             }
-            return .{ .names = names, .kept = shape.kept, .objects = shape.objects, .size = shape.size, .alignment = shape.alignment };
+            return .{ .names = names, .kept = shape.kept, .objects = shape.objects, .blocks = shape.blocks, .size = shape.size, .alignment = shape.alignment };
         }
     }
 };
@@ -77,6 +82,10 @@ const DivInternal = struct {
 const UndeclaredInternal = struct {};
 const BlockInternal = struct {
     pub const plain_teardown: FakeLevel = .{ .name = "B" };
+    held: usize = 0,
+};
+const LaterBlockInternal = struct {
+    pub const plain_teardown: FakeLevel = .{ .name = "L", .made_later = true };
     held: usize = 0,
 };
 const NeverInternal = struct {
@@ -132,7 +141,7 @@ test "the default is the destruction chain: one level that declares nothing, whe
 }
 
 test "a level that keeps something outside the State block, or in the generated State's own fields, is no plain level whatever it declares" {
-    // Its state is a block of its own, which its teardown frees.
+    // Its state is a block of its own, which its teardown frees: the declarations' type is told of it, and says no.
     try testing.expectEqual(null, plainOf(runtime.FlattenedState(ElementState, &.{}, Own(BlockInternal))));
     // A field the generated State keeps beside it.
     const WithField = struct { _internal: ?*DivInternal = null, list: ?*runtime.Instance = null };
@@ -155,6 +164,26 @@ test "where the objects of a chain's [SameObject] attributes are kept is told to
     var derived: OnAnchorState = undefined;
     const below = plainOf(OnAnchorState) orelse return error.NotPlain;
     try testing.expectEqualSlices(usize, &.{@intFromPtr(&derived.base.own.cached_relList) - @intFromPtr(&derived)}, below.objects);
+}
+
+test "where a level points at a state in a block of its own is told to the declarations' type: only that knows whether a new object has one" {
+    const LaterState = runtime.FlattenedState(ElementState, &.{}, Own(LaterBlockInternal));
+    const plain = plainOf(LaterState) orelse return error.NotPlain;
+    try testing.expectEqualStrings("TNEL", plain.names);
+    var state: LaterState = undefined;
+    try testing.expectEqualSlices(?usize, &.{ null, null, null, @intFromPtr(&state.own._internal) - @intFromPtr(&state) }, plain.blocks);
+    // The block is not the State's: no live bit says that it is there, and it is no object an attribute answers.
+    try testing.expectEqualSlices(bool, &.{ false, true, true, false }, plain.kept);
+    try testing.expectEqual(@as(usize, 0), plain.objects.len);
+    // Of a level below, counted from the State block's start.
+    const OnLaterState = runtime.FlattenedState(LaterState, &.{}, Own(DivInternal));
+    var derived: OnLaterState = undefined;
+    const below = plainOf(OnLaterState) orelse return error.NotPlain;
+    try testing.expectEqualStrings("TNELD", below.names);
+    try testing.expectEqualSlices(?usize, &.{ null, null, null, @intFromPtr(&derived.base.own._internal) - @intFromPtr(&derived), null }, below.blocks);
+    // Beside a field nobody declared it changes nothing.
+    const WithField = struct { _internal: ?*LaterBlockInternal = null, list: ?*runtime.Instance = null };
+    try testing.expectEqual(null, plainOf(runtime.FlattenedState(ElementState, &.{}, WithField)));
 }
 
 test "the declarations' own type may still answer no" {
