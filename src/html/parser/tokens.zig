@@ -235,9 +235,11 @@ pub const SmallString = struct {
 /// Its name and value are spans of the token's one byte buffer (TagToken.bytes; lane parse2,
 /// GitHub #651): an attribute is four offsets and the two slices they make, kept current by
 /// the token - no per-attribute strings to make, copy into the list and free (they were
-/// about 1.4 M of the tokenizer's 13.4 M on a 300 KB innerHTML). The slices are valid while
-/// the token is: until the tokenizer starts its next tag (tokens.Token), or for a copy
-/// (TagToken.clone) until it is deinit'ed.
+/// about 1.4 M of the tokenizer's 13.4 M on a 300 KB innerHTML). An attribute the tokenizer
+/// took whole from an input that does not move is a pair of slices of the input itself, its
+/// offsets unused (Tokenizer.tagWhole). Either way the slices are valid while the token is:
+/// until the tokenizer starts its next tag (tokens.Token), or for a copy (TagToken.clone)
+/// until it is deinit'ed.
 pub const Attribute = struct {
     name: []const u8 = "",
     value: []const u8 = "",
@@ -256,6 +258,7 @@ pub const Attribute = struct {
         return self.value;
     }
 
+    /// The name and value slices of the token's `bytes` its offsets say.
     fn fix(self: *Attribute, bytes: []const u8) void {
         self.name = bytes[self.name_start..self.name_end];
         self.value = bytes[self.value_start..self.value_end];
@@ -436,8 +439,12 @@ pub const DoctypeToken = struct {
 /// Uses SmallString for tag_name to avoid heap allocation for common
 /// short tag names (div, span, a, p, etc. - virtually all HTML tags fit in 31 bytes).
 pub const TagToken = struct {
-    /// Tag name (uses SmallString - 31 bytes inline).
+    /// The tag name the state machine built, a character at a time (31 bytes inline).
     tag_name: SmallString,
+
+    /// The tag name of a token taken whole (Tokenizer.tagWhole): the interned name of its id,
+    /// or a slice of the input or of `bytes`; empty for a name in `tag_name`.
+    lent_name: []const u8 = "",
 
     /// Whether this is a start tag or end tag.
     is_end_tag: bool,
@@ -493,7 +500,7 @@ pub const TagToken = struct {
     /// Whether the tag name is `name` (comptime: a name the tables know).
     pub fn is(self: *const TagToken, comptime name: []const u8) bool {
         if (self.id != tag_name_intern.unknown_tag) return self.id == comptime tag_name_intern.knownTagId(name);
-        return std.mem.eql(u8, self.tag_name.toSlice(), name);
+        return std.mem.eql(u8, self.getTagName(), name);
     }
 
     /// Initialize a new tag token.
@@ -525,6 +532,7 @@ pub const TagToken = struct {
     /// token is copied between the tokenizer and the tree builder.
     pub fn reset(self: *TagToken, is_end_tag: bool) void {
         self.tag_name.clear();
+        self.lent_name = "";
         self.attributes.clear();
         self.bytes.clearRetainingCapacity();
         self.current = null;
@@ -545,10 +553,25 @@ pub const TagToken = struct {
         copy.self_closing_acknowledged = self.self_closing_acknowledged;
         copy.had_duplicate_attribute = self.had_duplicate_attribute;
         copy.id = self.id;
-        try copy.tag_name.appendSlice(self.getTagName());
-        try copy.bytes.appendSlice(allocator, self.bytes.items);
-        for (self.attributes.toSlice()) |attribute| {
-            var entry = attribute;
+        if (self.id != tag_name_intern.unknown_tag) {
+            copy.lent_name = tag_name_intern.tree_tag_names[self.id];
+        } else {
+            try copy.tag_name.appendSlice(self.getTagName());
+        }
+        const attributes = self.attributes.toSlice();
+        if (attributes.len == 0) return copy;
+        var length: usize = 0;
+        for (attributes) |attribute| length += attribute.name.len + attribute.value.len;
+        try copy.bytes.ensureTotalCapacityPrecise(allocator, length);
+        for (attributes) |attribute| {
+            var entry: Attribute = .{};
+            entry.name_start = @intCast(copy.bytes.items.len);
+            copy.bytes.appendSliceAssumeCapacity(attribute.name);
+            entry.name_end = @intCast(copy.bytes.items.len);
+            entry.value_start = entry.name_end;
+            copy.bytes.appendSliceAssumeCapacity(attribute.value);
+            entry.value_end = @intCast(copy.bytes.items.len);
+            // The buffer has its whole capacity: it does not move again.
             entry.fix(copy.bytes.items);
             try copy.attributes.append(entry);
         }
@@ -557,7 +580,14 @@ pub const TagToken = struct {
 
     /// Get the tag name as a string slice.
     pub fn getTagName(self: *const TagToken) []const u8 {
+        if (self.lent_name.len != 0) return self.lent_name;
         return self.tag_name.toSlice();
+    }
+
+    /// Change the tag name to `name`, a name the tables know.
+    pub fn rename(self: *TagToken, comptime name: []const u8) void {
+        self.id = comptime tag_name_intern.knownTagId(name);
+        self.lent_name = comptime tag_name_intern.tree_tag_names[tag_name_intern.knownTagId(name)];
     }
 
     /// Append a character to the tag name.
