@@ -1280,45 +1280,6 @@ pub extern fn v8_Isolate_GetExternalMemory(isolate: *Isolate) usize;
 pub extern fn v8_Isolate_SetData(isolate: *Isolate, slot: c_int, data: ?*anyopaque) void;
 pub extern fn v8_Isolate_GetData(isolate: *Isolate, slot: c_int) ?*anyopaque;
 
-/// Where an isolate's data slots begin (v8_wrapper.cpp, V8's own constant).
-extern const crane_v8_isolate_data_offset: u32;
-
-/// How many data slots an isolate has that the adapter uses: its allocator's
-/// (isolate_allocator.zig), its storage's (isolate_templates.zig) and
-/// v8_wrapper.cpp's two.
-pub const isolate_slot_count = 4;
-
-/// `v8_Isolate_GetData`, read in place: two loads and no call, as V8's own
-/// inline Isolate::GetData reads it. Every member call, callback and agent
-/// look-up starts here.
-pub inline fn isolateSlot(isolate: *const Isolate, comptime slot: u32) ?*anyopaque {
-    comptime std.debug.assert(slot < isolate_slot_count);
-    return isolateSlotAt(isolate, crane_v8_isolate_data_offset, slot);
-}
-
-/// The offset `isolateSlot` reads at (tests).
-pub fn isolateDataOffset() u32 {
-    return crane_v8_isolate_data_offset;
-}
-
-inline fn isolateSlotAt(isolate: *const Isolate, offset: usize, slot: usize) ?*anyopaque {
-    const base: [*]const u8 = @ptrCast(isolate);
-    const at: *const ?*anyopaque = @ptrCast(@alignCast(base + offset + slot * @sizeOf(usize)));
-    return at.*;
-}
-
-/// The start-up check of `isolateSlot`: whether reading in place at `offset`
-/// (null: the compiled-in one) answers what V8's Isolate::GetData does, for
-/// every slot. protocol_agents.createAgent asks it once its slots are set:
-/// an isolate whose slots are all empty would show little.
-pub fn isolateSlotsAgree(isolate: *Isolate, offset: ?u32) bool {
-    for (0..isolate_slot_count) |slot| {
-        const told = v8_Isolate_GetData(isolate, @intCast(slot));
-        if (isolateSlotAt(isolate, offset orelse crane_v8_isolate_data_offset, slot) != told) return false;
-    }
-    return true;
-}
-
 // Garbage collection (for WHATWG TestUtils Standard)
 // NOTE: Only for testing, not for production use
 pub extern fn v8_Isolate_RequestGarbageCollection(isolate: *Isolate) void;
