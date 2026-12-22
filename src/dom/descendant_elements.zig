@@ -39,25 +39,23 @@ pub inline fn following(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 /// Of the nodes below a root only an element has children (DOM 4.2: a document's, a fragment's and an element's child is an
 /// element, a doctype or character data), so a node that is no element is passed by its sibling, and asked nothing but its
 /// type. More than half of a page's nodes are text, and the walk that asked each for its first child took 25 instructions an
-/// element.
+/// element. Each way on is taken where it is found: one loop that held the next node, or none, for both ways took 27.
 pub inline fn elementAfter(node: *NodeBase, root: *NodeBase) ?*NodeBase {
     if (debug_checks) invariant.assert(node == root or node.node_type == NodeBase.ELEMENT_NODE, @src());
     var at = node;
-    var next = at.firstChild();
+    if (node.firstChild()) |child| {
+        if (child.node_type == NodeBase.ELEMENT_NODE) return child;
+        at = child;
+    } else if (node == root) return null;
+    // `at` is passed, and what is below it: after it come its siblings, then its parent's.
     while (true) {
-        while (next) |candidate| {
-            if (candidate.node_type == NodeBase.ELEMENT_NODE) return candidate;
-            if (debug_checks) invariant.assert(candidate.firstChild() == null, @src());
-            at = candidate;
-            next = candidate.next_sibling;
+        if (debug_checks) invariant.assert(at.node_type == NodeBase.ELEMENT_NODE or at.firstChild() == null, @src());
+        while (at.next_sibling) |sibling| {
+            if (sibling.node_type == NodeBase.ELEMENT_NODE) return sibling;
+            at = sibling;
         }
-        // `at` has no element after it among its siblings, or is the element whose children ran out.
-        while (true) {
-            if (at == root) return null;
-            next = at.next_sibling;
-            if (next != null) break;
-            at = at.parent_node orelse return null;
-        }
+        at = at.parent_node orelse return null;
+        if (at == root) return null;
     }
 }
 

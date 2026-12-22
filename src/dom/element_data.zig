@@ -1476,7 +1476,8 @@ pub inline fn ofElement(node: *const NodeBase) View {
 /// adopted into another document of the same Browser still is). Debug
 /// builds check both at every read against the checked hook.
 pub const NodeReader = struct {
-    /// data_offset - node_state_offset - the NodeBase's offset, wrapping.
+    /// From an element's node to its data, in words, wrapping: both lie in
+    /// the element's State block.
     delta: usize,
     scope: *runtime.BrowserScope,
 
@@ -1504,7 +1505,19 @@ pub const NodeReader = struct {
     /// DomCall).
     pub inline fn installedDelta() usize {
         const layout = implementation.get() orelse return 0;
-        return layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset();
+        const bytes: isize = @bitCast(layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset());
+        const shift = comptime std.math.log2_int(usize, @sizeOf(usize));
+        if (debug_checks) invariant.assert(bytes & (@sizeOf(usize) - 1) == 0, @src());
+        return @bitCast(bytes >> shift);
+    }
+
+    /// The data of the element `node` is. In words, a node's address plus a
+    /// number of them is aligned as its type says, and nothing is asked of it:
+    /// an address made of a number was tested for null and for its alignment
+    /// at each element a walk visits, four instructions of the eight here.
+    inline fn dataAt(self: NodeReader, node: *const NodeBase) *const ElementData {
+        const words: [*]const usize = @ptrCast(node);
+        return @ptrCast(words + self.delta);
     }
 
     /// `node`'s view; null for a node that is no element.
@@ -1522,7 +1535,7 @@ pub const NodeReader = struct {
     /// tripwire caught it).
     pub inline fn viewOf(self: NodeReader, node: *const NodeBase) View {
         if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
-        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const data = self.dataAt(node);
         const read: View = .{ .data = data, .name = data.name, .scope = self.scope };
         if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);
         return read;
@@ -1531,8 +1544,7 @@ pub const NodeReader = struct {
     /// `viewOf(node).classId()`, with no view made: a walk that asks each
     /// element for its class value alone (closest()'s, lane sel667 round 6).
     pub inline fn classIdOf(self: NodeReader, node: *const NodeBase) ValueId {
-        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
-        const list = data.attrs orelse return .empty;
+        const list = self.dataAt(node).attrs orelse return .empty;
         const index = list.class_index;
         comptime std.debug.assert(AttributeList.saturated_index < AttributeList.no_index);
         if (index >= AttributeList.saturated_index) return if (index == AttributeList.no_index) .empty else self.viewOf(node).classId();

@@ -354,7 +354,12 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
     }
     switch (fast) {
         .none => {
-            if (combinators == .open and list.selectors.len > 1 and list.selectors.len <= ListFilter.most) return testEachOfList(matcher, walk, list, context, take);
+            if (combinators == .open and list.selectors.len > 1 and list.selectors.len <= ListFilter.most) {
+                // A copy, as below: this function's own walks are never stored.
+                var rest = walk.*;
+                defer walk.* = rest;
+                return testEachOfList(matcher, &rest, list, context, take);
+            }
             while (walk.next()) |node| {
                 const ok = switch (combinators) {
                     .open => matcher.matchesList(.{ .node = node }, list),
@@ -371,7 +376,7 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
         // every element cost 11 instructions an element.
         .filtered => |filter| switch (filter) {
             inline else => |payload, kind| {
-                const own: WalkFilter(kind) = .of(matcher, payload, reader);
+                var own: WalkFilter(kind) = .of(matcher, payload, reader);
                 const chained = combinators == .open and list.selectors[0].backtracking.easy_combinators;
                 var candidates: usize = 0;
                 while (walk.next()) |node| {
@@ -396,12 +401,12 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
                     // would be loaded and stored for every element here.
                     var rest = walk.*;
                     defer walk.* = rest;
-                    return testEachChained(matcher, &rest, list, filter, passed, context, take);
+                    return testEachChained(matcher, &rest, list, kind, payload, passed, context, take);
                 }
             },
         },
         .class => |class| {
-            const own: WalkFilter(.class) = .of(matcher, class, reader);
+            var own: WalkFilter(.class) = .of(matcher, class, reader);
             while (walk.next()) |node| {
                 const ok = own.passes(matcher, reader, node);
                 if (debug_checks) checkTestedInline(matcher, node, list, ok);
@@ -418,13 +423,16 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
                 },
             }
         },
-        inline .tag, .id => |payload, kind| while (walk.next()) |node| {
-            const data = reader.viewOf(node);
-            const ok = switch (kind) {
-                .tag => matcher.matchesType(data, payload.name, payload.lower_name, .any),
-                .id => idIs(matcher.quirks, data, payload),
-                .none, .all, .class, .filtered, .attribute => @compileError("testEach answers these in their own loops"),
-            };
+        .tag => |tag| {
+            var memo: NameMemo = .{};
+            while (walk.next()) |node| {
+                const ok = memo.is(matcher, reader.viewOf(node), tag.name, tag.lower_name, .any);
+                if (debug_checks) checkTestedInline(matcher, node, list, ok);
+                if (ok) if (!try take(context, node)) return;
+            }
+        },
+        .id => |id| while (walk.next()) |node| {
+            const ok = idIs(matcher.quirks, reader.viewOf(node), id);
             if (debug_checks) checkTestedInline(matcher, node, list, ok);
             if (ok) if (!try take(context, node)) return;
         },
@@ -444,26 +452,41 @@ fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
         /// `by_bytes`: the matcher is asked, of each element.
         token: if (kind == .class) attribute_values.ValueId else void,
         table: if (kind == .class) ?*attribute_values.Table else void,
+        name: if (kind == .tag) NameMemo else void,
 
         const Payload = @FieldType(SubjectFilter, @tagName(kind));
         const Self = @This();
 
         inline fn of(matcher: *const Matcher, payload: Payload, reader: element_data.NodeReader) Self {
-            if (kind != .class) return .{ .payload = payload, .token = {}, .table = {} };
+            if (kind != .class) return .{ .payload = payload, .token = {}, .table = {}, .name = if (kind == .tag) .{} else {} };
             // Not in quirks mode, whose tokens are folded, nor for a name
             // kept as bytes, or one no token can be.
             const table: ?*attribute_values.Table = if (matcher.quirks) null else attribute_values.classTable(reader.scope);
             const operand = if (table) |values| classOperand(false, values, payload) else by_bytes;
-            return .{ .payload = payload, .token = if (operand == .empty) by_bytes else operand, .table = table };
+            return .{ .payload = payload, .token = if (operand == .empty) by_bytes else operand, .table = table, .name = {} };
         }
 
-        inline fn passes(self: *const Self, matcher: *const Matcher, reader: element_data.NodeReader, node: *NodeBase) bool {
+        inline fn passes(self: *Self, matcher: *const Matcher, reader: element_data.NodeReader, node: *NodeBase) bool {
             const data = reader.viewOf(node);
+            if (kind == .tag) return self.name.is(matcher, data, self.payload.name, self.payload.lower_name, .any);
             if (kind == .class) if (self.token != by_bytes) return hasOperand(self.table.?, data.classId(), self.token) catch classBytesHave(false, data, self.payload.class_name);
             return matcher.passesFilter(data, @unionInit(SubjectFilter, @tagName(kind), self.payload));
         }
     };
 }
+
+/// The name a walk's type selector was found to be last. Elements of one name share its record (dom.element_name), so the
+/// next one that matches is an address compared, where its bytes were 25 instructions (lane sel667).
+const NameMemo = struct {
+    record: ?*const @import("element_name.zig").ElementName = null,
+
+    inline fn is(self: *NameMemo, matcher: *const Matcher, data: ElementData, name: []const u8, lower_name: []const u8, namespace: selector.NamespaceConstraint) bool {
+        if (data.name == self.record) return true;
+        if (!matcher.matchesType(data, name, lower_name, namespace)) return false;
+        self.record = data.name;
+        return true;
+    }
+};
 
 /// What a walk for one attribute selector asks of an element, read once for the walk as `WalkFilter` reads a class (lane
 /// sel667, GitHub #743): its attributes' names compared with one number and, for an exact value, that one's value with
@@ -786,19 +809,19 @@ fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const Sele
 /// filter is the whole compound - and the combinators by a `QueryChain`.
 /// Its own function: the chain's table is made only for a query that gets
 /// here.
-noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const SelectorList, filter: SubjectFilter, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const SelectorList, comptime kind: std.meta.Tag(SubjectFilter), payload: WalkFilter(kind).Payload, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
     const complex = &list.selectors[0];
     const compound = &complex.compound;
     const reader = matcher.reader;
     const filter_is_compound = compound.simple_selectors.len == 1 and !compound.active_hover_quirk;
     var chain: QueryChain = .of(matcher, complex, reader);
     chain.readSteps();
-    const class: ?WalkFilter(.class) = switch (filter) {
-        .class => |class| .of(matcher, class, reader),
-        .tag, .id => null,
-    };
-    while (walk.next()) |node| {
-        const passes = if (class) |own| own.passes(matcher, reader, node) else matcher.passesFilter(reader.viewOf(node), filter);
+    var filter: WalkFilter(kind) = .of(matcher, payload, reader);
+    // A copy, as `testEachOfListWith`'s.
+    var own = walk.*;
+    defer walk.* = own;
+    while (own.next()) |node| {
+        const passes = filter.passes(matcher, reader, node);
         if (@TypeOf(passed) != void) if (passes) passed.add(node);
         const ok = passes and
             (filter_is_compound or matcher.matchesCompoundData(.{ .node = node }, compound, reader.viewOf(node))) and
@@ -877,6 +900,7 @@ const QueryChain = struct {
         whole: bool,
         class: attribute_values.ValueId,
         tag: ?*const @FieldType(SimpleSelector, "Type"),
+        name: NameMemo = .{},
     };
 
     fn of(matcher: *const Matcher, complex: *const ComplexSelector, reader: element_data.NodeReader) QueryChain {
@@ -928,7 +952,9 @@ const QueryChain = struct {
 
     /// Whether the combinators hold from the candidate `subject`, whose
     /// compound matched.
-    fn holds(self: *QueryChain, subject: *NodeBase) bool {
+    ///
+    /// In line: a candidate of `ul > li` asks two elements, and the call was a tenth of it.
+    inline fn holds(self: *QueryChain, subject: *NodeBase) bool {
         const pairs = self.complex.combinators;
         if (pairs.len > max_steps) return self.matcher.easyWalk(self.complex, subject);
         const steps = self.steps[0..pairs.len];
@@ -949,7 +975,6 @@ const QueryChain = struct {
                 element = self.last[index];
             } else {
                 self.first[index] = elementParent(element) orelse break :walk false;
-                self.last[index] = self.first[index];
                 restart = index;
             }
             while (true) {
@@ -999,16 +1024,16 @@ const QueryChain = struct {
     }
 
     /// Whether the compound of step `index` matches the element `node`.
-    inline fn passes(self: *const QueryChain, index: usize, node: *NodeBase) bool {
+    inline fn passes(self: *QueryChain, index: usize, node: *NodeBase) bool {
         const step = &self.steps[index];
         const data = self.reader.viewOf(node);
-        if (step.tag) |tag| if (!self.matcher.matchesType(data, tag.tag_name, tag.lower_name, tag.namespace)) return false;
+        if (step.tag) |tag| if (!step.name.is(self.matcher, data, tag.tag_name, tag.lower_name, tag.namespace)) return false;
         if (step.class != .empty) {
             const table = self.table.?;
-            const found: error{OutOfMemory}!bool = if (table.operand_frees == self.frees) hasOperand(table, data.classId(), step.class) else error.OutOfMemory;
-            // The id is not the class's any more, or no memory: the matcher
-            // reads the compound afresh.
-            if (!(found catch return self.passesFresh(index, node))) return false;
+            // The id is not the class's any more: the matcher reads the
+            // compound afresh, as it does with no memory for the tokens.
+            if (table.operand_frees != self.frees) return self.passesFresh(index, node);
+            if (!(hasOperand(table, data.classId(), step.class) catch return self.passesFresh(index, node))) return false;
         }
         return step.whole or self.passesFresh(index, node);
     }
@@ -1865,7 +1890,7 @@ const CandidatesWalk = struct {
     candidates: query_index.Candidates.Iterator,
     inside: ?*NodeBase,
 
-    fn next(self: *CandidatesWalk) ?*NodeBase {
+    inline fn next(self: *CandidatesWalk) ?*NodeBase {
         while (self.candidates.next()) |node| {
             if (self.inside) |ancestor| if (!isDescendant(node, ancestor)) continue;
             return node;
@@ -2074,7 +2099,10 @@ const RootsWalk = struct {
     roots: query_index.Candidates.Iterator,
     /// The next root not yet walked or reached.
     pending: ?*NodeBase,
-    walk: ?Walk = null,
+    /// The root whose subtree is walked, and the element yielded last, or that
+    /// root; null for both before the first and past the last.
+    root: ?*NodeBase = null,
+    at: ?*NodeBase = null,
     /// The elements yielded.
     visited: usize = 0,
 
@@ -2084,20 +2112,20 @@ const RootsWalk = struct {
         return .{ .roots = roots, .pending = first };
     }
 
-    fn next(self: *RootsWalk) ?*NodeBase {
+    inline fn next(self: *RootsWalk) ?*NodeBase {
         while (true) {
-            if (self.walk) |*walk| {
-                if (walk.next()) |node| {
-                    // A root inside this subtree: walked with it.
-                    if (node == self.pending) self.pending = self.roots.next();
-                    self.visited += 1;
-                    return node;
-                }
-                self.walk = null;
-            }
-            const root = self.pending orelse return null;
+            if (self.at) |last| if (elementAfter(last, self.root.?)) |node| {
+                // A root inside this subtree: walked with it.
+                if (node == self.pending) self.pending = self.roots.next();
+                self.visited +%= 1;
+                self.at = node;
+                return node;
+            };
+            const root = self.pending;
+            self.root = root;
+            self.at = root;
+            if (root == null) return null;
             self.pending = self.roots.next();
-            self.walk = Walk.init(root);
         }
     }
 };

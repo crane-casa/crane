@@ -326,18 +326,21 @@ pub const Candidates = struct {
     }
 
     pub fn iterator(self: Candidates) Iterator {
-        return .{ .candidates = self };
+        return .{ .nodes = self.nodes, .refs = if (self.refs) |refs| refs.ptr else null, .len = self.count() };
     }
 
     pub const Iterator = struct {
-        candidates: Candidates,
+        nodes: []const *NodeBase,
+        refs: ?[*]const ValueRef,
+        /// How many there are, and which is next.
+        len: usize,
         at: usize = 0,
 
-        pub fn next(self: *Iterator) ?*NodeBase {
-            const c = self.candidates;
-            if (self.at >= c.count()) return null;
-            defer self.at += 1;
-            return if (c.refs) |refs| c.nodes[refs[self.at].position] else c.nodes[self.at];
+        pub inline fn next(self: *Iterator) ?*NodeBase {
+            const at = self.at;
+            if (at == self.len) return null;
+            self.at = at + 1;
+            return if (self.refs) |refs| self.nodes[refs[at].position] else self.nodes.ptr[at];
         }
     };
 };
