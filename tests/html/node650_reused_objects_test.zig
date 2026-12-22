@@ -6,11 +6,18 @@
 //! tests/html/node650_reused_elements_test.zig, which pin the same of a document's elements:
 //! - it engages: a page that goes on making and dropping events asks the heap for few;
 //! - the storage goes to an object of the same interface of the same realm and to nothing else;
-//! - an event made in it is one as any other, whatever was done to the dead one.
+//! - an event made in it is one as any other, whatever was done to the dead one;
+//! - it is free memory, and no object in any count;
+//! - it goes: at the next safe point that ends dead events if nobody took it, when the event loop is idle, at a critical
+//!   memory-pressure event, and with the realm.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
 const runtime = h.runtime;
+const html = @import("html");
+const platform = @import("platform");
+const give_up = @import("give_up");
+const memory_release = h.browser_mod.memory_release;
 
 /// Objects a round makes and drops.
 const round_size = 5000;
@@ -148,4 +155,90 @@ fn ignore(_: ?*anyopaque, _: *const h.engine.ErrorInfo) void {}
 
 test "node650: an event made in a dead one's storage is a new event, whatever the dead one was" {
     try h.onFreshThread(isWhole);
+}
+
+fn objectsOf(page: h.Page) !*runtime.DeadObjects.Agent {
+    const agent = page.browser.event_loop orelse return error.NoEventLoop;
+    return &(agent.deferred_teardown orelse return error.NoQueue).dead_objects;
+}
+
+fn isFreeMemory() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const objects = try objectsOf(page);
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100 and objects.resting() <= round_size + 100);
+    const live = scope.slab.stats().currently_allocated;
+    try page.run(round(event));
+    try testing.expect(scope.slab.stats().currently_allocated >= live + round_size - 100);
+    try page.run("TestUtils.gc();");
+    try testing.expect(objects.resting() >= round_size - 100);
+    try testing.expect(scope.slab.stats().currently_allocated <= live + 200);
+}
+
+test "node650: an event's storage that waits is no object in any count" {
+    try h.onFreshThread(isFreeMemory);
+}
+
+fn goes() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const objects = try objectsOf(page);
+    const loop = page.browser.event_loop orelse return error.NoEventLoop;
+    var hold: memory_release.HoldOff = .{};
+    // A release of memory is held off throughout: the storage does not wait for one.
+    hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
+    loop.memory_gate = .{ .hold = &hold };
+
+    // The next safe point that ends dead events, with as many as were made since.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
+    // An idle event loop.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    const deadline: give_up.Deadline = .default();
+    while (objects.resting() != 0) {
+        deadline.check("the idle loop to give the storage back") catch return error.NeverGivenBack;
+        _ = loop.runOnceBlocking(5);
+    }
+
+    // A critical memory-pressure event.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const notice: platform.PlatformEvent = .{ .kind = .memory_pressure, .memory_pressure = .critical };
+    platform.adapter.postEvent(html.platform_state.of(realm) orelse return error.NoBrowserPlatform, &notice);
+    _ = try page.browser.runEventLoopUntilIdle(give_up.hostCall(60_000));
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+}
+
+test "node650: an event's storage nobody took goes at the next safe point, on an idle turn and at a critical memory-pressure event" {
+    try h.onFreshThread(goes);
+}
+
+fn goesWithTheRealm() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const objects = try objectsOf(page);
+    try page.run("globalThis.frame = document.body.appendChild(document.createElement('iframe')); globalThis.many = () => { const E = frame.contentWindow.Event; for (let i = 0; i < 5000; i++) new E('x'); };");
+    for (0..2) |_| {
+        try page.run("many();");
+        try page.run("TestUtils.gc();");
+    }
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run("frame.remove();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+    // Nothing of the ended realm's is kept from there on, and the page's own is as ever.
+    try page.run("TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+}
+
+test "node650: an event's storage goes with its realm" {
+    try h.onFreshThread(goesWithTheRealm);
 }

@@ -114,7 +114,6 @@ const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
-const isolate_templates = @import("isolate_templates.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 

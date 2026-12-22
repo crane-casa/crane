@@ -328,6 +328,9 @@ pub const DeferredTeardown = struct {
     /// that names another decides nothing dead: its tree's bytes stay in
     /// that memory's figure until they are freed.
     memory: ?*ExternalMemory = null,
+    /// The storage the agent's dead objects that are no nodes left with their
+    /// realms (dead_objects.zig).
+    dead_objects: @import("dead_objects.zig").DeadObjects.Agent = .{},
     /// The DOM's books of the trees its counts queued here (refcount step 7,
     /// dom.refcount_teardown): diagnostics and tests.
     books: Books = .{},
@@ -786,6 +789,7 @@ pub const DeferredTeardown = struct {
     /// The queue is empty by now: its agent's end drained it.
     pub fn deinit(self: *DeferredTeardown) void {
         invariant.assert(self.isEmpty(), @src());
+        invariant.assert(self.dead_objects.first == null, @src());
         if (prediction_checks) self.predicted_roots.deinit(self.allocator);
         // Whatever a release build still holds goes without its teardown:
         // its instances go with the runtime's pools.

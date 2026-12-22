@@ -187,6 +187,9 @@ pub fn learnConstructor(cache: *WrapperCache, instance: *runtime.Instance, info:
 pub fn close(cache: *WrapperCache) void {
     if (cache.plain_objects.isolate) |isolate| if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.constructors.forget(cache, null);
     cache.plain_objects.close(cache.allocator);
+    // The storage it kept for its next objects goes: nobody asks this realm for one again.
+    if (cache.dead_objects) |objects| objects.destroy();
+    cache.dead_objects = null;
 }
 
 /// The wrapper of `instance`, which is no node, BORROWED (`Cell.handle`): the one it has, or a new one. Null for the long

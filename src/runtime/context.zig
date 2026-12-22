@@ -324,6 +324,12 @@ pub const ContextData = struct {
     /// Null for a realm with no agent, or an agent made without host state.
     host_state: ?*anyopaque = null,
 
+    /// The storage of dead objects of this realm that are no nodes, for its
+    /// next ones (dead_objects.zig): null until one of an interface it keeps
+    /// it of dies, and once the realm left its agent. The adapter's wrapper
+    /// cache of the realm ends it (engines/v8 plain_object_wrap.zig `close`).
+    dead_objects: ?*@import("dead_objects.zig").DeadObjects = null,
+
     /// Whether this realm's environment settings object is a secure context
     /// (HTML 8.1.3.5), as the host decided it when it asked for the realm
     /// (WindowRealmOptions/WorkerRealmOptions.secure_context). The engine

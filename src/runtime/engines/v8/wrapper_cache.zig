@@ -1379,7 +1379,8 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
             _ = holds.wait(entry);
             return;
         }
-        if (endPlainly(cache, entry, &holds.torn_down)) return;
+        var left: Left = .{ .torn_down = &holds.torn_down };
+        if (endPlainly(cache, entry, &left)) return;
     }
     finalizeEntry(entry);
 }
@@ -1390,21 +1391,59 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 /// had the clock, the lists and the holds asked for it, and was called for by
 /// itself: 350 instructions of an Event's 9,300. It runs no script, starts no
 /// collection and calls no other finalizer, so what is asked once holds for
-/// the run. A word with its low bit set is no record of a cache's.
-fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize {
+/// the run. A word with its low bit set is no record of a cache's. All were
+/// found dead by `collection`, and `waiting` such records are left with them.
+fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize) callconv(.c) usize {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
     const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
     const holds = &record.teardown_holds;
     // A walk holds the agent's teardowns, or a realm's is under way: each
     // record waits, or ends, by itself.
     if (holds.count != 0 or runtime.cleanup_coordinator.isContextTearingDown()) return 0;
+    var left: Left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting };
     for (words[0..n], 0..) |word, ended| {
         if (word & 1 != 0) return ended;
         const entry: *Cell = @ptrFromInt(word);
-        if (!endPlainly(entry.cache(), entry, &holds.torn_down)) return ended;
+        if (!endPlainly(entry.cache(), entry, &left)) return ended;
     }
     return n;
 }
+
+/// Where the objects of a run leave their storage: with their realm, for its
+/// next ones of their interface (runtime.DeadObjects), or for the heap.
+const Left = struct {
+    torn_down: *TornDown,
+    /// The agent's: null for an object that ends by itself.
+    queue: ?*DeferredTeardown = null,
+    collection: u32 = 0,
+    waiting: usize = 0,
+    /// The realm's cache and the interface of the last one, and where it left
+    /// its storage: the next is nearly always like it.
+    cache: ?*const WrapperCache = null,
+    vtable: ?*const runtime.VTable = null,
+    storage: ?*runtime.DeadObjectStorage = null,
+
+    inline fn take(self: *Left, cache: *WrapperCache, instance: *runtime.Instance) void {
+        if (cache != self.cache or instance.vtable != self.vtable) self.find(cache, instance);
+        if (self.storage) |storage| if (storage.keep(instance)) {
+            self.torn_down.ended += 1;
+            return;
+        };
+        runtime.SlabAllocator.markTornDown(instance);
+        self.torn_down.add(instance);
+    }
+
+    noinline fn find(self: *Left, cache: *WrapperCache, instance: *runtime.Instance) void {
+        self.cache = cache;
+        self.vtable = instance.vtable;
+        self.storage = null;
+        const queue = self.queue orelse return;
+        // A realm that left its agent's map, or is detached, makes no more.
+        if (!cache.in_realm_map or cache.is_tearing_down or cache.detached_holder != null) return;
+        self.storage = queue.dead_objects.storageFor(queue.allocator, instance.ctx, instance.vtable, self.collection, self.waiting);
+        cache.dead_objects = instance.ctx.dead_objects;
+    }
+};
 
 /// The agent's objects whose end had nothing to do (`endPlainly`), their
 /// storage not given back yet: the heap takes a run of them under one lock
@@ -1440,6 +1479,7 @@ fn drained(data: ?*anyopaque) callconv(.c) u64 {
     const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
     const torn_down = &record.teardown_holds.torn_down;
     if (torn_down.count != 0) torn_down.giveBack();
+    if (record.deferred_teardown) |queue| queue.dead_objects.close();
     const ended = torn_down.ended;
     torn_down.ended = 0;
     return ended;
@@ -1447,8 +1487,8 @@ fn drained(data: ?*anyopaque) callconv(.c) u64 {
 
 /// The end of `entry`'s object when it has nothing to end
 /// (runtime.VTable.ends_plainly: an Event nothing was dispatched at): its
-/// slot reads freed from here, its storage goes back with the others of this
-/// safe point (`TornDown`), and the record goes to its pool. False, and
+/// slot reads freed from here, its storage goes where the others of this
+/// safe point leave theirs (`Left`), and the record goes to its pool. False, and
 /// nothing done, for whatever there is more to - `finalizeEntry` asks each
 /// question by itself, and this asks the same ones:
 /// - the record is its object's, dead by a collection and nothing else: no
@@ -1459,7 +1499,7 @@ fn drained(data: ?*anyopaque) callconv(.c) u64 {
 /// - no realm's coordinated teardown is under way, whose later phases read
 ///   what it frees.
 /// A Window, a document and a node are no types that end so.
-fn endPlainly(cache: *WrapperCache, entry: *Cell, torn_down: *TornDown) bool {
+fn endPlainly(cache: *WrapperCache, entry: *Cell, left: *Left) bool {
     const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
     const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
     if (@as(u32, @bitCast(entry.bits)) & ~either != wanted or cache.world or cache.realm_collected) return false;
@@ -1471,13 +1511,12 @@ fn endPlainly(cache: *WrapperCache, entry: *Cell, torn_down: *TornDown) bool {
     if (!ends(instance)) return false;
     if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
 
-    runtime.SlabAllocator.markTornDown(instance);
     // A collection emptied the record's handle and took its share of the
     // figure (`died`): there is nothing of it but its place.
     invariant.assert(entry.wrapper == null and entry.stamp.held == 0, @src());
     cache.pending -= 1;
     cache.giveBack(entry);
-    torn_down.add(instance);
+    left.take(cache, instance);
     return true;
 }
 
@@ -1830,6 +1869,10 @@ pub const WrapperCache = struct {
     /// The same of its interfaces whose objects are no nodes
     /// (plain_object_wrap.zig).
     plain_objects: @import("plain_object_wrap.zig").Table = .{},
+    /// The storage of the realm's dead objects that are no nodes, for its
+    /// next ones (runtime.DeadObjects; `Left`). OWNED: `plain_object_wrap.
+    /// close` ends it, when the realm leaves its agent's map or is detached.
+    dead_objects: ?*runtime.DeadObjects = null,
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,

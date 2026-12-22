@@ -789,8 +789,10 @@ class FinalizerList {
         }
     }
 
-    /// The collection that queued the oldest. Not empty.
+    /// The collection that queued the oldest, and how many of its there are.
+    /// Not empty.
     uint32_t oldestEpoch() const { return earlier_.empty() ? newest_.epoch : earlier_.front().epoch; }
+    size_t oldestCount() const { return earlier_.empty() ? newest_.count : earlier_.front().count; }
 
     /// The oldest. Not empty.
     Entry pop_front() {
@@ -5725,10 +5727,12 @@ struct IsolateData {
     /// `finalizeCollected`).
     ZigWeakCallbackFn platform_finalize = nullptr;
     /// It for the records at the front of a list whose objects have nothing to
-    /// end, together: `words` are `n` of the list's (FinalizerList), and the
-    /// answer how many of them, from the first on, it ended. It calls nothing
-    /// that could run script, collect or come back to the list.
-    size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n) = nullptr;
+    /// end, together: `words` are `n` of the list's (FinalizerList), all queued
+    /// by `collection`, of which `waiting` are left there, and the answer how
+    /// many of them, from the first on, it ended. It calls nothing that could
+    /// run script, collect or come back to the list.
+    size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n, uint32_t collection,
+                                    size_t waiting) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
     /// reference - a private property, its prototype, a captured stack - so
     /// V8 no longer drops it in a young collection: the cache holds it by a
@@ -6617,8 +6621,10 @@ static constexpr size_t kPlainRun = 64;
 static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most) {
     if (!record->platform_wrappers_end || list.empty()) return 0;
     size_t n = 0;
-    const uintptr_t* words = list.front_run(std::min(most, kPlainRun), &n);
-    const size_t ended = record->platform_wrappers_end(record->platform_wrappers, words, n);
+    const size_t waiting = list.oldestCount();
+    const uintptr_t* words = list.front_run(std::min({most, kPlainRun, waiting}), &n);
+    const size_t ended =
+        record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting);
     if (ended == 0) return 0;
     list.drop_front(ended);
     COUNT_FOR_TESTS(record->plain_object_runs, 1);
@@ -8921,7 +8927,8 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    size_t (*dropped)(void*, CraneWrapperCell*),
                                                    void (*changed)(void*, CraneWrapperCell*),
                                                    ZigWeakCallbackFn finalize,
-                                                   size_t (*end_plainly)(void*, const uintptr_t*, size_t),
+                                                   size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
+                                                                         size_t),
                                                    uint64_t (*drained)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get()) return false;
