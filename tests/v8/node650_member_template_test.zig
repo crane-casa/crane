@@ -35,6 +35,8 @@ fn templatesMade(page: *const Page) u64 {
 
 /// Reaches one member of each kind the binding installs realm by realm - the
 /// Window's are installed as the realm is made - so that each is installed.
+/// `Image` is made at its first read; only a window with a document constructs
+/// one, and these realms have none.
 const touch_members =
     \\(() => {
     \\  console.time.name; CSS.escape('a');
@@ -42,7 +44,7 @@ const touch_members =
     \\  for (const pair of new Headers([['a', '1']])) pair;
     \\  new Highlight().size;
     \\  ReadableStream.prototype.values;
-    \\  new Image();
+    \\  Image.name;
     \\  return 'ok';
     \\})()
 ;
