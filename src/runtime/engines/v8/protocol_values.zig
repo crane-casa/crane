@@ -250,6 +250,9 @@ pub fn sameValue(realm: Context, a: JSValue, b: JSValue) bool {
     // had none, and then no handle can be it: a wrap that fails there
     // answers false truly.
     if (a == .instance and b == .instance) return a.instance == b.instance;
+    // Two objects: the same exactly when the same object (SameValueNonNumber
+    // step 7) - answered by the identity of what the two handles hold.
+    if (a == .handle and b == .handle) if (sameObjectArm(realm, a, b)) |same| return same;
     const entered = support.enter(realm) catch return false;
     defer entered.leave();
     const x = support.ownGlobal(entered, a) catch return false;
@@ -265,6 +268,32 @@ pub fn sameValue(realm: Context, a: JSValue, b: JSValue) bool {
     //    IsStrictlyEqual is the same test (BigInts and Strings by value,
     //    everything else by identity).
     return ffi.v8_Value_StrictEquals(x, y);
+}
+
+/// `sameValue`'s object arm (lane evt657, GitHub #657): for two handles that
+/// both hold objects, whether they hold the same one - SameValue's answer,
+/// since an object is the same value only as itself. One call, on the agent's
+/// thread with its isolate current: no realm entered, no handle copied, no
+/// type asked one Is* call at a time - where the general path cost 3,080
+/// instructions a comparison (linux-2, main 081f928ea), and an event
+/// listener's add and remove compare a callback interface value, always an
+/// object (WebIDL 3.2.16), with each listener of its type and capture. Null -
+/// the general path decides - for anything else: a value that is not an
+/// object on either side (a string, a number, a BigInt is equal by value),
+/// an empty handle, another agent's or no current isolate.
+///
+/// Blink (RegisteredEventListener::Matches -> JSEventListener::Matches,
+/// comparing the TraceWrapperV8Reference handles), WebKit
+/// (JSEventListener::operator==, m_jsFunction) and Gecko
+/// (CallbackObject::operator==, UncheckedUnwrap) each compare the objects'
+/// identity the same way.
+fn sameObjectArm(realm: Context, a: JSValue, b: JSValue) ?bool {
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
+    const answer = ffi.v8_Value_SameObject(isolate, support.handleOf(a) orelse return null, support.handleOf(b) orelse return null);
+    if (answer < 0) return null;
+    protocol_agents.countReadPath(isolate, "object_identity_compares");
+    return answer == 1;
 }
 
 /// Infra "parse JSON bytes to a JavaScript value".

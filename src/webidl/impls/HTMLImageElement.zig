@@ -689,15 +689,9 @@ pub fn installHooks() void {
     dom.image_sources.installImageElement(imageUsability, updateTheImageData);
     // The img/source steps that count as relevant image mutations. One
     // dispatcher for both names avoids two generic-DOM callback lookups.
-    dom.mutation.registerInsertionStepsCallback(&pictureInsertionSteps) catch |err| {
-        log.warn("picture insertion steps not registered: {}", .{err});
-    };
-    dom.mutation.registerRemovingStepsCallback(&pictureRemovingSteps) catch |err| {
-        log.warn("picture removing steps not registered: {}", .{err});
-    };
-    dom.mutation.registerMovingStepsCallback(&pictureMovingSteps) catch |err| {
-        log.warn("picture moving steps not registered: {}", .{err});
-    };
+    dom.node_steps.registerInsertion(.{ .run = &pictureInsertionSteps, .filter = .{ .elements = true, .kinds = &picture_kinds }, .phase = .after_kind });
+    dom.node_steps.registerRemoving(.{ .run = &pictureRemovingSteps, .filter = .{ .elements = true, .kinds = &picture_kinds, .subtree_root = true }, .phase = .after_kind });
+    dom.node_steps.registerMoving(.{ .run = &pictureMovingSteps, .filter = .{ .elements = true, .kinds = &picture_kinds }, .phase = .after_kind });
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -883,32 +877,40 @@ fn updatePictureImages(picture: *dom.NodeBase) void {
     }
 }
 
+/// The kinds the picture steps act on: img and source elements (the generic
+/// picture steps' filter; dom.node_steps, GitHub #653/#675).
+const picture_kinds = [_]dom.node_steps.Kind{
+    dom.node_steps.Kind.of(interfaces.HTMLImageElement.State),
+    dom.node_steps.Kind.of(interfaces.HTMLSourceElement.State),
+};
+
 /// HTML img insertion step 1; source insertion step 3. Source's media
 /// resource-selection steps belong to the media loading path.
-fn pictureInsertionSteps(node: *dom.NodeBase) void {
-    const target = pictureTarget(node) orelse return;
-    const parent = node.parent_node orelse return;
-    if (!isPictureNode(parent)) return;
+fn pictureInsertionSteps(node: *dom.NodeBase) bool {
+    const target = pictureTarget(node) orelse return false;
+    const parent = node.parent_node orelse return false;
+    if (!isPictureNode(parent)) return false;
     switch (target.kind) {
         .img => updateTheImageData(target.element),
         .source => updatePictureImages(parent),
     }
+    return true;
 }
 
 /// HTML img/source removing step 1. DOM supplies oldAncestor to every
 /// descendant; only the removed subtree root has no parent after removal.
-fn pictureRemovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    if (node.parent_node != null) return;
-    pictureOldParentSteps(node, old_parent);
+fn pictureRemovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    if (node.parent_node != null) return false;
     // img removing step 2 has no stored last-auto-sizes width to clear:
     // this engine's media environment has no rendered auto-size input.
+    return pictureOldParentSteps(node, old_parent);
 }
 
 /// HTML img moving step 1 / source moving step 2. DOM supplies old_parent
 /// only for the subtree root; descendants get null.
-fn pictureMovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const previous = old_parent orelse return;
-    const target = pictureTarget(node) orelse return;
+fn pictureMovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const previous = old_parent orelse return false;
+    const target = pictureTarget(node) orelse return false;
     const current = node.parent_node;
     const old_picture = isPictureNode(previous);
     const new_picture = if (current) |parent| isPictureNode(parent) else false;
@@ -924,16 +926,18 @@ fn pictureMovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
             if (new_picture and current.? != previous) updatePictureImages(current.?);
         },
     }
+    return old_picture or new_picture;
 }
 
-fn pictureOldParentSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const parent = old_parent orelse return;
-    const target = pictureTarget(node) orelse return;
-    if (!isPictureNode(parent)) return;
+fn pictureOldParentSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const parent = old_parent orelse return false;
+    const target = pictureTarget(node) orelse return false;
+    if (!isPictureNode(parent)) return false;
     switch (target.kind) {
         .img => updateTheImageData(target.element),
         .source => updatePictureImages(parent),
     }
+    return true;
 }
 
 /// HTML "update the image data", as far as this engine models it. After a microtask

@@ -188,6 +188,10 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 /// "set the value of the element to the value of the value content attribute
 /// and run the value sanitization algorithm" leaves on every attribute change.
 pub const InternalState = struct {
+    /// The input's insertion and cloning steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps };
+
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
     /// HTML 4.10.18.1: reset/commit state, independent of script value writes.
@@ -511,16 +515,12 @@ pub fn installHooks() void {
         .legacy_canceled_activation = &legacyCanceledActivation,
     });
     dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations });
-    dom.mutation.registerInsertionStepsCallback(&insertionStepsCallback) catch |err| {
-        log.warn("input insertion steps not registered: {}", .{err});
-    };
     // An input removed from its tree while script held no wrapper of it is
     // an orphan nothing deinits: the states no deinit reached free their
     // value, editor text and custom validity at their Browser's end
     // (dom.orphan_states, lane orphanleak). Its validity object, made only
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Registry);
-    dom.cloning_steps.install(&cloningSteps);
     dom.adopting_steps.install(&imageAdoptingSteps);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
@@ -539,10 +539,10 @@ pub fn installHooks() void {
 /// last_change_was_user_edit_, so a clone of an edited control is as
 /// invalid as the original (html/semantics/selectors/pseudo-classes/
 /// invalid-after-clone.html, PASS in all three at wpt.fyi cc74d2669f).
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!void {
+fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     _ = subtree;
-    const source = getInternal(node) orelse return;
-    const target = getInternal(copy) orelse return;
+    const source = getInternal(node) orelse return false;
+    const target = getInternal(copy) orelse return false;
     // The value and its dirty value flag: a non-null value is a dirty one.
     if (source.value) |value| try target.setValue(value) else target.clearValue();
     // And whether a type change stored it (typeChangeSteps, step 1): WebKit
@@ -554,6 +554,7 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     target.checkedness = source.checkedness;
     target.dirty_checkedness = source.dirty_checkedness;
     target.indeterminate = source.indeterminate;
+    return true;
 }
 
 /// Initialize instance (creates the instance)
@@ -778,16 +779,20 @@ fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputT
 /// Radio group normalization after connection or joining a form owner.
 /// Form ownership also changes when inserted into a detached form; merely
 /// joining a detached tree without an owner does not trigger this rule.
-fn insertionStepsCallback(node: *NodeBase) void {
-    if (node.node_type != 1) return;
-    const instance_ptr = instance_bridge.getInstance(node) orelse return;
+fn insertionStepsCallback(node: *NodeBase) bool {
+    if (node.node_type != 1) return false;
+    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    const internal = getInternal(instance) orelse return;
-    if (typeOf(instance) == .image and internal.image_loader == null)
+    const internal = getInternal(instance) orelse return false;
+    var acted = false;
+    if (typeOf(instance) == .image and internal.image_loader == null) {
         updateImageResource(instance, borrowedAttribute(instance, "src"), false);
-    if (!internal.checkedness or typeOf(instance) != .radio) return;
-    if (!(interfaces.Node.get_isConnected(instance) catch false) and form_associated.formOwner(instance) == null) return;
+        acted = true;
+    }
+    if (!internal.checkedness or typeOf(instance) != .radio) return acted;
+    if (!(interfaces.Node.get_isConnected(instance) catch false) and form_associated.formOwner(instance) == null) return acted;
     uncheckOthersInGroup(instance);
+    return true;
 }
 
 /// HTML image button triggers: src set/changed always; re-entry only when

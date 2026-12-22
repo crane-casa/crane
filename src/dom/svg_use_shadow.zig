@@ -182,12 +182,13 @@ const RebuildTask = node_holds.ElementTask(RebuildPayload);
 
 /// DOM "children changed steps" (installed by SVGUseElement): `parent`'s
 /// children or a child's data changed.
-pub fn childrenChanged(parent: *NodeBase, change: mutation.ChildrenChange) void {
-    if (!parent.is_connected) return;
-    if (!seen(parent)) return;
-    const state = stateFor(parent) orelse return;
+pub fn childrenChanged(parent: *NodeBase, change: mutation.ChildrenChange) bool {
+    if (!parent.is_connected) return false;
+    if (!seen(parent)) return false;
+    const state = stateFor(parent) orelse return false;
     // A text change moves no id; an insertion or removal may.
     mutated(state, parent, change != .replaced_data);
+    return true;
 }
 
 /// An attribute of `element` changed (Element's "handle attribute changes").

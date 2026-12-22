@@ -43,6 +43,20 @@ const timeupdate_interval_ms: u64 = 250;
 /// and leaked once per orphaned audio or video (lane orphanleak,
 /// crane/cl-orphan-media.html).
 pub const InternalState = struct {
+    /// The media element's own insertion and removing steps, and the steps
+    /// for its children (a source child, the children-mode cursor), which run
+    /// for a node whose parent - or old parent - is a media element
+    /// (dom.node_steps; GitHub #676: one hook compared three interface names
+    /// for every inserted and removed node). Audio and video reach them
+    /// through their State chain.
+    pub const node_steps: dom.node_steps.Steps = .{
+        .insertion = &inserted,
+        .removing = &removed,
+        .child_insertion = &childInserted,
+        .child_removing = &childRemoved,
+        .child_moving = &moved,
+    };
+
     /// The arena the block came from: its element's Browser's.
     arena: *runtime.ArenaAllocator,
     activity: common.Activity,
@@ -1116,9 +1130,6 @@ pub fn installHooks() void {
     dom.attribute_change_steps.install("audio", attributeChanged);
     dom.attribute_change_steps.install("video", attributeChanged);
     dom.media_elements.installMediaElement(delaysLoad, trackParentChanged, trackModeChanged, cuesChanged, naturalSize, selectorState);
-    dom.mutation.registerInsertionStepsCallback(inserted) catch @panic("media insertion hook allocation");
-    dom.mutation.registerRemovingStepsCallback(removed) catch @panic("media removing hook allocation");
-    dom.mutation.registerMovingStepsCallback(moved) catch @panic("media moving hook allocation");
     dom.document_fetches.install(.{ .discard = cancelRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     dom.unloading_cleanup.install(cancelRealm);
     // The states no deinit reached - orphaned media elements' - at their
@@ -1412,51 +1423,70 @@ fn pauseOnRemoveStable(context: *anyopaque, _: u64) void {
     // 3. Run the internal pause steps for the media element.
     self.internalPause() catch {};
 }
-fn inserted(node: *dom.NodeBase) void {
-    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return;
+/// Whether `instance` is a media element: its State chain has
+/// HTMLMediaElement's (audio, video) - the brand check that replaced three
+/// interface-name compares (html.media_runtime.isMedia; GitHub #676).
+fn isMediaKind(instance: *runtime.Instance) bool {
+    return instance.stateAs(State) != null;
+}
+fn inserted(node: *dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    if (!isMediaKind(instance)) return false;
     // HTML 4.8.11.2 / 4.8.11.5: inserting a media element into a document does
     // not invoke resource selection (networkState stays NETWORK_EMPTY). A
     // deferred lazy one starts being intersection-observed.
-    if (common.isMedia(instance)) {
-        if (node.is_connected and data(instance).lazy_pending) observeLazy(instance);
-        return;
-    }
-    const owner = parent(instance) orelse return;
-    if (!common.isMedia(owner)) return;
+    if (!node.is_connected or !data(instance).lazy_pending) return false;
+    observeLazy(instance);
+    return true;
+}
+/// The insertion steps for a node whose parent is a media element: the
+/// children-mode cursor, and a source child's (HTML 4.8.2, 4.8.11.5).
+fn childInserted(node: *dom.NodeBase, parent_node: *dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    // A media element's own steps are its insertion steps above, as before.
+    if (isMediaKind(instance)) return false;
+    const owner = dom.instance_bridge.getInstanceTyped(runtime.Instance, parent_node) orelse return false;
+    if (!isMediaKind(owner)) return false;
     const self = data(owner);
     if (self.load.mode == .children) {
         const before = if (self.before) |link| (if (link.isLive()) link.instance else null) else null;
         if ((interfaces.Node.get_previousSibling(instance) catch null) == before) setCursor(self, before, instance);
     }
-    if (!isSource(instance)) return;
+    if (!isSource(instance)) return true;
     // HTML 4.8.2 <source> insertion steps + 4.8.11.5 children step 22.
     if (self.load.network == .empty and !hasNullNamespaceSrc(owner)) {
         self.selectLater() catch self.cancel();
     } else if (self.load.phase == .waiting and self.after != null) {
         self.resumeSelection() catch self.cancel();
     }
+    return true;
 }
-fn removed(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return;
-    if (common.isMedia(instance)) {
-        // HTML 4.8.11.8: when a media element is removed from a Document,
-        // await a stable state; if still not in a document, run internal pause
-        // steps (without cancelling the load or invoking resource selection).
-        const was_in_doc = if (old_parent) |p| (p.is_connected or p.node_type == dom.NodeBase.DOCUMENT_NODE) else false;
-        if (was_in_doc and !node.is_connected and instance.ctx.hasEngine()) {
-            const self = data(instance);
-            if ((!self.load.paused or self.load.can_autoplay) and !self.activity.hasStableFor(0, pauseOnRemoveStable)) {
-                self.activity.stable(0, pauseOnRemoveStable) catch {};
-            }
-        }
-        return;
+fn removed(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    if (!isMediaKind(instance)) return false;
+    // HTML 4.8.11.8: when a media element is removed from a Document,
+    // await a stable state; if still not in a document, run internal pause
+    // steps (without cancelling the load or invoking resource selection).
+    const was_in_doc = if (old_parent) |p| (p.is_connected or p.node_type == dom.NodeBase.DOCUMENT_NODE) else false;
+    if (!was_in_doc or node.is_connected or !instance.ctx.hasEngine()) return false;
+    const self = data(instance);
+    if ((!self.load.paused or self.load.can_autoplay) and !self.activity.hasStableFor(0, pauseOnRemoveStable)) {
+        self.activity.stable(0, pauseOnRemoveStable) catch {};
+        return true;
     }
-    const old = old_parent orelse return;
-    const owner = dom.instance_bridge.getInstanceTyped(runtime.Instance, old) orelse return;
-    if (!common.isMedia(owner)) return;
+    return false;
+}
+/// The removing steps for a subtree root removed from a media element: its
+/// candidate and cursor (HTML 4.8.11.5 children step 1).
+fn childRemoved(node: *dom.NodeBase, old_parent: *dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    // A media element's own steps are its removing steps above, as before.
+    if (isMediaKind(instance)) return false;
+    const owner = dom.instance_bridge.getInstanceTyped(runtime.Instance, old_parent) orelse return false;
+    if (!isMediaKind(owner)) return false;
     // DOM passes the removed subtree's old ancestor to descendants; only a
     // direct child removed from this media element affects its pointer/candidate.
-    if (parent(instance) != null) return;
+    if (parent(instance) != null) return false;
     const self = data(owner);
     // HTML 4.8.11.5 children step 1: "If candidate is removed from the media
     // element, or moved out of it, then set candidate to null."
@@ -1468,18 +1498,22 @@ fn removed(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
         const after = if (self.after) |a| (if (a.isLive() and parent(a.instance) == owner) a.instance else null) else null;
         const before = if (after) |a| interfaces.Node.get_previousSibling(a) catch null else interfaces.Node.get_lastChild(owner) catch null;
         setCursor(self, before, after);
-        return;
+        return true;
     };
     if (self.after) |link| if (link.instance == instance) {
         const before = if (self.before) |b| (if (b.isLive()) b.instance else null) else null;
         setCursor(self, before, if (before) |b| child(b, false) else child(owner, true));
     };
+    return true;
 }
-fn moved(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return;
+/// The moving steps for a node whose new or old parent is a media element.
+fn moved(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
     const new_owner = parent(instance);
     const old_owner = if (old_parent) |old| dom.instance_bridge.getInstanceTyped(runtime.Instance, old) else null;
-    if (old_owner) |old_media| if (common.isMedia(old_media)) {
+    var acted = false;
+    if (old_owner) |old_media| if (isMediaKind(old_media)) {
+        acted = true;
         const old_self = data(old_media);
         // HTML 4.8.11.5 children step 1: moving candidate out of its media
         // element sets candidate to null.
@@ -1499,7 +1533,8 @@ fn moved(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
             setCursor(old_self, before, if (before) |b| child(b, false) else child(old_media, true));
         };
     };
-    if (new_owner) |owner| if (common.isMedia(owner)) {
+    if (new_owner) |owner| if (isMediaKind(owner)) {
+        acted = true;
         const self = data(owner);
         // HTML 4.8.11.5 children step 1: insertions/moves at pointer go after
         // pointer.
@@ -1507,7 +1542,7 @@ fn moved(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
             const before = if (self.before) |link| (if (link.isLive() and parent(link.instance) == owner) link.instance else null) else null;
             if ((interfaces.Node.get_previousSibling(instance) catch null) == before) setCursor(self, before, instance);
         }
-        if (!isSource(instance)) return;
+        if (!isSource(instance)) return acted;
         // HTML 4.8.2 <source> moving steps + 4.8.11.5 children step 22.
         if (self.load.network == .empty and !hasNullNamespaceSrc(owner)) {
             self.selectLater() catch self.cancel();
@@ -1515,6 +1550,7 @@ fn moved(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
             self.resumeSelection() catch self.cancel();
         }
     };
+    return acted;
 }
 fn stable(context: *anyopaque, generation: u64) void {
     const self: *InternalState = @ptrCast(@alignCast(context));
