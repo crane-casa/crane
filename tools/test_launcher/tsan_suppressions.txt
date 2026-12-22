@@ -155,3 +155,25 @@ race:std::__Cr::
 # the wal-index header. Proved by lane flakes9, 2026-12-04.
 race:walIndexTryHdr
 race:walIndexWriteHdr
+#
+# --- 7. V8's inspector: the task that ends a script at Runtime.evaluate's timeout ---
+# Report (tests-devtools str652_evaluate_timeout_test "#708: Runtime.evaluate's timeout
+# ends the script and not the wait for its promise, as in Chrome 160", under
+# -Dsanitize-thread on Linux x86-64, V8 15.7.112.43; 8 of 8 runs, always these two
+# stacks): a write of size 8 by a 'V8 DefaultWorker' thread - #0 operator delete, #1
+# v8_inspector::V8InspectorImpl::EvaluateScope::TerminateTask::~TerminateTask, and no
+# frame below it - against a previous write of size 8 by the Browser's thread - #0
+# operator new, #1 v8_inspector::V8InspectorImpl::EvaluateScope::setTimeout, under
+# Crane's call into the inspector's session (protocol.inspectorDispatch). The object is
+# V8's own task: V8 makes it, V8 deletes it, and Crane never sees it.
+# Why it is a false positive: setTimeout hands the task to the platform
+# (PostDelayedTaskOnWorkerThread, src/inspector/v8-inspector-impl.cc); the worker
+# threads' queue takes it under its base::Mutex, and a worker takes it out under the
+# same mutex, runs it and deletes it (src/libplatform/delayed-task-queue.cc and
+# default-worker-threads-task-runner.cc). V8's base::Mutex is an absl::Mutex
+# (src/base/platform/mutex.h), which waits on a futex, not on a pthread mutex, so in the
+# uninstrumented prebuilt TSAN sees neither side of that order.
+# The entry is section 5's for one more of V8's namespaces: "race:v8::" does not match a
+# frame of v8_inspector::, which stands in the same archive. What it gives up is what
+# section 5 gives up. Proved by the integrator, 2026-12-22 (GitHub #818).
+race:v8_inspector::

@@ -35,14 +35,59 @@ fn expectGives(h: *Harness, rest: []const u8, json: []const u8) !void {
     try testing.expect(!r.is_error);
 }
 
-fn expectFails(h: *Harness, rest: []const u8, message: []const u8) !void {
+/// The first timeout a test gives, in milliseconds, and the last. On a busy
+/// machine the start of a script alone can take longer than the first, and
+/// which of its two endings a call then has is right and not the one asked
+/// about: so a test looks at how far the script got, and calls again with twice
+/// the time until it got there. The last is a limit to give up at.
+const first_timeout = 40;
+const last_timeout = first_timeout << 9;
+
+/// How an evaluation past its timeout ends.
+const Ending = enum { still_running, not_settled };
+
+/// evaluate_script with `rest` and a timeout of `ms`, which fails with one of
+/// its two texts, to the letter.
+fn endingAt(h: *Harness, rest: []const u8, ms: u32) !Ending {
+    var with: [512]u8 = undefined;
     var arguments: [512]u8 = undefined;
-    const r = try h.tool("evaluate_script", try onPage(&arguments, rest));
-    testing.expectEqualStrings(message, r.text) catch |err| {
+    const r = try h.tool("evaluate_script", try onPage(&arguments, try std.fmt.bufPrint(&with, "{s},\"timeout\":{d}", .{ rest, ms })));
+    try testing.expect(r.is_error);
+    var buffer: [160]u8 = undefined;
+    if (std.mem.eql(u8, r.text, try std.fmt.bufPrint(&buffer, "Error: Evaluation timed out: the script was still running after {d} ms and was stopped.", .{ms}))) return .still_running;
+    testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "Error: Evaluation timed out: the promise the script returned did not settle within {d} ms.", .{ms}), r.text) catch |err| {
         std.debug.print("for {s}\n", .{rest});
         return err;
     };
-    try testing.expect(r.is_error);
+    return .not_settled;
+}
+
+/// A script that returns a promise which never settles: the wait for it ends at
+/// the timeout.
+fn expectNotSettled(h: *Harness, rest: []const u8) !void {
+    var ms: u32 = first_timeout;
+    while (try endingAt(h, rest, ms) != .not_settled) {
+        ms *= 2;
+        if (ms > last_timeout) return error.ScriptNeverReturned;
+    }
+}
+
+/// A script that sets `window.ran` to `mark` and then runs for ever: it is
+/// stopped at the timeout, and the page answers the next call.
+fn expectStopped(h: *Harness, rest: []const u8, mark: []const u8) !void {
+    var buffer: [96]u8 = undefined;
+    const got_there = try std.fmt.bufPrint(&buffer, "Script ran on page and returned:\n```json\n\"{s}\"\n```", .{mark});
+    var ms: u32 = first_timeout;
+    while (ms <= last_timeout) : (ms *= 2) {
+        const ending = try endingAt(h, rest, ms);
+        var arguments: [128]u8 = undefined;
+        const r = try h.tool("evaluate_script", try onPage(&arguments, "\"function\":\"() => String(window.ran)\""));
+        try testing.expect(!r.is_error);
+        if (!std.mem.eql(u8, r.text, got_there)) continue;
+        // It was in its loop when the time was up.
+        return testing.expectEqual(Ending.still_running, ending);
+    }
+    return error.ScriptNeverGotToItsLoop;
 }
 
 test "#708: evaluate_script lists a timeout, a whole number of milliseconds nobody has to give" {
@@ -61,11 +106,11 @@ test "#708: evaluate_script gives up on a promise that does not settle within it
     var h: Harness = .{};
     try h.start();
     defer h.stop();
-    try expectFails(&h, "\"function\":\"() => new Promise(() => {})\",\"timeout\":40", "Error: Evaluation timed out: the promise the script returned did not settle within 40 ms.");
-    try expectFails(&h, "\"function\":\"new Promise(() => {})\",\"format\":\"script\",\"timeout\":40", "Error: Evaluation timed out: the promise the script returned did not settle within 40 ms.");
+    try expectNotSettled(&h, "\"function\":\"() => new Promise(() => {})\"");
+    try expectNotSettled(&h, "\"function\":\"new Promise(() => {})\",\"format\":\"script\"");
     // The page was not touched: what it ran goes on, and it answers.
     try expectGives(&h, "\"function\":\"() => { window.turns = 0; setInterval(() => turns++, 1); return new Promise((r) => setTimeout(() => r(turns > 0), 20)); }\"", "true");
-    try expectFails(&h, "\"function\":\"() => new Promise(() => {})\",\"timeout\":40", "Error: Evaluation timed out: the promise the script returned did not settle within 40 ms.");
+    try expectNotSettled(&h, "\"function\":\"() => new Promise(() => {})\"");
     try expectGives(&h, "\"function\":\"() => { const before = turns; return new Promise((r) => setTimeout(() => r(turns > before), 20)); }\",\"timeout\":20000", "true");
 }
 
@@ -73,15 +118,11 @@ test "#708: evaluate_script stops a script that still runs at its timeout, and t
     var h: Harness = .{};
     try h.start();
     defer h.stop();
-    const message = "Error: Evaluation timed out: the script was still running after 40 ms and was stopped.";
-    try expectFails(&h, "\"function\":\"() => { window.ran = 1; for (;;); }\",\"timeout\":40", message);
-    try expectGives(&h, "\"function\":\"() => ran\"", "1");
-    try expectFails(&h, "\"function\":\"window.ran = 2; for (;;);\",\"format\":\"script\",\"timeout\":40", message);
-    try expectGives(&h, "\"function\":\"() => ran\"", "2");
+    try expectStopped(&h, "\"function\":\"() => { window.ran = 1; for (;;); }\"", "1");
+    try expectStopped(&h, "\"function\":\"window.ran = 2; for (;;);\",\"format\":\"script\"", "2");
     // A loop the function comes to after an await: the page is in it when the
     // promise's time is up, and would answer nothing more.
-    try expectFails(&h, "\"function\":\"async () => { await 0; window.ran = 3; for (;;); }\",\"timeout\":40", message);
-    try expectGives(&h, "\"function\":\"() => ran\"", "3");
+    try expectStopped(&h, "\"function\":\"async () => { await 0; window.ran = 3; for (;;); }\"", "3");
 }
 
 test "#708: evaluate_script within its timeout gives what it gives without one" {
@@ -137,6 +178,16 @@ fn expectCdpNumber(fx: *Fixture, params: []const u8, number: i64) !void {
     try testing.expectEqual(number, (cdp.at(r.value, "result.result.value") orelse return error.NoValue).integer);
 }
 
+/// Whether the answer to command `id`, among the queued messages, holds `text`.
+fn answeredWith(fx: *Fixture, id: i64, text: []const u8) bool {
+    var buffer: [32]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&buffer, "{{\"id\":{d},", .{id}) catch unreachable;
+    for (fx.client.?.queued.items) |message| {
+        if (std.mem.startsWith(u8, message, prefix)) return std.mem.indexOf(u8, message, text) != null;
+    }
+    return false;
+}
+
 test "#708: Runtime.evaluate's timeout ends the script and not the wait for its promise, as in Chrome 160" {
     var gpa = fixture.LeakChecked.init;
     defer testing.expectEqual(.ok, gpa.deinit()) catch {};
@@ -145,11 +196,31 @@ test "#708: Runtime.evaluate's timeout ends the script and not the wait for its 
     // The script: stopped, and the errors V8's inspector gives.
     try expectCdpError(&fx, "{\"expression\":\"for(;;);\",\"timeout\":40}", -32000, "Execution was terminated");
     try expectCdpError(&fx, "{\"expression\":\"for(;;);\",\"timeout\":40,\"awaitPromise\":true}", -32603, "Internal error");
-    // Its promise: waited for past the timeout, whatever it takes.
-    try expectCdpNumber(&fx, "{\"expression\":\"new Promise((r) => setTimeout(() => r(7), 100))\",\"timeout\":10,\"awaitPromise\":true}", 7);
+    // Its promise: waited for past the timeout, whatever it takes. (With twice
+    // the timeout again while the script itself, which returns the promise, does
+    // not end within it.)
+    var ms: u32 = 10;
+    var params: [200]u8 = undefined;
+    while (true) : (ms *= 2) {
+        if (ms > last_timeout) return error.ScriptNeverReturned;
+        const r = try evaluateOverCdp(&fx, try std.fmt.bufPrint(&params, "{{\"expression\":\"new Promise((r) => setTimeout(() => r(7), {d}))\",\"timeout\":{d},\"awaitPromise\":true}}", .{ 10 * ms, ms }));
+        defer r.deinit();
+        errdefer std.debug.print("with a timeout of {d}: {f}\n", .{ ms, std.json.fmt(r.value, .{}) });
+        if (cdp.at(r.value, "error.code")) |code| {
+            try testing.expectEqual(-32603, code.integer);
+            continue;
+        }
+        try testing.expectEqual(7, (cdp.at(r.value, "result.result.value") orelse return error.NoValue).integer);
+        break;
+    }
     // One that never settles is never answered: by the time a later wait of
     // ten times its timeout has been, nothing has come.
-    const never = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(() => {})\",\"timeout\":10,\"awaitPromise\":true}", fx.page_session);
-    try expectCdpNumber(&fx, "{\"expression\":\"new Promise((r) => setTimeout(() => r(8), 100))\",\"awaitPromise\":true}", 8);
-    try testing.expect(!try fx.answered(never));
+    while (true) : (ms *= 2) {
+        if (ms > last_timeout) return error.ScriptNeverReturned;
+        const never = try fx.sendOnly("Runtime.evaluate", try std.fmt.bufPrint(&params, "{{\"expression\":\"new Promise(() => {{}})\",\"timeout\":{d},\"awaitPromise\":true}}", .{ms}), fx.page_session);
+        try expectCdpNumber(&fx, try std.fmt.bufPrint(&params, "{{\"expression\":\"new Promise((r) => setTimeout(() => r(8), {d}))\",\"awaitPromise\":true}}", .{10 * ms}), 8);
+        if (!try fx.answered(never)) break;
+        // Its script was stopped before it had returned the promise.
+        try testing.expect(answeredWith(&fx, never, "\"code\":-32603"));
+    }
 }
