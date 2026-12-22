@@ -129,7 +129,8 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 /// wrapper or is torn down, which a count held here would put off for good
 /// (tests/html/evt657_r7_untouched_owner_test.zig). This edge gives the
 /// element its wrapper, and the two go together.
-const element_slot: engine.TracedSlot = .{ .name = "ownerElement" };
+// traced-edges: to-node: the element keeps its Attr nodes, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
+const element_slot: engine.TracedSlot = .{ .name = "ownerElement", .to_node = .kept_by_the_node };
 
 /// Keep `element` as `instance`'s element (`element_slot`), or let the one it
 /// kept go.

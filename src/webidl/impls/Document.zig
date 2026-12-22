@@ -1881,11 +1881,13 @@ pub fn get_defaultView(instance: *runtime.Instance) anyerror!?typedefs.WindowPro
 /// this document the window's (Window.setDocument), which keeps a document it
 /// replaces.
 pub fn setDefaultView(instance: *runtime.Instance, window: *runtime.Instance) void {
+    // traced-edges: to-node: drawn once for each document a window shows, whose wrapper the window keeps by a counted keep beside it (`window_kept`)
+    const window_slot: engine.TracedSlot = .{ .name = "document", .to_node = .written_once };
     const internal = getInternal(instance) orelse return;
     internal.default_view = window;
     @import("dom").document_activity.changed(instance.ctx);
     // traced-edges: leak-shape: a document with a default view is never freed by its wrapper (wrapper_cache engineHoldsWrapper, document_internals.hasDefaultView), and the default-view rule holds the wrapper, so a lost edge frees nothing
-    engine.traceChild(window, instance, .{ .name = "document" });
+    engine.traceChild(window, instance, window_slot);
     // The window keeps the document's wrapper for as long as it is the
     // document's view (refcount step 5i: one counted keep, `window_kept`) -
     // on the wrapper the edge above made, whose cache entry counts the keep

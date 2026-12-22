@@ -60,7 +60,8 @@ const html_core = @import("html_core");
 /// The slot an Attr node is kept in: one per node, named by its address - an
 /// element keeps a node for each attribute script asked one for.
 fn attrSlot(buffer: []u8, attr: *runtime.Instance) engine.TracedSlot {
-    return .{ .name = std.fmt.bufPrint(buffer, "attr:{x}", .{@intFromPtr(attr)}) catch "attr" };
+    // traced-edges: to-node: drawn once for each Attr node script asks an element for, which keeps the element by an edge of its own
+    return .{ .name = std.fmt.bufPrint(buffer, "attr:{x}", .{@intFromPtr(attr)}) catch "attr", .to_node = .written_once };
 }
 
 /// `element` keeps `attr`, its node for one of its attributes. Fails when

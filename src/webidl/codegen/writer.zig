@@ -1836,7 +1836,7 @@ const state_storage_slots = [_]StateSlots{
     .{ .interface = "MessageEvent", .attributes = &.{ "data", "origin", "lastEventId", "source", "ports" } },
     .{ .interface = "MouseEvent", .attributes = &.{ "screenX", "screenY", "clientX", "clientY", "layerX", "layerY", "ctrlKey", "shiftKey", "altKey", "metaKey", "button", "buttons", "pageX", "pageY", "x", "y", "offsetX", "offsetY", "movementX", "movementY" } },
     .{ .interface = "NamedNodeMap", .attributes = &.{"length"} },
-    .{ .interface = "NavigateEvent", .attributes = &.{ "navigationType", "destination", "canIntercept", "userInitiated", "hashChange", "signal", "formData", "downloadRequest", "info", "hasUAVisualTransition", "sourceElement" } },
+    .{ .interface = "NavigateEvent", .attributes = &.{ "navigationType", "destination", "canIntercept", "userInitiated", "hashChange", "signal", "formData", "downloadRequest", "info", "hasUAVisualTransition" } },
     .{ .interface = "NavigationCurrentEntryChangeEvent", .attributes = &.{ "navigationType", "from" } },
     .{ .interface = "NavigationTransition", .attributes = &.{ "navigationType", "from", "to", "committed", "finished" } },
     .{ .interface = "NodeList", .attributes = &.{"length"} },

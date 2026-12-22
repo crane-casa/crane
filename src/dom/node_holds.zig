@@ -519,13 +519,13 @@ pub const TaskHold = struct {
 };
 
 /// One node a holder will hand to script later, kept for it: refcount design
-/// 2.4's `GCReachableRef` in shadow mode, for a holder whose node something
-/// else keeps from the collector meanwhile - so, unlike `TaskHold`, it never
-/// wraps. A MutationObserver's pending targets are the case (lane refcount5,
-/// step 5c): the queued record that names a target holds it, and its
-/// observer traces it (the redesign's P6), and wrapping every record's
-/// target is the cost lane edges measured (2.55x on an observed parse;
-/// docs/lessons/architecture-tracing-a-holders-nodes-makes-a-wrapper-per-node.md).
+/// 2.4's `GCReachableRef`, for a holder no collector asks - a script element
+/// whose script waits (html/script_execution.zig). Unlike `TaskHold`, it never
+/// wraps: wrapping a node for a holder is the cost lane edges measured (2.55x
+/// on an observed parse; docs/lessons/architecture-tracing-a-holders-nodes-
+/// makes-a-wrapper-per-node.md). A holder the collector does ask names its
+/// nodes in `traceHeldNodes` instead: a MutationObserver's pending targets were
+/// held so until its waiting records named them (GitHub #662).
 ///
 /// WebKit's GCReachableRef (Source/WebCore/dom/GCReachableRef.h) is a RefPtr
 /// plus an entry in GCReachableRefMap, a HashCountedSet that

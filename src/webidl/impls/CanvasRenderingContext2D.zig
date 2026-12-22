@@ -32,7 +32,8 @@ pub const InternalState = struct {
     /// `context.canvas` keeps answering it (Blink's
     /// CanvasRenderingContext::Trace visits host_).
     canvas: ?same_object.Link = null,
-    canvas_edge: same_object.Traced = .{ .slot = .{ .name = "canvas" } },
+    // traced-edges: to-node: the canvas keeps its context, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
+    canvas_edge: same_object.Traced = .{ .slot = .{ .name = "canvas", .to_node = .kept_by_the_node } },
 };
 
 const Registry = runtime.InstanceRegistry(.canvas_rendering_context_2d, InternalState);

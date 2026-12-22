@@ -1397,14 +1397,23 @@ fn firstSource(instance: *runtime.Instance) ?*runtime.Instance {
     while (cursor) |node| : (cursor = child(node, false)) if (isSource(node)) return node;
     return null;
 }
+/// The members a media element keeps its source pointer in, by the two
+/// children around it, and the source element it tries.
+// traced-edges: to-node: a child of the media element, whose own tree holds it: a count of the element's on it is a cycle
+const source_before_slot: engine.TracedSlot = .{ .name = "sourceBefore", .to_node = .kept_by_the_node };
+// traced-edges: to-node: a child of the media element, whose own tree holds it: a count of the element's on it is a cycle
+const source_after_slot: engine.TracedSlot = .{ .name = "sourceAfter", .to_node = .kept_by_the_node };
+// traced-edges: to-node: a child of the media element, whose own tree holds it: a count of the element's on it is a cycle
+const source_candidate_slot: engine.TracedSlot = .{ .name = "sourceCandidate", .to_node = .kept_by_the_node };
+
 fn setCursor(self: *InternalState, before: ?*runtime.Instance, after: ?*runtime.Instance) void {
     self.before = if (before) |node| same_object.Link.to(node) else null;
     self.after = if (after) |node| same_object.Link.to(node) else null;
     const instance = self.activity.instance orelse return;
     // traced-edges: leak-shape: the cursor's nodes are generation Links (same_object.Link answers gone once freed), so a lost edge never reads a freed source element
-    if (before) |node| engine.traceChild(instance, node, .{ .name = "sourceBefore" }) else engine.forgetTracedChild(instance, .{ .name = "sourceBefore" });
+    if (before) |node| engine.traceChild(instance, node, source_before_slot) else engine.forgetTracedChild(instance, source_before_slot);
     // traced-edges: leak-shape: the cursor's nodes are generation Links (same_object.Link answers gone once freed), so a lost edge never reads a freed source element
-    if (after) |node| engine.traceChild(instance, node, .{ .name = "sourceAfter" }) else engine.forgetTracedChild(instance, .{ .name = "sourceAfter" });
+    if (after) |node| engine.traceChild(instance, node, source_after_slot) else engine.forgetTracedChild(instance, source_after_slot);
 }
 /// The <source> the search loop would take next - the first one after the
 /// pointer - without moving the pointer (nextSource moves it).
@@ -1505,7 +1514,7 @@ fn childRemoved(node: *dom.NodeBase, old_parent: *dom.NodeBase) bool {
     // element, or moved out of it, then set candidate to null."
     if (self.candidate) |link| if (link.instance == instance) {
         self.candidate = null;
-        engine.forgetTracedChild(owner, .{ .name = "sourceCandidate" });
+        engine.forgetTracedChild(owner, source_candidate_slot);
     };
     if (self.before) |link| if (link.instance == instance) {
         const after = if (self.after) |a| (if (a.isLive() and parent(a.instance) == owner) a.instance else null) else null;
@@ -1533,7 +1542,7 @@ fn moved(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
         if (old_owner != new_owner) {
             if (old_self.candidate) |link| if (link.instance == instance) {
                 old_self.candidate = null;
-                engine.forgetTracedChild(old_media, .{ .name = "sourceCandidate" });
+                engine.forgetTracedChild(old_media, source_candidate_slot);
             };
         }
         if (old_self.before) |link| if (link.instance == instance) {
@@ -1627,7 +1636,7 @@ fn selection(self: *InternalState) !void {
         _ = try self.queue(.release_delay, null, null);
         return;
     };
-    try engine.traceChildChecked(instance, source, .{ .name = "sourceCandidate" });
+    try engine.traceChildChecked(instance, source, source_candidate_slot);
     self.candidate = same_object.Link.to(source);
     try self.candidateResult(try self.load.candidate(generation, try candidateOf(instance, self.load.allocator, source)));
 }
@@ -1759,7 +1768,7 @@ fn runTask(context: *anyopaque, task: *common.Task) void {
                 // through script; selection now needs only its list position.
                 // A removed candidate must not stay alive while we wait.
                 self.candidate = null;
-                engine.forgetTracedChild(instance, .{ .name = "sourceCandidate" });
+                engine.forgetTracedChild(instance, source_candidate_slot);
                 // With an event loop, fail() queued the selection task already.
                 // A selection already waiting (fail()'s Chrome + Safari
                 // shortcut) stays waiting.
@@ -1863,7 +1872,7 @@ fn loadAlgorithm(instance: *runtime.Instance) anyerror!void {
     self.error_edge.release(instance);
     setCursor(self, null, null);
     self.candidate = null;
-    engine.forgetTracedChild(instance, .{ .name = "sourceCandidate" });
+    engine.forgetTracedChild(instance, source_candidate_slot);
     // Steps 6–10: old resource event order, then the stable selection section.
     if (reset.queue_abort) try self.event("abort");
     if (reset.queue_emptied) try self.event("emptied");
