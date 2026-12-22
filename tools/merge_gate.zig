@@ -2937,6 +2937,8 @@ pub const AbRun = struct {
     /// The same for the files only the bug-finding run failed, on that build:
     /// `bug-rerun<N>-tip/journal.jsonl` (GitHub #810).
     bug_reruns: []const []const RerunRecord = &.{},
+    /// The base's side of `reruns`, `rerun<N>-base/journal.jsonl`.
+    base_reruns: []const []const RerunRecord = &.{},
 
     pub fn hasStep(r: AbRun, s: []const u8) bool {
         for (r.steps) |x| if (mem.eql(u8, x, s)) return true;
@@ -4553,7 +4555,7 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
                     run.bug = try parseBugGate(arena, f.text, 1);
                     run.bug_file = f.path;
                 }
-                inline for (.{ "rerun{d}-tip/journal.jsonl", "bug-rerun{d}-tip/journal.jsonl" }, .{ &run.reruns, &run.bug_reruns }) |name, to| {
+                inline for (.{ "rerun{d}-tip/journal.jsonl", "bug-rerun{d}-tip/journal.jsonl", "rerun{d}-base/journal.jsonl" }, .{ &run.reruns, &run.bug_reruns, &run.base_reruns }) |name, to| {
                     var reruns: std.ArrayList([]const RerunRecord) = .empty;
                     while (true) {
                         const t = text_of(files, try j(arena, dir, try std.fmt.allocPrint(arena, name, .{reruns.items.len + 1}))) orelse break;
@@ -6519,12 +6521,20 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
     return false;
 }
 
-/// How many re-runs of the train A/B `run`'s own tip passed the file of
-/// finding `f`, when every one did: three at least, each on the production
-/// build with the base's status and no fewer passes. Null when one did not,
-/// or when the re-runs cannot say: a crash, a result the bug-finding build
-/// alone failed, a file no base record names, or one that also gained a
-/// subtest in the A/B (a record is counts, which would hide the swap).
+/// The record of the file `body` (`testPathBody`) in one re-run.
+fn recordOf(records: []const RerunRecord, body: []const u8) ?RerunRecord {
+    return for (records) |r| {
+        if (mem.eql(u8, testPathBody(r.path), body)) break r;
+    } else null;
+}
+
+/// What the re-runs of the train A/B `run` say of finding `f` when they show that no member's change is its cause, three of
+/// them at least:
+/// - every one of the tip passes the finding's file on the production build, with the base's status and no fewer passes;
+/// - for a file whose record is the same on both sides, every one of the tip says what the base's beside it says;
+/// - for what the bug-finding run alone failed, that build's own re-runs each pass every subtest of the file (GitHub #810).
+/// Null when one does not, or when they cannot say: a crash, a file no re-run has, or one that also gained a subtest in
+/// the A/B (a record is counts, which would hide the swap).
 fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8 {
     if (f.kind == .crash) return null;
     const body = try findingPath(arena, f.path);
@@ -6532,25 +6542,32 @@ fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8
         // Only the bug-finding run failed it: that build's own re-runs, each with every subtest of the file passing.
         if (run.bug_reruns.len < 3) return null;
         for (run.bug_reruns) |records| {
-            const r = for (records) |r| {
-                if (mem.eql(u8, testPathBody(r.path), body)) break r;
-            } else return null;
+            const r = recordOf(records, body) orelse return null;
             if (!mem.eql(u8, r.build, "bug-finding") or !r.clean()) return null;
         }
-        return try std.fmt.allocPrint(arena, "{d} re-runs of the bug-finding build", .{run.bug_reruns.len});
+        return try std.fmt.allocPrint(arena, "passes its file in all {d} re-runs of the bug-finding build", .{run.bug_reruns.len});
     }
     if (run.reruns.len < 3) return null;
     const was = for (run.compare.files) |*x| {
         if (mem.eql(u8, try findingPath(arena, x.path), body)) break x;
-    } else return null;
+    } else {
+        // The file's record is the same on both sides (one that times out on main too): the tree is main's there when every
+        // re-run of it says what main's own re-run beside it says.
+        if (f.kind != .new_difference or run.base_reruns.len != run.reruns.len) return null;
+        for (run.reruns, run.base_reruns) |tip, base| {
+            const t = recordOf(tip, body) orelse return null;
+            const b = recordOf(base, body) orelse return null;
+            if (!mem.eql(u8, t.build, "production") or !mem.eql(u8, b.build, "production")) return null;
+            if (!mem.eql(u8, t.status, b.status) or t.passed != b.passed or t.failed != b.failed) return null;
+        }
+        return try std.fmt.allocPrint(arena, "does with its file what main does in all {d} re-runs of the A/B", .{run.reruns.len});
+    };
     for (run.compare.subs) |s| if (mem.eql(u8, s.tip, "PASS") and !mem.eql(u8, s.base, "PASS") and mem.eql(u8, try findingPath(arena, s.test_id), body)) return null;
     for (run.reruns) |records| {
-        const r = for (records) |r| {
-            if (mem.eql(u8, testPathBody(r.path), testPathBody(was.path))) break r;
-        } else return null;
+        const r = recordOf(records, testPathBody(was.path)) orelse return null;
         if (!mem.eql(u8, r.build, "production") or !mem.eql(u8, r.status, was.base_status) or r.passed < was.base_passed) return null;
     }
-    return try std.fmt.allocPrint(arena, "{d} re-runs of the A/B", .{run.reruns.len});
+    return try std.fmt.allocPrint(arena, "passes its file in all {d} re-runs of the A/B", .{run.reruns.len});
 }
 
 /// Attributes finding `f` of train `t`'s A/B (base `base`) for member
@@ -6580,7 +6597,7 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         return .{ .other = try std.fmt.allocPrint(arena, "{s}, not {s}'s", .{ areas.items, lane }) };
     }
     const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
-    if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree passes its file in all {s}: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
+    if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree {s}: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
     // Several members' areas, or none: each candidate's own tree decides.
     var cands: std.ArrayList(TrainMember) = .empty;
     for (t.members) |m| {
