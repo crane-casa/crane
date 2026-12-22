@@ -349,6 +349,7 @@ pub const Registry = struct {
         }
         self.judged_old = 0;
         self.shrinkReleased();
+        @import("external_memory.zig").collectionOver(self.isolate);
         // Every recorded reference is released: what a collection's end of
         // marking predicted dead has been queued by now, or lived.
         @import("external_memory.zig").releasesDone(self.isolate);
@@ -413,6 +414,7 @@ pub const Registry = struct {
             }
             at += 1;
         }
+        @import("external_memory.zig").collectionOver(self.isolate);
         return .{ .done = true, .waiting = waiting };
     }
 

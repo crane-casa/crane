@@ -5997,10 +5997,14 @@ static inline void forgetCancelledWeakCells(Isolate* isolate) {
     if (record && !record->cancelled_weak_cells.empty()) record->cancelled_weak_cells.clear();
 }
 
+static void noteNodeWrappersCollected(IsolateData* record);
+
 /// A collection begins (its GC prologue): the epoch what its first pass
 /// queues is stamped with (IsolateData::collection_serial; "The finalizers'
-/// slices"), and for a full one the last full collection's. Bookkeeping
-/// only: two stores.
+/// slices"), and for a full one the last full collection's. The agent's next
+/// safe point is owed whatever it finds dead: what of the DOM waited for a
+/// collection is told to V8 there (external_memory.zig `collectionOver`).
+/// Bookkeeping only: a few stores.
 static void noteCollectionBegins(Isolate* isolate, bool full) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
@@ -6013,6 +6017,7 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     // So may a context, and a WindowProxy.
     record->last_call = {};
     if (full) record->last_full_epoch = record->collection_serial;
+    noteNodeWrappersCollected(record);
 }
 
 /// The isolate's last call (IsolateData::LastCall), or null for an isolate with no record.
@@ -6100,6 +6105,14 @@ extern "C" void v8_Debug_FullGCPauses(Isolate* isolate, uint64_t* count, uint64_
 extern "C" uint64_t v8_Debug_MinorGCCount(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->gc_pauses.minor_count : 0;
+}
+
+/// Which collection of `isolate`'s was the last to begin, a young or a full
+/// one (IsolateData::collection_serial): 0 for none, and for an isolate this
+/// file did not make. On the isolate's thread.
+extern "C" uint32_t v8_Isolate_CollectionSerial(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->collection_serial : 0;
 }
 
 /// The reactions `isolate` made as one function over an instance of its

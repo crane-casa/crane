@@ -144,7 +144,7 @@ pub const Prepared = struct {
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
     /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage).
     storage: *runtime.DeadStorage,
-    /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerCopies).
+    /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerMade).
     bytes: usize,
 };
 
@@ -337,7 +337,7 @@ pub inline fn make(document: *const NodeBase, tag: u8) ?*NodeBase {
     const elements = of(document) orelse return null;
     const prepared = forTag(elements, tag) orelse return null;
     const node = (if (prepared.state_bytes == @sizeOf(MostStates)) another(MostStates, prepared, document) else prepared.copy(prepared, document)) orelse return null;
-    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;
 }

@@ -1186,6 +1186,9 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
+/// Which collection of `isolate`'s was the last to begin, a young or a full
+/// one: 0 before the first. On the isolate's thread.
+pub extern fn v8_Isolate_CollectionSerial(isolate: *Isolate) u32;
 /// The reactions `isolate` made as one function over an instance of its
 /// reaction holder template (v8_Promise_React, lane str652): the tests'
 /// engaged count. 0 for a null
