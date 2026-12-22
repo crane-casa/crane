@@ -260,11 +260,17 @@ pub const SVGMaskElement = struct {
         Meta.MixinTypes,
         struct {
             cached_maskUnits: ?*runtime.Instance = null,
+            cached_maskUnits_generation: u64 = 0,
             cached_maskContentUnits: ?*runtime.Instance = null,
+            cached_maskContentUnits_generation: u64 = 0,
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_width: ?*runtime.Instance = null,
+            cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
+            cached_height_generation: u64 = 0,
             _internal: ?*SVGMaskElementImpl.InternalState = null,
         },
     );
@@ -374,11 +380,12 @@ pub const SVGMaskElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_maskUnits) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_maskUnits_generation)) return cached;
         }
         const value = try SVGMaskElementImpl.get_maskUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "maskUnits", .per_miss);
         state.own.cached_maskUnits = value;
+        state.own.cached_maskUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -388,11 +395,12 @@ pub const SVGMaskElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_maskContentUnits) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_maskContentUnits_generation)) return cached;
         }
         const value = try SVGMaskElementImpl.get_maskContentUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "maskContentUnits", .per_miss);
         state.own.cached_maskContentUnits = value;
+        state.own.cached_maskContentUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -402,11 +410,12 @@ pub const SVGMaskElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_x) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
         }
         const value = try SVGMaskElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -416,11 +425,12 @@ pub const SVGMaskElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_y) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
         }
         const value = try SVGMaskElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -430,11 +440,12 @@ pub const SVGMaskElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_width) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
         }
         const value = try SVGMaskElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
+        state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -444,11 +455,12 @@ pub const SVGMaskElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_height) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
         }
         const value = try SVGMaskElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
+        state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

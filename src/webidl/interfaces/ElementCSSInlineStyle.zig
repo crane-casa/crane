@@ -63,7 +63,9 @@ pub const ElementCSSInlineStyle = struct {
         Meta.MixinTypes,
         struct {
             cached_style: ?*runtime.Instance = null,
+            cached_style_generation: u64 = 0,
             cached_attributeStyleMap: ?*runtime.Instance = null,
+            cached_attributeStyleMap_generation: u64 = 0,
             _internal: ?*ElementCSSInlineStyleImpl.InternalState = null,
         },
     );
@@ -83,11 +85,12 @@ pub const ElementCSSInlineStyle = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_style) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_style_generation)) return cached;
         }
         const value = try ElementCSSInlineStyleImpl.get_style(instance);
         try @import("dom").same_object_cache.made(instance, value, "style", .per_miss);
         state.own.cached_style = value;
+        state.own.cached_style_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -108,11 +111,12 @@ pub const ElementCSSInlineStyle = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_attributeStyleMap) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_attributeStyleMap_generation)) return cached;
         }
         const value = try ElementCSSInlineStyleImpl.get_attributeStyleMap(instance);
         try @import("dom").same_object_cache.made(instance, value, "attributeStyleMap", .per_miss);
         state.own.cached_attributeStyleMap = value;
+        state.own.cached_attributeStyleMap_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

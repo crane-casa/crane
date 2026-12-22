@@ -256,9 +256,13 @@ pub const SVGLinearGradientElement = struct {
         Meta.MixinTypes,
         struct {
             cached_x1: ?*runtime.Instance = null,
+            cached_x1_generation: u64 = 0,
             cached_y1: ?*runtime.Instance = null,
+            cached_y1_generation: u64 = 0,
             cached_x2: ?*runtime.Instance = null,
+            cached_x2_generation: u64 = 0,
             cached_y2: ?*runtime.Instance = null,
+            cached_y2_generation: u64 = 0,
             _internal: ?*SVGLinearGradientElementImpl.InternalState = null,
         },
     );
@@ -366,11 +370,12 @@ pub const SVGLinearGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_x1) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x1_generation)) return cached;
         }
         const value = try SVGLinearGradientElementImpl.get_x1(instance);
         try @import("dom").same_object_cache.made(instance, value, "x1", .per_miss);
         state.own.cached_x1 = value;
+        state.own.cached_x1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -380,11 +385,12 @@ pub const SVGLinearGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_y1) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y1_generation)) return cached;
         }
         const value = try SVGLinearGradientElementImpl.get_y1(instance);
         try @import("dom").same_object_cache.made(instance, value, "y1", .per_miss);
         state.own.cached_y1 = value;
+        state.own.cached_y1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -394,11 +400,12 @@ pub const SVGLinearGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_x2) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x2_generation)) return cached;
         }
         const value = try SVGLinearGradientElementImpl.get_x2(instance);
         try @import("dom").same_object_cache.made(instance, value, "x2", .per_miss);
         state.own.cached_x2 = value;
+        state.own.cached_x2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -408,11 +415,12 @@ pub const SVGLinearGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_y2) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y2_generation)) return cached;
         }
         const value = try SVGLinearGradientElementImpl.get_y2(instance);
         try @import("dom").same_object_cache.made(instance, value, "y2", .per_miss);
         state.own.cached_y2 = value;
+        state.own.cached_y2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

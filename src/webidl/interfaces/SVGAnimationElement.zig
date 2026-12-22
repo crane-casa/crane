@@ -274,7 +274,9 @@ pub const SVGAnimationElement = struct {
         Meta.MixinTypes,
         struct {
             cached_requiredExtensions: ?*runtime.Instance = null,
+            cached_requiredExtensions_generation: u64 = 0,
             cached_systemLanguage: ?*runtime.Instance = null,
+            cached_systemLanguage_generation: u64 = 0,
             _internal: ?*SVGAnimationElementImpl.InternalState = null,
         },
     );
@@ -432,11 +434,12 @@ pub const SVGAnimationElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_requiredExtensions) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_requiredExtensions_generation)) return cached;
         }
         const value = try mixins.SVGTests.get_requiredExtensions(instance);
         try @import("dom").same_object_cache.made(instance, value, "requiredExtensions", .per_miss);
         state.own.cached_requiredExtensions = value;
+        state.own.cached_requiredExtensions_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -445,11 +448,12 @@ pub const SVGAnimationElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_systemLanguage) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_systemLanguage_generation)) return cached;
         }
         const value = try mixins.SVGTests.get_systemLanguage(instance);
         try @import("dom").same_object_cache.made(instance, value, "systemLanguage", .per_miss);
         state.own.cached_systemLanguage = value;
+        state.own.cached_systemLanguage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

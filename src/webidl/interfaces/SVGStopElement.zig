@@ -244,6 +244,7 @@ pub const SVGStopElement = struct {
         Meta.MixinTypes,
         struct {
             cached_offset: ?*runtime.Instance = null,
+            cached_offset_generation: u64 = 0,
             _internal: ?*SVGStopElementImpl.InternalState = null,
         },
     );
@@ -348,11 +349,12 @@ pub const SVGStopElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_offset) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_offset_generation)) return cached;
         }
         const value = try SVGStopElementImpl.get_offset(instance);
         try @import("dom").same_object_cache.made(instance, value, "offset", .per_miss);
         state.own.cached_offset = value;
+        state.own.cached_offset_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
