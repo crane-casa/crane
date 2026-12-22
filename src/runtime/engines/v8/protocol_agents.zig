@@ -229,6 +229,10 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
     direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #650: how often a member that makes an element asked what its
+    /// frame's words come to (direct_members.zig tryAnswerMade): the node and
+    /// the table of the receiver, the tag of the name.
+    maker_lookups: DebugCount = debug_zero,
     /// GitHub #653: those of them that wrote: the change of one attribute that
     /// nothing is told of.
     direct_writes: DebugCount = debug_zero,

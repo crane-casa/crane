@@ -144,6 +144,7 @@ fn makesNode(comptime Read: type) bool {
 inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const isolate = layout.isolateOf(info);
     if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    protocol_agents.countReadPath(isolate, "maker_lookups");
     const receiver = try nodeReceiver(Interface, isolate, info);
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
