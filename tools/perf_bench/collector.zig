@@ -139,13 +139,15 @@ pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const j
             .{ .name = "branch_misses", .value = f(d.branch_misses) },
             .{ .name = "l1d_misses", .value = f(d.l1d_misses) },
             .{ .name = "task_clock_ms", .value = journal.roundUs(f(d.task_clock_ns) / 1e6) },
-            // Named by where it came from: the launch's own counter, or
-            // /proc's live threads where the host refused the kernel event.
-            .{ .name = if (d.context_switches_counted) "context_switches" else "context_switches_proc", .value = f(d.context_switches) },
             .{ .name = "page_faults", .value = f(d.page_faults) },
             .{ .name = "user_ms", .value = journal.roundUs(f(d.user_ns) / 1e6) },
             .{ .name = "system_ms", .value = journal.roundUs(f(d.system_ns) / 1e6) },
         });
+        // Named by where it came from: the launch's own counter, or /proc's
+        // live threads where the host refused the kernel event. Left out when
+        // a thread that ended made /proc's sum fall: 0 would say that no
+        // thread left a CPU.
+        if (d.context_switches) |n| try out.append(arena, .{ .name = if (d.context_switches_counted) "context_switches" else "context_switches_proc", .value = f(n) });
         if (d.hw_enabled_ns > 0) try out.append(arena, .{ .name = "pmu_running_share", .value = @round(f(d.hw_running_ns) / f(d.hw_enabled_ns) * 1e4) / 1e4 });
     }
     return out.items;

@@ -332,7 +332,10 @@ pub const Reading = struct {
             }
             d.context_switches_counted = r.counted.has_context_switches;
             d.page_thread = r.counted.page_thread;
-            d.context_switches = r.counted.context_switches -| before.counted.context_switches;
+            // /proc keeps a count per live thread, and a thread that ended
+            // between the readings took its own away: a sum that fell says
+            // nothing of the span, so there is no figure (#806).
+            d.context_switches = std.math.sub(u64, r.counted.context_switches, before.counted.context_switches) catch null;
         }
         return d;
     }
@@ -349,8 +352,9 @@ pub const Delta = struct {
     /// from /proc; and where the launch has its own counters (`counted`),
     /// the main thread's cycles, the branch and level-1 data cache misses,
     /// the time on a CPU, the context switches (the launch's counter, or
-    /// /proc's per-thread counts where it was refused), and the hardware
-    /// counters' enabled and running times.
+    /// /proc's per-thread counts where it was refused: a lower bound when a
+    /// thread ended in the span, and null when that made the sum fall), and
+    /// the hardware counters' enabled and running times.
     user_ns: u64 = 0,
     system_ns: u64 = 0,
     page_faults: u64 = 0,
@@ -359,7 +363,7 @@ pub const Delta = struct {
     branch_misses: u64 = 0,
     l1d_misses: u64 = 0,
     task_clock_ns: u64 = 0,
-    context_switches: u64 = 0,
+    context_switches: ?u64 = 0,
     /// Whether `context_switches` is the launch's own counter (the kernel's
     /// event), not /proc's per-thread counts.
     context_switches_counted: bool = false,
