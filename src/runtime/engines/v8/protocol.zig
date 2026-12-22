@@ -1664,6 +1664,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   and that wait for their free now, those freed so far, and the frees
 ///   cppgc refused because its heap was collecting (v8_wrapper.cpp
 ///   freeDroppedAnchors);
+/// - `node_anchor_dropped_list_bytes`: the buffers of the lists those anchors
+///   wait in, whatever they hold now;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1729,6 +1731,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapper_trace_check_failures", .value = @intCast(walk_counts.check_failures) },
         .{ .name = "node_anchors_registered", .value = @intCast(anchors.registered) },
         .{ .name = "node_anchors_dropped_waiting", .value = @intCast(anchors.dropped_waiting) },
+        .{ .name = "node_anchor_dropped_list_bytes", .value = @intCast(anchors.dropped_list_bytes) },
         .{ .name = "node_wrapper_table_bytes", .value = @intCast(ffi.v8_Debug_NodeWrapperTableBytes(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapped_instance_bytes_live", .value = @intCast(ffi.v8_Debug_WrappedInstanceBytes(ffi.v8_Isolate_GetCurrent(), false)) },
         .{ .name = "wrapped_instance_bytes_reported", .value = @intCast(ffi.v8_Debug_WrappedInstanceBytes(ffi.v8_Isolate_GetCurrent(), true)) },

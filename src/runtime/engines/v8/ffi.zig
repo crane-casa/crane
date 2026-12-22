@@ -1175,6 +1175,9 @@ pub const NodeAnchorStats = extern struct {
     /// Frees cppgc refused so far - its heap was collecting - each anchor
     /// counted once per refusal.
     frees_deferred: u64 = 0,
+    /// The buffers of the two lists the waiting anchors sit in (a node's, any
+    /// other platform object's), whatever they hold now.
+    dropped_list_bytes: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,

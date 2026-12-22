@@ -6543,6 +6543,7 @@ struct CraneNodeAnchorStats {
     uint64_t dropped_waiting;
     uint64_t freed;
     uint64_t frees_deferred;
+    uint64_t dropped_list_bytes;
     uint64_t weak_ns_max;
     uint64_t weak_slots_max;
     int64_t atomic_us_max;
@@ -6568,6 +6569,7 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     out->dropped_waiting = record->dropped_anchors.size() + record->dropped_platform_anchors.size();
     out->freed = record->node_anchors_freed;
     out->frees_deferred = record->node_anchor_frees_deferred;
+    out->dropped_list_bytes = record->dropped_anchors.capacity() * sizeof(NodeAnchor*) + record->dropped_platform_anchors.capacity() * sizeof(PlatformAnchor*);
     const GCPhaseStats& phases = record->gc_phases;
     out->weak_ns_max = phases.anchor_weak_ns_max;
     out->weak_slots_max = phases.anchor_weak_slots_max;

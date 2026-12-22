@@ -333,6 +333,38 @@ test "wr8 b8: a free refused while the C++ heap is collecting is counted, and it
     try testing.expect(try counter(page, "cpp_heap_used_bytes") - cpp_before < 4096);
 }
 
+test "#652: the list dropped wrappers' anchors wait in gives its buffer back when a full collection empties it before their free" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    const page = try Page.open(&queue);
+    defer page.close();
+    try page.run("globalThis.d = new Document();");
+    // Two lists: a node's anchor, and any other platform object's - whose wrapper V8 drops itself, or, with a property of the page's
+    // own on it, through the weak handle its cache holds it by.
+    for ([_][:0]const u8{ "d.createElement('div')", "new Headers()", "new Headers().mine = 1" }) |made| {
+        page.fullGC();
+        const kept = try counter(page, "node_anchor_dropped_list_bytes");
+        const script = try std.fmt.allocPrint(testing.allocator, "{{ const make = (n) => {{ for (let i = 0; i < n; i++) {s}; }}; make(20000); }}", .{made});
+        defer testing.allocator.free(script);
+        try page.run(script);
+        // Scavenges drop them, and no safe point follows: thousands wait for their free.
+        try page.scavenge(2);
+        const waiting = try counter(page, "node_anchors_dropped_waiting");
+        try testing.expect(waiting > 4000);
+        try testing.expect(try counter(page, "node_anchor_dropped_list_bytes") >= kept + waiting * @sizeOf(usize) - 1024 * @sizeOf(usize));
+
+        // A full collection comes first: it takes the anchors, so no free is left to make - and the list that held them goes back to what
+        // it is on a page that never dropped so many. (A free that is made gives the buffer back too: the scavenges inside the script above.)
+        page.fullGC();
+        try testing.expectEqual(@as(i64, 0), try counter(page, "node_anchors_dropped_waiting"));
+        const left = try counter(page, "node_anchor_dropped_list_bytes");
+        if (left > 2 * 1024 * @sizeOf(usize)) {
+            std.debug.print("{s}: {d} anchors waited, none is left, and their lists still hold {d} bytes (before: {d})\n", .{ made, waiting, left, kept });
+            return error.TestExpectedLess;
+        }
+    }
+}
+
 test "wr11: a free refused while the C++ heap swept is made once the pump has run the sweeper's task - with no further collection" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
