@@ -51,6 +51,7 @@
 //! the embedder's v8::PageAllocator.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
 const runtime_options = @import("runtime_options");
@@ -1625,7 +1626,7 @@ pub const Engine = struct {
             interior(satellite_at, satellite_bucket_count * @sizeOf(Bucket), page),
             stateRange(page),
         };
-        std.mem.sort(StateRange, &ranges, {}, struct {
+        sorting.stable(StateRange, &ranges, {}, struct {
             fn lessThan(_: void, a: StateRange, b: StateRange) bool {
                 return a.start < b.start;
             }

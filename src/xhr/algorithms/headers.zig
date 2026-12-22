@@ -9,6 +9,7 @@
 //! - overrideMimeType() - Override response MIME type
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const xhr_root = @import("../root.zig");
 const XMLHttpRequestState = xhr_root.state_machine.XMLHttpRequestState;
@@ -183,7 +184,7 @@ pub fn getAllResponseHeaders(
     // Step 3: Sort using legacy-uppercased-byte less than
     // The sortAndCombine already sorts alphabetically, but XHR spec requires
     // legacy uppercased comparison for compatibility
-    std.mem.sort(
+    sorting.stable(
         fetch.internal.Header,
         sorted_headers.entries.items,
         {},

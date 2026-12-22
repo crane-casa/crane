@@ -39,6 +39,7 @@
 //! Spec: https://drafts.csswg.org/css-scoping-1/#flattening
 
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
@@ -1061,7 +1062,7 @@ pub const StyleEngine = struct {
             }
             i += 1;
         }
-        std.mem.sort(Owner, self.owners.items, self.orderSteps(), struct {
+        sorting.stable(Owner, self.owners.items, self.orderSteps(), struct {
             fn lessThan(steps: ?*usize, a: Owner, b: Owner) bool {
                 const na = instance_bridge.getNodeBase(a.element) orelse return false;
                 const nb = instance_bridge.getNodeBase(b.element) orelse return false;

@@ -15,6 +15,7 @@
 //! Crane draws nothing, so a damaged optional table harms nothing.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const bytes = @import("bytes.zig");
 const sfnt = @import("sfnt.zig");
@@ -406,7 +407,7 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
         try edges.append(allocator, .{ .at = h.offset, .start = 1 });
         try edges.append(allocator, .{ .at = end, .start = 0 });
     }
-    std.mem.sort(Edge, edges.items, {}, Edge.less);
+    sorting.stable(Edge, edges.items, {}, Edge.less);
     var open: i32 = 0;
     for (edges.items) |edge| {
         open += if (edge.start == 1) 1 else -1;

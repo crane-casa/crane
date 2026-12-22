@@ -18,6 +18,7 @@
 //! remote end leaves nothing a task or timer could reach.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -527,7 +528,7 @@ pub const ActionsRun = struct {
             if (self.keyTick(source_id, &.{.{ .up = 0xE008 }})) |f| return f;
         }
         // "Clear the modifier key state": the undo actions, sorted by key.
-        std.sort.pdq(u21, undo.items, {}, std.sort.asc(u21));
+        sorting.unstable(u21, undo.items, {}, std.sort.asc(u21));
         for (undo.items) |modifier| if (self.keyTick(source_id, &.{.{ .up = modifier }})) |f| return f;
         return null;
     }
