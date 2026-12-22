@@ -10259,6 +10259,7 @@ pub fn adoptExistingWrapperIn(info: *const v8.FunctionCallbackInfo, receiver: *v
         defer v8.v8_Value_Dispose(prototype);
         _ = v8.v8_Object_SetPrototypeV2(@ptrCast(wrapper), function_context, prototype);
     }
+    protocol_agents.countReadPath(info.getIsolate(), "receivers_set_aside");
     info.setReturnValue(wrapper);
     return true;
 }

@@ -257,6 +257,11 @@ pub const ReadPathCounts = struct {
     /// wrapper its node has, with no hold of the call's (engine.
     /// CallbackInterface.this_rooted).
     callback_receivers_lent: DebugCount = debug_zero,
+    /// GitHub #652: constructions whose result was a wrapper their own steps
+    /// had made for the instance (interface.adoptExistingWrapperIn), the
+    /// receiver V8 made for the call left for the collector: two objects for
+    /// one.
+    receivers_set_aside: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
