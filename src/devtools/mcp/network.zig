@@ -392,7 +392,11 @@ pub const Collector = struct {
 
     pub fn loadingFailed(self: *Collector, allocator: Allocator, params: std.json.ObjectMap) !void {
         const r = self.byRequestId(str(params.get("requestId"))) orelse return;
-        const copy = try allocator.dupe(u8, str(params.get("errorText")));
+        // Chrome names no error for a request a client's list refused, only
+        // the reason: the list says which error that is.
+        const named = str(params.get("errorText"));
+        const refused = named.len == 0 and params.get("blockedReason") != null;
+        const copy = try allocator.dupe(u8, if (refused) "net::ERR_BLOCKED_BY_CLIENT" else named);
         if (r.failure) |f| allocator.free(f);
         r.failure = copy;
         r.finished = true;
@@ -522,6 +526,23 @@ test "headers: lower-cased names, merged in place, multi-line values joined" {
     try std.testing.expectEqualStrings("text/html", headers.get("content-type").?);
     try std.testing.expectEqualStrings("a=1\n b=2", headers.get("set-cookie").?);
     try std.testing.expectEqualStrings("p, q", headers.get("x-two").?);
+}
+
+test "a request a client's blocked URLs refused reads net::ERR_BLOCKED_BY_CLIENT: the event names only the reason" {
+    const allocator = std.testing.allocator;
+    var collector: Collector = .{};
+    defer collector.deinit(allocator);
+    const sent = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"requestId":"1.1","loaderId":"L","frameId":"F","type":"Script","request":{"url":"http://a.test/ads.js","method":"GET","headers":{}}}
+    , .{});
+    defer sent.deinit();
+    try collector.requestWillBeSent(allocator, sent.value.object);
+    const failed = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"requestId":"1.1","type":"Script","errorText":"","canceled":false,"blockedReason":"inspector"}
+    , .{});
+    defer failed.deinit();
+    try collector.loadingFailed(allocator, failed.value.object);
+    try std.testing.expectEqualStrings("net::ERR_BLOCKED_BY_CLIENT", try collector.byRequestId("1.1").?.statusText(allocator));
 }
 
 test "redacted header lines: names kept, values off devtools-frontend's allowlist redacted" {
