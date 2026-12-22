@@ -130,13 +130,19 @@ pub fn find(list: []const Entry, interface_name: []const u8, operation: []const 
     return null;
 }
 
+/// What a model is made of: every source (pipeline.isEverySource), or some of
+/// them - one directory, a test's own files. One of some sources says nothing
+/// of an entry whose member or whose chain it does not have; in one of every
+/// source that entry is stale.
+pub const Sources = enum { every, some };
+
 /// Every entry against the whole model: its operation, its chain, and no
-/// member that takes an object of it. A model that has none of an entry's
-/// interfaces - a test's - says nothing of it.
-pub fn check(model: *const ir.IR, list: []const Entry) CheckError!void {
+/// member that takes an object of it.
+pub fn check(model: *const ir.IR, list: []const Entry, sources: Sources) CheckError!void {
     for (list) |entry| {
-        const interface = model.interfaces.get(entry.interface) orelse continue;
-        const operation = operationNamed(interface, entry.operation) orelse return refuse(entry, "it names no operation of its interface");
+        const named = if (model.interfaces.get(entry.interface)) |interface| operationNamed(interface, entry.operation) else null;
+        if (sources == .some and (named == null or !hasChain(model, entry.chain))) continue;
+        const operation = named orelse return refuse(entry, "it names no operation of its interface");
         if (entry.argument >= operation.arguments.len) return refuse(entry, "the operation has no such argument");
         if (operation.arguments[entry.argument].optional) return refuse(entry, "the argument it is of is optional");
         for (operation.arguments, 0..) |argument, i| {
@@ -151,9 +157,8 @@ pub fn check(model: *const ir.IR, list: []const Entry) CheckError!void {
     }
 }
 
-/// Every kept object against the whole model, as `check` checks a result. An
-/// entry whose attribute no interface of the model has says nothing.
-pub fn checkKept(model: *const ir.IR, list: []const Kept) CheckError!void {
+/// Every kept object against the whole model, as `check` checks a result.
+pub fn checkKept(model: *const ir.IR, list: []const Kept, sources: Sources) CheckError!void {
     for (list) |entry| {
         var interfaces = model.interfaces.iterator();
         var found = false;
@@ -167,7 +172,8 @@ pub fn checkKept(model: *const ir.IR, list: []const Kept) CheckError!void {
             } else false;
             if (!same) return refuseKept(entry, "the attribute is not [SameObject]");
         };
-        if (!found) continue;
+        if (sources == .some and (!found or !hasChain(model, entry.chain))) continue;
+        if (!found) return refuseKept(entry, "no interface has its attribute");
         if (chainFault(model, entry.chain)) |why| return refuseKept(entry, why);
         if (taker(model, entry.chain)) |member| {
             std.debug.print("codegen: held_results.zig: {s}.{s} answers an object with no instance, and {s} takes one\n", .{ entry.definer, entry.attribute, member });
@@ -179,6 +185,11 @@ pub fn checkKept(model: *const ir.IR, list: []const Kept) CheckError!void {
 fn refuseKept(entry: Kept, why: []const u8) CheckError {
     std.debug.print("codegen: held_results.zig: {s}.{s} cannot be a kept object: {s}\n", .{ entry.definer, entry.attribute, why });
     return error.HeldResult;
+}
+
+fn hasChain(model: *const ir.IR, chain: []const []const u8) bool {
+    for (chain) |name| if (!model.interfaces.contains(name)) return false;
+    return true;
 }
 
 /// What is wrong with `chain` as an interface and its whole ancestry, or null.

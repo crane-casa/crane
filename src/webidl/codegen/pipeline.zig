@@ -363,8 +363,10 @@ pub fn processFilesWith(
     try ir.checkIncludeRemovals();
     // The objects with no native half (held_results.zig): their interfaces'
     // ancestry, and no member that takes one.
-    try held_results.check(&ir, &held_results.entries);
-    try held_results.checkKept(&ir, &held_results.kept);
+    // Every source is given to a run that may remove what it did not make.
+    const given: held_results.Sources = if (stale == .remove) .every else .some;
+    try held_results.check(&ir, &held_results.entries, given);
+    try held_results.checkKept(&ir, &held_results.kept, given);
 
     // Stage 1.6: every inline union, in every position, becomes a named union
     // typedef (argument_unions.zig) - after the includes, so an includer's

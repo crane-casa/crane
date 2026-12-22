@@ -128,7 +128,7 @@ test "a kept attribute is a row of kept_objects wherever its mixin is included, 
         \\Sheet includes Viewed;
     );
     defer parsed.deinit();
-    try held_results.checkKept(&parsed.model, &kept_list);
+    try held_results.checkKept(&parsed.model, &kept_list, .every);
     const sheet = try parsed.members("Sheet");
     var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
     defer buffer.deinit();
@@ -172,24 +172,37 @@ test "a kept object is refused when its attribute can change, or can be another 
         var parsed = try Parsed.of(try std.fmt.bufPrint(&buffer, "{s}{s} interface Sheet {{ }}; Sheet includes Viewed;", .{ plain, idl }));
         defer parsed.deinit();
         errdefer std.debug.print("accepted: {s}\n", .{idl});
-        try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &kept_list));
+        try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &kept_list, .every));
     }
-    // A model whose interfaces have no such attribute: nothing to say.
-    var parsed = try Parsed.of(plain);
+}
+
+test "a model of some of the sources says nothing of an entry it has not all of; in one of every source the entry is stale" {
+    for ([_][]const u8{
+        "interface Page { };",
+        // The interface without the operation, as a fixture's Window has it.
+        "interface Page { }; interface Desk { undefined close(); };",
+        // The operation and the attribute, with part of the chain.
+        "interface Page { }; interface View { }; interface Desk { View readView(Page page); }; interface mixin Viewed { [SameObject] readonly attribute View view; }; interface Sheet { }; Sheet includes Viewed;",
+    }) |idl| {
+        var parsed = try Parsed.of(idl);
+        defer parsed.deinit();
+        errdefer std.debug.print("{s}\n", .{idl});
+        try held_results.check(&parsed.model, &list, .some);
+        try held_results.checkKept(&parsed.model, &kept_list, .some);
+        try testing.expectError(error.HeldResult, held_results.check(&parsed.model, &list, .every));
+        try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &kept_list, .every));
+    }
+    // What it has all of is held to the same rules.
+    var parsed = try Parsed.of(plain ++ "interface Taker { undefined take(View view); };");
     defer parsed.deinit();
-    try held_results.checkKept(&parsed.model, &kept_list);
+    try testing.expectError(error.HeldResult, held_results.check(&parsed.model, &list, .some));
 }
 
 test "an entry is refused when its chain, its argument or its result is not the IDL's, and when a member takes such an object" {
-    const good = [_][]const u8{
-        plain,
-        // None of its interfaces: nothing to say.
-        "interface Page { };",
-    };
-    for (good) |idl| {
-        var parsed = try Parsed.of(idl);
+    {
+        var parsed = try Parsed.of(plain);
         defer parsed.deinit();
-        try held_results.check(&parsed.model, &list);
+        try held_results.check(&parsed.model, &list, .every);
     }
     const bad = [_][]const u8{
         // The chain ends below the ancestry's root, or is not it.
@@ -217,10 +230,10 @@ test "an entry is refused when its chain, its argument or its result is not the 
         var parsed = try Parsed.of(idl);
         defer parsed.deinit();
         errdefer std.debug.print("accepted: {s}\n", .{idl});
-        try testing.expectError(error.HeldResult, held_results.check(&parsed.model, &list));
+        try testing.expectError(error.HeldResult, held_results.check(&parsed.model, &list, .every));
     }
     // A readonly attribute answers one: an object with an instance.
     var reads = try Parsed.of(plain ++ "interface Reader { readonly attribute View view; };");
     defer reads.deinit();
-    try held_results.check(&reads.model, &list);
+    try held_results.check(&reads.model, &list, .every);
 }
