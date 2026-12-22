@@ -21,6 +21,7 @@ const std = h.std;
 const testing = h.testing;
 const dom = h.dom;
 const runtime = h.runtime;
+const engine = h.engine;
 const give_up = @import("give_up");
 
 const plain_teardown = dom.plain_teardown;
@@ -256,4 +257,48 @@ fn insideACallback() !void {
 
 test "node650: elements a listener made and dropped are all freed" {
     try h.onFreshThread(insideACallback);
+}
+
+/// A native walk that holds the agent's teardowns while a collection finds fifty lone nodes dead.
+const Walk = struct {
+    page: h.Page,
+    before: runtime.gc.DeferredTeardown.Books = .{},
+    after: runtime.gc.DeferredTeardown.Books = .{},
+    /// Live nodes when the hold ended.
+    live: usize = 0,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Walk = @ptrCast(@alignCast(data.?));
+        const realm = self.page.browser.getRealm() orelse return;
+        const agent = self.page.browser.getAgent() orelse return;
+        self.before = booksOf(self.page);
+        {
+            const hold = engine.holdTeardowns(realm);
+            defer hold.release();
+            engine.requestGarbageCollection(agent);
+        }
+        self.after = booksOf(self.page);
+        self.live = liveNodes(self.page);
+    }
+};
+
+fn atAWalksEnd() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try settle(page);
+    const live = liveNodes(page);
+    try page.run("globalThis.keep = []; for (let i = 0; i < 50; i++) keep.push(document.createElement('div'));");
+    try page.run("globalThis.keep = null;");
+    var walk: Walk = .{ .page = page };
+    try engine.runInRealm(page.browser.getRealm() orelse return error.NoRealm, Walk.run, &walk);
+    // Let go of, and still there: the walk's caller may have one in hand.
+    try testing.expectEqual(live + 50, walk.live);
+    try testing.expectEqual(walk.before.freed_lone, walk.after.freed_lone);
+    try testing.expectEqual(@as(u64, 50), walk.after.queued - walk.before.queued);
+    try settle(page);
+    try testing.expectEqual(live, liveNodes(page));
+}
+
+test "node650: the end of a walk that held the teardowns frees nothing: what its collection found dead is queued" {
+    try h.onFreshThread(atAWalksEnd);
 }

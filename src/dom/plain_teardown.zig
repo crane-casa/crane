@@ -532,6 +532,10 @@ pub const Difference = enum {
     live_nodes,
     /// A block of the Browser's heap was freed.
     freed_block,
+    /// An engine object is bound to the node in some world: the chain would sever it.
+    wrapper,
+    /// An observer observes the node, which the chain would tell it.
+    observers,
 };
 pub const Differences = std.EnumSet(Difference);
 
@@ -563,6 +567,10 @@ pub fn chainDifferences(node: *NodeBase) Differences {
     const kept_counts: ?refcount.DocumentCounts = if (counts) |c| c.* else null;
     const kept_live = instance_bridge.entryCount(scope);
     const heap = scope.existingHeapEngine();
+
+    // What the chain tells others of, and leaves no trace of here.
+    if (engine.hasWrapper(instance)) differences.insert(.wrapper);
+    if (@import("intersection_targets.zig").isObserved(instance)) differences.insert(.observers);
 
     // A detached root's leaving its document can queue the document's own teardown: `freeRoot`
     // tells it, once.

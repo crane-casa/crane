@@ -26,6 +26,8 @@ const runtime = @import("runtime");
 
 pub const Implementation = struct {
     target_destroyed: *const fn (node: *runtime.Instance) void,
+    /// Whether an observer of the interface observes `node` now.
+    observes: *const fn (node: *runtime.Instance) bool,
 };
 
 /// The observer interfaces' steps: IntersectionObserver's and
@@ -47,6 +49,14 @@ pub fn install(impl: Implementation) void {
 pub fn noteObserved(target: *runtime.Instance) void {
     const node = @import("node_base.zig").ofLiveNode(target) orelse return;
     node.traces_held.observed = true;
+}
+
+/// Whether any observer observes `node`: what its teardown would tell them. A
+/// Debug build asks it of each node freed without one (dom.plain_teardown's
+/// audit).
+pub fn isObserved(node: *runtime.Instance) bool {
+    for (implementation.read().slice()) |impl| if (impl.observes(node)) return true;
+    return false;
 }
 
 /// `node` is being torn down. Nothing happens before any observer exists.

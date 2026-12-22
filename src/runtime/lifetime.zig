@@ -202,8 +202,9 @@ pub fn wrapperReleased(target: *anyopaque) void {
 /// counts stops before one whose release may run more than counting (a
 /// document's), which the caller lets go by itself. It does each without a
 /// call back here, and an object that nothing else holds it may free at once
-/// where `queue`, the agent's, would free it at this same safe point. 0 with
-/// no owner installed. Never inside a collection; on the agent's thread.
+/// where `queue`, the agent's, would free it at this same safe point; a caller
+/// that is at none gives no queue. 0 with no owner installed. Never inside a
+/// collection; on the agent's thread.
 pub fn releaseDead(dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize {
     const release_dead = hooks.read().release_dead orelse return 0;
     return release_dead(dead, queue);

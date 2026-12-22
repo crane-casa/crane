@@ -282,11 +282,18 @@ pub const Registry = struct {
     worlds: ?*const @import("protocol_worlds.zig").AgentWorlds = null,
 
     /// Release what the collections recorded - unless a walk holds the
-    /// agent's teardowns: its last resume drains (`drainOf`).
-    pub fn drain(self: *Registry) void {
+    /// agent's teardowns: its last resume drains (`drainOf`). `at` says
+    /// whether a node nothing holds any more may be freed on the way
+    /// (runtime.lifetime.releaseDead): at the agent's own safe point, where
+    /// its queue of dead trees frees too; never where a walk just ended, whose
+    /// caller may still use what the walk found.
+    fn drain(self: *Registry, at: enum { safe_point, walks_end }) void {
         if (self.ended) return;
         if (self.holds) |holds| if (holds.count != 0) return;
-        const queue = if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null;
+        const queue = switch (at) {
+            .safe_point => if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null,
+            .walks_end => null,
+        };
         while (self.released.items.len != 0) {
             // Those that only count, together, by the owner of the counts.
             const let_go = runtime.lifetime.releaseDead(self.released.items, queue);
@@ -493,7 +500,7 @@ fn endedCallback(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) 
 /// `runQueuedFinalizers` -> `drainNodeWrappers`): the agent's drain.
 fn drainCallback(raw_registry: ?*anyopaque) callconv(.c) void {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry.?));
-    registry.drain();
+    registry.drain(.safe_point);
 }
 
 /// The registry's end, at the start of v8_Isolate_Dispose (the isolate and
@@ -511,7 +518,7 @@ fn endCallback(raw_registry: ?*anyopaque) callconv(.c) void {
 /// `isolate`'s drain, after a walk's last resume (engine.resumeTeardowns).
 pub fn drainOf(isolate: *ffi.Isolate) void {
     const registry = registryOf(isolate) orelse return;
-    registry.drain();
+    registry.drain(.walks_end);
 }
 
 /// A wrap `adopt` made, held strongly by the binding's box until `arm`.
