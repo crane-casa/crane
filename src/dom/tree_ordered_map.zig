@@ -855,7 +855,7 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     return .{ .found = answer.first };
 }
 
-/// What a selector query's ID path (dom.selector_matching `IdPlan`, lane
+/// What a selector query's ID path (dom.selector_matching `forEachById`, lane
 /// perf2) reads of one ID in a tree scope: how many of its elements have the
 /// ID, the first in tree order, and - asked for, with several - all of them
 /// in tree order (Blink's TreeScope GetAllElementsById), borrowed until the
@@ -1350,10 +1350,10 @@ pub fn queryContext(document: *runtime.Instance) ?QueryContext {
 /// Borrowed until the tree next changes; the caller runs no script while it
 /// reads it.
 pub fn queryIndex(document: *runtime.Instance) ?*query_index.Index {
-    const version = live_collections.treeVersion(document) orelse return null;
+    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
     const caches = queryCaches(document) orelse return null;
     const maps = documentMaps(document) orelse return null;
-    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), version);
+    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), counts.version.tree, counts.referencing_nodes);
 }
 
 /// `document`'s image maps at its current tree version (dom.image_maps;
@@ -1420,6 +1420,18 @@ pub const QueryStats = struct {
     fast_all: usize = 0,
     fast_filtered: usize = 0,
     general: usize = 0,
+    /// querySelector and querySelectorAll candidates whose combinators the
+    /// query's chain walked (selector_matching.QueryChain), and those an
+    /// ancestor's remembered answer decided.
+    chained: usize = 0,
+    remembered: usize = 0,
+    /// The elements their walks visited, and those the making of the query
+    /// index's lists did (dom.query_index).
+    visited: usize = 0,
+    listed: usize = 0,
+    /// The querySelector calls that walked a few elements before they looked
+    /// for a list (selector.cache.QueryPlan.ends_early).
+    walked_first: usize = 0,
 };
 
 /// Debug builds: `document`'s query counts so far (zeros otherwise).
