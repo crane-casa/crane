@@ -170,18 +170,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
 pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
     if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
     const instance = Event.init(realm.allocator, realm) catch return error.AskGeneric;
-    const internal = createInternal(instance) catch {
-        runtime.gc.releaseFailedConstruction(instance);
-        return error.AskGeneric;
-    };
-    // Step 1, and "inner event creation steps" 2 and 3. Every other attribute is as a new State has it: false, null, 0.
-    internal.initialized_flag = true;
-    const state = instance.getState(State);
-    const kept = internal.type_storage[0..event_type.len];
-    std.mem.copyForwards(u8, kept, event_type.bytes());
-    state.own.type = runtime.DOMString.initInterned(kept);
-    state.own.returnValue = true;
-    state.own.timeStamp = performance_timeline.now(realm) orelse 0;
+    event_construction.startPlainly(State, State, realm, instance, event_type);
     return instance;
 }
 

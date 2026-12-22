@@ -172,7 +172,7 @@ pub const entries = [_]Entry{
 };
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
-pub const constructors = [_][]const u8{"Event"};
+pub const constructors = [_][]const u8{ "Event", "CustomEvent" };
 
 pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
     for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
@@ -549,5 +549,5 @@ test "a constructor is direct when its one required argument is a string" {
     try testing.expect(constructorRefusal(&.{.{ .arguments = &maybe }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &two }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &name, .extAttrs = &html }}) != null);
-    try testing.expect(hasConstructor(&constructors, "Event") and !hasConstructor(&constructors, "Node"));
+    try testing.expect(hasConstructor(&constructors, "Event") and hasConstructor(&constructors, "CustomEvent") and !hasConstructor(&constructors, "Node"));
 }

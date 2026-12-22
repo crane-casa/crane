@@ -14,6 +14,14 @@
 //! destruction chain: for a level that says nothing, one kept in a block of its own (which has to be freed), one with a
 //! mixin's fields (nobody answers for them), a hand-written State, and a counted type, whose end is its counts'.
 //!
+//! What a level holds of the engine's, one cell that nothing else names - a CustomEvent's detail - is no reason to say
+//! false, when the level says how it is let go of:
+//!
+//!     pub fn letGo(state: anytype) void
+//!
+//! called once every level has said true, on the agent's thread and outside a collection. It runs no script, frees nothing
+//! of the heap's, and leaves the State as one that never held anything: the Debug build's chain comes after it.
+//!
 //! A level that is given a field is asked about it by the compiler: an answer begins with the fields it was written for
 //! (`knowsFields`). And a Debug build runs the chain beside every plain end, and fails when that gives a block back.
 
@@ -35,12 +43,14 @@ pub fn knowsFields(comptime T: type, comptime names: []const []const u8) void {
 }
 
 /// The VTable's `ends_plainly` for an interface whose generated State is `State`.
-pub fn endsPlainlyOf(comptime State: type) ?*const fn (*const Instance) bool {
+pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance) bool {
     if (comptime !everyLevelAnswers(State)) return null;
     return &struct {
-        fn ends(instance: *const Instance) bool {
-            const state: *const State = @ptrCast(@alignCast(instance.state));
-            return levelsEnd(State, state);
+        fn ends(instance: *Instance) bool {
+            const state: *State = @ptrCast(@alignCast(instance.state));
+            if (!levelsEnd(State, state)) return false;
+            levelsLetGo(State, state);
+            return true;
         }
     }.ends;
 }
@@ -49,6 +59,14 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*const Instance) bool {
 inline fn levelsEnd(comptime State: type, state: *const State) bool {
     if (comptime @FieldType(State, "base") != void) if (!levelsEnd(@FieldType(State, "base"), &state.base)) return false;
     return State.internal_state.?.endsPlainly(state);
+}
+
+/// The derived level's first, as the destruction chain goes.
+inline fn levelsLetGo(comptime State: type, state: *State) void {
+    const Internal = State.internal_state.?;
+    // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's declares letGo pub, every other one has none
+    if (comptime @hasDecl(Internal, "letGo")) Internal.letGo(state);
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base);
 }
 
 fn everyLevelAnswers(comptime State: type) bool {
