@@ -720,7 +720,10 @@ LOSS_KEYS = {
     'upstream-test-change': {'wpt.before', 'wpt.after'},
     'fixed': {'commit', 'test', 'repro'},
     'timing-bound': {'tick_us', 'gap_us', 'pass_rate', 'condition', 'measured_at', 'paths'},
+    'test-bug': {'upstream', 'issue', 'control', 'subtest.1'},
 }
+# A test-bug entry lists every subtest the bug can fail: subtest.1, subtest.2, ...
+SUBTEST_KEY = re.compile(r'subtest\.[1-9][0-9]*')
 # A timing-bound entry's resolved state (lane gatefix2, [ruling gatefix2-4]): the three
 # together or none. A fix that takes the sub-tick gap out of the result (resolved_by, merged)
 # ends what the entry explains: like a `fixed` entry, it explains a loss only in a generation
@@ -798,6 +801,20 @@ def timing_bound_for(path, generation, dispositions):
     """The latest timing-bound entry for `path` recorded at or before `generation`."""
     entries = [e for (p, g), e in dispositions.items()
                if p == path and g <= generation and e['kind'] == 'timing-bound']
+    return max(entries, key=lambda e: int(e['generation'])) if entries else None
+
+
+# The `test-bug` kind (lane mg733, 2026-12-21; GitHub #375): a bug in the test itself,
+# filed upstream, that fails one of its subtests by chance - modulepreload-referrerpolicy
+# draws each subtest's id from 1,000 values, and two that draw the same one read each
+# other's referrer. It names the upstream issue, Crane's issue, Crane's corrected copy of
+# the test (the control: a real loss fails it too) and every subtest the bug can fail. It
+# explains a loss of ONE subtest, in its own generation and every later one; two at once
+# are not that chance. tools/merge_gate.zig reads the same entries.
+def test_bug_for(path, generation, dispositions):
+    """The latest test-bug entry for `path` recorded at or before `generation`."""
+    entries = [e for (p, g), e in dispositions.items()
+               if p == path and g <= generation and e['kind'] == 'test-bug']
     return max(entries, key=lambda e: int(e['generation'])) if entries else None
 
 
@@ -922,11 +939,13 @@ def parse_loss_dispositions(text, worklist, repo=None):
         generation = int(values['generation'])
         kind = values['kind']
         if kind not in LOSS_KEYS:
-            error('kind must be flake, user-ruling, upstream-test-change, fixed or timing-bound')
+            error('kind must be flake, user-ruling, upstream-test-change, fixed, timing-bound or test-bug')
         required = common | LOSS_KEYS[kind]
         for key in sorted(required - values.keys()):
             error(f'missing "{key}" for {kind}')
         optional = RESOLVED_KEYS if kind == 'timing-bound' else set()
+        if kind == 'test-bug':
+            optional = {k for k in values if SUBTEST_KEY.fullmatch(k)}
         for key in sorted(values.keys() - required - optional):
             error(f'key "{key}" is not evidence for {kind}')
         if kind == 'flake':
@@ -965,6 +984,16 @@ def parse_loss_dispositions(text, worklist, repo=None):
                 error('repro: before must show the bug (at least one failure)')
             if af * br >= bf * ar:
                 error('repro: after must fail less often than before')
+        elif kind == 'test-bug':
+            if not re.fullmatch(r'https://github\.com/web-platform-tests/wpt/issues/[1-9][0-9]*', values['upstream']):
+                error('upstream must be the web-platform-tests issue that reports the test bug')
+            if not re.fullmatch(r'#[1-9][0-9]*', values['issue']):
+                error("issue must be Crane's issue for it (#<number>)")
+            if not values['control'].startswith('crane/') or values['control'] not in in_worklist:
+                error("control must be Crane's corrected copy of the test, a crane/ path in the worklist")
+            names = [k for k in values if SUBTEST_KEY.fullmatch(k)]
+            if {f'subtest.{n}' for n in range(1, len(names) + 1)} != set(names):
+                error('the subtests are numbered from 1, without a gap')
         elif kind == 'timing-bound':
             if not re.fullmatch(r'[1-9][0-9]*', values['tick_us']):
                 error('tick_us must be the coarsening tick in microseconds (a positive integer)')
@@ -1053,7 +1082,7 @@ def parse_loss_dispositions(text, worklist, repo=None):
         key, value = (part.strip() for part in line.split('=', 1))
         if cur is None:
             raise LossDispositionError(f'line {n}: "{key}" before any [path]')
-        if key not in allowed:
+        if key not in allowed and not SUBTEST_KEY.fullmatch(key):
             raise LossDispositionError(f'line {n}: unknown key "{key}"')
         if key in cur['values']:
             raise LossDispositionError(f'line {n}: "{key}" given twice')
@@ -1084,6 +1113,10 @@ def loss_disposition(generation, loss, dispositions, head=None, repo=None):
     if entry is None:
         # A timing-bound entry also explains every later generation's loss of its path.
         entry = timing_bound_for(loss['path'], generation, dispositions)
+        # So does a test-bug entry, for the loss of one subtest.
+        entry = entry or test_bug_for(loss['path'], generation, dispositions)
+    if entry and entry['kind'] == 'test-bug' and loss['before'] - loss['after'] != 1:
+        return None
     if entry and entry['kind'] == 'upstream-test-change':
         # A disposition for different (or unidentified) snapshots explains nothing.
         if (entry['wpt.before'], entry['wpt.after']) != (loss.get('before_revision'), loss.get('after_revision')):
@@ -6016,6 +6049,58 @@ def _check_crane_tests():
         CRASHTESTS = saved
 
 
+_TEST_BUG_ENTRY = """[a.html]
+generation = 240
+kind = test-bug
+why = two tests of the file can draw one id
+upstream = https://github.com/web-platform-tests/wpt/issues/1
+issue = #375
+control = crane/a-unique.html
+subtest.1 = a sends one
+subtest.2 = b sends two
+"""
+
+
+def _check_test_bug_disposition():
+    """A bug in the test itself, filed upstream (lane mg733, GitHub #375): the entry names
+    the issue, Crane's corrected copy and the subtests it can fail. It explains a loss of
+    ONE subtest of the path, in its generation and every later one."""
+    wl = ['a.html', 'crane/a-unique.html']
+    parsed = parse_loss_dispositions(_TEST_BUG_ENTRY, wl)
+    entry = parsed[('a.html', 240)]
+    assert entry['subtest.2'] == 'b sends two'
+
+    def invalid(text, needle):
+        try:
+            parse_loss_dispositions(text, wl)
+        except LossDispositionError as err:
+            assert needle in str(err), (needle, str(err))
+            return
+        raise AssertionError('accepted invalid test-bug disposition: ' + needle)
+
+    for key in ('upstream', 'issue', 'control', 'subtest.1'):
+        invalid('\n'.join(l for l in _TEST_BUG_ENTRY.splitlines() if not l.startswith(key + ' =')),
+                f'missing "{key}" for test-bug')
+    invalid(_TEST_BUG_ENTRY.replace('https://github.com/web-platform-tests/wpt/issues/1', 'soon'), 'upstream must be')
+    invalid(_TEST_BUG_ENTRY.replace('#375', '375'), 'issue must be')
+    invalid(_TEST_BUG_ENTRY.replace('crane/a-unique.html', 'crane/none.html'), 'control must be')
+    invalid(_TEST_BUG_ENTRY.replace('crane/a-unique.html', 'a.html'), 'control must be')
+    invalid(_TEST_BUG_ENTRY.replace('subtest.2', 'subtest.3'), 'numbered from 1')
+    invalid(_TEST_BUG_ENTRY.replace('subtest.2', 'subtest.x'), 'unknown key')
+    invalid(_LOSS_FIXTURE + 'subtest.1 = x\n', 'not evidence for flake')
+
+    one = {'path': 'a.html', 'before': 7, 'after': 6, 'best': 7}
+    assert loss_disposition(240, one, parsed) == entry
+    assert loss_disposition(247, one, parsed) == entry
+    assert loss_disposition(239, one, parsed) is None
+    # Two subtests at once are no id drawn twice.
+    assert loss_disposition(247, dict(one, after=5), parsed) is None
+    assert loss_disposition(240, dict(one, after=5), parsed) is None
+    # The latest entry for the path decides, whatever its kind.
+    later = parse_loss_dispositions(_TEST_BUG_ENTRY + _TEST_BUG_ENTRY.replace('240', '244'), wl)
+    assert loss_disposition(245, one, later)['generation'] == '244'
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         _check_production_journal_only()
@@ -6042,6 +6127,7 @@ if __name__ == '__main__':
         _check_fixed_disposition()
         _check_timing_bound_disposition()
         _check_timing_bound_resolved()
+        _check_test_bug_disposition()
         _check_upstream_test_change()
         _check_flaky_count()
         _check_retry_counts()

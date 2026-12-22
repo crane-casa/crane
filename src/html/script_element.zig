@@ -306,7 +306,8 @@ pub const State = struct {
 pub fn parserPosition(document: *runtime.Instance) ?engine.SourcePosition {
     const stream = @import("dom").document_internals.getInputStreamManager(document) orelse return null;
     const tokenizer = stream.tokenizer orelse return null;
-    return .{ .line = tokenizer.input.line, .column = tokenizer.input.column };
+    const at = tokenizer.input.location();
+    return .{ .line = at.line, .column = at.column };
 }
 
 /// What HTMLScriptElement supplies: an HTML script element's state, or null
