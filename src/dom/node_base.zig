@@ -1077,26 +1077,51 @@ pub const NodeBase = extern struct {
     /// head is a block of its own that the rare block points at, made with
     /// the node's first registration and kept until its teardown.
     pub fn appendRegisteredObserver(self: *NodeBase, registered: RegisteredObserverType) error{OutOfMemory}!*RegisteredObserverType {
+        const record = try self.satelliteAllocator().create(ObserverRegistration);
+        errdefer self.satelliteAllocator().destroy(record);
+        record.* = .{ .registered = registered };
+        try self.linkRegisteredObserver(record);
+        return &record.registered;
+    }
+
+    /// Append `record`, whose memory is its observer's, to the node's
+    /// registered observer list (node650, GitHub #650: an observer's first
+    /// registration is in its own block). It stays where it is until it is
+    /// out of the list again (`unlinkRegisteredObserver`): its observer takes
+    /// it out before that block goes, and the node when it goes itself
+    /// (dom.observer_registrations.releaseList). In the DOM's memory it counts
+    /// with the node's, as one of the node's own does.
+    pub fn linkRegisteredObserver(self: *NodeBase, record: *ObserverRegistration) error{OutOfMemory}!void {
         // Every registration - observe()'s and a removal's transient copy -
         // tells its node document that observers may be asked for
         // (DocumentBits.mutation_observers_seen; never cleared).
         if (if (self.node_type == DOCUMENT_NODE) self else self.documentBase()) |document| document.documentBits().mutation_observers_seen = true;
         const list = try rare_data.ensureOwn(self.rareContext(), &self.rare, .registered_observers);
-        const record = try self.satelliteAllocator().create(ObserverRegistration);
-        record.* = .{ .registered = registered };
         list.append(&record.link);
         if (self.domMemory()) |memory| memory.add(@sizeOf(ObserverRegistration));
-        return &record.registered;
     }
 
-    /// Remove `registered` - one of this node's - from its registered
-    /// observer list and free its record. Constant time.
-    pub fn removeRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
+    /// Take `registered` - one of this node's - out of its registered
+    /// observer list; its record stays whose it is. Constant time.
+    pub fn unlinkRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
         const list = rare_data.get(self.rare, .registered_observers).?;
         const record: *ObserverRegistration = @fieldParentPtr("registered", registered);
         list.remove(&record.link);
-        self.satelliteAllocator().destroy(record);
         if (self.domMemory()) |memory| memory.sub(@sizeOf(ObserverRegistration));
+    }
+
+    /// Free the record of `registered`, which `appendRegisteredObserver` made
+    /// on this node and which is in its list no more.
+    pub fn freeRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
+        const record: *ObserverRegistration = @fieldParentPtr("registered", registered);
+        self.satelliteAllocator().destroy(record);
+    }
+
+    /// Remove `registered` - one of this node's, of `appendRegisteredObserver`
+    /// - from its registered observer list and free its record. Constant time.
+    pub fn removeRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
+        self.unlinkRegisteredObserver(registered);
+        self.freeRegisteredObserver(registered);
     }
 
     /// The one write of `parent_node` (WebKit `Node::setParentNode`): the
