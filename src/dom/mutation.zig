@@ -42,6 +42,7 @@ const engine = @import("engine");
 const node_document = @import("node_document.zig");
 const element_attributes = @import("element_attributes.zig");
 const range_boundaries = @import("range_boundaries.zig");
+const child_index = @import("child_index.zig");
 const custom_elements = @import("custom_elements.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const heading_offsets = @import("heading_offsets.zig");
@@ -760,23 +761,6 @@ fn isCharacterData(node: anytype) bool {
         node_type == PROCESSING_INSTRUCTION_NODE;
 }
 
-/// DOM 4.2.1: the index of `child` in its parent - its number of preceding
-/// siblings (a walk: NodeBase.index) - or null when it has no parent.
-fn getChildIndex(child: anytype) ?usize {
-    if (child.parent_node == null) return null;
-    const child_node: *const NodeBase = @ptrCast(child);
-    return child_node.index();
-}
-
-/// Whether `doc` has live ranges: an index is counted for them only
-/// (DOM insert step 5, remove steps 4-7), as Blink does.
-fn hasLiveRanges(doc: anytype) bool {
-    const doc_instance: *runtime.Instance = @ptrCast(@alignCast(doc));
-    if (!documentBitsOf(doc_instance).live_ranges_seen) return false;
-    const ranges = document_internals.liveRanges(doc_instance) orelse return false;
-    return !ranges.isEmpty();
-}
-
 /// The flags of `document`, a node document `nodeDocument` answered (NodeBase.DocumentBits):
 /// read from its own NodeBase, with no lookup of its Document state. Until a live range or a
 /// NodeIterator was ever registered with it, the steps that walk them have nothing to find (lane
@@ -1383,12 +1367,8 @@ fn insertWithBuffer(
 
     // Step 5: If child is non-null, update live ranges: for each live range
     // whose start/end node is parent and offset > child's index, increase
-    // the offset by count. The index is counted only when there are any.
-    if (child) |c| if (around.seen.live_ranges_seen) {
-        if (nodeDocument(parent)) |doc| {
-            if (hasLiveRanges(doc)) updateRangesForInsertionWithCount(doc, parent, getChildIndex(c) orelse 0, count);
-        }
-    };
+    // the offset by count.
+    if (child) |c| if (around.seen.live_ranges_seen) runLiveRangeInsertSteps(parent_node, @ptrCast(c), count);
 
     // Step 6: Let previousSibling be child's previous sibling or parent's last child if child is null
     const previousSibling: ?*NodeBase = if (child) |c| c.previousSibling() else parent.lastChild();
@@ -1970,7 +1950,7 @@ fn removeHeldMoving(
     var around: Around = .of(parent_node);
 
     // Step 3: Run the live range pre-remove steps
-    if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(node);
+    if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
 
     // Step 4: For each NodeIterator, run pre-remove steps
     if (around.seen.node_iterators_seen) runNodeIteratorPreRemoveSteps(node);
@@ -2282,11 +2262,7 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // 18. "If child is non-null": "For each live range whose start node is
     // newParent and start offset is greater than child's index: increase its
     // start offset by 1", and the same for end nodes and end offsets.
-    if (child) |c| {
-        // The index is counted only when there are live ranges (insert's
-        // step 5 does the same).
-        if (nodeDocument(new_parent)) |doc| if (hasLiveRanges(doc)) updateRangesForInsertion(doc, new_parent, getChildIndex(c) orelse 0);
-    }
+    if (child) |c| runLiveRangeInsertSteps(new_parent, c, 1);
 
     // 19. "Let newPreviousSibling be child's previous sibling if child is
     // non-null, and newParent's last child otherwise."
@@ -2493,90 +2469,144 @@ fn holdTeardownsFor(document: *runtime.Instance) engine.TeardownHold {
     return engine.holdTeardowns(document.ctx);
 }
 
-/// Helper: Run live range pre-remove steps
-/// Spec: https://dom.spec.whatwg.org/#concept-node-remove steps 4-7
+/// One pass over a document's live ranges for the steps of "insert" and
+/// "remove", which find a boundary point to move in few of them, or in none.
+///
+/// Moving one is Range's (dom.range_boundaries): it redraws the edge that
+/// keeps the boundary's node, and tells the selection the range is of - engine
+/// calls, which can start a collection whose prologue tears down the ranges
+/// collected before it, each leaving this list under the pass
+/// (live_range_list.zig; lane rangeuaf). So before the first one the pass joins
+/// the list's walks and holds teardowns (`moving`). Until then it only reads,
+/// and a pass that moves nothing does neither (lane ins653).
+const RangePass = struct {
+    document: *runtime.Instance,
+    ranges: *document_internals.LiveObjects,
+    live: *const range_boundaries.LiveRange,
+    walk: document_internals.LiveObjects.Walk,
+    hold: ?engine.TeardownHold = null,
+
+    /// Null for a document with no live range.
+    inline fn of(document: *runtime.Instance) ?RangePass {
+        if (!documentBitsOf(document).live_ranges_seen) return null;
+        const ranges = document_internals.liveRanges(document) orelse return null;
+        if (ranges.isEmpty()) return null;
+        return .{ .document = document, .ranges = ranges, .live = range_boundaries.liveRange() orelse return null, .walk = ranges.unlistedWalk() };
+    }
+
+    /// Before each boundary point that is moved.
+    inline fn moving(self: *RangePass) void {
+        if (self.hold == null) self.join();
+    }
+
+    noinline fn join(self: *RangePass) void {
+        self.hold = holdTeardownsFor(self.document);
+        self.ranges.joinWalk(&self.walk);
+    }
+
+    inline fn end(self: *RangePass) void {
+        const hold = self.hold orelse return;
+        self.ranges.endWalk(&self.walk);
+        hold.release();
+    }
+};
+
+/// The index of a child, looked for when a step first needs it: a pass over
+/// ranges whose boundaries are all in other nodes needs none (Blink's
+/// RangeBoundaryPoint keeps the child before a boundary and counts its offset
+/// when script asks for it, so its steps never do).
+const AskedIndex = struct {
+    parent: *NodeBase,
+    child: *NodeBase,
+    found: ?u32 = null,
+
+    inline fn get(self: *AskedIndex) u32 {
+        return self.found orelse self.find();
+    }
+
+    noinline fn find(self: *AskedIndex) u32 {
+        const index = child_index.indexOf(self.parent, self.child);
+        self.found = index;
+        return index;
+    }
+};
+
+/// DOM "remove" steps 4 to 7 for `node`, which is still its parent's child: a
+/// boundary point inside node goes to node's place in its parent, and one after
+/// that place in the parent moves down by one.
+///
+/// Spec: https://dom.spec.whatwg.org/#live-range-pre-remove-steps
 ///
 /// Each live range's boundary points are read once, through Range's
-/// dom.range_boundaries steps, and kept current here as steps 4 and 5 move
-/// them: Range's setters change nothing else, so steps 6 and 7 read what the
-/// range now holds.
-///
-/// The ranges are walked through a cursor, never a slice: setting a
-/// boundary redraws the range's edge to its node, an engine call that can
-/// start a collection, and the collection's prologue tears down the ranges
-/// collected before it - each leaving this list mid-walk
-/// (live_range_list.zig; lane rangeuaf).
-fn runLiveRangePreRemoveSteps(node: anytype) void {
-    // Get the node's document to access the list of live ranges
-    const doc_instance = nodeDocument(node) orelse return;
-    if (!documentBitsOf(doc_instance).live_ranges_seen) return;
-
-    // The document's live ranges
-    const ranges = document_internals.liveRanges(doc_instance) orelse return;
-    if (ranges.isEmpty()) return;
-
-    // Get the parent and index for updating boundary points (a walk: only
-    // when there are live ranges)
+/// dom.range_boundaries steps. Steps 4 and 6 are alternatives for its start, and
+/// 5 and 7 for its end: a boundary that step 4 sets to (parent, index) is not
+/// after index.
+fn runLiveRangePreRemoveSteps(node: *NodeBase) void {
+    // Steps 1 and 2: "Let parent be node's parent."
     const parent = node.parent_node orelse return;
-    const index = getChildIndex(node) orelse return;
-    const live = range_boundaries.liveRange() orelse return;
-    const node_ptr: *const NodeBase = @ptrCast(node);
+    const container = parent.registeredInstance() orelse return;
+    var pass = RangePass.of(nodeDocument(node) orelse return) orelse return;
+    defer pass.end();
+    // Step 3: "Let index be node's index."
+    var index: AskedIndex = .{ .parent = parent, .child = node };
+    const itself = node.registeredInstance();
+    const leaf = node.firstChild() == null;
+    while (pass.walk.nextEntry()) |range| {
+        const points = pass.live.points(range) orelse continue;
 
-    // Iterate through all live ranges registered with this document
-    const hold = holdTeardownsFor(doc_instance);
-    defer hold.release();
-    var walk: document_internals.LiveObjects.Walk = undefined;
-    ranges.beginWalk(&walk);
-    defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
-        var points = live.points(range) orelse continue;
-
-        // Each boundary node is looked up once - the instance bridge is a
-        // pure lookup, which nothing in these steps changes - and once for
-        // both when the range starts and ends in one node (a collapsed range,
-        // a selection's caret), which also asks step 5's question of step 4.
-        const one_node = points.end_container != null and points.end_container == points.start_container;
-        var start_base: ?*NodeBase = if (points.start_container) |start_node| instance_bridge.getNodeBase(start_node) else null;
-        var end_base: ?*NodeBase = if (one_node) start_base else if (points.end_container) |end_node| instance_bridge.getNodeBase(end_node) else null;
-
-        // Step 4: For each live range whose start node is an inclusive descendant of node,
-        // set its start to (parent, index)
-        const start_inside = if (start_base) |base| tree_helpers.isInclusiveDescendant(node_ptr, base) else false;
+        // Step 4: "For each live range whose start node is an inclusive descendant of node, set its start to (parent, index)."
+        const start_inside = boundaryInside(node, itself, leaf, points.start_container);
         if (start_inside) {
-            // Cast parent to runtime.Instance
-            if (instance_bridge.getInstance(parent)) |parent_instance| {
-                const container: *runtime.Instance = @ptrCast(@alignCast(parent_instance));
-                live.set_start(range, container, @intCast(index));
-                points.start_container = container;
-                points.start_offset = @intCast(index);
-                start_base = instance_bridge.getNodeBase(container);
-            }
+            pass.moving();
+            pass.live.set_start(range, container, index.get());
+        } else if (points.start_container == container and points.start_offset > index.get()) {
+            // Step 6: "For each live range whose start node is parent and start offset is greater than index, decrease its
+            // start offset by 1."
+            pass.moving();
+            pass.live.set_start_offset(range, points.start_offset - 1);
         }
 
-        // Step 5: For each live range whose end node is an inclusive descendant of node,
-        // set its end to (parent, index)
-        const end_inside = if (one_node) start_inside else if (end_base) |base| tree_helpers.isInclusiveDescendant(node_ptr, base) else false;
-        if (end_inside) {
-            // Cast parent to runtime.Instance
-            if (instance_bridge.getInstance(parent)) |parent_instance| {
-                const container: *runtime.Instance = @ptrCast(@alignCast(parent_instance));
-                live.set_end(range, container, @intCast(index));
-                points.end_container = container;
-                points.end_offset = @intCast(index);
-                end_base = instance_bridge.getNodeBase(container);
-            }
+        // Step 5: "For each live range whose end node is an inclusive descendant of node, set its end to (parent, index)."
+        // A range that starts and ends in one node (a collapsed range, a selection's caret) has step 4's answer.
+        if (if (points.end_container == points.start_container) start_inside else boundaryInside(node, itself, leaf, points.end_container)) {
+            pass.moving();
+            pass.live.set_end(range, container, index.get());
+        } else if (points.end_container == container and points.end_offset > index.get()) {
+            // Step 7: "For each live range whose end node is parent and end offset is greater than index, decrease its end
+            // offset by 1."
+            pass.moving();
+            pass.live.set_end_offset(range, points.end_offset - 1);
         }
+    }
+}
 
-        // Step 6: For each live range whose start node is parent and start offset is greater than index,
-        // decrease its start offset by 1
-        if (start_base == parent and points.start_offset > index) {
-            live.set_start_offset(range, @intCast(points.start_offset - 1));
+/// Whether `container`, a boundary's node, is an inclusive descendant of `node`: `itself`, or for a node that is no
+/// `leaf` one under it.
+inline fn boundaryInside(node: *const NodeBase, itself: ?*runtime.Instance, leaf: bool, container: ?*runtime.Instance) bool {
+    const boundary = container orelse return false;
+    if (boundary == itself) return true;
+    if (leaf) return false;
+    return tree_helpers.isDescendant(node, instance_bridge.getNodeBase(boundary) orelse return false);
+}
+
+/// DOM "insert" step 5, for `count` nodes about to be linked before `child`: "For each live range whose start node is
+/// parent and start offset is greater than child's index, increase its start offset by count", and the same for its end.
+///
+/// Spec: https://dom.spec.whatwg.org/#concept-node-insert
+fn runLiveRangeInsertSteps(parent: *NodeBase, child: *NodeBase, count: usize) void {
+    const container = parent.registeredInstance() orelse return;
+    var pass = RangePass.of(nodeDocument(parent) orelse return) orelse return;
+    defer pass.end();
+    var index: AskedIndex = .{ .parent = parent, .child = child };
+    while (pass.walk.nextEntry()) |range| {
+        const points = pass.live.points(range) orelse continue;
+        if (points.start_container == container and points.start_offset > index.get()) {
+            pass.moving();
+            pass.live.set_start_offset(range, @intCast(points.start_offset + count));
         }
-
-        // Step 7: For each live range whose end node is parent and end offset is greater than index,
-        // decrease its end offset by 1
-        if (end_base == parent and points.end_offset > index) {
-            live.set_end_offset(range, @intCast(points.end_offset - 1));
+        if (points.end_container == container and points.end_offset > index.get()) {
+            pass.moving();
+            pass.live.set_end_offset(range, @intCast(points.end_offset + count));
         }
     }
 }
@@ -2811,60 +2841,6 @@ fn runNodeIteratorPreRemoveSteps(node: anytype) void {
     defer iterators.endWalk(&walk);
     while (walk.nextEntry()) |iterator| {
         @import("traversal.zig").preRemoveNodeIterator(iterator, node_runtime);
-    }
-}
-
-/// Helper: Update ranges when inserting before child
-fn updateRangesForInsertion(doc: anytype, parent: anytype, child_index: usize) void {
-    updateRangesForInsertionWithCount(doc, parent, child_index, 1);
-}
-
-/// Helper: Update ranges when inserting multiple nodes before child
-/// Spec: https://dom.spec.whatwg.org/#concept-node-insert step 5
-/// For each live range whose start/end node is parent and offset > child_index,
-/// increase offset by count
-fn updateRangesForInsertionWithCount(doc: anytype, parent: anytype, child_index: usize, count: usize) void {
-    // Cast document to runtime.Instance
-    const doc_instance: *runtime.Instance = @ptrCast(@alignCast(doc));
-
-    // The document's live ranges
-    const ranges = document_internals.liveRanges(doc_instance) orelse return;
-
-    // Get parent as a pointer for comparison
-    const parent_base: *const NodeBase = @ptrCast(parent);
-
-    if (ranges.isEmpty()) return;
-    const live = range_boundaries.liveRange() orelse return;
-
-    // For each live range, update offsets if necessary - through a cursor,
-    // like every walk of the list (runLiveRangePreRemoveSteps).
-    const hold = holdTeardownsFor(doc_instance);
-    defer hold.release();
-    var walk: document_internals.LiveObjects.Walk = undefined;
-    ranges.beginWalk(&walk);
-    defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
-        // Get range boundary points (an offset change moves no container),
-        // and their nodes - one lookup when the range starts and ends in one
-        // node, as in the pre-remove steps.
-        const points = live.points(range) orelse continue;
-        const start_base: ?*NodeBase = if (points.start_container) |start_node| instance_bridge.getNodeBase(start_node) else null;
-        const end_base: ?*NodeBase = if (points.end_container) |end_node|
-            (if (points.start_container == end_node) start_base else instance_bridge.getNodeBase(end_node))
-        else
-            null;
-
-        // For each live range whose start node is parent and start offset is greater than child's index,
-        // increase its start offset by count.
-        if (start_base == parent_base and points.start_offset > child_index) {
-            live.set_start_offset(range, @intCast(points.start_offset + count));
-        }
-
-        // For each live range whose end node is parent and end offset is greater than child's index,
-        // increase its end offset by count.
-        if (end_base == parent_base and points.end_offset > child_index) {
-            live.set_end_offset(range, @intCast(points.end_offset + count));
-        }
     }
 }
 
