@@ -250,10 +250,10 @@ pub const Registry = struct {
     /// (engine.traceVisitOnce): filled in a collection's atomic pause, emptied
     /// at the end of its marking (`markedCallback`), its capacity kept.
     visited: std.AutoHashMapUnmanaged(usize, void) = .empty,
-    /// The key `visited` answered last - in front of its hash: every
-    /// detached node of a document asks for that document's tree in turn
-    /// (design R4c). Zero when `visited` is empty.
-    last_visited: usize = 0,
+    /// The two keys `visited` was asked about last - in front of its hash.
+    /// Two, because a node's walk asks about two trees in turn: its own and
+    /// its document's (design R4c). Zero when `visited` is empty.
+    last_visited: [2]usize = .{ 0, 0 },
     /// -Dv8-wrapper-trace-check: the slots the walk named in this collection.
     traced: std.AutoHashMapUnmanaged(usize, void) = .empty,
     /// No walk was installed for a trace this collection (a test's override
@@ -798,10 +798,11 @@ pub fn noteWorlds(isolate: *ffi.Isolate, worlds: ?*const @import("protocol_world
 /// wrapper.
 pub fn traceVisitOnce(tracer: *Tracer, key: *const anyopaque) bool {
     const registry = tracer.registry;
-    if (registry.last_visited == @intFromPtr(key)) return false;
+    const at = @intFromPtr(key);
+    if (registry.last_visited[0] == at or registry.last_visited[1] == at) return false;
     registry.visit_lookups += 1;
-    const entry = registry.visited.getOrPut(registry.allocator, @intFromPtr(key)) catch return true;
-    registry.last_visited = @intFromPtr(key);
+    const entry = registry.visited.getOrPut(registry.allocator, at) catch return true;
+    registry.last_visited = .{ at, registry.last_visited[0] };
     return !entry.found_existing;
 }
 
@@ -941,7 +942,7 @@ fn markedCallback(raw_registry: ?*anyopaque) callconv(.c) void {
         @import("external_memory.zig").endOfMarking(registry.isolate, recorded[from..], &tracer);
     }
     endSet(&registry.visited, registry.allocator);
-    registry.last_visited = 0;
+    registry.last_visited = .{ 0, 0 };
     endSet(&registry.traced, registry.allocator);
     registry.walk_absent = false;
 }

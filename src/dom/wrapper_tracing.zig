@@ -95,9 +95,9 @@ const refcount = @import("refcount.zig");
 /// kept one's rooted anchor): a lone `target` names nothing again.
 pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
     const node: *NodeBase = @ptrCast(@alignCast(target));
-    const roots = treeRoots(node);
-    walkTree(roots[0], node, node, tracer);
-    if (roots[1]) |document| walkTree(document, node, null, tracer);
+    const tree_root = refcount.root(null, node);
+    walkTree(tree_root, node, node, tracer);
+    walkDocument(node, tree_root, tracer);
 }
 
 /// A node a holder holds for script (design 3.2 (d)): its own wrapper, and
@@ -107,9 +107,9 @@ pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
 /// pause; reads only.
 pub fn traceHeld(node: *NodeBase, tracer: *engine.Tracer) void {
     if (connectedDocument(node)) |document| return walkTree(document, null, node, tracer);
-    const roots = treeRoots(node);
-    walkTree(roots[0], null, node, tracer);
-    if (roots[1]) |document| walkTree(document, null, null, tracer);
+    const tree_root = refcount.root(null, node);
+    walkTree(tree_root, null, node, tracer);
+    walkDocument(node, tree_root, tracer);
 }
 
 /// The Document a connected `node` is in - its host-including root and its
@@ -212,6 +212,33 @@ fn walkTree(maybe_root: ?*NodeBase, target: ?*NodeBase, path_to: ?*NodeBase, tra
         return;
     }
     if (!engine.traceVisitOnce(tracer, tree_root)) return;
+    walkOver(tree_root, path_to, tracer);
+}
+
+/// `node` keeps its node document's tree too, `tree_root` its own. Asked for
+/// every wrapper the collector reaches, and answered for all but the first of
+/// a document by the first question: so that comes before what only the first
+/// needs to know. A lone document is asked for once as well - a thousand
+/// elements of a document nothing else of which is held name its wrapper
+/// once.
+fn walkDocument(node: *NodeBase, tree_root: *NodeBase, tracer: *engine.Tracer) void {
+    // Null for a document, and for a node whose document's storage is another
+    // object's now: so `document` is a live block, whose address is no other
+    // tree's root while this pause lasts.
+    const document = node.documentBase() orelse return;
+    if (document == tree_root) return;
+    if (!engine.traceVisitOnce(tracer, document)) return;
+    // A document that lost its counts is being torn down.
+    if (refcount.documentForeignHolds(document) == null or document.rc_flags.garbage) return;
+    if (!isLone(document)) return walkOver(document, null, tracer);
+    engine.traceNodeWrapper(tracer, &document.wrapper);
+    if (document.traces_held.any()) traceHolderNode(document, tracer);
+}
+
+/// `tree_root`'s held part, not walked yet in this collection. Apart from the
+/// questions above, which most callers end at: the walk's frames are 3 KB of
+/// stack to probe.
+noinline fn walkOver(tree_root: *NodeBase, path_to: ?*NodeBase, tracer: *engine.Tracer) void {
     var path: Path = .{};
     if (path_to) |node| path.climb(node, tree_root);
     _ = walkHeld(tree_root, &path, Pruned{ .tracer = tracer });
