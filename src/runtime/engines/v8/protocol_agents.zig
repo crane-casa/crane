@@ -2607,8 +2607,11 @@ pub fn forgetAgent(agent: *Agent) void {
         // isolate still alive.
         record.traced_keys.deinit(record.allocator);
     }
-    // This isolate's tracker alone: the dispatcher is every agent's.
+    // This isolate's tracker alone: the dispatcher is every agent's. Its
+    // listener for promise jobs' exceptions too, before the collections of
+    // endAgent, each of which would sweep what V8 keeps for it.
     if (record.hooks.promiseRejectionTracker != null) ffi.v8_Isolate_ClearProtocolPromiseRejectCallback(isolate);
+    if (record.hooks.reportPromiseJobException != null) ffi.v8_Isolate_RemoveProtocolPromiseJobExceptionListener(isolate);
     ffi.v8_Isolate_RemoveMicrotasksCompletedCallback(isolate, onMicrotasksCompleted, &record.default_queue);
     // And each window agent's queue's: nothing of a checkpoint reaches the
     // host from here on (endAgent's last checkpoints run without them).
