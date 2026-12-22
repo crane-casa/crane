@@ -305,10 +305,22 @@ pub fn countSide(arena: Allocator, records: []const journal.Record, list: []cons
 /// A file that took this long in the run read before a sweep is one of the sweep's first (`slowFirst`).
 pub const slow_file_ms: u64 = 20_000;
 
-/// `list` as a sweep of many runners should take it. Not ordered yet (GitHub #807).
+/// `list` as a sweep of many runners should take it: the files `records` (an earlier run of the list) says took
+/// `slow_file_ms` or more first, the longest first; every other file in its own order. The runners claim from the front, so
+/// a file of six minutes claimed among the last is six minutes one runner works alone: 4 of the 11 minutes of a bug-finding
+/// run were crane/fm4-radio-arrow-cost.html and websockets/send-many-64K-messages-with-backpressure.any.js (GitHub #807).
 pub fn slowFirst(arena: Allocator, records: []const journal.Record, list: []const []const u8) ![]const []const u8 {
-    _ = .{ arena, records };
-    return list;
+    var took: std.StringHashMapUnmanaged(u64) = .empty;
+    for (records) |r| if (r.wall_ms >= slow_file_ms) try took.put(arena, r.path, r.wall_ms);
+    var order: std.ArrayList([]const u8) = try .initCapacity(arena, list.len);
+    for (list) |p| if (took.contains(p)) order.appendAssumeCapacity(p);
+    std.sort.insertion([]const u8, order.items, &took, struct {
+        fn longer(t: *std.StringHashMapUnmanaged(u64), x: []const u8, y: []const u8) bool {
+            return t.get(x).? > t.get(y).?;
+        }
+    }.longer);
+    for (list) |p| if (!took.contains(p)) order.appendAssumeCapacity(p);
+    return order.items;
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,7 +1456,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 // Against a generation, the tip retries its failures as the
                 // generation's sweep did (gen-sweep.sh; hard1's abfull.sh).
                 const extra_args: []const []const u8 = if (generation) |g| try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "--retry-failures={s}/journal.jsonl", .{g})}) else &.{};
-                const r = try w.sweep("ab-tip", tip.runner, list, opts.runners, extra_args);
+                const r = try w.sweep("ab-tip", tip.runner, try slowFirst(arena, base_records, list), opts.runners, extra_args);
                 const tip_records = try w.readRecords(r.dir);
                 const e = try w.endLine("ab-tip", r.rc, tip_records, list);
                 if (!e.complete) return ended(&w, .incomplete);
@@ -1532,7 +1544,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     w.say("== bug: no tip A/B run in this window to compare with: not run", .{});
                     return ended(&w, .incomplete);
                 };
-                const r = try w.sweep("bug-tip", tip.bug_runner, list, opts.runners, &.{try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{tip.handle_baseline})});
+                const r = try w.sweep("bug-tip", tip.bug_runner, try slowFirst(arena, try w.readRecords(tip_dir), list), opts.runners, &.{try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{tip.handle_baseline})});
                 const records = try w.readRecords(r.dir);
                 const e = try w.endLine("bug-tip", r.rc, records, list);
                 if (!e.complete) return ended(&w, .incomplete);
