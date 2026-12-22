@@ -305,7 +305,9 @@ fn resourceRenderingTurn() !void {
     // Computed-style getters only resolve values. The event loop's next
     // rendering opportunity is the first place that may issue the request.
     try std.testing.expectEqual(@as(usize, 0), state.cache.count());
-    _ = try browser.runEventLoopBlocking(80);
+    // Red (GitHub #793): what a busy host leaves of the 80 ms this test gave the
+    // loop, once the thread has lost them before its first turn.
+    _ = try browser.runEventLoopBlocking(0);
     try std.testing.expectEqual(@as(usize, 1), state.cache.count());
     try std.testing.expect(!state.pending);
     // A second invalidation must reuse the pending/completed request.
