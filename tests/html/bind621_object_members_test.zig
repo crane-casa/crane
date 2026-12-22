@@ -31,6 +31,8 @@ const objects =
     \\globalThis.tags = el.getElementsByTagName('b');
     \\globalThis.attrs = el.attributes;
     \\globalThis.attr = attrs[1];
+    \\globalThis.store = localStorage;
+    \\store.clear(); store.setItem('user', 'ann'); store.setItem('getItem', 'hidden');
     \\globalThis.event = new CustomEvent('hello', { bubbles: true });
     \\el.dispatchEvent(event);
     \\globalThis.walker = document.createTreeWalker(el);
@@ -95,6 +97,12 @@ const direct_members = [_][]const u8{
     "if (event.returnValue) k++;",
     "if (!event.defaultPrevented) k++;",
     "if (!event.composed) k++;",
+    // A Storage is asked for the name of the member first, which it has not.
+    "if (store.length === 2) k++;",
+    "if (store.getItem('user') === 'ann') k++;",
+    "if (store.getItem('none') === null) k++;",
+    "if (store.key(0) !== null) k++;",
+    "if (store.key(2) === null) k++;",
     // A node the object holds: [SameObject] and cached nowhere (GitHub #785).
     "if (record.target === el) k++;",
     "if (record.type === 'attributes') k++;",

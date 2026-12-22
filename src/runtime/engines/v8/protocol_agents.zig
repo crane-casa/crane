@@ -229,6 +229,13 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
     direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #621: the direct members that asked what kind of object their
+    /// receiver is, because V8 had not checked it before it called
+    /// (direct_members.zig Receiver.any).
+    receiver_type_checks: DebugCount = debug_zero,
+    /// GitHub #621: of the direct members' calls, the ones V8's optimized code
+    /// made with no callback (direct_members.fastOf).
+    fast_member_calls: DebugCount = debug_zero,
     /// GitHub #621: the reads of a named property the object said it has not
     /// (named_members.zig), and the property names read out of V8 for the
     /// table the next read finds them in (string_caches.zig propertyText).

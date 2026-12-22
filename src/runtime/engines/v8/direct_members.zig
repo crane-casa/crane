@@ -167,6 +167,7 @@ inline fn tryAnswerKept(comptime Interface: type, comptime node_interface: bool,
             owner = node.instance();
             break :child if (comptime Reads == *const NodeBase) kept(node) else kept(owner.stateAs(Interface.State) orelse return error.AskGeneric);
         }
+        protocol_agents.countReadPath(isolate, "receiver_type_checks");
         const link = layout.receiverPlatformLink(isolate, info);
         const object = try stateOfLink(Interface, link);
         owner = object.instance;
@@ -243,6 +244,7 @@ pub inline fn holderState(comptime Interface: type, isolate: *ffi.Isolate, info:
 
 /// The node `this` is, when it is a node's own wrapper and the node implements `Interface`.
 inline fn nodeReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*const NodeBase {
+    protocol_agents.countReadPath(isolate, "receiver_type_checks");
     const node = try nodeOfSlot(layout.receiverNodeSlot(isolate, info) orelse return error.AskGeneric);
     const implements = if (comptime NodeBase.typesImplementing(Interface.Meta.name)) |types|
         types == NodeBase.every_type or types & (@as(u16, 1) << @intCast(node.node_type)) != 0
@@ -255,6 +257,7 @@ inline fn nodeReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *c
 /// `Interface`'s State of the object `this` is, when it is a non-node platform object's own wrapper and the object
 /// implements `Interface`; with `main_world`, only when the wrapper is the main world's.
 inline fn objectReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) AskGeneric!*const Interface.State {
+    protocol_agents.countReadPath(isolate, "receiver_type_checks");
     const link = layout.receiverPlatformLink(isolate, info);
     const object = try stateOfLink(Interface, link);
     if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.AskGeneric;
