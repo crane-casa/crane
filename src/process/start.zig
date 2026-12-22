@@ -61,11 +61,16 @@ pub const State = packed struct(u16) {
 /// Atomics, written from any Browser's loop thread and from the detached
 /// thread a release runs on.
 pub const MemoryHoldOff = struct {
-    /// Real monotonic time (ns) before which no release is asked for;
-    /// `releasing` while one runs. A release claims the record by swapping
-    /// the value it read for `releasing`, so of several loops that find it
-    /// open at once exactly one starts a release.
+    /// Real monotonic time (ns) before which no idle loop's release is asked
+    /// for; one of the three running values while a release runs. A release
+    /// claims the record by swapping the value it read for a running one, so
+    /// of several loops that find it open at once exactly one starts a
+    /// release.
     not_before_ns: std.atomic.Value(i64) = .init(open),
+    /// The same for a release a critical memory-pressure notice asks for:
+    /// written only at the end of such a release, so an idle one holds none
+    /// of them off (GH #781).
+    pressure_not_before_ns: std.atomic.Value(i64) = .init(open),
     /// How many releases have ended: a count that only rises.
     releases: std.atomic.Value(u64) = .init(0),
     /// The level of the release that runs (platform.MemoryRelease, as its
@@ -73,7 +78,18 @@ pub const MemoryHoldOff = struct {
     level: std.atomic.Value(u8) = .init(0),
 
     pub const open: i64 = std.math.minInt(i64);
+    /// An idle loop's release runs.
     pub const releasing: i64 = std.math.maxInt(i64);
+    /// An idle loop's release runs, and a critical notice came meanwhile: the
+    /// same thread makes one more, at pressure, before it opens the record.
+    pub const releasing_again: i64 = releasing - 1;
+    /// A release at pressure runs.
+    pub const releasing_at_pressure: i64 = releasing - 2;
+
+    /// Whether `not_before` says that a release runs.
+    pub fn isRunning(not_before: i64) bool {
+        return not_before >= releasing_at_pressure;
+    }
 };
 
 /// The process's start-up record: the state word, and a test build's hook

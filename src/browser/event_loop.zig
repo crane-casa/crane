@@ -1241,7 +1241,7 @@ pub const EventLoop = struct {
             const not_before = self.memory_gate.hold.not_before_ns.load(.acquire);
             // A release running now (another Browser's): ask again shortly
             // after; its end writes the hold-off, which nothing announces.
-            const gate_open = if (not_before == memory_release.HoldOff.releasing) now + release_running_recheck_ns else not_before;
+            const gate_open = if (memory_release.HoldOff.isRunning(not_before)) now + release_running_recheck_ns else not_before;
             due = @max(stretch_ripe, gate_open);
         }
         if (self.heap != null and !self.heap_decommit_idle_done) {
