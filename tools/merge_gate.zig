@@ -5967,7 +5967,7 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // train's tree). Until
 // 2026-12-21 the Linux gates, TSan verify, check-cross-links and the A/B
 // stayed each member's own too: the two Linux hosts ran one 80-150-minute
-// A/B per lane per round. Up to five members (`train_max_members`); a red
+// A/B per lane per round. Up to eight members (`train_max_members`); a red
 // train is split and re-run (docs/agents/working-on-crane.md, "The merge
 // train").
 //
@@ -6002,9 +6002,9 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 /// (the user's ruling of 2026-12-21, "share the comparisons"; lane train2,
 /// [ruling train2-1]): every check is per path or per member (`checkTrain`'s
 /// file owners, `attributeTrainFinding`), so nothing reads the number but
-/// this bound - the tests pin a train of three standing and one of four
+/// this bound - the tests pin a train of five standing and one of nine
 /// refused. Raising it is main's ruling.
-pub const train_max_members = 5;
+pub const train_max_members = 8;
 
 pub const TrainMember = struct { lane: []const u8, tip: []const u8 };
 
@@ -6177,7 +6177,7 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     };
     out.tree = tree;
     if (t.members.len > train_max_members) {
-        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1]; five since [ruling train-14], GitHub #755)", .{ t.members.len, train_max_members });
+        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1]; five since [ruling train-14], GitHub #755; eight since [ruling train-28], GitHub #811)", .{ t.members.len, train_max_members });
         return out;
     }
     const me = for (t.members) |m| {
@@ -8404,7 +8404,7 @@ const usage =
     \\       cost window must run, from the row map and the memory list at its merge base; --verify-plan
     \\       the files test-verify names and whether macOS runs it under ThreadSanitizer, from the
     \\       macOS list at its merge base)
-    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 5 members) lets
+    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 8 members) lets
     \\       every native gate and verify on both OSes, the release smoke and the A/B (its bug-finding
     \\       run, timers and WPT verify) run once at that tree count for each member; a finding goes to
     \\       the one member whose WPT area reaches it, else to the members whose own trees reproduce it
