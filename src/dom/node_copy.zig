@@ -233,7 +233,7 @@ pub fn linksAgree(source: *NodeBase, copy: *NodeBase) bool {
     var from = source;
     var to = copy;
     while (true) {
-        if (from.node_type != to.node_type or from.leaf != to.leaf) return false;
+        if (from.node_type != to.node_type or from.child_facts.leaf != to.child_facts.leaf) return false;
         if (from.firstChild()) |child| {
             const child_copy = to.firstChild() orelse return false;
             if (child_copy.parent_node != to or child_copy.previousSibling() != null) return false;

@@ -271,8 +271,8 @@ pub fn unregister(instance: *anyopaque) void {
 /// (`storageBytes`), were freed the plain way (dom.plain_teardown):
 /// `unregister`'s counts for all of them at once.
 pub fn nodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
-    if (scope.existingTable(.node_bases, Bridge)) |bridge| _ = bridge.live.fetchSub(n, .monotonic);
-    scope.dom_memory.sub(bytes);
+    // Every node's registration made the bridge.
+    scope.existingTable(.node_bases, Bridge).?.nodesGone(scope, n, bytes);
 }
 
 /// Get the NodeBase for a runtime.Instance

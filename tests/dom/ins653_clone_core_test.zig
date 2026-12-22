@@ -143,7 +143,7 @@ fn expectSameTree(source: Node, copy: Node, document: Node) !void {
                 try testing.expectEqualStrings(a.value, b.value);
             }
             try testing.expectEqual(s.element.customElementState(), c.element.customElementState());
-        } else if (s.leaf) {
+        } else if (s.child_facts.leaf) {
             try testing.expectEqualStrings(dom.character_data.dataOf(s.instance()).?, dom.character_data.dataOf(c.instance()).?);
             try testing.expectEqual(dom.character_data.Data.ofLeaf(s).getLength(), dom.character_data.Data.ofLeaf(c).getLength());
         }
