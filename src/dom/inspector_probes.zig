@@ -121,6 +121,8 @@ pub const VTable = struct {
     /// A node was made (its registration); the agents that capture node
     /// stack traces take the running script's stack.
     node_created: *const fn (context: *anyopaque, node: *runtime.Instance) void,
+    /// Whether an agent records something of each new node (`recordsNewNodes`).
+    records_new_nodes: *const fn (context: *anyopaque) bool = &assumeRecorded,
     /// A slot's assigned nodes changed (DOM "assign slottables").
     slot_assignment_changed: *const fn (context: *anyopaque, slot: *runtime.Instance) void,
     /// Script read a slot's distribution (`HTMLSlotElement.assignedNodes()`,
@@ -295,6 +297,26 @@ pub noinline fn topLayerElementsChanged(document: *runtime.Instance) void {
 pub noinline fn nodeCreated(node: *runtime.Instance) void {
     const sink = sinkOf(node) orelse return;
     sink.vtable.node_created(sink.context, node);
+}
+
+/// Whether an agent of the Browser that made `node` records something of every NEW node: the script
+/// that made it (DOM.setNodeStackTracesEnabled) or that inserted it (DOMSnapshot.enable). While none
+/// does, nodes made in a tree no document holds and no client was given - a parser's fragment, a
+/// clone - need no probe: a DOM agent is told of a node under one it has an id for (InspectorDOMAgent::
+/// DidInsertDOMNode returns for any other parent), an accessibility agent only that something
+/// changed, and both hear the tree's own insertion. Blink's fragment parser asks no probe for them
+/// either (ContainerNode::ParserAppendChildInDocumentFragment). One load while no agent is enabled.
+pub inline fn recordsNewNodes(node: *const runtime.Instance) bool {
+    return active() and recordedBySink(node);
+}
+
+noinline fn recordedBySink(node: *const runtime.Instance) bool {
+    const sink = sinkOf(node) orelse return false;
+    return sink.vtable.records_new_nodes(sink.context);
+}
+
+fn assumeRecorded(_: *anyopaque) bool {
+    return true;
 }
 
 /// DOM "assign slottables" changed `slot`'s assigned nodes. Blink assigns

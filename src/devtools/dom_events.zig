@@ -118,6 +118,7 @@ const vtable: inspector_probes.VTable = .{
     .did_push_shadow_root = didPushShadowRoot,
     .top_layer_elements_changed = topLayerElementsChanged,
     .node_created = nodeCreated,
+    .records_new_nodes = recordsNewNodes,
     .slot_assignment_changed = slotAssignmentChanged,
     .flush_slot_distribution = flushSlotDistribution,
     .rendering_updated = renderingUpdated,
@@ -231,6 +232,13 @@ fn topLayerElementsChanged(context: *anyopaque, document: *runtime.Instance) voi
 fn nodeCreated(context: *anyopaque, node: *runtime.Instance) void {
     var buffer: [max_agents]*PageSession = undefined;
     for (agentsOf(context, &buffer)) |session| dom_domain.nodeCreated(session, node);
+}
+
+fn recordsNewNodes(context: *anyopaque) bool {
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    if (side.snapshot_agents.sessions.items.len != 0) return true;
+    for (side.dom_agents.sessions.items) |session| if (session.states.DOM.capture_node_stack_traces) return true;
+    return false;
 }
 
 fn slotAssignmentChanged(context: *anyopaque, slot: *runtime.Instance) void {

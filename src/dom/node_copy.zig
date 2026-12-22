@@ -99,11 +99,11 @@ pub const Destination = struct {
     made_bytes: usize = 0,
 
     /// The destination for copies made in `document`, or null when they are created there one by
-    /// one: a DOM agent is told of each node (inspector_probes), or the document is no whole one (a
-    /// test's).
+    /// one: a DOM agent records something of each new node (inspector_probes.recordsNewNodes), or
+    /// the document is no whole one (a test's).
     pub fn of(document: *runtime.Instance) ?Destination {
         const base = node_base.ofLiveNode(document) orelse return null;
-        if (base.node_type != NodeBase.DOCUMENT_NODE or inspector_probes.active()) return null;
+        if (base.node_type != NodeBase.DOCUMENT_NODE or inspector_probes.recordsNewNodes(document)) return null;
         const ctx = document.ctx;
         // Node's own construction step asserts this of each node it makes: once for all, here.
         if (!runtime.isScopeAllocator(document, ctx.allocator)) return null;

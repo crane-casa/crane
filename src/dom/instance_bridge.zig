@@ -211,12 +211,12 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
 /// `register` for the copy a clone makes from its source (dom.node_copy), but for its counts,
 /// which its clone gives for several copies at once (`registerCopies`): `bytes` is what
 /// `storageBytes` answers for the copy's type. No DOM agent is told: a clone makes no copy so
-/// while one listens.
+/// while one records each new node.
 pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instance: *runtime.Instance, node_base: *NodeBase, comptime bytes: usize) void {
     if (@import("builtin").mode == .debug) {
         const invariant = @import("invariant");
         invariant.assert(scopeOf(instance) == scope and bridgeOf(instance) == bridge, @src());
-        invariant.assert(storageBytes(instance) == bytes and !inspector_probes.active(), @src());
+        invariant.assert(storageBytes(instance) == bytes and !inspector_probes.recordsNewNodes(instance), @src());
     }
     node_base.setOwnerInstance(instance);
     node_base.traces_held.by_type = instance.vtable.trace_held_nodes != null;
