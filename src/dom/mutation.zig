@@ -1056,7 +1056,7 @@ pub const fast_parser_audited_kinds = [_][]const u8{
 /// tree's maps, connectedness (a document's copy has connected children), the slot steps, the
 /// insertion steps by kind, the form owner, children changed, post-connection. A Debug build -
 /// the unit tests and the bug-finding runner - asserts each premise (assertClonedChildPremises),
-/// and a test counts that this path ran (`overrideClonedAppendsForTest`).
+/// and a test counts that this path ran (`cloned_appends`).
 ///
 /// WebKit's clone does less (ContainerNode::cloneChildNodes links each copy, runs
 /// notifyChildNodeInserted, and sends ONE childrenChanged per parent, Source::Clone); Blink
@@ -1065,9 +1065,7 @@ pub const fast_parser_audited_kinds = [_][]const u8{
 /// changed per append included - and drops only the three that cannot.
 pub fn appendClonedChild(copy: *NodeBase, parent: *NodeBase) DOMException!void {
     if (builtin.mode == .debug) assertClonedChildPremises(copy, parent);
-    if (builtin.is_test) {
-        if (cloned_appends_for_test.get()) |count| count.* += 1;
-    }
+    if (builtin.is_test) cloned_appends.ran();
     var nodes_buf: [1]*NodeBase = undefined;
     return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
 }
@@ -1097,13 +1095,20 @@ fn assertClonedChildPremises(copy: *NodeBase, parent: *NodeBase) void {
 }
 
 /// A test's count of appendClonedChild's appends: the counter that shows the path ran ([ruling
-/// ins653-7]); null but in the test that counts. Read in test builds only: a release build's
-/// append reads nothing. Process-wide, written once at start-up (hook.zig).
-var cloned_appends_for_test: hook.Hook(?*u64) = .init(null);
+/// ins653-7]). It exists in test builds only: a build that is not a test has neither the variable
+/// nor the add.
+pub const cloned_appends = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
 
-pub fn overrideClonedAppendsForTest(count: *u64) @TypeOf(cloned_appends_for_test).Override {
-    return cloned_appends_for_test.overrideForTest(count);
-}
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
 
 fn insertWith(
     nodes_buf: *[256]*NodeBase,
