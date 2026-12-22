@@ -483,12 +483,9 @@ pub const AgentRecord = struct {
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
     interrupted_abort: InterruptedAbort = .none,
-    /// Small L1-hot freelist of `.objects`-allocated `QueuedMicrotask` nodes
-    /// (capped at `free_microtasks_cap`), avoiding per-microtask quarantine
-    /// churn on tight microtask chains (`observers.mutation-deliver`). Every
-    /// cached node is freed in `endAgent`.
-    free_microtasks: ?*QueuedMicrotask = null,
-    free_microtasks_count: u8 = 0,
+    /// The records of the host's microtasks (`QueuedMicrotask`), whatever
+    /// queue they are in. The agent's thread only; ended by `endAgent`.
+    microtask_records: MicrotaskRecords = .{},
     /// Small L1-hot freelist of `.objects`-allocated `Reaction` nodes (capped
     /// at `free_reactions_cap`), avoiding per-reaction quarantine churn in
     /// tight async pipelines (`streams.pipe-through-decoder`,
@@ -1469,16 +1466,14 @@ pub fn endAgent(agent: *Agent) void {
     // below run them, or they are freed after. The default queue's state is
     // the record's own, so its microtasks move to one of this call's; the
     // window agents' queues come off the record too, for the final checkpoints
-    // and then their end. The small L1-hot freelists go now.
+    // and then their end. The record's pools of records go now.
     var default_left: MicrotaskQueueState = .{};
     const window_agent_queues: ?*WindowAgentQueue = if (record) |r| blk: {
         const head = r.window_agent_queues;
         r.window_agent_queues = null;
-        while (r.free_microtasks) |cached| {
-            r.free_microtasks = cached.next_free;
-            cached.allocator.destroy(cached);
-        }
-        r.free_microtasks_count = 0;
+        // The records in use stay: each goes when its microtask has run or is
+        // freed.
+        r.microtask_records.end();
         while (r.free_reactions) |cached| {
             r.free_reactions = cached.next_free;
             cached.allocator.destroy(cached);
@@ -1612,7 +1607,9 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     if (!in_algorithm) @import("external_memory.zig").reportIfMovedOn(entered.isolate);
 }
 
-const free_microtasks_cap: u8 = 8;
+/// 24 records to a block: under 4 KB, one block of which an agent that queues
+/// microtasks one at a time keeps.
+const MicrotaskRecords = @import("record_pool.zig").RecordPool(QueuedMicrotask, 24, .{});
 const free_reactions_cap: u8 = 32;
 const free_promise_handles_cap: u8 = 32;
 
@@ -1699,9 +1696,11 @@ pub inline fn releasePromiseHandle(handle: *@import("engine.zig").V8PromiseHandl
 /// a realm microtask with no host steps: it carries the function, and `call`
 /// calls it (`enqueueFunctionMicrotask`).
 const QueuedMicrotask = struct {
-    allocator: std.mem.Allocator,
-    steps: engine.RealmSteps,
-    data: ?*anyopaque,
+    /// Whose memory it is by itself, for an isolate createAgent did not make;
+    /// null for a record of the agent's pool (`AgentRecord.microtask_records`).
+    alone_in: ?std.mem.Allocator = null,
+    steps: engine.RealmSteps = disarmedSteps,
+    data: ?*anyopaque = null,
     owner: ?*AgentRecord = null,
     /// The queue it was queued in. Null for an isolate createAgent did not
     /// make, which has no list of them: V8 alone holds the record.
@@ -1714,8 +1713,6 @@ const QueuedMicrotask = struct {
     /// In `discarded`, and no microtask of V8's runs it. Cleared when it is
     /// queued again.
     discarded: bool = false,
-    /// Its place on the agent's freelist.
-    next_free: ?*QueuedMicrotask = null,
     /// A realm microtask's steps, until one of them runs; null for an
     /// agent's microtask and once a realm microtask ended.
     realm_steps: ?*const engine.PromiseReactionSteps = null,
@@ -1737,6 +1734,11 @@ const QueuedMicrotask = struct {
 
     fn of(link: *std.DoublyLinkedList.Node) *QueuedMicrotask {
         return @alignCast(@fieldParentPtr("link", link));
+    }
+
+    /// Back to the pool it came from, or freed. Nothing of it is read after.
+    fn free(self: *QueuedMicrotask) void {
+        if (self.alone_in) |allocator| allocator.destroy(self) else MicrotaskRecords.give(self);
     }
 };
 
@@ -1832,8 +1834,8 @@ pub const MicrotaskQueueState = struct {
     }
 
     /// The microtasks of `from` - this one's own, for a window agent's - on
-    /// from the end of the agent's record (`endAgent`): freed when they ran
-    /// or when they are left, never given back to it.
+    /// from the end of the agent's record (`endAgent`), which none of them
+    /// names any more.
     fn takeLeft(self: *MicrotaskQueueState, from: *MicrotaskQueueState) void {
         const left = .{ from.waiting, from.discarded };
         from.waiting = .{};
@@ -1865,7 +1867,7 @@ pub const MicrotaskQueueState = struct {
                 queued.node.unlink();
                 if (host.dropped) |dropped| dropped(queued.data);
             }
-            queued.allocator.destroy(queued);
+            queued.free();
         }
     }
 
@@ -2111,8 +2113,8 @@ fn runQueued(queued: *QueuedMicrotask) void {
     steps(data);
 }
 
-/// The record back to its agent's small freelist, or freed. Nothing of it is
-/// read after.
+/// The record as the next microtask expects to find it, and back to its
+/// agent's pool. Nothing of it is read after.
 fn releaseQueued(queued: *QueuedMicrotask) void {
     // A function was taken out to be called, or let go (`dropFunction`): a
     // record that goes with one would keep it for good.
@@ -2123,15 +2125,7 @@ fn releaseQueued(queued: *QueuedMicrotask) void {
     queued.realm = null;
     queued.queue = null;
     queued.discarded = false;
-    if (queued.owner) |r| {
-        if (r.free_microtasks_count < free_microtasks_cap) {
-            queued.next_free = r.free_microtasks;
-            r.free_microtasks = queued;
-            r.free_microtasks_count += 1;
-            return;
-        }
-    }
-    queued.allocator.destroy(queued);
+    queued.free();
 }
 
 /// Steps of a realm microtask its realm's end disarmed: V8 still holds the
@@ -2350,19 +2344,13 @@ fn FunctionRun(comptime host: engine.FunctionMicrotask) type {
     };
 }
 
-/// A record for `steps(data)` from the agent's freelist, or made.
+/// A record for `steps(data)`, from the agent's pool.
 fn acquireQueued(r: *AgentRecord, steps: engine.RealmSteps, data: ?*anyopaque) Error!*QueuedMicrotask {
-    if (r.free_microtasks) |cached| {
-        r.free_microtasks = cached.next_free;
-        r.free_microtasks_count -= 1;
-        cached.steps = steps;
-        cached.data = data;
-        cached.owner = r;
-        return cached;
-    }
-    const made = r.allocator.create(QueuedMicrotask) catch return error.OutOfMemory;
-    made.* = .{ .allocator = r.allocator, .steps = steps, .data = data, .owner = r };
-    return made;
+    const queued = try r.microtask_records.take(r.allocator);
+    queued.steps = steps;
+    queued.data = data;
+    queued.owner = r;
+    return queued;
 }
 
 /// Shared callback microtask enqueue on an entered `isolate`: tracks the record
@@ -2411,7 +2399,7 @@ fn enqueueMicrotaskIn(isolate: *ffi.Isolate, record: ?*AgentRecord, state: ?*Mic
     const queued: *QueuedMicrotask = if (record) |r| try acquireQueued(r, steps, data) else blk: {
         const alloc = allocatorOf(isolate);
         const made = alloc.create(QueuedMicrotask) catch return error.OutOfMemory;
-        made.* = .{ .allocator = alloc, .steps = steps, .data = data, .owner = null };
+        made.* = .{ .alone_in = alloc, .steps = steps, .data = data };
         break :blk made;
     };
     if (state) |queue| return queue.add(isolate, queued);
