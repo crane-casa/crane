@@ -386,13 +386,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGFESpotLightElementImpl declares no get_x: SVGFESpotLightElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -401,13 +404,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGFESpotLightElementImpl declares no get_y: SVGFESpotLightElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -416,13 +422,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_z(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_z orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_z_generation)) cached else null;
+    }
+
     pub fn get_z(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_z) @compileError("SVGFESpotLightElementImpl declares no get_z: SVGFESpotLightElement.z is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_z) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_z_generation)) return cached;
-        }
+        if (kept_z(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_z(instance);
         try @import("dom").same_object_cache.made(instance, value, "z", .per_miss);
         state.own.cached_z = value;
@@ -431,13 +440,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_pointsAtX(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_pointsAtX orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtX_generation)) cached else null;
+    }
+
     pub fn get_pointsAtX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_pointsAtX) @compileError("SVGFESpotLightElementImpl declares no get_pointsAtX: SVGFESpotLightElement.pointsAtX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_pointsAtX) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtX_generation)) return cached;
-        }
+        if (kept_pointsAtX(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_pointsAtX(instance);
         try @import("dom").same_object_cache.made(instance, value, "pointsAtX", .per_miss);
         state.own.cached_pointsAtX = value;
@@ -446,13 +458,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_pointsAtY(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_pointsAtY orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtY_generation)) cached else null;
+    }
+
     pub fn get_pointsAtY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_pointsAtY) @compileError("SVGFESpotLightElementImpl declares no get_pointsAtY: SVGFESpotLightElement.pointsAtY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_pointsAtY) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtY_generation)) return cached;
-        }
+        if (kept_pointsAtY(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_pointsAtY(instance);
         try @import("dom").same_object_cache.made(instance, value, "pointsAtY", .per_miss);
         state.own.cached_pointsAtY = value;
@@ -461,13 +476,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_pointsAtZ(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_pointsAtZ orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtZ_generation)) cached else null;
+    }
+
     pub fn get_pointsAtZ(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_pointsAtZ) @compileError("SVGFESpotLightElementImpl declares no get_pointsAtZ: SVGFESpotLightElement.pointsAtZ is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_pointsAtZ) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pointsAtZ_generation)) return cached;
-        }
+        if (kept_pointsAtZ(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_pointsAtZ(instance);
         try @import("dom").same_object_cache.made(instance, value, "pointsAtZ", .per_miss);
         state.own.cached_pointsAtZ = value;
@@ -476,13 +494,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_specularExponent(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_specularExponent orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_specularExponent_generation)) cached else null;
+    }
+
     pub fn get_specularExponent(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_specularExponent) @compileError("SVGFESpotLightElementImpl declares no get_specularExponent: SVGFESpotLightElement.specularExponent is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_specularExponent) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_specularExponent_generation)) return cached;
-        }
+        if (kept_specularExponent(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_specularExponent(instance);
         try @import("dom").same_object_cache.made(instance, value, "specularExponent", .per_miss);
         state.own.cached_specularExponent = value;
@@ -491,13 +512,16 @@ pub const SVGFESpotLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_limitingConeAngle(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_limitingConeAngle orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limitingConeAngle_generation)) cached else null;
+    }
+
     pub fn get_limitingConeAngle(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_limitingConeAngle) @compileError("SVGFESpotLightElementImpl declares no get_limitingConeAngle: SVGFESpotLightElement.limitingConeAngle is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_limitingConeAngle) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limitingConeAngle_generation)) return cached;
-        }
+        if (kept_limitingConeAngle(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_limitingConeAngle(instance);
         try @import("dom").same_object_cache.made(instance, value, "limitingConeAngle", .per_miss);
         state.own.cached_limitingConeAngle = value;

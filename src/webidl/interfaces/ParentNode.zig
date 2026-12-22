@@ -100,13 +100,16 @@ pub const ParentNode = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_children(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_children orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) cached else null;
+    }
+
     pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_children) @compileError("ParentNodeImpl declares no get_children: ParentNode.children is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_children) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) return cached;
-        }
+        if (kept_children(state)) |cached| return cached;
         const value = try ParentNodeImpl.get_children(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "children", .per_miss);
         state.own.cached_children = value;
@@ -183,11 +186,12 @@ pub const ParentNode = struct {
         return try ParentNodeImpl.call_replaceChildren(instance, nodes);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its node and
-    /// nothing else, as a function of the node, which the binding answers with.
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
     pub const direct_firstElementChild = ParentNodeImpl.direct_firstElementChild;
     pub const direct_lastElementChild = ParentNodeImpl.direct_lastElementChild;
     pub const direct_childElementCount = ParentNodeImpl.direct_childElementCount;
+    pub const direct_querySelector = ParentNodeImpl.direct_querySelector;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

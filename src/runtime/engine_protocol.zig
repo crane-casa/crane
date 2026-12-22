@@ -1054,6 +1054,21 @@ pub const GlobalThis = union(enum) {
     window_proxy_of: Context,
 };
 
+/// The host's answers about the origin of a Window realm that has ended
+/// (WindowRealmOptions.ended_origin).
+pub const EndedOrigin = struct {
+    /// The origin of `realm`'s settings object as bytes of the host's own
+    /// form: everything "same origin-domain" compares. Asked once, as the
+    /// realm ends, its Window and document still whole; runs no script.
+    /// OWNED by the engine, in `allocator`, until it has copied them. Null:
+    /// the origin is not known, and the realm's functions are refused.
+    record: *const fn (host: ?*anyopaque, realm: Context, allocator: std.mem.Allocator) ?[]u8,
+    /// IsPlatformObjectSameOrigin for a current realm that has ended, whose
+    /// `record` was `origin` (BORROWED for the call). `host` and `object` are
+    /// `is_platform_object_same_origin`'s.
+    is_platform_object_same_origin: *const fn (host: ?*anyopaque, origin: []const u8, object: *Instance) bool,
+};
+
 /// HTML "create a new realm" with a Window global.
 pub const WindowRealmOptions = struct {
     /// The agent to create the realm in. BORROWED; it outlives the realm.
@@ -1132,6 +1147,13 @@ pub const WindowRealmOptions = struct {
     /// domain changes at any time. Null: every realm reaches this one's
     /// WindowProxy and Location as a same-origin one would.
     is_platform_object_same_origin: ?*const fn (host: ?*anyopaque, current: Context, object: *Instance) bool = null,
+    /// The same question for a current realm that has ended
+    /// [cross_origin_objects]: script may hold a function of a page that was
+    /// navigated away, and the origin of its settings object outlives the
+    /// page. The engine keeps the `record` for as long as script can hold
+    /// one. Null: a realm that ended is refused wherever
+    /// `is_platform_object_same_origin` would be asked.
+    ended_origin: ?*const EndedOrigin = null,
     /// HTML 7.1.3.3 "check if an access between two browsing contexts should
     /// be reported" [window_access_reporting], where Chromium runs it
     /// (DOMWindow::ReportCoopAccess, from the bindings of Window's
@@ -1959,7 +1981,8 @@ pub inline fn globalBuiltinFunction(realm: Context, key: []const u8, function_na
 //   navigation, as the main world's is.
 // - The world's options (a name, universal access - Playwright's utility
 //   world, Blink's isolated world security origin) are the world's, per
-//   agent: the first realm made for a world id records them.
+//   agent: the first realm made for a world id records them, and they last
+//   until the world has no realm left.
 //
 // No capability: an engine that cannot make world realms answers
 // createWorldRealm with error.NotSupported, and the host has no worlds
@@ -2005,7 +2028,7 @@ pub const WorldInfo = struct {
     name: []const u8,
     universal_access: bool,
     /// The world's own policy (WorldRealmOptions.content_security_policy),
-    /// BORROWED until the agent ends; null: the page's governs it.
+    /// BORROWED until the realm ends; null: the page's governs it.
     content_security_policy: ?[]const u8 = null,
     /// The main-world realm whose Window the world realm's global wraps.
     main: Context,
@@ -2941,6 +2964,38 @@ pub inline fn invokeCallbackFunctionToPromise(
 ) Error!Owned {
     runtime.native_holds.assertNone(realm.agent, "invokeCallbackFunctionToPromise");
     return impl.invokeCallbackFunctionToPromise(resolution, identifier, realm, callback, this_arg, args);
+}
+
+/// `invokeCallbackFunctionToPromise(.webidl, ...)` for a caller that only
+/// waits for the promise, and shows it to nobody.
+///
+/// Null: the promise is one resolved with a value that is no object -
+/// undefined, for a callback that is not callable (3.12 step 4) - and was
+/// NEVER MADE. Resolving with such a value runs no script and settles at once
+/// (ECMA-262 27.2.1.3.2 step 8), so what the caller would react to is a
+/// promise already fulfilled, in the callback's realm, that nothing else ever
+/// sees: it runs its steps in a microtask of its own, as that reaction would.
+///
+/// Otherwise the promise, OWNED: resolved with the object the callback
+/// returned - whose `then` is read once, in this call, as
+/// invokeCallbackFunctionToPromise reads it - or rejected with what it threw.
+/// Made in the callback's associated realm, which only the engine still knows
+/// after the call (WebIDL 3.2.24).
+///
+/// An error is neither: nothing was called (OperationFailed, a refused realm),
+/// or the host's abort ended the call (ScriptAborted). The callback has run
+/// once at most, whatever the answer. `callback`, `this_arg` and `args` are
+/// BORROWED, and read before any script runs, never after: the callback may
+/// end the holder of all three.
+pub inline fn invokeCallbackFunctionToResult(
+    comptime identifier: []const u8,
+    realm: Context,
+    callback: *const CallbackFunction,
+    this_arg: CallbackThis,
+    args: anytype,
+) Error!?Owned {
+    runtime.native_holds.assertNone(realm.agent, "invokeCallbackFunctionToResult");
+    return impl.invokeCallbackFunctionToResult(identifier, realm, callback, this_arg, args);
 }
 
 /// WebIDL "construct a callback function" (3.12) with typed arguments (step 9)

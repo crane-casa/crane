@@ -36,6 +36,7 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const infra = @import("infra");
+const invariant = @import("invariant");
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const engine = @import("engine");
 const NodeList = interfaces.NodeList;
@@ -321,6 +322,29 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 
     // For static collections, the held nodes
     return @intCast(internal.held.holds.len);
+}
+
+/// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds, and a node's
+/// childNodes, whose parent keeps the count and a place (dom.child_index). The other live lists walk or allocate: the
+/// generic callback's.
+fn directList(state: *const State) error{AskGeneric}!*InternalState {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    return if (!internal.is_live or internal.live_type == .children) internal else error.AskGeneric;
+}
+
+/// `get_length`, a direct member.
+pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    const internal = try directList(state);
+    if (!internal.is_live) return @intCast(internal.held.holds.len);
+    return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
+}
+
+/// `call_item`, a direct member.
+pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+    const internal = try directList(state);
+    if (!internal.is_live) return internal.held.get(index);
+    const parent = internal.root_hold.liveBase() orelse return null;
+    return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
 }
 
 /// Operation: item(index)

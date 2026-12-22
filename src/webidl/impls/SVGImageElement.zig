@@ -135,7 +135,7 @@ fn queueUpdate(instance: *runtime.Instance) void {
     dom.document_lifecycle.delayLoadEvent(document);
     // On the element's window agent's queue (Microtask.realm): a host's DOM
     // edit or the parser queues it outside any script (lane bfh1).
-    loop.queueMicrotask(.{ .callback = UpdateMicrotask.run, .context = context, .realm = instance.ctx });
+    loop.queueMicrotask(.{ .callback = UpdateMicrotask.run, .context = context, .drop = UpdateMicrotask.dropped, .realm = instance.ctx });
 }
 
 /// A queued update's microtask: the element, checked by slab generation.
@@ -146,7 +146,15 @@ const UpdateMicrotask = struct {
     allocator: std.mem.Allocator,
 
     fn run(data: ?*anyopaque) void {
-        const self: *UpdateMicrotask = @ptrCast(@alignCast(data.?));
+        finish(@ptrCast(@alignCast(data.?)), true);
+    }
+
+    /// It will never run (Microtask.drop): no fetch, and what it held goes.
+    fn dropped(data: ?*anyopaque) void {
+        finish(@ptrCast(@alignCast(data.?)), false);
+    }
+
+    fn finish(self: *UpdateMicrotask, update: bool) void {
         const instance = self.instance;
         const instance_generation = self.instance_generation;
         const realm = self.realm;
@@ -157,7 +165,7 @@ const UpdateMicrotask = struct {
         const internal = Registry.get(instance) orelse return;
         const queued = internal.queued orelse return;
         internal.queued = null;
-        updateNow(instance);
+        if (update) updateNow(instance);
         // The fetch, if any, took its own keep and delay first.
         queued.endDelay();
         engine.releasePlatformObject(instance);

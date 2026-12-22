@@ -7,7 +7,8 @@
 //! a promise type an abrupt completion becomes "a promise rejected with" its
 //! value. Codegen emits that invocation: every generated callback function
 //! has `callbacks.call.<Name>.invoke` (and `construct`; a promise type
-//! `invoke` and `invokePromiseResolve`), every callback interface operation
+//! `invoke`, `invokePromiseResolve` and `invokeResult`, which makes no promise
+//! that nobody would see), every callback interface operation
 //! `interfaces.<Interface>.invoke_<op>`, and the engine converts the
 //! arguments and the return value from the IDL (lane bind1 batch B6; the
 //! arguments at every site since lane bindfix2, which

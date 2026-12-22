@@ -132,13 +132,40 @@ pub const v8_layout = @import("v8_layout.zig");
 /// no handles.
 pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
+/// v8_layout.Nullish's values, then 4 for false and 5 for true.
+pub extern fn v8_FunctionCallbackInfo_DebugArgumentKind(info: *const FunctionCallbackInfo, index: c_int) c_int;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIs(info: *const FunctionCallbackInfo, kind: v8_layout.ReturnKind, integer: i64) bool;
+pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackInfo) usize;
+pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
+pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
+pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
+pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
+
+/// string_caches.zig: the Strings an agent passes to DOM members and is given
+/// back (v8_wrapper.cpp, "string_caches.zig").
+pub const ArgumentKeys = extern struct {
+    used: u32 = 0,
+    keys: [256]u32 = @splat(0),
+};
+pub const ResultStrings = opaque {};
+pub extern fn v8_ArgumentKeys_Size() usize;
+/// False for an isolate with no record: its collections would not empty them.
+pub extern fn v8_Isolate_SetArgumentKeys(isolate: *Isolate, keys: ?*ArgumentKeys) bool;
+/// OWNED: deleted on the isolate's thread before it is disposed.
+pub extern fn v8_ResultStrings_New() ?*ResultStrings;
+pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
+pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
+pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
+pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 
 /// Record `entry` (context_manager.ContextEntry) as the context's realm, for
 /// v8_FunctionCallbackInfo_CurrentGlobalEntry. The registry keeps it alive for
 /// as long as the context can run script.
 pub extern fn v8_Context_SetRealmEntry(context: *Context, entry: *anyopaque) void;
+/// Keep `origin`, any bytes, in a context whose realm ends
+/// (protocol_realms.keepOrigin); null: an origin every object's is the same as.
+pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8, len: usize) void;
 
 // ---- end of lane bind621's block ----
 
@@ -307,6 +334,9 @@ pub const FunctionCallbackInfo = opaque {
     /// Argument `index`, read with no handle (`ArgumentRead`): a String's
     /// WTF-8 into `buffer` when it fits.
     pub extern fn v8_FunctionCallbackInfo_ReadArgument(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) void;
+
+    /// Argument `index`'s length in code units when it is a String, else -1.
+    pub extern fn v8_FunctionCallbackInfo_ArgumentStringLength(self: *const FunctionCallbackInfo, index: c_int) c_int;
 
     /// A String argument too long for ReadArgument's buffer, whole, into
     /// `buffer` of `length` bytes; the bytes written, or -1.
@@ -1318,6 +1348,8 @@ pub extern fn v8_Context_NewWithGlobalConstructor(isolate: *Isolate, global_cons
 pub extern fn v8_Context_Dispose(context: *Context) void;
 pub extern fn v8_Context_Enter(context: *Context) void;
 pub extern fn v8_Context_Exit(context: *Context) void;
+/// `steps(data)` with `context` entered in a handle scope, both on the call's own stack; false when nothing ran (lane str652).
+pub extern fn v8_Context_Run(isolate: *Isolate, context: *Context, steps: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) bool;
 
 // Context disposal functions (Chrome-style lifecycle management)
 /// Detach the global object from the context.
@@ -1414,6 +1446,9 @@ pub extern fn v8_Symbol_Dispose(symbol: *Symbol) void;
 // in Zig's perspective). The C++ implementations dereference the Global to get
 // a Local<Value> and then perform type checking.
 
+/// ECMAScript Type(`value`) as the integer of engine.ValueType. No context
+/// needed; the isolate is current.
+pub extern fn v8_Value_TypeOf(value: *Value) i32;
 pub extern fn v8_Value_IsObject(value: *Value) bool;
 pub extern fn v8_Value_IsFunction(value: *Value) bool;
 /// ECMAScript IsConstructor: an object with [[Construct]]; false otherwise.
@@ -2342,11 +2377,15 @@ pub extern fn v8_FreeFunctionCallResult(result: ?*V8FunctionCallResult) void;
 /// cleared. A terminating isolate is rethrown and reports false.
 pub extern fn v8_RunCatching(isolate: *Isolate, body: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque, exception: *?*Value) bool;
 
-/// Run `body(data)` in a binding catch scope - what a [CEReactions] member's
-/// dispatch runs in (Blink's CEReactionsScope holds a TryCatch the same way):
-/// an exception the body leaves pending is held by the scope, where
+/// A binding catch scope - what a [CEReactions] member's dispatch runs in
+/// (Blink's CEReactionsScope holds a TryCatch the same way): an exception the
+/// dispatch leaves pending is held by the scope, where
 /// `v8_WithBindingExceptionSetAside` can set it aside, and rethrown when it ends.
-pub extern fn v8_RunInBindingCatchScope(isolate: *Isolate, body: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+/// The scope is catch_scope.zig's: this constructs its TryCatch in `storage`.
+pub extern fn v8_TryCatch_Begin(storage: *TryCatchStorage, isolate: *Isolate) void;
+/// The end of the TryCatch in `storage`: what it caught is thrown again.
+pub extern fn v8_TryCatch_End(storage: *TryCatchStorage) void;
+pub const TryCatchStorage = @import("v8_layout_reads.zig").TryCatchStorage;
 
 /// Run `steps(data)` with what the innermost binding catch scope holds set
 /// aside, then pending again in that scope; whatever the steps leave pending
@@ -4427,6 +4466,28 @@ pub extern fn v8_HandleScope_New(isolate: *Isolate) ?*HandleScope;
 /// @param scope - Pointer from v8_HandleScope_New
 pub extern fn v8_HandleScope_Dispose(scope: ?*HandleScope) void;
 
+/// A realm entered: a handle scope with a context entered in it, at one fixed
+/// address, the isolate's (js_scope.zig; v8_wrapper.cpp `RealmScope`).
+pub const RealmScope = opaque {};
+
+/// Enter `context` - null: the current context - of `isolate`, the CURRENT
+/// isolate. Null when there is no context to enter; nothing is entered then.
+/// The scope holds the context by a handle of its own: the realm may end, and
+/// its Context be disposed, before the leave.
+pub extern fn v8_RealmScope_Enter(isolate: *Isolate, context: ?*Context) ?*RealmScope;
+/// Exit the scope's context and keep its handle scope open, for the microtask
+/// checkpoint of "clean up after running script". At most once.
+pub extern fn v8_RealmScope_ExitContext(scope: *RealmScope) void;
+/// End the scope: its context exited, if it is not yet, and its handles gone.
+/// Scopes end in the reverse of the order they were entered in.
+pub extern fn v8_RealmScope_Leave(scope: *RealmScope) void;
+/// The realm scopes `isolate` ever made, which is its deepest nesting: tests.
+pub extern fn v8_Debug_RealmScopesMade(isolate: *Isolate) u64;
+/// How many contexts the isolate's realm scopes entered: an entry into a realm
+/// that is the current and the entry one already enters none. Debug C++ only,
+/// 0 otherwise. For the tests.
+pub extern fn v8_Debug_RealmContextsEntered(isolate: *Isolate) u64;
+
 // ============================================================================
 // V8 Proxy API - For ObservableArray Exotic Objects
 // ============================================================================
@@ -4739,6 +4800,10 @@ pub const CallbackCall = extern struct {
     data: ?*anyopaque = null,
     record_function: ?*const fn (?*anyopaque, *Value) callconv(.c) void = null,
     clean_up: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    /// 0: a normal return leaves nothing in `value`; 1: its Global; 2: a
+    /// promise of the callback's realm, resolved with an object result or
+    /// rejected with what was thrown, and null for a result that is no object
+    /// (status 0 for each).
     want_result: i32 = 0,
     status: i32 = -1,
     value: ?*Value = null,
@@ -5025,10 +5090,15 @@ pub const CrossOriginMember = extern struct {
     length: c_int = 0,
 };
 
+/// What CrossOriginDispatch.same_origin says of the current realm and an
+/// object of another (v8_wrapper.cpp's kCrossOriginAnswer*).
+pub const CrossOriginAnswer = enum(i32) { other = 0, same = 1, ended = 2 };
+
 /// The adapter's Zig half of the cross-origin checks (cross_origin.zig), as
 /// v8_wrapper.cpp's CrossOriginDispatch declares it.
 pub const CrossOriginDispatch = extern struct {
-    same_origin: *const fn (isolate: *Isolate, current_realm: ?*anyopaque, object: ?*anyopaque) callconv(.c) bool,
+    same_origin: *const fn (isolate: *Isolate, current_realm: ?*anyopaque, object: ?*anyopaque) callconv(.c) CrossOriginAnswer,
+    ended_same_origin: *const fn (origin: [*]const u8, origin_len: usize, object: ?*anyopaque) callconv(.c) bool,
     throw_security_error: *const fn (isolate: *Isolate, kind: i32, access: i32, name: [*]const u8, name_len: usize) callconv(.c) void,
     child_at: *const fn (index: u32, info: *const PropertyCallbackInfo) callconv(.c) Intercepted,
     child_count: *const fn (window: ?*anyopaque) callconv(.c) u32,

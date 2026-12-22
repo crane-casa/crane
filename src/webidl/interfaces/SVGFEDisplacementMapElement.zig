@@ -446,13 +446,16 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
+    }
+
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in1) @compileError("SVGFEDisplacementMapElementImpl declares no get_in1: SVGFEDisplacementMapElement.in1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) return cached;
-        }
+        if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEDisplacementMapElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
@@ -461,13 +464,16 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in2(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_in2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in2_generation)) cached else null;
+    }
+
     pub fn get_in2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in2) @compileError("SVGFEDisplacementMapElementImpl declares no get_in2: SVGFEDisplacementMapElement.in2 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in2) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in2_generation)) return cached;
-        }
+        if (kept_in2(state)) |cached| return cached;
         const value = try SVGFEDisplacementMapElementImpl.get_in2(instance);
         try @import("dom").same_object_cache.made(instance, value, "in2", .per_miss);
         state.own.cached_in2 = value;
@@ -476,13 +482,16 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_scale(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_scale orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_scale_generation)) cached else null;
+    }
+
     pub fn get_scale(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_scale) @compileError("SVGFEDisplacementMapElementImpl declares no get_scale: SVGFEDisplacementMapElement.scale is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_scale) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_scale_generation)) return cached;
-        }
+        if (kept_scale(state)) |cached| return cached;
         const value = try SVGFEDisplacementMapElementImpl.get_scale(instance);
         try @import("dom").same_object_cache.made(instance, value, "scale", .per_miss);
         state.own.cached_scale = value;
@@ -491,13 +500,16 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_xChannelSelector(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_xChannelSelector orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_xChannelSelector_generation)) cached else null;
+    }
+
     pub fn get_xChannelSelector(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_xChannelSelector) @compileError("SVGFEDisplacementMapElementImpl declares no get_xChannelSelector: SVGFEDisplacementMapElement.xChannelSelector is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_xChannelSelector) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_xChannelSelector_generation)) return cached;
-        }
+        if (kept_xChannelSelector(state)) |cached| return cached;
         const value = try SVGFEDisplacementMapElementImpl.get_xChannelSelector(instance);
         try @import("dom").same_object_cache.made(instance, value, "xChannelSelector", .per_miss);
         state.own.cached_xChannelSelector = value;
@@ -506,13 +518,16 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_yChannelSelector(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_yChannelSelector orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_yChannelSelector_generation)) cached else null;
+    }
+
     pub fn get_yChannelSelector(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_yChannelSelector) @compileError("SVGFEDisplacementMapElementImpl declares no get_yChannelSelector: SVGFEDisplacementMapElement.yChannelSelector is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_yChannelSelector) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_yChannelSelector_generation)) return cached;
-        }
+        if (kept_yChannelSelector(state)) |cached| return cached;
         const value = try SVGFEDisplacementMapElementImpl.get_yChannelSelector(instance);
         try @import("dom").same_object_cache.made(instance, value, "yChannelSelector", .per_miss);
         state.own.cached_yChannelSelector = value;
@@ -521,12 +536,15 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -535,12 +553,15 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -549,12 +570,15 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -563,12 +587,15 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -577,12 +604,15 @@ pub const SVGFEDisplacementMapElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_result(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
+    }
+
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_result) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) return cached;
-        }
+        if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;

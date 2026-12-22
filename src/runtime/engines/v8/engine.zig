@@ -209,7 +209,7 @@ pub fn enterRealm(realm: runtime.Context) EngineError!EnteredRealm {
     const isolate = recorded orelse current orelse return EngineError.OperationFailed;
     const entered = current != isolate;
     if (entered) ffi.v8_Isolate_Enter(isolate);
-    const scope = js_scope.JsScope.initFromV8Context(context) orelse {
+    const scope = js_scope.JsScope.enter(isolate, context) orelse {
         if (entered) ffi.v8_Isolate_Exit(isolate);
         return EngineError.OperationFailed;
     };

@@ -104,11 +104,12 @@ pub fn call_replaceChildren(instance: *runtime.Instance, nodes: []const mixins.P
     return try ParentNodeImpl.call_replaceChildren(instance, nodes);
 }
 
-/// Direct members (codegen direct_members.zig): each reads its node and
-/// nothing else, as a function of the node, which the binding answers with.
+/// Direct members (codegen direct_members.zig): each reads its object and
+/// nothing else, a function the binding answers with.
 pub const direct_firstElementChild = ParentNodeImpl.direct_firstElementChild;
 pub const direct_lastElementChild = ParentNodeImpl.direct_lastElementChild;
 pub const direct_childElementCount = ParentNodeImpl.direct_childElementCount;
+pub const direct_querySelector = ParentNodeImpl.direct_querySelector;
 
 /// WebIDL interface types: the interface each interface-typed argument
 /// and attribute value converts to - a TypeError unless the value implements

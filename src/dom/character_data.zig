@@ -236,7 +236,7 @@ pub const Data = struct {
     /// (dom.node_base.ofState). Only while the node stands - its State block
     /// is there; after CharacterData's teardown the data is empty.
     pub fn ofLeaf(base: *const node_base.NodeBase) Data {
-        invariant.assert(base.leaf, @src());
+        invariant.assert(base.child_facts.leaf, @src());
         const state: *interfaces.CharacterData.State = @ptrFromInt(@intFromPtr(base) - node_base.offset_in_state);
         return ofHead(&state._embedded);
     }
@@ -400,6 +400,10 @@ pub const Head = extern struct {
     /// of page text in its leaf word are only ever read as another
     /// CharacterData's leaf word, never as an element's link.
     pub const heap_kind: runtime.heap.NodeKind = .character_data;
+
+    /// The text in the leaf word is all a CharacterData node has to end
+    /// (dom.plain_teardown).
+    pub const plain_teardown: @import("plain_teardown.zig").Level = .text;
 
     /// The data's length in bytes, and whether its bytes are the shared blob's.
     size: Data.Size,

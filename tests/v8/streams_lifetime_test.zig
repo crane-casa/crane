@@ -173,7 +173,11 @@ test "a pipe read to its end keeps nothing once script drops it" {
 /// 640 B since lane str652 (GitHub #652): a pending capability nothing
 /// traces - the pipe's promise, the transform's backpressure wait - is one
 /// Global to its JSPromise instead of two (the resolver is the promise).
-const unread_pipe_through_hold = 640;
+/// 432 B since its round 3: the promises of the pipe's own readers and
+/// writers are made when script reads them (js.LazyPromise), and script never
+/// sees these; the transform's own promises are no engine promises
+/// (runtime.InternalPromise).
+const unread_pipe_through_hold = 432;
 
 test "DECLARED: an unread pipeThrough is held by its pending pipe until its realm ends" {
     var page: rounds_lib.Page = undefined;

@@ -426,13 +426,16 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
+    }
+
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in1) @compileError("SVGFEMorphologyElementImpl declares no get_in1: SVGFEMorphologyElement.in1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) return cached;
-        }
+        if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEMorphologyElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
@@ -441,13 +444,16 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_operator(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_operator orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_operator_generation)) cached else null;
+    }
+
     pub fn get_operator(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_operator) @compileError("SVGFEMorphologyElementImpl declares no get_operator: SVGFEMorphologyElement.operator is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_operator) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_operator_generation)) return cached;
-        }
+        if (kept_operator(state)) |cached| return cached;
         const value = try SVGFEMorphologyElementImpl.get_operator(instance);
         try @import("dom").same_object_cache.made(instance, value, "operator", .per_miss);
         state.own.cached_operator = value;
@@ -456,13 +462,16 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_radiusX(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_radiusX orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_radiusX_generation)) cached else null;
+    }
+
     pub fn get_radiusX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_radiusX) @compileError("SVGFEMorphologyElementImpl declares no get_radiusX: SVGFEMorphologyElement.radiusX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_radiusX) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_radiusX_generation)) return cached;
-        }
+        if (kept_radiusX(state)) |cached| return cached;
         const value = try SVGFEMorphologyElementImpl.get_radiusX(instance);
         try @import("dom").same_object_cache.made(instance, value, "radiusX", .per_miss);
         state.own.cached_radiusX = value;
@@ -471,13 +480,16 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_radiusY(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_radiusY orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_radiusY_generation)) cached else null;
+    }
+
     pub fn get_radiusY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_radiusY) @compileError("SVGFEMorphologyElementImpl declares no get_radiusY: SVGFEMorphologyElement.radiusY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_radiusY) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_radiusY_generation)) return cached;
-        }
+        if (kept_radiusY(state)) |cached| return cached;
         const value = try SVGFEMorphologyElementImpl.get_radiusY(instance);
         try @import("dom").same_object_cache.made(instance, value, "radiusY", .per_miss);
         state.own.cached_radiusY = value;
@@ -486,12 +498,15 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -500,12 +515,15 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -514,12 +532,15 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -528,12 +549,15 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -542,12 +566,15 @@ pub const SVGFEMorphologyElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_result(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
+    }
+
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_result) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) return cached;
-        }
+        if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;

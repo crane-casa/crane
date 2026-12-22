@@ -169,13 +169,16 @@ pub const SVGAnimatedLength = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_baseVal(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_baseVal orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_baseVal_generation)) cached else null;
+    }
+
     pub fn get_baseVal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_baseVal) @compileError("SVGAnimatedLengthImpl declares no get_baseVal: SVGAnimatedLength.baseVal is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_baseVal) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_baseVal_generation)) return cached;
-        }
+        if (kept_baseVal(state)) |cached| return cached;
         const value = try SVGAnimatedLengthImpl.get_baseVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "baseVal", .per_miss);
         state.own.cached_baseVal = value;
@@ -184,13 +187,16 @@ pub const SVGAnimatedLength = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_animVal(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_animVal orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animVal_generation)) cached else null;
+    }
+
     pub fn get_animVal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_animVal) @compileError("SVGAnimatedLengthImpl declares no get_animVal: SVGAnimatedLength.animVal is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_animVal) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animVal_generation)) return cached;
-        }
+        if (kept_animVal(state)) |cached| return cached;
         const value = try SVGAnimatedLengthImpl.get_animVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "animVal", .per_miss);
         state.own.cached_animVal = value;

@@ -36,10 +36,9 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Perform ? SetUpReadableStreamDefaultReader(this, stream).
 pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runtime.Instance {
     _ = srd.streamOf(stream) orelse return error.TypeError;
-    const realm = try js.Realm.ofContext(ctx);
     const reader = try srd.newReader(ctx, .default);
     errdefer runtime.Instance.deinit(reader);
-    try srd.setUpDefaultReader(realm, reader, stream);
+    try srd.setUpDefaultReader(reader, stream);
     return reader;
 }
 

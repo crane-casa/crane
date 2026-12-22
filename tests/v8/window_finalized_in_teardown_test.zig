@@ -114,7 +114,7 @@ test "a detached realm's Window collected during another realm's teardown waits 
     // The collection reached the Window's own entry: it is out of the
     // frame's cache, finalized.
     const cache: *v8.WrapperCache = @ptrCast(@alignCast(frame.getV8WrapperCacheStorage() orelse return error.NoCache));
-    const entry_left = cache.cache.get(window) != null;
+    const entry_left = cache.namesForTest(window);
     const pending = cache.pendingFinalizerCount();
     const runs_after_collection = Counting.runs;
     const freed_by_collection = runtime.SlabAllocator.generationOf(window) != generation;

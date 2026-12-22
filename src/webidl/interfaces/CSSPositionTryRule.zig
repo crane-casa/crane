@@ -185,13 +185,16 @@ pub const CSSPositionTryRule = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=cssText]
+    pub inline fn kept_style(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_style orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_style_generation)) cached else null;
+    }
+
     pub fn get_style(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_style) @compileError("CSSPositionTryRuleImpl declares no get_style: CSSPositionTryRule.style is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_style) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_style_generation)) return cached;
-        }
+        if (kept_style(state)) |cached| return cached;
         const value = try CSSPositionTryRuleImpl.get_style(instance);
         try @import("dom").same_object_cache.made(instance, value, "style", .per_miss);
         state.own.cached_style = value;

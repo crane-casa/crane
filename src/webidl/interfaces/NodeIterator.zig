@@ -188,13 +188,16 @@ pub const NodeIterator = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_root(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_root orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_root_generation)) cached else null;
+    }
+
     pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_root) @compileError("NodeIteratorImpl declares no get_root: NodeIterator.root is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_root) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_root_generation)) return cached;
-        }
+        if (kept_root(state)) |cached| return cached;
         const value = try NodeIteratorImpl.get_root(instance);
         try @import("dom").same_object_cache.made(instance, value, "root", .impl_keeps);
         state.own.cached_root = value;

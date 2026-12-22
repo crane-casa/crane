@@ -375,13 +375,16 @@ pub const SVGMaskElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_maskUnits(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_maskUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_maskUnits_generation)) cached else null;
+    }
+
     pub fn get_maskUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_maskUnits) @compileError("SVGMaskElementImpl declares no get_maskUnits: SVGMaskElement.maskUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_maskUnits) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_maskUnits_generation)) return cached;
-        }
+        if (kept_maskUnits(state)) |cached| return cached;
         const value = try SVGMaskElementImpl.get_maskUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "maskUnits", .per_miss);
         state.own.cached_maskUnits = value;
@@ -390,13 +393,16 @@ pub const SVGMaskElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_maskContentUnits(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_maskContentUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_maskContentUnits_generation)) cached else null;
+    }
+
     pub fn get_maskContentUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_maskContentUnits) @compileError("SVGMaskElementImpl declares no get_maskContentUnits: SVGMaskElement.maskContentUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_maskContentUnits) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_maskContentUnits_generation)) return cached;
-        }
+        if (kept_maskContentUnits(state)) |cached| return cached;
         const value = try SVGMaskElementImpl.get_maskContentUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "maskContentUnits", .per_miss);
         state.own.cached_maskContentUnits = value;
@@ -405,13 +411,16 @@ pub const SVGMaskElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGMaskElementImpl declares no get_x: SVGMaskElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGMaskElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -420,13 +429,16 @@ pub const SVGMaskElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGMaskElementImpl declares no get_y: SVGMaskElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGMaskElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -435,13 +447,16 @@ pub const SVGMaskElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_width) @compileError("SVGMaskElementImpl declares no get_width: SVGMaskElement.width is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try SVGMaskElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -450,13 +465,16 @@ pub const SVGMaskElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_height) @compileError("SVGMaskElementImpl declares no get_height: SVGMaskElement.height is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try SVGMaskElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;

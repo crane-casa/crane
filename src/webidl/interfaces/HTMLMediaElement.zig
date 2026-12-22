@@ -877,13 +877,16 @@ pub const HTMLMediaElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_audioTracks(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_audioTracks orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_audioTracks_generation)) cached else null;
+    }
+
     pub fn get_audioTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_audioTracks) @compileError("HTMLMediaElementImpl declares no get_audioTracks: HTMLMediaElement.audioTracks is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_audioTracks) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_audioTracks_generation)) return cached;
-        }
+        if (kept_audioTracks(state)) |cached| return cached;
         const value = try HTMLMediaElementImpl.get_audioTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "audioTracks", .impl_keeps);
         state.own.cached_audioTracks = value;
@@ -892,13 +895,16 @@ pub const HTMLMediaElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_videoTracks(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_videoTracks orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_videoTracks_generation)) cached else null;
+    }
+
     pub fn get_videoTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_videoTracks) @compileError("HTMLMediaElementImpl declares no get_videoTracks: HTMLMediaElement.videoTracks is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_videoTracks) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_videoTracks_generation)) return cached;
-        }
+        if (kept_videoTracks(state)) |cached| return cached;
         const value = try HTMLMediaElementImpl.get_videoTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "videoTracks", .impl_keeps);
         state.own.cached_videoTracks = value;
@@ -907,13 +913,16 @@ pub const HTMLMediaElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_textTracks(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_textTracks orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_textTracks_generation)) cached else null;
+    }
+
     pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_textTracks) @compileError("HTMLMediaElementImpl declares no get_textTracks: HTMLMediaElement.textTracks is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_textTracks) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_textTracks_generation)) return cached;
-        }
+        if (kept_textTracks(state)) |cached| return cached;
         const value = try HTMLMediaElementImpl.get_textTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "textTracks", .impl_keeps);
         state.own.cached_textTracks = value;
@@ -960,13 +969,16 @@ pub const HTMLMediaElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_remote(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_remote orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) cached else null;
+    }
+
     pub fn get_remote(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_remote) @compileError("HTMLMediaElementImpl declares no get_remote: HTMLMediaElement.remote is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_remote) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) return cached;
-        }
+        if (kept_remote(state)) |cached| return cached;
         const value = try HTMLMediaElementImpl.get_remote(instance);
         try @import("dom").same_object_cache.made(instance, value, "remote", .impl_keeps);
         state.own.cached_remote = value;

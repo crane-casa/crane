@@ -217,13 +217,16 @@ pub const XRVisibilityMaskChangeEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_session(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_session orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_session_generation)) cached else null;
+    }
+
     pub fn get_session(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_session) @compileError("XRVisibilityMaskChangeEventImpl declares no get_session: XRVisibilityMaskChangeEvent.session is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_session) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_session_generation)) return cached;
-        }
+        if (kept_session(state)) |cached| return cached;
         const value = try XRVisibilityMaskChangeEventImpl.get_session(instance);
         try @import("dom").same_object_cache.made(instance, value, "session", .impl_keeps);
         state.own.cached_session = value;

@@ -272,7 +272,7 @@ test "a realm that ended: its functions make no timer, and are not answered from
     //
     // V8 refuses each call before the binding sees it: a function called with no receiver gets its realm's global proxy, which
     // the navigation detached, and the access check of a detached one is a TypeError, "no access" (Isolate::ReportFailedAccessCheck,
-    // V8 15.7). GitHub #749 is that check where no browser makes it, so what is asked here holds with the check and without it.
+    // V8 15.7).
     try fixture.expectOk(
         \\const popup = open('about:blank');
         \\popup.goneSet = setTimeout;
@@ -311,9 +311,8 @@ test "a realm that ended: its functions make no timer, and are not answered from
         \\clearTimeout(id);
         \\wrong || 'ok'
     );
-    // Not one of them was answered from the ended realm's record; the popup's own two calls were, from its own. They are
-    // its own functions': goneSet.call(window) is stopped before the binding, by the engine's access check, with a
-    // SecurityError no browser throws (GitHub #749).
+    // Not one of them was answered from the ended realm's record; the popup's own two calls were, from its own. (What the
+    // kept functions do with the popup's window: evt657b_ended_page_functions_test.zig, GitHub #749.)
     if (counts) try testing.expectEqual(before + 2, try Fixture.counterIn(popup_realm, "current_global_calls"));
 }
 
