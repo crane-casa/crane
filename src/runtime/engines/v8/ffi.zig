@@ -3743,6 +3743,9 @@ pub extern fn v8_NodeWrapper_Attach(isolate: *Isolate, box: *Object, slot: *anyo
 /// by the slot alone when this returns - no Global is made. The isolate has
 /// wrapped a node before (its anchors' registry stands). It cannot fail.
 pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+/// `v8_NodeWrapper_MakePlain` in a callback V8 called, whose handle scope has
+/// the one handle it makes.
+pub extern fn v8_NodeWrapper_MakePlainInCallback(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
 /// The prepared object `context`'s realm keeps of the interface with
 /// registration index `interface_index`, by a WEAK handle: OWNED
 /// (v8_Object_Dispose), empty once the collector took the context. Null when

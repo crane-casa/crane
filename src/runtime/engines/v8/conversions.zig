@@ -5352,7 +5352,7 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
 
     // A node whose wrapper is a copy of its realm's prepared object: one
     // entry into V8, and none of the look-ups below (GitHub #650).
-    if (world == 0) if (@import("plain_node_wrap.zig").wrap(isolate, instance)) |wrapper| return @ptrCast(wrapper);
+    if (world == 0) if (@import("plain_node_wrap.zig").wrap(isolate, instance, .anywhere)) |wrapper| return @ptrCast(wrapper);
 
     // Get interface name from instance vtable
     const interface_name = template_registry.getInstanceInterfaceName(instance);

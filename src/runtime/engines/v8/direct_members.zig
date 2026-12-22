@@ -125,7 +125,7 @@ inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: 
     if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
     const node = try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
-    if (plain_node_wrap.wrapIn(table, isolate, node.instance()) != null) {
+    if (plain_node_wrap.wrapIn(table, isolate, node.instance(), .in_a_callback) != null) {
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
         dom.node_creation.destroyUninserted(node.instance());
@@ -295,7 +295,7 @@ fn returnsWrapper(comptime Result: type) bool {
 /// object. False, with nothing done, when its wrap is more than a copy or something is owed at a binding's return: the
 /// generic conversion's then. Out of line: the read of a node that has its wrapper is the one to be small.
 noinline fn wrapPlainly(isolate: *ffi.Isolate, instance: *runtime.Instance) bool {
-    return !dom_algorithm.owesAtReturn(isolate) and plain_node_wrap.wrap(isolate, instance) != null;
+    return !dom_algorithm.owesAtReturn(isolate) and plain_node_wrap.wrap(isolate, instance, .in_a_callback) != null;
 }
 
 /// `instance`, a node with no wrapper yet whose slot `slot` is, as the call's return value.

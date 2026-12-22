@@ -308,6 +308,14 @@ pub const SlabAllocator = struct {
         slot.storeStamp((slot.loadStamp() & generation_mask) | (@as(u64, bits) << generation_bits));
     }
 
+    /// Set the lifecycle flags `set` of the slot holding `inst` and clear
+    /// `clear`: one read and one write of its stamp (`setLifecycleBits` of
+    /// `lifecycleBitsOf` reads it twice).
+    pub inline fn changeLifecycleBits(inst: *const Instance, comptime set: u8, comptime clear: u8) void {
+        const slot: *Slot = @ptrCast(@constCast(inst));
+        slot.storeStamp((slot.loadStamp() | @as(u64, set) << generation_bits) & ~(@as(u64, clear) << generation_bits));
+    }
+
     /// Free an Instance `alloc` made: its stamp reads dead (its lifecycle flags
     /// stay until the slot is issued again), then the heap takes the slot back
     /// - validated, its Instance words zeroed, held while its task runs - and

@@ -8587,13 +8587,20 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
 /// before anything else allocates, as it does with a wrapper `arm` let go. And
 /// none is made of `prepared`: its handle outlives the call, and a handle is
 /// what the copy reads its object through.
-extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+V8_INLINE static void makePlainNodeWrapper(Isolate* isolate, const Global<Object>* prepared, void* slot) {
     static_assert(sizeof(Local<Object>) == sizeof(Global<Object>), "a Local and a Global are each the address of a handle");
     IsolateData* record = isolateData(isolate);
-    HandleScope scope(isolate);
     const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
     linkNodeWrapper(isolate, record, pattern->Clone(isolate), slot, true);
     record->plain_node_wraps += 1;
+}
+extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+    HandleScope scope(isolate);
+    makePlainNodeWrapper(isolate, prepared, slot);
+}
+/// In a callback V8 called: its handle scope has the one handle.
+extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+    makePlainNodeWrapper(isolate, prepared, slot);
 }
 
 /// A kept node's wrapper becomes a traced root (design 7 P4: "Kept nodes are

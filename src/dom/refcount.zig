@@ -812,7 +812,20 @@ pub inline fn wrapperTakes(node: *NodeBase) void {
 /// what it writes after the platform's layout or a rendering request was told -
 /// a document's foreign holds - is about a root whose word this leaves as it
 /// was.
-pub fn wrapperLeaves(node: *NodeBase) bool {
+pub inline fn wrapperLeaves(node: *NodeBase) bool {
+    // Its only reference, nothing held below it, and a parent something else
+    // keeps: a child of a tree script walked (`takeReference`'s one step).
+    // Nearly every wrapper a page drops is one's, and a Document has no parent.
+    if (node.rc == NodeBase.rc_one | NodeBase.rc_parent_bit and node.subtree_holds == 1) if (node.parent_node) |parent| if (parent.subtree_holds > 1) {
+        node.rc = NodeBase.rc_parent_bit;
+        node.subtree_holds = 0;
+        parent.subtree_holds -= 1;
+        return true;
+    };
+    return wrapperLeavesAny(node);
+}
+
+noinline fn wrapperLeavesAny(node: *NodeBase) bool {
     const count_before = node.rc;
     if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
     if (count_before >= 2 * NodeBase.rc_one) {
@@ -955,7 +968,15 @@ inline fn unledgeredRefIn(node: *NodeBase, comptime who: []const u8, document: ?
 inline fn takeReference(node: *NodeBase, document: ?SharedDocument) void {
     const was_held = isHeld(node);
     node.rc += NodeBase.rc_one;
-    if (!was_held) if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
+    if (was_held) return;
+    // The climb's one step, for a node nothing held at or below whose parent
+    // keeps something already: a child of a tree script walks.
+    if (node.subtree_holds == 0) if (node.parent_node) |parent| if (parent.subtree_holds != 0) {
+        node.subtree_holds = 1;
+        parent.subtree_holds += 1;
+        return;
+    };
+    if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
 }
 
 /// `deref` without a ledger (see `unledgeredRef`).

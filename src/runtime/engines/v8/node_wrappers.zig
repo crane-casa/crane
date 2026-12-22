@@ -221,7 +221,8 @@ pub const Registry = struct {
     /// Wrappers whose anchor holds their slot now.
     live: usize = 0,
     /// Wrappers a young collection dropped whose reference went there and then
-    /// (plain_node_wrap.zig `dropped`), cumulative (diagnostics, tests).
+    /// (plain_node_wrap.zig `dropped`), cumulative (tests: counted in Debug
+    /// builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
     /// Inside a full collection's atomic pause, from its marking (the

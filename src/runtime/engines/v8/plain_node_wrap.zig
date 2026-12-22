@@ -161,12 +161,16 @@ pub inline fn openTable(isolate: *ffi.Isolate, realm: runtime.Context) ?*Table {
 ///
 /// `instance` lives, as for every conversion. A node's teardown severs its
 /// wrapper first and says so in its own words, which are asked last.
-pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
-    return wrapIn(openTable(isolate, instance.ctx) orelse return null, isolate, instance);
+pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
+    return wrapIn(openTable(isolate, instance.ctx) orelse return null, isolate, instance, where);
 }
 
+/// Whether V8 has a handle scope open for what is done here and closes it after: a binding's callback has one of its own
+/// (call_frame.zig). Anywhere else the wrap opens one.
+pub const Where = enum { in_a_callback, anywhere };
+
 /// `wrap` of an object of the realm whose open table `table` is.
-pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
+pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
     const prepared = table.find(instance.vtable) orelse return null;
     const registry = table.registry;
     if (registry.ended) return null;
@@ -177,7 +181,10 @@ pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, instance: *runtime.In
     // (node_wrappers.adopt, design 4.2 step 1).
     dom.refcount.wrapperTakes(node);
     const slot = &node.wrapper;
-    ffi.v8_NodeWrapper_MakePlain(isolate, prepared, @ptrCast(slot));
+    switch (where) {
+        .in_a_callback => ffi.v8_NodeWrapper_MakePlainInCallback(isolate, prepared, @ptrCast(slot)),
+        .anywhere => ffi.v8_NodeWrapper_MakePlain(isolate, prepared, @ptrCast(slot)),
+    }
     runtime.instance_lifecycle.markWrapped(instance);
     registry.live += 1;
     return @ptrCast(slot);
@@ -195,17 +202,17 @@ pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) bo
     const node = dom.refcount.nodeOfWrapperSlot(slot);
     registry.live -= 1;
     // The node stands: its wrapper's reference held it until now.
-    const instance = node.registeredInstance() orelse {
-        registry.lost_releases += 1;
-        return true;
-    };
+    const instance = node.registeredInstance() orelse return recorded(registry, node, null);
     // No engine object reaches the node from here ([wrap_tracking]).
-    runtime.instance_lifecycle.markWrapperGone(instance);
-    if (dom.refcount.wrapperLeaves(node)) {
-        registry.left_in_place += 1;
-        return false;
-    }
-    registry.record(node, instance);
+    runtime.instance_lifecycle.markLastWrapperGone(instance);
+    if (!dom.refcount.wrapperLeaves(node)) return recorded(registry, node, instance);
+    if (comptime builtin.mode == .debug) registry.left_in_place += 1;
+    return false;
+}
+
+/// The reference is the safe point's to let go. Apart: the counts a dropped wrapper leaves in place are nearly every one.
+noinline fn recorded(registry: *node_wrappers.Registry, node: *dom.NodeBase, instance: ?*runtime.Instance) bool {
+    if (instance) |of| registry.record(node, of) else registry.lost_releases += 1;
     return true;
 }
 
