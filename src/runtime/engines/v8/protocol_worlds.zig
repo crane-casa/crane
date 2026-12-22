@@ -639,6 +639,9 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
         if (worlds.definitions.getPtr(w.world)) |definition| definition.realms -= 1;
         forgetUnused(worlds, w.world);
     }
+    // What a function of the world answers for its origin from now on: its
+    // page's, or every one (`hasUniversalAccess`, which reads the record).
+    if (isLive(w.context)) protocol_realms.keepOrigin(w.main, w.context, hasUniversalAccess(w.realm));
     if (worlds.observer) |observer| observer.destroyed(worlds.observer_host, w.realm);
     if (worlds.realms.remove(w.realm)) worlds.realms_guard.noteRemoval(&worlds.realms);
     const realm = w.realm;

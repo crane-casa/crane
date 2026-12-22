@@ -41,6 +41,9 @@ const WindowRealmState = struct {
     /// access checks on this realm's WindowProxy and Locations
     /// (cross_origin.zig) on every access from another realm.
     is_platform_object_same_origin: ?*const fn (host: ?*anyopaque, current: Context, object: *engine.Instance) bool,
+    /// The host's answers about the origin of a realm that ended: this one's
+    /// (`keepOrigin`), and another's that asks for this one's objects.
+    ended_origin: ?*const engine.EndedOrigin,
     /// HTML's access report check, as the host supplied it: asked by the
     /// bindings of this realm's Window (`reportWindowAccess`).
     report_window_access: ?*const fn (host: ?*anyopaque, accessor: Context, window: *engine.Instance, property: []const u8) void,
@@ -502,6 +505,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     state.* = .{
         .isolate = isolate,
         .is_platform_object_same_origin = options.is_platform_object_same_origin,
+        .ended_origin = options.ended_origin,
         .report_window_access = options.report_window_access,
         .host = options.host,
         .parent = tree_parent,
@@ -665,6 +669,8 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
 /// without one (it is reached as a same-origin one is) or not made here.
 pub const SameOriginCheck = struct {
     is_platform_object_same_origin: *const fn (host: ?*anyopaque, current: Context, object: *engine.Instance) bool,
+    /// Asked in its place for a current realm that has ended.
+    ended_origin: ?*const engine.EndedOrigin,
     host: ?*anyopaque,
 };
 
@@ -704,8 +710,27 @@ pub fn sameOriginCheckOf(realm: Context) ?SameOriginCheck {
     const state = stateOf(realm) orelse return null;
     return .{
         .is_platform_object_same_origin = state.is_platform_object_same_origin orelse return null,
+        .ended_origin = state.ended_origin,
         .host = state.host,
     };
+}
+
+/// `context` - Window realm `main`'s, or an isolated world's of it - is about
+/// to end, `main`'s Window and document still whole. Script may hold a
+/// function of it, and an access check then asks for its origin
+/// (cross_origin.sameOrigin): the host's `record` of it goes into the context
+/// itself, a string among its embedder data, so it lives exactly as long as
+/// the function can and nobody has to let go of it (GitHub #749). Blink's
+/// LocalDOMWindow keeps its SecurityOrigin as long as script reaches it
+/// (BindingSecurity::ShouldAllowAccessTo reads it). `universal`: a world
+/// whose origin every object's is (hasUniversalAccess).
+pub fn keepOrigin(main: Context, context: *ffi.Context, universal: bool) void {
+    if (universal) return ffi.v8_Context_KeepEndedOrigin(context, null, 0);
+    const state = stateOf(main) orelse return;
+    const ended = state.ended_origin orelse return;
+    const origin = ended.record(state.host, main, state.allocator) orelse return;
+    defer state.allocator.free(origin);
+    ffi.v8_Context_KeepEndedOrigin(context, origin.ptr, origin.len);
 }
 
 /// `window`'s WindowProxy - its realm's global proxy - as an owned handle
@@ -1370,6 +1395,9 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // Its world realms end before it (protocol_worlds.zig): each one's
     // global wraps this realm's Window, which the context manager frees below.
     @import("protocol_worlds.zig").destroyWorldRealms(realm);
+
+    // A context the collector took has no function left to ask for.
+    if (contextOf(realm)) |c| if (isLive(c)) keepOrigin(realm, c, false);
 
     // Its frames' realms that are still alive end first, the same way: a
     // removed frame's frames are destroyed navigables too.

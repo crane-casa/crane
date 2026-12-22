@@ -13,9 +13,11 @@
 //! Spec: https://html.spec.whatwg.org/multipage/nav-history-apis.html#security-infrastructure-for-window,-windowproxy,-and-location-objects
 
 const std = @import("std");
+const engine = @import("engine");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const global_settings = @import("global_settings.zig");
+const origin_record = @import("origin_record.zig");
 
 /// `realm`'s global object, as its realm record keeps it.
 fn globalOf(realm: runtime.Context) ?*runtime.Instance {
@@ -36,6 +38,40 @@ pub fn isPlatformObjectSameOrigin(host: ?*anyopaque, current: runtime.Context, o
     const current_global = globalOf(current) orelse return false;
     const object_global = globalOf(object.ctx) orelse return false;
     return global_settings.sameOriginDomain(current_global, object_global);
+}
+
+/// WindowRealmOptions.ended_origin: the same question for a function of a
+/// page that was navigated away, whose realm has ended. HTML's current
+/// settings object is still that page's, and so is its origin (GitHub #749);
+/// Chrome 159 and Firefox 161 answer by it (probed 2026-12-22: a method, a
+/// getter and a setter kept from an opener that navigated, an iframe that
+/// navigated and one that was removed work on a same-origin window and throw
+/// a SecurityError on another).
+pub const ended_origin: engine.EndedOrigin = .{
+    .record = recordOrigin,
+    .is_platform_object_same_origin = isSameOriginAsRecorded,
+};
+
+fn recordOrigin(host: ?*anyopaque, realm: runtime.Context, allocator: std.mem.Allocator) ?[]u8 {
+    _ = host;
+    const global = globalOf(realm) orelse return null;
+    const settings = global_settings.of(global) orelse return null;
+    const serialized = settings.origin(global) catch return null;
+    defer global.ctx.allocator.free(serialized);
+    const record = global_settings.originRecordOf(global);
+    // An opaque origin is known again by its nonce, which its record gives
+    // every window that shares it.
+    const nonce = if (record) |r| r.opaqueNonce(realm.browser_scope) catch return null else null;
+    return origin_record.recordBytes(allocator, .{ .serialized = serialized, .record = record }, nonce) catch null;
+}
+
+fn isSameOriginAsRecorded(host: ?*anyopaque, origin: []const u8, object: *runtime.Instance) bool {
+    _ = host;
+    const global = globalOf(object.ctx) orelse return false;
+    const settings = global_settings.of(global) orelse return false;
+    const serialized = settings.origin(global) catch return false;
+    defer global.ctx.allocator.free(serialized);
+    return origin_record.sameOriginDomainAsRecorded(origin, .{ .serialized = serialized, .record = global_settings.originRecordOf(global) });
 }
 
 /// HTML 7.2.3.5 [[GetOwnProperty]] step 6, for a cross-origin `window` (W):
