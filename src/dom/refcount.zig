@@ -892,12 +892,35 @@ pub fn wrapperDeref(node: *NodeBase) void {
 // ============================================================================
 
 /// A holder's reference on `node` (`ref` without a ledger).
-pub fn holderRef(node: *NodeBase) void {
+///
+/// An add in line where the node is held already and no teardown of it runs: a querySelectorAll() result takes one on each of
+/// its nodes, and most of them have one from the result before it. Out of line it was 17 instructions of each node (lane
+/// sel667, GitHub #689).
+pub inline fn holderRef(node: *NodeBase) void {
+    // From one reference to the last but one.
+    if (node.rc -% NodeBase.rc_one < std.math.maxInt(u32) - 2 * NodeBase.rc_one and !node.rc_flags.destroying) {
+        refcount_audit.checkRead(node, .reference, @returnAddress());
+        node.rc +%= NodeBase.rc_one;
+        return;
+    }
+    firstHolderRef(node);
+}
+
+noinline fn firstHolderRef(node: *NodeBase) void {
     unledgeredRef(node, "a holder");
 }
 
-/// A holder's reference on `node` ends (`deref` without a ledger).
-pub fn holderDeref(node: *NodeBase) void {
+/// A holder's reference on `node` ends (`deref` without a ledger): in line, as `holderRef`, where the node is held after it
+/// too. Of a Document each end is looked at (`unledgeredDeref`).
+pub inline fn holderDeref(node: *NodeBase) void {
+    if (node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE) {
+        node.rc -%= NodeBase.rc_one;
+        return;
+    }
+    lastHolderDeref(node);
+}
+
+noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }
 
