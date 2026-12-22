@@ -89,6 +89,9 @@ pub const Steps = struct {
     insertion: ?Insertion = null,
     removing: ?Removing = null,
     children_changed: ?ChildrenChanged = null,
+    /// How often `children_changed` runs for a parent "clone a node" gives its children: said by
+    /// every level that declares those steps, or it does not compile.
+    children_changed_in_clone: ?InClone = null,
     post_connection: ?PostConnection = null,
     moving: ?Moving = null,
     cloning: ?Cloning = null,
@@ -105,7 +108,15 @@ pub const Steps = struct {
     pub fn compose(comptime levels: []const Steps) Steps {
         comptime {
             var out: Steps = .{};
+            for (levels) |level| {
+                if ((level.children_changed == null) != (level.children_changed_in_clone == null))
+                    @compileError("node_steps: a kind that declares children_changed says how often a clone runs it (children_changed_in_clone), and only such a kind does");
+                if (level.children_changed_in_clone) |often| {
+                    if (out.children_changed_in_clone != .each_insertion) out.children_changed_in_clone = often;
+                }
+            }
             for (@typeInfo(Steps).@"struct".field_names) |name| {
+                if (std.mem.eql(u8, name, "children_changed_in_clone")) continue;
                 var list: []const @typeInfo(@FieldType(Steps, name)).optional.child = &.{};
                 for (levels) |level| {
                     if (@field(level, name)) |f| list = list ++ .{f};
@@ -119,6 +130,22 @@ pub const Steps = struct {
             return out;
         }
     }
+};
+
+/// How often a kind's children changed steps run for a parent whose children "clone a node" copies
+/// ([ruling ins653-35], item 3). DOM "clone a node" step 5 appends each child's copy, and each
+/// append runs them (DOM "insert" step 9). Every kind there is runs them on a copy no document
+/// holds and no script has seen, which is to say: they find nothing to do, or the last run finds
+/// what all of them together would have left.
+pub const InClone = enum {
+    /// Once, after the last child: the result is what one run per child leaves. WebKit does this
+    /// for every parent (ContainerNode::cloneChildNodesImpl: one childrenChanged with
+    /// makeChildChangeForCloneInsertion, after all the children are linked). It is no departure
+    /// from the DOM Standard, since nothing can tell: the kind's own test holds it to that
+    /// (tests/dom/ins653_clone_core_test.zig).
+    once,
+    /// After each child, as the standard has it: a kind whose result would differ.
+    each_insertion,
 };
 
 /// A field's composed function: every level's, in order.
