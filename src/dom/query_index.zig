@@ -480,13 +480,13 @@ pub const Index = struct {
             break :made refs;
         };
         const wanted = @backingInt(value);
-        const start = std.sort.lowerBound(ValueRef, values, wanted, struct {
+        // Both ends searched for: a query asks each of its values for the
+        // number of its elements, and reads the shortest run.
+        const start, const end = std.sort.equalRange(ValueRef, values, wanted, struct {
             fn order(v: u32, ref: ValueRef) std.math.Order {
                 return std.math.order(v, ref.value);
             }
         }.order);
-        var end = start;
-        while (end < values.len and values[end].value == wanted) end += 1;
         return .{ .nodes = entry.nodes, .refs = values[start..end] };
     }
 };

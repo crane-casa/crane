@@ -27,6 +27,7 @@ pub const setIsolateData = reads.setIsolateData;
 pub const receiverNodeSlot = reads.receiverNodeSlot;
 pub const smiArgument = reads.smiArgument;
 pub const heapObjectArgument = reads.heapObjectArgument;
+pub const oneByteArgument = reads.oneByteArgument;
 pub const nodeArgument = reads.nodeArgument;
 pub const nullishArgument = reads.nullishArgument;
 pub const booleanArgument = reads.booleanArgument;

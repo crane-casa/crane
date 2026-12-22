@@ -68,6 +68,10 @@ const direct_members = [_][]const u8{
     "if (!span.matches('b')) k++;",
     "if (span.closest('.x') === el) k++;",
     "if (span.closest('.none') === null) k++;",
+    "if (el.querySelector('span') === span) k++;",
+    "if (el.querySelector('.none') === null) k++;",
+    "if (doc.querySelector('.x > :first-child') === span) k++;",
+    "if (doc.querySelector('#a span') === span) k++;",
     "if (doc.getElementById('a') === el) k++;",
     "if (doc.getElementById('none') === null) k++;",
     "if (doc.getElementById('') === null) k++;",
@@ -130,6 +134,9 @@ const generic_calls = [_][]const u8{
     "try { el.removeAttribute(); } catch (e) { k++; }",
     "try { el.matches('::'); } catch (e) { if (e.name === 'SyntaxError') k++; }",
     "try { el.closest(''); } catch (e) { if (e instanceof DOMException) k++; }",
+    "try { el.querySelector('['); } catch (e) { if (e.name === 'SyntaxError') k++; }",
+    "try { el.querySelector(); } catch (e) { k++; }",
+    "try { Element.prototype.querySelector.call(text, '*'); } catch (e) { k++; }",
     "try { Element.prototype.matches.call(text, '*'); } catch (e) { k++; }",
     "try { get(Element.prototype, 'id').call(text); } catch (e) { k++; }",
     "try { Element.prototype.getAttribute.call(doc, 'id'); } catch (e) { k++; }",
@@ -153,7 +160,7 @@ test "a call the direct path does not know never counts, and a direct member's o
     }
 }
 
-test "a result with no wrapper yet is wrapped by the generic callback, once, and read from the node from then on" {
+test "a result with no wrapper yet is given one by the same call, and is read from the node from then on" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
@@ -164,9 +171,9 @@ test "a result with no wrapper yet is wrapped by the generic callback, once, and
     );
     const before = try fixture.counter("direct_member_calls");
     try fixture.expectOk("globalThis.kept = fresh.firstChild; kept.nodeName === 'I' ? 'ok' : 'wrong'");
-    try testing.expectEqual(before, try fixture.counter("direct_member_calls"));
-    try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
     try testing.expectEqual(before + 1, try fixture.counter("direct_member_calls"));
+    try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
+    try testing.expectEqual(before + 2, try fixture.counter("direct_member_calls"));
 }
 
 test "every direct member's answer is the tree's, for every kind of node" {

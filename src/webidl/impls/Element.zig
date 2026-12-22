@@ -748,11 +748,11 @@ pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.C
 // that is no selector is the generic call's to throw for.
 
 pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
-    return dom.selector_matching.matches(element.instance(), selectors.bytes) catch error.AskGeneric;
+    return dom.selector_matching.matchesText(element, selectors) catch error.AskGeneric;
 }
 
-pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    return dom.selector_matching.closest(element.instance(), selectors.bytes) catch error.AskGeneric;
+pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    return dom.selector_matching.closestText(element, selectors) catch error.AskGeneric;
 }
 
 /// Getter for classList

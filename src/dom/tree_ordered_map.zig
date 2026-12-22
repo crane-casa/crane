@@ -550,8 +550,13 @@ pub const Maps = struct {
     }
 
     fn entryOf(self: *Maps, kind: Kind, key: []const u8) ?*Entry {
+        return self.entryOfHashed(kind, key, std.hash_map.hashString(key));
+    }
+
+    /// `entryOf` for a caller that knows `key`'s hash (`std.hash_map.hashString`).
+    fn entryOfHashed(self: *Maps, kind: Kind, key: []const u8, hash: u64) ?*Entry {
         if (self.totals.get(kind) == 0) return null;
-        const slot = self.map.getPtr(key) orelse return null;
+        const slot = self.map.getPtrAdapted(key, CallText.Lookup{ .hashed = hash }) orelse return null;
         const entry = slot.getPtr(kind);
         return if (entry.count == 0) null else entry;
     }
@@ -840,7 +845,11 @@ pub const Answer = struct {
 /// a walk to it (with `first_of_several` unset, none when there are several).
 /// Null when the maps were found inexact (the caller walks).
 fn answerFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: []const u8, first_of_several: bool) ?Answer {
-    const entry = maps.entryOf(kind, key) orelse return .{};
+    return answerOf(maps, root, maps.entryOf(kind, key) orelse return .{}, kind, key, first_of_several);
+}
+
+/// `answerFrom` for (`kind`, `key`)'s entry, found already.
+fn answerOf(maps: *Maps, root: *NodeBase, entry: *Entry, kind: Kind, key: []const u8, first_of_several: bool) ?Answer {
     if (entry.count > 1 and !first_of_several) return .{ .count = entry.count };
     if (entry.first) |link| {
         if (link.get()) |element| return .{ .count = entry.count, .first = element };
@@ -909,19 +918,21 @@ pub const IdElements = struct {
 };
 
 /// `IdElements` for `id` in the tree scope whose root is `root` (a
-/// Document's or a ShadowRoot's). Null when `root` is no tree scope's root
-/// or its maps cannot answer exactly (degraded, or found inexact on the
-/// way): the caller walks the tree, as every reader does.
-pub fn idElements(root: *NodeBase, id: []const u8, all: bool) ?IdElements {
+/// Document's or a ShadowRoot's), `hash` its hash (`std.hash_map
+/// .hashString`; a selector's is worked out at the parse). Null when `root`
+/// is no tree scope's root or its maps cannot answer exactly (degraded, or
+/// found inexact on the way): the caller walks the tree, as every reader
+/// does.
+pub fn idElements(root: *NodeBase, id: []const u8, hash: u64, all: bool) ?IdElements {
     if (root.parent_node != null or id.len == 0) return null;
     const maps = mapsOfRoot(root) orelse return null;
     if (!maps.rebuild(root)) return null;
-    const entry = maps.entryOf(.id, id) orelse return .{};
+    const entry = maps.entryOfHashed(.id, id, hash) orelse return .{};
     if (all and entry.count > 1) {
         const list = orderedFrom(maps, root, .id, id) orelse return null;
         return .{ .count = @intCast(list.len), .first = list[0].get(), .ordered = list };
     }
-    const answer = answerFrom(maps, root, .id, id, true) orelse return null;
+    const answer = answerOf(maps, root, entry, .id, id, true) orelse return null;
     return .{ .count = answer.count, .first = answer.first };
 }
 
@@ -1218,7 +1229,7 @@ pub const QueryCaches = struct {
     /// The size at which keeping a list first sweeps out the gone ones.
     lists_sweep_at: u32 = 16,
     /// The parsed selectors, by their text: Blink's SelectorQueryCache.
-    selectors: @import("selector").SelectorQueryCache,
+    selectors: SelectorQueryCache,
     /// The query index at the tree version it was built at (dom.query_index;
     /// lane qperf1): read only at that version.
     index: query_index.Slot = .{},
@@ -1248,6 +1259,7 @@ pub const QueryCaches = struct {
 };
 
 const HasCache = @import("selector_matching.zig").HasCache;
+const SelectorQueryCache = @import("selector").SelectorQueryCache;
 
 fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
     allocator.free(key.name);
@@ -1257,13 +1269,18 @@ fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
 /// `document`'s query caches, made on first use; null for no live document
 /// (or one whose teardown began), or out of memory: the caller does without.
 fn queryCaches(document: *runtime.Instance) ?*QueryCaches {
-    return queryCachesIn(documentMaps(document) orelse return null);
+    return queryCachesIn(document, documentMaps(document) orelse return null);
 }
 
-fn queryCachesIn(maps: *Maps) ?*QueryCaches {
-    if (maps.query_caches) |caches| return caches;
+/// `queryCaches` for a caller that has `document`'s maps.
+inline fn queryCachesIn(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
+    return maps.query_caches orelse makeQueryCaches(document, maps);
+}
+
+noinline fn makeQueryCaches(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
+    const stamps = runtime.BrowserScope.ofInstance(document).of(SelectorQueryCache.Stamps) catch return null;
     const caches = maps.allocator.create(QueryCaches) catch return null;
-    caches.* = .{ .selectors = .init(maps.allocator) };
+    caches.* = .{ .selectors = .initStamped(maps.allocator, stamps) };
     maps.query_caches = caches;
     return caches;
 }
@@ -1274,7 +1291,7 @@ fn queryCachesIn(maps: *Maps) ?*QueryCaches {
 /// document's, for the heap table it grows into.
 pub fn queryHasResults(document: *runtime.Instance) ?*HasCache {
     const maps = documentMaps(document) orelse return null;
-    const caches = queryCachesIn(maps) orelse return null;
+    const caches = queryCachesIn(document, maps) orelse return null;
     if (caches.has_results) |cache| return cache;
     const cache = maps.allocator.create(HasCache) catch return null;
     cache.* = .{ .allocator = maps.allocator };
@@ -1352,7 +1369,7 @@ pub fn cachedLiveCollections(document: *runtime.Instance) usize {
 
 /// `document`'s parsed-selector cache, made on first use; null when it has
 /// none to give (the caller parses for the one call).
-pub fn selectorCache(document: *runtime.Instance) ?*@import("selector").SelectorQueryCache {
+pub fn selectorCache(document: *runtime.Instance) ?*SelectorQueryCache {
     const caches = queryCaches(document) orelse return null;
     return &caches.selectors;
 }
@@ -1367,19 +1384,19 @@ pub fn selectorCache(document: *runtime.Instance) ?*@import("selector").Selector
 /// getDocumentType and getMode, and the caches through Document's
 /// treeIndexOf hook), 174-243 instructions of every matches() and closest()
 /// call. Blink reads the same as fields of its Document (InQuirksMode,
-/// GetSelectorQueryCache). Null for no live Document.
+/// GetSelectorQueryCache). All unset for no live Document.
 pub const QueryContext = struct {
-    html_document: bool,
-    quirks: bool,
-    caches: ?*QueryCaches,
+    html_document: bool = false,
+    quirks: bool = false,
+    caches: ?*QueryCaches = null,
 };
 
-pub fn queryContext(document: *runtime.Instance) ?QueryContext {
+pub inline fn queryContext(document: *runtime.Instance) QueryContext {
     // document_state is src/dom's: the state Document's own hooks read
     // (Document.treeIndexOf, document_internals) - no impl is named.
-    const internal = document_state.Registry.get(document) orelse return null;
+    const internal = document_state.Registry.get(document) orelse return .{};
     const maps = &internal.tree_index;
-    const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(maps);
+    const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(document, maps);
     if (builtin.mode == .debug) if (caches) |c| {
         c.stats.context_reads += 1;
     };
@@ -1467,6 +1484,10 @@ pub const QueryStats = struct {
     /// ancestor's remembered answer decided.
     chained: usize = 0,
     remembered: usize = 0,
+    /// Candidates tested by their own compound alone, the one element with
+    /// the selector's ID having decided its combinators
+    /// (selector_matching.forEachBelowId).
+    below_id: usize = 0,
     /// The elements their walks visited, and those the making of the query
     /// index's lists did (dom.query_index).
     visited: usize = 0,
