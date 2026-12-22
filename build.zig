@@ -4494,11 +4494,12 @@ pub fn build(b: *std.Build) void {
             .{ .name = "url", .module = testing_graph.url },
         }) catch @panic("OOM");
         if (engine.facts.startup) |startup| offered_to_engine_tests.append(b.allocator, .{ .name = startup.test_import, .module = engine_startup_test_module.? }) catch @panic("OOM");
-        // A program for each runner build that shows what the C sanitizer
-        // checks in the engine adapter's C++ and in the engine's own headers
-        // (GitHub #748): the two builds' own modes and link requests.
+        // A program for each build that shows what the C sanitizer checks in
+        // the engine adapter's C++ and in the engine's own headers (GitHub
+        // #748): the builds' own modes and link requests.
         if (engine.addSanitizerTestPrograms(b, &.{
             sanitizedBuild("production", target, production_build.modes),
+            sanitizedBuild("library", target, runner_build_mode.releaseLibrary(production_build.modes)),
             sanitizedBuild("bug_finding", target, bug_finding_build.modes),
         })) |programs| offered_to_engine_tests.append(b.allocator, .{ .name = engine.facts.sanitizer_test_import.?, .module = programs }) catch @panic("OOM");
         const engine_test_imports = engine_build.importsByName(b, engine_tests.imports, offered_to_engine_tests.items, "the engine adapter's tests (its build file's facts.tests.imports)");
@@ -4904,13 +4905,14 @@ pub fn build(b: *std.Build) void {
     // ---- Crane Release Static Library (crane-lib-release) ----
     // Uses production_graph (ReleaseSafe throughout, static external libraries,
     // CDP on by default) with unstripped symbols (strip = false).
+    const crane_lib_release_modes = runner_build_mode.releaseLibrary(production_build.modes);
     const crane_release_mod = b.createModule(.{
         .root_source_file = b.path("src/lib_exports.zig"),
         .target = target,
-        .optimize = production_build.modes.root,
+        .optimize = crane_lib_release_modes.root,
         .strip = false,
     });
-    if (production_build.modes.sanitize_c) |sanitizer| crane_release_mod.sanitize_c = sanitizer;
+    if (crane_lib_release_modes.sanitize_c) |sanitizer| crane_release_mod.sanitize_c = sanitizer;
     // crane_version(): Crane's version (build_options.crane_version).
     crane_release_mod.addImport("build_options", build_options_module);
     crane_release_mod.addImport("runtime", production_graph.runtime);
@@ -4950,7 +4952,10 @@ pub fn build(b: *std.Build) void {
         .root_module = crane_release_mod,
     });
     if (platform_build.prepareC(target)) |prepare| prepare.module(crane_lib_release.root_module);
-    engine.link(b, crane_lib_release.root_module, .{});
+    // The library follows the release crane's one setting for the engine's own
+    // header code (GitHub #748; the user, 2026-12-22). It is not optimized at
+    // link time: an archive goes to the embedder's linker.
+    engine.link(b, crane_lib_release.root_module, .{ .engine_headers_checked = crane_lib_release_modes.engine_headers_checked });
     platform_build.linkArtifact(crane_lib_release.root_module, target);
     // A C program linking it with any toolchain needs the runtimes Zig's own
     // linker would add (compiler-rt; the UBSan runtime when the C code is
@@ -8209,6 +8214,10 @@ pub fn build(b: *std.Build) void {
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
         .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .step = crane_release_step },
+        // The library as it is developed against, and as it ships
+        // (libcrane.a), the second on the release crane's graph.
+        .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .step = null },
+        .{ .name = "libcrane.a (crane-lib-release)", .exe = crane_lib_release, .root = .root(crane_lib_release_modes), .c = production_c, .lto = crane_lib_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_lib_release_modes.engine_headers_checked, .step = null },
         .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .step = null },
     };
     checkLinkedC(b, &engine, &checked_builds);
@@ -8342,14 +8351,20 @@ const CModes = struct {
 /// A build checkLinkedC checks: its executable, what its modes give its root,
 /// its C libraries, its link and the engine header code it compiles, and the
 /// step that builds it alone, which also reads the built binary back
-/// (tools/ubsan_symbols.zig) - none for a build no step names.
+/// (tools/ubsan_symbols.zig) - none for a build no step names, or no program.
 const CheckedBuild = struct {
+    /// What a problem calls it, where the artifact's name does not tell it from another.
+    name: ?[]const u8 = null,
     exe: *std.Build.Step.Compile,
     root: CModes,
     c: CModes,
     lto: ?std.zig.LtoMode,
     engine_headers_checked: bool,
     step: ?*std.Build.Step,
+
+    fn label(self: CheckedBuild) []const u8 {
+        return self.name orelse self.exe.name;
+    }
 
     fn needsUbsanRuntime(self: CheckedBuild) bool {
         return runner_build_mode.needsUbsanRuntimeFor(self.root.optimize, self.root.sanitize_c, self.c.optimize, self.c.sanitize_c);
@@ -8389,15 +8404,15 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
         // An engine that cannot be built is linked into nothing: what needs it
         // fails with the adapter's reason.
         if (engine.unavailable == null) engine_headers.append(gpa, .{
-            .build = checked.exe.name,
+            .build = checked.label(),
             .checked = if (engine.linkRequest(checked.exe.root_module)) |request| request.engine_headers_checked else null,
             .want_checked = checked.engine_headers_checked,
         }) catch @panic("OOM");
-        executables.append(gpa, .{ .build = checked.exe.name, .has = checked.exe.lto, .want = checked.lto }) catch @panic("OOM");
+        executables.append(gpa, .{ .build = checked.label(), .has = checked.exe.lto, .want = checked.lto }) catch @panic("OOM");
         const root = checked.exe.root_module;
         const root_optimize = root.optimize orelse .debug;
         linked.append(gpa, .{
-            .build = checked.exe.name,
+            .build = checked.label(),
             .library = "the root",
             .artifact = @intFromPtr(checked.exe),
             .optimize = root_optimize,
@@ -8408,7 +8423,7 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
         // Zig links the runtime when asked (bundle_ubsan_rt), and by default
         // when the root compiles its own C at the full sanitizer.
         runtimes.append(gpa, .{
-            .build = checked.exe.name,
+            .build = checked.label(),
             .links = checked.exe.bundle_ubsan_rt orelse (runner_build_mode.effectiveSanitizeC(root.sanitize_c, root_optimize) == .full),
             .needs = checked.needsUbsanRuntime(),
         }) catch @panic("OOM");
@@ -8429,7 +8444,7 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
         }
         for (libraries.keys()) |library| {
             linked.append(gpa, .{
-                .build = checked.exe.name,
+                .build = checked.label(),
                 .library = library.name,
                 .artifact = @intFromPtr(library),
                 .optimize = library.root_module.optimize orelse .debug,

@@ -349,6 +349,15 @@ pub fn releaseRunner(release: Release) RunnerModes {
 /// `-Dwpt-runner-release`'s build.
 pub const release_runner: RunnerModes = releaseRunner(.safe);
 
+/// The library as it ships (`crane-lib-release`'s libcrane.a), beside the
+/// release crane whose modes are `shipped`.
+pub fn releaseLibrary(shipped: RunnerModes) RunnerModes {
+    var modes = shipped;
+    modes.link_time_optimized = false;
+    modes.engine_headers_checked = true;
+    return modes;
+}
+
 /// `-Dwpt-runner-release` and `-Dwpt-runner-release-fast`: the release build
 /// they name, or none. Both at once name two builds, which build.zig refuses
 /// rather than choosing one.
@@ -838,6 +847,24 @@ test "the release crane and the production runner compile the engine's header co
     // What the setting is NOT: Crane's own C++ and the C libraries keep the
     // sanitizer their mode has.
     try testing.expectEqual(@as(?std.zig.SanitizeC, .trap), releaseCrane(.safe).modes.sanitize_c);
+}
+
+test "the library ships as the release crane does, the engine's header code without the C sanitizer's checks, but is never optimized at link time" {
+    // The user's decision of 2026-12-22 (GitHub #748): the embeddable library
+    // follows the release crane's one setting.
+    for ([_]Release{ .safe, .fast }) |release| {
+        const crane = releaseCrane(release).modes;
+        const library = releaseLibrary(crane);
+        try testing.expect(!library.engine_headers_checked);
+        try testing.expectEqual(crane.root, library.root);
+        try testing.expectEqual(crane.c_libraries, library.c_libraries);
+        try testing.expectEqual(crane.sanitize_c, library.sanitize_c);
+        // An archive is linked by the embedder's linker, which reads objects,
+        // not what the compiler leaves for a link-time optimizer.
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), library.linkTimeOptimization(.full));
+    }
+    // A build that detects bugs keeps every check, the library's too.
+    try testing.expect(releaseLibrary(runnerBuild(.bug_finding, null, null, .Debug, false).modes).engine_headers_checked);
 }
 
 test "the engine-header check names each build whose engine header code is not checked as its modes say, in both directions" {

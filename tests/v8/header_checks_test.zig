@@ -1,7 +1,8 @@
-//! Which code the C sanitizer checks in each of Crane's two builds (GitHub
-//! #748). The shipped build - the release crane, the production WPT runner -
-//! leaves the checks out of V8's OWN header code and of nothing else (the
-//! user, 2026-12-21; src/runtime/engines/v8/build/unchecked_headers.txt);
+//! Which code the C sanitizer checks in each of Crane's builds (GitHub
+//! #748). The shipped build - the release crane, the production WPT runner,
+//! the library (libcrane.a) - leaves the checks out of V8's OWN header code
+//! and of nothing else (the user, 2026-12-21, and 2026-12-22 for the library;
+//! src/runtime/engines/v8/build/unchecked_headers.txt);
 //! the bug-finding build has every check, V8's headers included.
 //!
 //! header_checks_program.cpp is compiled once for each build, by the function
@@ -38,6 +39,11 @@ test "the shipped build stops at undefined behaviour in Crane's own C++" {
 
 test "the shipped build leaves the check out of a V8 header's code" {
     try testing.expectEqual(Outcome{ .exit = ran, .named = false }, try run(programs.production, "header"));
+}
+
+test "the library as it ships stops at undefined behaviour in Crane's own C++, and leaves the check out of a V8 header's code" {
+    try testing.expectEqual(Outcome{ .exit = stopped, .named = false }, try run(programs.library, "own"));
+    try testing.expectEqual(Outcome{ .exit = ran, .named = false }, try run(programs.library, "header"));
 }
 
 test "the bug-finding build names undefined behaviour in Crane's own C++" {
