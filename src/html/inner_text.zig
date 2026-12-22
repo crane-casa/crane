@@ -457,7 +457,8 @@ test "an HTML name's kind is the map's, for every HTML tag name and the odd one"
 }
 
 fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
-    const computed_hold = (try dom.style.scriptStyle(element, null)) orelse return false;
+    if (!try dom.style.hasComputedStyle(element)) return false;
+    const computed_hold = (try dom.style.computedStyle(element, null)) orelse return false;
     defer computed_hold.release();
     const computed = computed_hold.style;
     const display = computed.display();

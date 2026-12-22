@@ -2415,14 +2415,16 @@ noinline fn scopedProximity(res: *Resolution, matcher: *selector_matching.StyleM
 /// it. Null for an element that has no style: not connected, not in the
 /// flat tree, or before a Document installed its engine.
 pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
-    if (pseudo == null) if (try provenStyle(element)) |style| return try held_style.hold(element.ctx, style);
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
     return try held_style.hold(element.ctx, style);
 }
 
-/// `computedStyle` for a script read - a computed declaration's read (CSSOM 7.2) or
-/// a computed style map's (CSS Typed OM 1), innerText's - and null as well for an element
-/// `hasComputedStyle` answers false for: connected, in a document shown.
+/// `computedStyle` for script's own read of one element - a computed
+/// declaration's (CSSOM 7.2) or a computed style map's (CSS Typed OM 1) -
+/// and null as well for an element `hasComputedStyle` answers false for.
+/// The one read that asks `provenRead` first: script reads a few elements
+/// again and again, where native code reads many elements once each, and
+/// asking cost those walks 1 to 3 percent for nothing.
 pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
     if (pseudo == null) if (try provenStyle(element)) |style| return try held_style.hold(element.ctx, style);
     if (!try hasComputedStyle(element)) return null;
@@ -2654,6 +2656,16 @@ pub const ReadProof = struct {
     const ways = 4;
     const saturated = std.math.maxInt(u32);
 
+    /// A lone read of `document` begins: `environment` is what it reads
+    /// outside the document now. Another one than the kept ends every proof -
+    /// the stamp goes, so the next check starts another epoch - whether or
+    /// not the read then prepares: it can fail.
+    fn takeEnvironment(self: *ReadProof, document: *runtime.Instance) void {
+        if (self.environment) |*kept| if (document_internals.getInternal(document)) |state| if (kept.holds(state, document.ctx)) return;
+        self.environment = hooks.readEnvironment(document);
+        self.stamp = null;
+    }
+
     /// The first slot of `node`'s set.
     fn setOf(node: *NodeBase) usize {
         const mixed = (@as(u64, @intFromPtr(node)) >> 4) *% 0x9E37_79B9_7F4A_7C15;
@@ -2777,6 +2789,8 @@ fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
     if (rare.tree_reader != null or !proof.has(node)) return null;
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
+    // The move a page makes between two reads, before the rest.
+    if (state.refcounts.version.tree != stamp.dom_version) return null;
     if (!environment.holds(state, document.ctx)) return null;
     if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
@@ -2792,7 +2806,7 @@ fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
 /// is usually proven in its turn.
 fn frameHolds(window: *runtime.Instance, element: *runtime.Instance, active: *const Active) Error!bool {
     const container = navigable_container.of(window) orelse return false;
-    if (container == element or !try isBeingRendered(container)) return false;
+    if (container == element or !try containerRendered(container)) return false;
     const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return false);
     const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return false);
     return active.media.width == width and active.media.height == height;
@@ -3441,11 +3455,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // the kept one still holds. Not before the document has a proof: a page
     // that writes between its reads never has one.
     const read_proof: ?*ReadProof = if (lone) (if (engine.rare) |rare| rare.read_proof else null) else null;
-    const environment: ?read_environment.ReadEnvironment = if (read_proof) |proof| environment: {
-        const state = document_internals.getInternal(document) orelse break :environment null;
-        if (proof.environment) |*kept| if (kept.holds(state, document.ctx)) break :environment null;
-        break :environment hooks.readEnvironment(document);
-    } else null;
+    if (read_proof) |proof| proof.takeEnvironment(document);
     // Long Animation Frames §3.2.3: a read that recalculates a style is a
     // style recalculation of its document - "begin style recalculation" and
     // "end style recalculation" - counted, while a script is pending, as
@@ -3479,7 +3489,6 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // element the read proof holds takes its cached style (ReadProof).
     // Debug builds read in full as well and compare at the end.
     const read_stamp: ?ProofStamp = if (lone) readStampOf(&prepared) else null;
-    if (environment) |found| read_proof.?.environment = found;
     var proven_style: ?*const ComputedStyle = null;
     if (read_stamp) |now| if (read_proof) |proof| if (proof.check(now, node)) {
         if (element_style.existingOf(element)) |state| if (state.cached) |cached| {
@@ -7827,10 +7836,7 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // guaranteed current immediately after this call, avoiding an O(depth^2)
     // loop of redundant resolvedStyle calls.
     ResourceSelection.noteRead(selection);
-    // A proven style's lineage was validated under the same inputs, so its
-    // ancestors' cached styles are current too (GitHub #598).
-    const proven = if (reader == null) try provenStyle(element) else null;
-    const style = proven orelse (try resolvedStyleWith(element, null, if (reader) |r| &r.filter else null, reader)) orelse return false;
+    const style = (try resolvedStyleWith(element, null, if (reader) |r| &r.filter else null, reader)) orelse return false;
     if (style.display().box == .none) return false;
     if (!accepts_contents and style.display().box == .contents) return false;
     // Inherited computed interactivity is checked on the target only. An
@@ -7839,6 +7845,24 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // (crbug.com/413291835); the current text and WPT require this rule.
     if (check_interactivity and style.keyword(.interactivity) == .inert) return false;
     if (ResourceSelection.sharing(selection)) |shared| return sharedLineage(shared, node);
+    return ancestorsRendered(selection, node);
+}
+
+/// Whether `container` - a frame's, for its document's reads - is being
+/// rendered (`isBeingRendered`): its style proven first, as its document's
+/// own reads are.
+fn containerRendered(container: *runtime.Instance) Error!bool {
+    const style = (try provenStyle(container)) orelse return isBeingRendered(container);
+    // The proof validated the lineage, so its cached styles are current; and
+    // it holds only for a document with a view.
+    const box = style.display().box;
+    if (box == .none or box == .contents) return false;
+    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false);
+}
+
+/// Whether no flat-tree ancestor of `node`, whose lineage's cached styles
+/// are current, keeps it from being rendered.
+fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
     var current: *NodeBase = node;
     while (true) {
         var slotted = false;
@@ -7870,7 +7894,7 @@ pub fn hasComputedStyle(element: *runtime.Instance) Error!bool {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
     if (navigable_container.of(window)) |container| {
-        if (container != element and !try isBeingRendered(container)) return false;
+        if (container != element and !try containerRendered(container)) return false;
     }
     // In the flat tree: computedStyle answers null otherwise, without this
     // resolving the style twice.
