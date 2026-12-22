@@ -3783,7 +3783,7 @@ static_assert(kGlobalAnchor == kCraneWrappableFirst && kGlobalAnchor < kNodeAnch
               "the three kinds tile the base range: GlobalAnchor 1, NodeAnchor [2, 0x7f], PlatformAnchor [0x80, 0xff]");
 
 constexpr CppHeapPointerTag tag(uint16_t value) { return static_cast<CppHeapPointerTag>(value); }
-[[maybe_unused]] constexpr CppHeapPointerTagRange kCraneWrappableRange{tag(kCraneWrappableFirst), tag(kCraneWrappableLast)};
+constexpr CppHeapPointerTagRange kCraneWrappableRange{tag(kCraneWrappableFirst), tag(kCraneWrappableLast)};
 constexpr CppHeapPointerTagRange kGlobalAnchorRange{tag(kGlobalAnchor), tag(kGlobalAnchor)};
 [[maybe_unused]] constexpr CppHeapPointerTagRange kNodeAnchorRange{tag(kNodeAnchorFirst), tag(kNodeAnchorLast)};
 [[maybe_unused]] constexpr CppHeapPointerTagRange kPlatformAnchorRange{tag(kPlatformAnchorFirst), tag(kPlatformAnchorLast)};
@@ -28144,13 +28144,17 @@ public:
     /// field"). Runs inside V8's heap walk: it allocates nothing on V8's heap.
     bool isInspectableHeapObject(Local<Object> object) override {
         if (!object->IsApiWrapper()) return true;
-        if (Object::Unwrap<PlatformAnchor>(isolate_, object, crane_tags::kPlatformObjectAnchorRange)) return true;
+        // Any anchor: a node's, another platform object's, a realm's global's.
         NODE_ANCHOR_IN_FRAME(isolate_);
-        if (Object::Unwrap<NodeAnchor>(isolate_, object, kNodeAnchorTagRange)) return true;
+        if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
         IsolateData* record = isolateData(isolate_);
         if (!record) return true;
+        // HasInstance, not IsLeafTemplateForApiObject: V8 answers that one
+        // false for every object whose template has an interceptor (GitHub
+        // #822). It is true of a derived interface's object too, which is why
+        // the anchors are asked first: a window is an EventTarget.
         for (Global<FunctionTemplate>* tpl : record->prepared_templates) {
-            if (tpl->Get(isolate_)->IsLeafTemplateForApiObject(object)) return false;
+            if (tpl->Get(isolate_)->HasInstance(object)) return false;
         }
         return true;
     }
