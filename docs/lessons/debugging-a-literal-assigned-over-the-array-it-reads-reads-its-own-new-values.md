@@ -8,8 +8,8 @@ second value reads what its first has just written.
 copy. A value in the literal that reads the assigned place reads it after the values before it were stored. The compiler says
 nothing: the code is legal, and a safe build has no check for it.
 
-**What Happened**: The wrapper cache rebuilds its map only after quiet collection epochs. The rule asked for one quiet epoch and
-needed two, so the peaks of the last two epochs were kept in an array and moved along with
+**What Happened**: The wrapper cache rebuilds its map only after quiet collection epochs. A change to the rule asked for two of
+them in place of one (taken back the same day for what it kept: see the Status line), so the peaks of the last two epochs were kept in an array and moved along with
 `self.ended_epoch_peaks = .{ self.epoch_peak, self.ended_epoch_peaks[0] };`. Both slots took the new peak each time. The test
 that had found the bug stayed red with exactly the figures it had before the fix (6 rebuilds in 13 young collections), which read
 as "the cause is something else". A debugger could not read the fields (lldb has no Zig plugin); the function's disassembly showed
@@ -26,3 +26,6 @@ Or read what the literal needs into constants before the assignment.
 
 **Takeaway**: **Never let a literal read the place it is assigned to. When a fix changes nothing at all, not even a figure, first
 prove that the fix does what it says (its disassembly, a print) before you give up the cause.**
+
+**Status** (2026-12-21): the two-epoch rule is not in the tree. A page that goes quiet has no second epoch, so it kept its map at
+its largest size, up to 1.06 MB. The lesson about the literal stands.
