@@ -32,11 +32,11 @@ pub const WorldRecords = struct {
     /// collection (tests/v8/world_records_test.zig).
     shrinks: u32 = 0,
 
-    /// The most entries the map held in the collection epoch under way, and in the one before it (`endEpoch`): what
-    /// `shrinkIfSparse` asks before it rebuilds a map at or below `shrink_floor`. An epoch ends where the records one
-    /// collection took have all been freed (WrapperCache.freeCell).
+    /// The most entries the map held in the collection epoch under way, and in the two before it, the newer first
+    /// (`endEpoch`): what `shrinkIfSparse` asks before it rebuilds a map at or below `shrink_floor`. An epoch ends where
+    /// the records one collection took have all been freed (WrapperCache.freeCell).
     epoch_peak: u32 = 0,
-    last_epoch_peak: u32 = 0,
+    ended_epoch_peaks: [2]u32 = .{ 0, 0 },
 
     pub fn deinit(self: *WorldRecords, allocator: std.mem.Allocator) void {
         self.map.deinit(allocator);
@@ -67,7 +67,9 @@ pub const WorldRecords = struct {
 
     /// A collection epoch is over: the next begins with what the map holds now.
     pub fn endEpoch(self: *WorldRecords) void {
-        self.last_epoch_peak = self.epoch_peak;
+        // One at a time: a literal of both is built in place, and its second value would read the first's new one.
+        self.ended_epoch_peaks[1] = self.ended_epoch_peaks[0];
+        self.ended_epoch_peaks[0] = self.epoch_peak;
         self.epoch_peak = self.map.count();
     }
 
@@ -80,13 +82,15 @@ pub const WorldRecords = struct {
     ///   the floor. A page that held 200,000 streams at once - each with its reader and its controller - kept a million
     ///   slots, 17.8 MB, for the realm's life once they were collected (lane wrap1 b3's reading of the perf suite's
     ///   streams page).
-    /// - At or below it, only once the collection epoch under way and the one before it each held an eighth or less
-    ///   (`epoch_peak`, `last_epoch_peak`), to a map with room for twice the most of them, never under `min_slots`. A
-    ///   make-and-drop loop fills the map between two young collections and empties it at each: every epoch of the loop
-    ///   holds its burst, so the map keeps its size while the loop runs, and comes down at the end of the second epoch
-    ///   with no burst. Rebuilt at each young collection instead (a floor of 256 slots), dom.event-ctor cost 2.1% more
-    ///   instructions, and with the floor alone the realm kept 65,536 slots - 1.1 MB, every page of it written - after
-    ///   one row of Events (lane retain1, 2026-12-01).
+    /// - At or below it, only once two whole collection epochs, and the one under way, each held an eighth or less
+    ///   (`ended_epoch_peaks`, `epoch_peak`), to a map with room for twice the most of them, never under `min_slots`. A
+    ///   make-and-drop loop fills the map between two young collections and empties it at each, so the map keeps its
+    ///   size while the loop runs, and comes down at the end of the second epoch with no burst. ONE quiet epoch says
+    ///   nothing: a full collection asked for by what the loop's instances hold comes when that account is due, and
+    ///   right after a young one it ends an epoch the loop had no time to fill (lane str652, GitHub #652: 400,000 Events
+    ///   rebuilt the map 6 times in 13 young collections). Rebuilt at each young collection instead (a floor of 256
+    ///   slots), dom.event-ctor cost 2.1% more instructions, and with the floor alone the realm kept 65,536 slots -
+    ///   1.1 MB, every page of it written - after one row of Events (lane retain1, 2026-12-01).
     ///
     /// The tables the browsers keep come down as far: WTF::HashTable (Blink's platform/wtf/hash_table.h and WebKit's
     /// Source/WTF/wtf/HashTable.h, `ShouldShrink` / `shouldShrink`) shrinks a table whose keys take under a sixth of it
@@ -100,7 +104,7 @@ pub const WorldRecords = struct {
         if (capacity <= min_slots) return;
         const count = self.map.count();
         if (count > capacity / 8) return;
-        const busiest = @max(self.epoch_peak, self.last_epoch_peak);
+        const busiest = @max(self.epoch_peak, self.ended_epoch_peaks[0], self.ended_epoch_peaks[1]);
         if (capacity <= shrink_floor and busiest > capacity / 8) return;
         const slots = if (capacity > shrink_floor)
             @max(count * 2, shrink_floor / 4)
@@ -117,7 +121,7 @@ pub const WorldRecords = struct {
         self.shrinks +%= 1;
     }
 
-    /// Over this many slots a sparse map is rebuilt smaller at once; at or below it only after a collection epoch with
+    /// Over this many slots a sparse map is rebuilt smaller at once; at or below it only after two collection epochs with
     /// no burst: 17 bytes a slot, 1.1 MB - what the perf suite's Event rows fill between two young collections.
     pub const shrink_floor = 1 << 16;
 

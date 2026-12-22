@@ -484,11 +484,22 @@ fn slotReissued(entry: *const Cell) bool {
 }
 
 /// The bytes of host memory `instance` holds that V8 cannot see, as far as an
-/// instance says them itself: ONE function of the instance. Four parts: its
-/// slab slot, its State block (the engine's word and the size its vtable carries), the
-/// cache's record of its wrapper, and - when its State names one now - each
-/// internal state block of its own that its impl keeps (interface_bindings
-/// `stateBlocksOf`, read from the generated State's types). What it answers
+/// instance says them itself: ONE function of the instance. Seven parts: its
+/// slab slot, its State block (the engine's word and the size its vtable
+/// carries), the cache's record of its wrapper, what V8 keeps outside the heaps it counts for the
+/// record's reference to the wrapper and for the wrapper's pointer to its C++
+/// anchor (interface_bindings `traced_reference_bytes`,
+/// `pointer_table_entry_bytes`), each internal state block of its own that
+/// its impl keeps when its State names one now (interface_bindings
+/// `stateBlocksOf`, read from the generated State's types), and the hold
+/// slab's cell and V8's reference of each traced value an internal state
+/// keeps now (interface_bindings `tracedHoldBytes`: a MutationObserver's
+/// callback). The holds and what V8 keeps came with node650
+/// (GitHub #650, [rulings node650-8, node650-20]): a diagnosis console
+/// measured a constructed MutationObserver at about 420 bytes of host memory
+/// against 360 told, an Event at about 250 against 224 (2026-12-21,
+/// wpt-results/lanes/node650/diag/; tests/v8/node650_told_bytes_test.zig).
+/// What it answered before them
 /// (2026-11-15, tests/v8/wrap1_platform_anchor_test.zig prints them): 200 B
 /// for an Event or a CustomEvent, 288 for a URLSearchParams, 264 for a
 /// Headers, 360 for a URL, 144 for an AbortController, 160 for a
@@ -504,15 +515,20 @@ fn slotReissued(entry: *const Cell) bool {
 /// 2026-11-15, tmp/plans/wrap1-evidence/b3-meas8-*.out). In Blink the whole
 /// object is on the C++ heap, whose growth V8 counts.
 ///
-/// It is still a FLOOR: what a state allocates beyond its block (a list's
-/// spilled storage, a body, a queue) is not known here.
+/// It is still a FLOOR: what a state allocates beyond its block after the
+/// wrap (a list's spilled storage, a body, a queue) is not known here - so a
+/// state frees the storage of what it empties, as MutationObserver's
+/// disconnect() frees its node list's since node650.
 pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
     return heldBytes(instance, wrapperFactsOf(instance));
 }
 
 fn heldBytes(instance: *const runtime.Instance, facts: WrapperFacts) usize {
+    const bindings = @import("interface_bindings.zig");
     return runtime.SlabAllocator.slot_bytes + runtime.SlabAllocator.stateBlockBytes(instance.vtable) + @sizeOf(Cell) +
-        @import("interface_bindings.zig").stateBlockBytes(facts.state_blocks, instance.state);
+        bindings.traced_reference_bytes + bindings.pointer_table_entry_bytes +
+        bindings.stateBlockBytes(facts.state_blocks, instance.state) +
+        bindings.tracedHoldBytes(facts.state_blocks, instance.state);
 }
 
 /// The unit of `Cell.Stamp.held`: a record keeps what it put into the figure

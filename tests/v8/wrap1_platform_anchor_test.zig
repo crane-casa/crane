@@ -1252,10 +1252,11 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
         // function of the instance (wrapper_cache.instanceHeldBytes: its slab slot, its generated State block,
         // the cache's record, and the internal state block its State names), so what a loop adds is that
         // function's answer for one of its objects, a thousand times - and nothing a call site computes.
-        // An Event's internal state - its dispatch state, dom.event_dispatch.EventState - is a block of its
-        // own, so V8 is told at least that: told 112 B of the 1.2 KB an Event held while that block was
-        // 1,024 B (it is 88 B since lane ev1), V8 let 650,000 dropped Events end 13% over main on server1
-        // (gc_bench, 2026-11-15; wrapper_cache.zig `instanceHeldBytes`).
+        // An Event's internal state - its dispatch state, dom.event_dispatch.EventState - is in its State
+        // block since node650 (it was a block of its own), so V8 is told at least that: told 112 B of the
+        // 1.2 KB an Event held while that block was 1,024 B (it is 88 B since lane ev1), V8 let 650,000
+        // dropped Events end 13% over main on server1 (gc_bench, 2026-11-15; wrapper_cache.zig
+        // `instanceHeldBytes`).
         const instanceHeldBytes = @import("v8").wrapper_cache_mod.instanceHeldBytes;
         const shapes = [_]struct { name: []const u8, make: []const u8, at_least: usize }{
             .{ .name = "an Event", .make = "new Event('x')", .at_least = 64 + @sizeOf(dom.event_dispatch.EventState) },
@@ -1317,17 +1318,18 @@ test "a State's internal state blocks are read from its types, and counted only 
     state.own._internal = null;
     try testing.expectEqual(@as(usize, @sizeOf(Big)), bindings.stateBlockBytes(blocks, &state));
 
-    // The generated States: an Event's one block is its dispatch state, and an interface that inherits from
-    // Event names that block too.
+    // The generated States: an Event keeps its dispatch state in its State block (runtime.OwnState since
+    // node650), so it names no block of its own, and neither does an interface that inherits from Event
+    // for that state; the State block, counted whole, holds it.
     const event_blocks = comptime bindings.stateBlocksOf(interfaces.Event.State);
-    try testing.expectEqual(@as(usize, 1), event_blocks.len);
-    try testing.expectEqual(@as(u32, @sizeOf(dom.event_dispatch.EventState)), event_blocks[0].bytes);
+    try testing.expectEqual(@as(usize, 0), event_blocks.len);
+    try testing.expect(@sizeOf(interfaces.Event.State) >= @sizeOf(dom.event_dispatch.EventState));
     var inherited: usize = 0;
     for (comptime bindings.stateBlocksOf(interfaces.CustomEvent.State)) |block| {
         if (block.bytes == @sizeOf(dom.event_dispatch.EventState)) inherited += 1;
     }
-    try testing.expectEqual(@as(usize, 1), inherited);
-    try testing.expectEqual(@as(usize, 1), bindings.wrapperFactsOf("Event").state_blocks.len);
+    try testing.expectEqual(@as(usize, 0), inherited);
+    try testing.expectEqual(@as(usize, 0), bindings.wrapperFactsOf("Event").state_blocks.len);
     try testing.expect(bindings.wrapperFactsOf("Event").born_changed);
     // A name no interface has: an ordinary wrapper with no block.
     try testing.expectEqual(@as(usize, 0), bindings.wrapperFactsOf("NoSuchInterface").state_blocks.len);

@@ -116,7 +116,7 @@ test "a record is its instance's, before and after a rehash, until it is removed
     try testing.expectEqual(@as(?*Cell, null), maker.records.get(kept.instance));
 }
 
-test "the table comes down after a burst once an epoch had none, and at once from above the floor" {
+test "the table comes down after a burst once two epochs had none, and at once from above the floor" {
     var maker: Maker = .{};
     defer maker.end();
     const cells = try testing.allocator.alloc(Cell, 120_000);
@@ -126,11 +126,13 @@ test "the table comes down after a burst once an epoch had none, and at once fro
         entry.* = maker.cell();
         try maker.put(entry);
     }
-    // Up to the floor: the epoch that ends held the burst, so nothing is rebuilt yet; the next two held none.
+    // Up to the floor: the epoch that ends held the burst, so nothing is rebuilt yet; the next two held none. One of
+    // them says nothing: a full collection right after a young one ends an epoch a loop had no time to fill (str652).
     try maker.burst(cells[0..30_000]);
     const peak = maker.records.map.capacity();
     try testing.expectEqual(WorldRecords.shrink_floor, peak);
     try maker.burst(cells[0..16]);
+    try testing.expectEqual(peak, maker.records.map.capacity());
     try maker.burst(cells[0..16]);
     try testing.expect(maker.records.map.capacity() <= 1024);
     // Above it: rebuilt as soon as an eighth or less is in use.

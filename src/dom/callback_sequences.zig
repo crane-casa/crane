@@ -60,6 +60,16 @@ pub fn argumentRealm(realm: runtime.Context, callback: *const engine.CallbackFun
 /// after a failure freed the wrapped ones a second time (lane leaks6 for
 /// MutationObserver; lane bindfix2 for ResizeObserver and
 /// IntersectionObserver, tests/html/bindfix2_observer_delivery_oom_test.zig).
+///
+/// An object can also be neither: wrapped, let go of by the callback, and its
+/// wrapper taken by a collection before the callback returned. Its teardown
+/// is that wrapper's finalizer's, which waits for the agent's safe point, so
+/// it is left alone (`end`; GitHub #736). Not kept wrapped for the frame, as
+/// a callback's `this` and its direct arguments are (GitHub #604): those a
+/// native algorithm hands out again - an event, from one listener to the
+/// next - while a delivered record or entry is handed out once, and script
+/// that let it go cannot tell when its wrapper went. A root for each would
+/// cost a handle per record to keep what nobody can read.
 pub const HandedObjects = struct {
     const inline_cap = 16;
 
@@ -82,10 +92,19 @@ pub const HandedObjects = struct {
     }
 
     /// After the call, whatever its outcome: free each object nothing
-    /// wrapped. Every one wrapped is its wrapper's.
+    /// wrapped. Every one wrapped is its wrapper's - also one whose wrapper
+    /// the collector took during the call and has yet to finalize
+    /// (instance_lifecycle `wrapper_collected`, read only while the slot is
+    /// still the object's): `hasWrapper` answers no for it, and freeing it
+    /// here took it from under the finalizer that owes its teardown, which a
+    /// Debug build stops at (`releaseIfUnwrapped`; GitHub #736,
+    /// tests/html/node650_observer_delivery_test.zig).
     pub fn end(self: *HandedObjects) void {
         const generations = self.heap_generations orelse self.inline_generations[0..self.objects.len];
-        for (self.objects, generations) |object, generation| runtime.Instance.releaseIfUnwrapped(object, generation);
+        for (self.objects, generations) |object, generation| {
+            if (runtime.SlabAllocator.generationOf(object) == generation and runtime.instance_lifecycle.isWrapperCollected(object)) continue;
+            runtime.Instance.releaseIfUnwrapped(object, generation);
+        }
         if (self.heap_generations) |made| self.allocator.free(made);
         self.heap_generations = null;
     }
