@@ -61,16 +61,37 @@ pub const ImplError = error{
 };
 
 /// The element's own state: its style block (src/html/style_block.zig),
-/// which an SVG style element has too.
-pub const InternalState = style_block.StyleBlock;
+/// which an SVG style element has too, and this kind's DOM steps.
+pub const InternalState = struct {
+    block: style_block.StyleBlock = .{},
+
+    /// Kept by value in the element's own State (runtime.OwnState), as the
+    /// style block it holds was.
+    pub const embedded_in_state = true;
+
+    /// Its HTML element insertion, removing and children changed steps, this
+    /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the block
+    /// is shared with the SVG style element, so the steps are declared here,
+    /// on the state only this kind has.
+    pub const node_steps: dom_module.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .children_changed = &childrenChangedSteps,
+    };
+
+    pub fn deinit(self: *InternalState) void {
+        self.block.deinit();
+    }
+};
 
 /// In this interface's own State, by value (runtime.OwnState): no block of
 /// its own to leave behind, and the final sweep releases its sheet record
 /// for an element no deinit reached (`sweepRemaining`, GH #411).
 const Own = runtime.OwnState(State, InternalState);
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Own.get(instance);
+fn getInternal(instance: *runtime.Instance) ?*style_block.StyleBlock {
+    const own = Own.get(instance) orelse return null;
+    return &own.block;
 }
 
 /// `dom.teardown_sweeps`: the sheet record of every style element of
@@ -88,15 +109,6 @@ pub fn installHooks() void {
     dom_module.attribute_change_steps.install("style", &attributeChangeSteps);
     // The CSS style sheet the element owns, which the style engine applies.
     dom_module.style.hooks.install(.{ .style_sheet_of = &sheetOf });
-    dom_module.mutation.registerInsertionStepsCallback(&insertionSteps) catch |err| {
-        log.warn("style insertion steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerRemovingStepsCallback(&removingSteps) catch |err| {
-        log.warn("style removing steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerChildrenChangedCallback(&childrenChangedSteps) catch |err| {
-        log.warn("style children changed steps not registered: {}", .{err});
-    };
     dom_module.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -118,7 +130,7 @@ pub fn init(
 
 /// Deinitialize instance: its style sheets' loads end with it.
 pub fn deinit(instance: *runtime.Instance) void {
-    if (Own.get(instance)) |internal| {
+    if (getInternal(instance)) |internal| {
         style_sheet_loading.elementGone(instance);
         style_block.removeSheet(instance, internal);
     }
@@ -153,32 +165,35 @@ fn styleOf(node: *NodeBase) ?*runtime.Instance {
 
 /// "The element is not on the stack of open elements of an HTML parser or
 /// XML parser, and it becomes connected". Called for every node inserted.
-fn insertionSteps(node: *NodeBase) void {
-    if (node.node_type != 1 or !node.is_connected) return;
-    const instance = styleOf(node) orelse return;
-    const internal = getInternal(instance) orelse return;
-    if (internal.parser_inserting) return;
+fn insertionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1 or !node.is_connected) return false;
+    const instance = styleOf(node) orelse return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
+    return true;
 }
 
 /// "... or disconnected". Called for every node removed.
-fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
-    if (node.node_type != 1) return;
-    const instance = styleOf(node) orelse return;
-    const internal = getInternal(instance) orelse return;
-    if (internal.parser_inserting) return;
+    if (node.node_type != 1) return false;
+    const instance = styleOf(node) orelse return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
+    return true;
 }
 
 /// "The element's children changed steps run." Called for every parent
 /// whose children change.
-fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) void {
-    if (parent.node_type != 1) return;
-    const instance = styleOf(parent) orelse return;
-    const internal = getInternal(instance) orelse return;
-    if (internal.parser_inserting) return;
+fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) bool {
+    if (parent.node_type != 1) return false;
+    const instance = styleOf(parent) orelse return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
+    return true;
 }
 
 /// dom.style_sheet_owners: the HTML parser made `element`, whose text starts

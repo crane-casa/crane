@@ -44,6 +44,10 @@ pub const ImplError = error{
 /// nothing deinits, and a block of its own had no exit then (lane
 /// orphanleak).
 pub const InternalState = struct {
+    /// The select's insertion and removing steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps };
+
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -173,8 +177,6 @@ pub fn installHooks() void {
     // The states no deinit reached - orphaned selects' - at their Browser's
     // end.
     States.installSweep();
-    dom.mutation.registerInsertionStepsCallback(&insertionSteps) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
 }
 
 fn currentInsertionStamp(select: *runtime.Instance) ?InsertionStamp {
@@ -191,18 +193,21 @@ fn selectInstance(node: *dom.NodeBase) ?*runtime.Instance {
     return if (isValidationControl(instance)) instance else null;
 }
 
-fn insertionSteps(node: *dom.NodeBase) void {
-    const select = selectInstance(node) orelse return;
-    const stamp = currentInsertionStamp(select) orelse return;
+fn insertionSteps(node: *dom.NodeBase) bool {
+    const select = selectInstance(node) orelse return false;
+    const stamp = currentInsertionStamp(select) orelse return false;
     // DOM insert step 7 runs a select before its descendant options. No
     // mutation occurs between those callbacks, even for a linked batch.
     // This implements update-nearest-select step 4 without cached owners.
-    (internalState(select) catch return).inserted_stamp = stamp;
+    (internalState(select) catch return false).inserted_stamp = stamp;
+    return true;
 }
 
-fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    const select = selectInstance(node) orelse return;
-    if (select.getState(State).own._internal) |internal| internal.inserted_stamp = null;
+fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    const select = selectInstance(node) orelse return false;
+    const internal = select.getState(State).own._internal orelse return false;
+    internal.inserted_stamp = null;
+    return true;
 }
 
 fn optionOwnerUnchanged(select: *runtime.Instance) bool {

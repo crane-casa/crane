@@ -133,11 +133,18 @@ fn namedTypeOf(data: element_data.View) NamedType {
     if (!data.name.isHtml()) return .other;
     const local = data.localName();
     // Local names are case-sensitive: an HTML element made as "IMG" by
-    // createElementNS is no img element.
-    inline for (.{ "embed", "form", "iframe", "img", "object" }, .{ NamedType.embed, .form, .iframe, .img, .object }) |name, value| {
-        if (std.mem.eql(u8, local, name)) return value;
-    }
-    return .other;
+    // createElementNS is no img element. By length first: every element
+    // inserted or removed asks, and nearly none is one of the five (lane
+    // ins653 D7: five compares a node were 30-50 instructions of each insert
+    // and remove).
+    const candidate: struct { []const u8, NamedType } = switch (local.len) {
+        3 => .{ "img", .img },
+        4 => .{ "form", .form },
+        5 => .{ "embed", .embed },
+        6 => if (local[0] == 'i') .{ "iframe", .iframe } else .{ "object", .object },
+        else => return .other,
+    };
+    return if (std.mem.eql(u8, local, candidate[0])) candidate[1] else .other;
 }
 
 fn factsOfData(data: element_data.View) Facts {
@@ -153,6 +160,8 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
 fn factsOf(node: *NodeBase) ?Facts {
     if (node.node_type != NodeBase.ELEMENT_NODE) return null;
     const data = element_data.of(instanceOf(node) orelse return null) orelse return null;
+    // No attribute, no key: most nodes an insertion or a removal walks (lane ins653).
+    if (data.data.attrs == null) return .{ .named_type = .other, .id = "", .name = "" };
     return factsOfData(data);
 }
 
@@ -572,6 +581,18 @@ fn mapsOfRoot(root: *NodeBase) ?*Maps {
     return if (maps.ended) null else maps;
 }
 
+/// Whether `parent`'s tree surely has no maps: it is not connected (a connected tree's root is a
+/// document) and its root is an element - a detached tree's root that is no document and no
+/// fragment, which `mapsOfRoot` answers null for. Asked once per mutation, before the subtree
+/// walk reads each element's facts (its local-name compares in `namedTypeOf`): a detached build
+/// - the fragment parser's, cloneNode's, a script's tree before it is attached - read the facts of
+/// every node it inserted, for no map (lane ins653, GitHub #653). A fragment root (a shadow root,
+/// or one that is not) keeps the lazy check: only a shadow root has maps.
+fn cannotHaveMaps(parent: *NodeBase) bool {
+    if (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) return false;
+    return rootOf(parent).node_type == NodeBase.ELEMENT_NODE;
+}
+
 fn rootOf(node: *NodeBase) *NodeBase {
     var at = node;
     while (at.parent_node) |parent| at = parent;
@@ -617,6 +638,7 @@ const LazyScope = struct {
 /// DOM insert step 7, at the link: `node` was just linked under `parent`.
 /// Its light subtree's elements join `parent`'s tree scope.
 pub fn inserted(node: *NodeBase, parent: *NodeBase) void {
+    if (cannotHaveMaps(parent)) return;
     var scope: LazyScope = .{ .parent = parent };
     var at: ?*NodeBase = node;
     while (at) |current| : (at = nextInTree(current, node)) {
@@ -630,6 +652,7 @@ pub fn inserted(node: *NodeBase, parent: *NodeBase) void {
 /// DOM remove step 7, at the unlink: `node` was just unlinked from
 /// `old_parent`. Its light subtree's elements leave `old_parent`'s scope.
 pub fn removed(node: *NodeBase, old_parent: *NodeBase) void {
+    if (cannotHaveMaps(old_parent)) return;
     var scope: LazyScope = .{ .parent = old_parent };
     var at: ?*NodeBase = node;
     while (at) |current| : (at = nextInTree(current, node)) {

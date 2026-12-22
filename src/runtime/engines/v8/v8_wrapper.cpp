@@ -10734,6 +10734,24 @@ bool v8_Value_StrictEquals(Global<Value>* value1, Global<Value>* value2) {
     return v1->StrictEquals(v2);
 }
 
+/// Lane evt657 (GitHub #657): engine.sameValue's object arm - whether `a` and
+/// `b` hold the same object. Each is a Global<Value>* or a traced hold's cell,
+/// whose TracedReference sits where a Global's slot does (HoldCell, "the
+/// agent's hold slab"), so both are read through Global::Get. 1 the same
+/// object, 0 two different ones, -1 when either is empty or holds no object:
+/// a string, a number or a BigInt is the same value by its contents, which
+/// the caller's general path compares. Local's operator== compares what the
+/// two locals refer to (HandleHelper::EqualHandles): no allocation, no
+/// context, nothing of script.
+int v8_Value_SameObject(Isolate* isolate, Global<Value>* a, Global<Value>* b) {
+    if (!isolate || !a || !b || a->IsEmpty() || b->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    Local<Value> x = a->Get(isolate);
+    Local<Value> y = b->Get(isolate);
+    if (!x->IsObject() || !y->IsObject()) return -1;
+    return x == y ? 1 : 0;
+}
+
 void v8_Value_Dispose(Global<Value>* value) {
     // Snapshot mode: trackHandle queued this handle for bulk cleanup (see
     // v8_ObjectTemplate_Dispose), so deleting it here too is a double free.
@@ -22204,6 +22222,283 @@ Global<Value>* v8_Function_CallCatchingWithSite(
     return trackHandle(new Global<Value>(isolate, maybe_result.ToLocalChecked()));
 }
 
+// ============================================================================
+// Lane evt657 (GitHub #665, #657): a callback invoked by ONE call into V8.
+//
+// WebIDL "call a user object's operation" (3.11) and "invoke a callback
+// function" (3.12) steps 7-12 on locals of one frame - where the generic path
+// (protocol_callbacks) made a Global for each context, for the result and a
+// heap HandleScope for each realm it entered, each Context::Enter and Exit
+// opening a HandleScope of its own, and a std::vector for the arguments: about
+// 8,300 instructions a listener call (linux-2, main 081f928ea), where Blink's
+// generated invoker works on locals in its HandleScopes
+// (bindings/core/v8/callback_invoke_helper.cc, Chromium 461c62b66d; BSD-3,
+// the design, not the code).
+//
+// The caller (protocol_callbacks.invokeDirect) decides everything that is
+// the host's - the callback's realm (v8_Callback_RealmId), its refusal, the
+// arguments converted to Globals it holds - and runs clean up after running
+// script through `clean_up`, called where the generic path called it: after
+// the Get of the operation and after the call, each with its TryCatch over,
+// the callback's realm and the backup incumbent still in place.
+// ============================================================================
+
+/// The Crane id of the context `value` - a callback's object - was created in
+/// (its associated realm), with no handle made: 0 when it is empty, holds no
+/// object or has no creation context (a revoked proxy's), which the caller
+/// reads the generic way. `*is_function`: whether it is callable.
+uintptr_t v8_Callback_RealmId(Isolate* isolate, Global<Value>* value, bool* is_function) {
+    *is_function = false;
+    if (!isolate || !value || value->IsEmpty()) return 0;
+    HandleScope handle_scope(isolate);
+    Local<Value> held = value->Get(isolate);
+    if (!held->IsObject()) return 0;
+    *is_function = held->IsFunction();
+    Local<Context> context;
+    if (!held.As<Object>()->GetCreationContext(isolate).ToLocal(&context)) return 0;
+    return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+}
+
+/// The Crane id of `value`'s function realm (ECMA-262 GetFunctionRealm, as
+/// v8_Value_GetFunctionRealm walks it: a bound function's target, a proxy's
+/// target), with no handle made: 0 for no object, or a context V8 cannot
+/// name; `*revoked_proxy` for a revoked proxy on the way.
+uintptr_t v8_Value_FunctionRealmId(Isolate* isolate, Global<Value>* value, bool* revoked_proxy) {
+    *revoked_proxy = false;
+    if (!isolate || !value || value->IsEmpty()) return 0;
+    HandleScope handle_scope(isolate);
+    Local<Value> current = value->Get(isolate);
+    for (;;) {
+        if (!current->IsObject()) return 0;
+        if (current->IsProxy()) {
+            Local<Proxy> proxy = current.As<Proxy>();
+            if (proxy->IsRevoked()) {
+                *revoked_proxy = true;
+                return 0;
+            }
+            current = proxy->GetTarget();
+            continue;
+        }
+        if (current->IsFunction()) {
+            Local<Value> target = current.As<Function>()->GetBoundFunction();
+            if (!target->IsUndefined()) {
+                current = target;
+                continue;
+            }
+        }
+        break;
+    }
+    Local<Context> context;
+    if (!current.As<Object>()->GetCreationContext(isolate).ToLocal(&context)) return 0;
+    return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+}
+
+/// The one call's inputs and outputs (protocol_callbacks.DirectCall, an
+/// extern struct of the same fields in this order).
+struct CraneCallbackCall {
+    Isolate* isolate;
+    /// The callback: a function, or an object whose operation `op` is called.
+    /// BORROWED, and read before any script runs - never after.
+    Global<Value>* callable;
+    /// The stored callback context ("prepare to run a callback"): the backup
+    /// incumbent for the call; null pushes none.
+    Global<Context>* incumbent;
+    /// `this`: null is undefined. BORROWED.
+    Global<Value>* receiver;
+    Global<Value>* const* argv;
+    int32_t argc;
+    /// The operation's name for a callback interface; 0 for a function.
+    int32_t op_len;
+    const char* op;
+    void* data;
+    /// Long Animation Frames 4.1 for a function the Get of `op` returned
+    /// (BORROWED for the call); null when the host records nothing. A
+    /// callable callback is recorded by the caller, before the call.
+    void (*record_function)(void* data, Global<Value>* function);
+    /// HTML "clean up after running script", step 3's checkpoint.
+    void (*clean_up)(void* data);
+    int32_t want_result;
+    /// 0 a normal return (`value` its Global when want_result), 1 thrown
+    /// (`value` and `site`, which may be null), 2 ended by the host's abort,
+    /// 3 `expected_context` is not the callback's creation context (nothing
+    /// ran: the caller finds the realm itself), -1 nothing ran.
+    int32_t status;
+    Global<Value>* value;
+    V8ErrorInfo* site;
+    /// The caller's realm hint (protocol_callbacks, engine.CallbackInterface.
+    /// realm; lane evt657 round 3): the context the callback's creation
+    /// context must be. BORROWED; null for none.
+    Global<Context>* expected_context;
+    /// Record a callable callback through `record_function` just before the
+    /// call (a caller with a hint does not know whether it is callable).
+    int32_t record_callable;
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current context, and was not entered again.
+    int32_t context_was_entered;
+};
+
+/// Enter `context` unless `skip` - it is the entered and the current context
+/// already - and leave it at the end of the scope (v8_Callback_Call).
+class MaybeContextScope {
+public:
+    MaybeContextScope(Local<Context> context, bool skip) : context_(context), entered_(!skip) {
+        if (entered_) context_->Enter();
+    }
+    ~MaybeContextScope() {
+        if (entered_) context_->Exit();
+    }
+    MaybeContextScope(const MaybeContextScope&) = delete;
+    MaybeContextScope& operator=(const MaybeContextScope&) = delete;
+
+private:
+    Local<Context> context_;
+    bool entered_;
+};
+
+/// Steps 9-12 of the one call, in the callback's realm with the backup
+/// incumbent pushed (v8_Callback_Call).
+static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Local<Object> object) {
+    Isolate* isolate = call->isolate;
+    // Long Animation Frames 4.1 for a callable callback, just before the
+    // call, when the caller left it here (it had only a realm hint).
+    if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
+    Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
+    // 9. X is O.
+    Local<Value> function = object;
+    // 10. A callback interface value that is not callable: X is O[opName],
+    //     thisArg O.
+    if (call->op_len > 0 && !object->IsFunction()) {
+        Local<String> name;
+        if (!String::NewFromUtf8(isolate, call->op, NewStringType::kInternalized, call->op_len).ToLocal(&name)) return;
+        MaybeLocal<Value> got;
+        Global<Value>* thrown = nullptr;
+        V8ErrorInfo* site = nullptr;
+        bool ended = false;
+        {
+            TryCatch try_catch(isolate);
+            try_catch.SetCaptureMessage(true);
+            {
+                // The call depth held above zero, as v8_Object_GetCatchingWithSite.
+                SuppressHostMicrotasks hold_call_depth(isolate);
+                got = object->Get(context, name);
+            }
+            if (try_catch.HasCaught()) {
+                if (!try_catch.CanContinue()) {
+                    ended = true;
+                } else {
+                    thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+                    site = errorInfoAtThrowSite(isolate, context, try_catch);
+                }
+            } else if (got.IsEmpty()) {
+                ended = true;
+            }
+        }
+        // The Get ran script: its clean up, as the generic path's.
+        if (call->clean_up) call->clean_up(call->data);
+        if (ended) {
+            call->status = 2;
+            return;
+        }
+        if (thrown) {
+            call->status = 1;
+            call->value = thrown;
+            call->site = site;
+            return;
+        }
+        function = got.ToLocalChecked();
+        if (!function->IsFunction()) {
+            Local<String> message = String::NewFromUtf8Literal(isolate, "The callback's operation is not callable");
+            call->status = 1;
+            call->value = trackHandle(new Global<Value>(isolate, Exception::TypeError(message)));
+            return;
+        }
+        this_value = object;
+        if (call->record_function) {
+            Global<Value> recorded(isolate, function);
+            call->record_function(call->data, &recorded);
+            recorded.Reset();
+        }
+    }
+    // 11. The arguments the caller converted, read now: no script ran since.
+    // Eight at most (protocol_callbacks.directArgs): a 32-entry array of
+    // locals, each zeroed by its constructor, was a memset of 256 bytes on
+    // every call.
+    Local<Value> argv[8];
+    for (int32_t i = 0; i < call->argc; i++) {
+        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+    }
+    // 12. Call(X, thisArg, jsArgs).
+    {
+        TryCatch try_catch(isolate);
+        try_catch.SetCaptureMessage(true);
+        MaybeLocal<Value> result;
+        {
+            // The call depth held above zero, as v8_Function_CallCatchingWithSite.
+            SuppressHostMicrotasks hold_call_depth(isolate);
+            result = function.As<Function>()->Call(context, this_value, call->argc, call->argc == 0 ? nullptr : argv);
+        }
+        if (try_catch.HasCaught()) {
+            if (!try_catch.CanContinue()) {
+                call->status = 2;
+            } else {
+                call->status = 1;
+                call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+                call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+            }
+        } else if (result.IsEmpty()) {
+            call->status = 2;
+        } else {
+            call->status = 0;
+            if (call->want_result) call->value = trackHandle(new Global<Value>(isolate, result.ToLocalChecked()));
+        }
+    }
+    // HTML "clean up after running script", in the callback's realm with the
+    // backup incumbent still pushed, where the generic path runs it.
+    if (call->clean_up) call->clean_up(call->data);
+}
+
+void v8_Callback_Call(CraneCallbackCall* call) {
+    Isolate* isolate = call->isolate;
+    call->status = -1;
+    call->value = nullptr;
+    call->site = nullptr;
+    call->context_was_entered = 0;
+    if (!isolate || !call->callable || call->callable->IsEmpty() || call->argc < 0 || call->argc > 8) return;
+    HandleScope handle_scope(isolate);
+    Local<Value> callable = call->callable->Get(isolate);
+    if (!callable->IsObject()) return;
+    Local<Object> object = callable.As<Object>();
+    Local<Context> context;
+    if (!object->GetCreationContext(isolate).ToLocal(&context)) {
+        // A hint the caller cannot have right: it finds the realm itself.
+        if (call->expected_context) call->status = 3;
+        return;
+    }
+    // 3-5. The caller's realm hint is only a hint: the callback's associated
+    // realm is its creation context, which a bound function's or a proxy's
+    // function realm need not be. Not it: nothing has run, and the caller
+    // finds the realm itself ([ruling evt657-10]).
+    if (call->expected_context && (call->expected_context->IsEmpty() || call->expected_context->Get(isolate) != context)) {
+        call->status = 3;
+        return;
+    }
+    // 7. Prepare to run script: the callback's realm entered - unless it is
+    // already both the entered context (the entry realm) and the current
+    // one, where entering it again changes neither (lane evt657 round 3,
+    // [ruling evt657-12]: a callback of the entered realm called while
+    // another realm's function runs is still entered).
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    // 8. Prepare to run a callback with the stored settings.
+    if (call->incumbent && !call->incumbent->IsEmpty()) {
+        Context::BackupIncumbentScope incumbent(call->incumbent->Get(isolate));
+        callbackCallIn(call, context, object);
+        return;
+    }
+    callbackCallIn(call, context, object);
+}
+
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable
 /// JavaScript exception; `*exception` (new Global, caller owns) and `*site`
@@ -22428,6 +22723,64 @@ Global<Value>* v8_Object_GetPrivateRef(Global<Object>* holder, const char* key, 
     if (!object->HasPrivate(context, priv).FromMaybe(false)) return nullptr;
     Local<Value> value;
     if (!object->GetPrivate(context, priv).ToLocal(&value)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+/// Lane evt657 (GitHub #657): a private key for an agent's life, one per traced
+/// slot kind (protocol_tracing.TracedKeys): Private::ForApi of `name`, which V8
+/// answers the same Private for every call with the name, kept so a read pays
+/// neither the name's internalization nor the registry's lookup. A Global the
+/// agent's record owns, released by v8_PrivateKey_Dispose before its isolate
+/// goes. Snapshot mode, like every Global the wrapper hands out: tracked for
+/// the bulk cleanup.
+Global<Private>* v8_PrivateKey_New(Isolate* isolate, const char* name, int name_len) {
+    if (!isolate) return nullptr;
+    HandleScope handle_scope(isolate);
+    Local<String> key;
+    if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return nullptr;
+    return trackHandle(new Global<Private>(isolate, Private::ForApi(isolate, key)));
+}
+
+void v8_PrivateKey_Dispose(Global<Private>* key) {
+    if (g_snapshot_mode) return;
+    if (!key) return;
+    key->Reset();
+    delete key;
+}
+
+/// Lane evt657 (GitHub #657): tracedValue's direct read - v8_Object_GetPrivateRef
+/// with the key kept (`key`) and the holder BORROWED (the wrapper cache's
+/// handle, read before anything allocates), on the agent's thread with its
+/// isolate current: no realm entered by the caller, no holder handle made. The
+/// read runs in the holder's own realm, its creation context, as tracedValue
+/// read it with the owner's realm entered: V8's API enters a context it is
+/// handed that is not the current one (CallDepthScope). One lookup where
+/// HasPrivate and GetPrivate made two: a private property's value is never
+/// the hole, so an undefined answer asks HasPrivate only then. `status`: 1 a
+/// value (a new Global the caller owns), 0 none, -1 not read (the caller reads
+/// the old way).
+Global<Value>* v8_Object_GetPrivateByKey(Isolate* isolate, Global<Value>* holder, Global<Private>* key, int* status) {
+    *status = -1;
+    if (!isolate || !holder || holder->IsEmpty() || !key || key->IsEmpty()) return nullptr;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Value> held = holder->Get(isolate);
+    if (!held->IsObject()) {
+        // tracedValue's holder: no object, no edge to read.
+        *status = 0;
+        return nullptr;
+    }
+    Local<Object> object = held.As<Object>();
+    Local<Context> context;
+    if (!object->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
+    Local<Private> priv = key->Get(isolate);
+    Local<Value> value;
+    if (!object->GetPrivate(context, priv).ToLocal(&value)) return nullptr;
+    if (value->IsUndefined() && !object->HasPrivate(context, priv).FromMaybe(false)) {
+        *status = 0;
+        return nullptr;
+    }
+    *status = 1;
     return trackHandle(new Global<Value>(isolate, value));
 }
 

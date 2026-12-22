@@ -35,6 +35,10 @@ pub const ImplError = error{
 
 /// Internal state for ProcessingInstruction implementation
 pub const InternalState = struct {
+    /// The processing instruction's removing steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps };
+
     allocator: std.mem.Allocator,
 
     /// The target of this processing instruction (e.g., "xml-stylesheet")
@@ -147,8 +151,7 @@ pub fn installHooks() void {
     dom.character_data.installProcessingInstruction(.{ .data_changed = &dataChanged });
     dom.style.hooks.install(.{ .pi_sheet_of = &sheetOf, .pi_sheet_arrived = &sheetArrived });
     dom.style_sheet_owners.installSheetRecord(&sheetOf);
-    dom.mutation.registerChildrenChangedCallback(&documentChildrenChanged) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
+    dom.node_steps.registerChildrenChanged(.{ .run = &documentChildrenChanged, .filter = .{ .node_type = dom.NodeBase.DOCUMENT_NODE }, .phase = .after_kind });
 }
 
 /// Replace-data step 12. Consume the already-updated argument before step 13
@@ -215,8 +218,9 @@ pub fn get_target(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// CSSOM 6.3.4: the prolog is the Document's children before its element.
 /// Reconsider membership when a document child moves, including when an
 /// element moves past an existing PI. Ordinary element mutations return here.
-fn documentChildrenChanged(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) void {
-    if (parent.node_type != dom.NodeBase.DOCUMENT_NODE) return;
+fn documentChildrenChanged(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) bool {
+    if (parent.node_type != dom.NodeBase.DOCUMENT_NODE) return false;
+    var acted = false;
     var in_prolog = true;
     var child_walk = parent.children();
     while (child_walk.next()) |child| {
@@ -228,16 +232,19 @@ fn documentChildrenChanged(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange
         if (internal.in_prolog == in_prolog) continue;
         internal.in_prolog = in_prolog;
         updateStyleSheet(instance);
+        acted = true;
     }
+    return acted;
 }
 
-fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    if (node.node_type != dom.NodeBase.PROCESSING_INSTRUCTION_NODE) return;
-    const raw = dom.instance_bridge.getInstance(node) orelse return;
+fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.PROCESSING_INSTRUCTION_NODE) return false;
+    const raw = dom.instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(raw));
-    const internal = getInternal(instance) orelse return;
+    const internal = getInternal(instance) orelse return false;
     internal.in_prolog = false;
     updateStyleSheet(instance);
+    return true;
 }
 
 /// CSSOM 6.3.4 steps 1-14. The existing stylesheet loader owns fetching,

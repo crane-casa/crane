@@ -1002,13 +1002,15 @@ fn serialize(allocator: Allocator, property: PropertyRef, value: TransitionValue
 /// before-change styles, its completed transitions go, and its running
 /// transitions and CSS animations are canceled at the next sweep (step 11
 /// of the frame the removal asks for, or a getAnimations() flush).
-pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
-    _ = old_parent;
-    if (node.node_type != NodeBase.ELEMENT_NODE) return;
-    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
-    const state = element_style.existingOf(element) orelse return;
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    // Removed from a connected tree (the step's filter, dom.node_steps).
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
+    const state = element_style.existingOf(element) orelse return false;
     state.markRemoved();
-    const both = state.animations orelse return;
+    const both = state.animations orelse return true;
     // Its CSS animations are canceled at the same sweep
     // (css_animations.sweep).
     var ask = @import("css_animations.zig").markRemoved(&both.css_animations);
@@ -1018,9 +1020,10 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
         set.removed = true;
         ask = true;
     }
-    if (!ask) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (!ask) return true;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return true;
     registry_mod.requestFrameFor(document);
+    return true;
 }
 
 /// The CSS transitions `document` times whose owning element left the

@@ -62,11 +62,12 @@ const Recording = struct {
         self.text.clearRetainingCapacity();
     }
 
-    fn at(self: *Recording, tokenizer: *const Tokenizer) !void {
-        try self.tokens.print(self.allocator, " @{d}:{d}:{d}\n", .{ tokenizer.input.line, tokenizer.input.column, tokenizer.input.position });
+    fn at(self: *Recording, tokenizer: *Tokenizer) !void {
+        const place = tokenizer.input.location();
+        try self.tokens.print(self.allocator, " @{d}:{d}:{d}\n", .{ place.line, place.column, place.offset });
     }
 
-    fn take(self: *Recording, tokenizer: *const Tokenizer, token: parser.Token) !void {
+    fn take(self: *Recording, tokenizer: *Tokenizer, token: parser.Token) !void {
         switch (token) {
             .text_run => |run| {
                 try checkRun(self, run.data);

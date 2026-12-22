@@ -76,6 +76,8 @@ pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, c
         .counted = @import("lifetime.zig").countedOf(State),
         // The nodes it holds for script, traced (the wrapper redesign's P6).
         .trace_held_nodes = @import("lifetime.zig").heldNodesOf(State),
+        // Its DOM steps by kind (dom.node_steps; lane ins653).
+        .node_steps = @import("node_steps_of.zig").nodeStepsOf(State),
         .deinit = deinit_fn,
         .methods_ptr = @ptrCast(delegates_ptr),
     };

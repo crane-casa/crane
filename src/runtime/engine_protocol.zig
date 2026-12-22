@@ -295,6 +295,22 @@ pub const BorrowedCallbackInterface = runtime.BorrowedCallbackInterface;
 pub const CallbackInterface = struct {
     object: Owned,
     context: ?Context,
+    /// For one call (callUserObjectOperationAs), optional: the realm the
+    /// caller found for the object this call - its function realm
+    /// (`functionRealm`), as DOM inner invoke finds the listener's global
+    /// ([ruling evt657-10]). A hint, never trusted: the engine uses it only
+    /// when it is the object's associated realm (V8: its creation context,
+    /// which a bound function's or a proxy's function realm need not be),
+    /// confirmed before anything runs, and decides a refused or ended hint
+    /// the way it decides with none. Null: the engine finds the realm itself.
+    realm: ?Context = null,
+    /// For one call, with `realm`: the caller ran Long Animation Frames'
+    /// "record timing info for event listener" for this call in `realm`, so
+    /// "record timing info for user callback" in the same realm - nested in
+    /// it, a no-op (create script entry point step 7) - is left out. Honoured
+    /// only when the hint was confirmed: an entry point of another realm is
+    /// still recorded.
+    timing_recorded: bool = false,
 
     pub fn release(self: CallbackInterface) void {
         self.object.release();
@@ -2920,6 +2936,11 @@ pub inline fn constructCallbackFunctionAs(
 /// WebIDL "call a user object's operation" (3.11) with typed arguments
 /// (step 11) and typed return conversion to `R` (step 14, inside the
 /// callback's prepared realm and incumbent scope before step 15 clean-up).
+///
+/// `callback` is BORROWED for the call, and the engine reads its value before
+/// any script runs and never after - so a caller may lend it from a list the
+/// callback's own script can change (an event listener that removes itself:
+/// EventTarget's callListener holds no copy; lane evt657, GitHub #665).
 pub inline fn callUserObjectOperationAs(
     comptime R: type,
     comptime return_options: ReturnOptions,

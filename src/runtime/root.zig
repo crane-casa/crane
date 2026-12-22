@@ -167,6 +167,9 @@ pub fn isScopeAllocator(instance: *const Instance, allocator: std.mem.Allocator)
 // Compile-time utilities
 pub const buildVTable = @import("vtable_builder.zig").buildVTable;
 pub const buildVTableWithDeinit = @import("vtable_builder.zig").buildVTableWithDeinit;
+/// The levels of a State chain that declare DOM steps (VTable.node_steps), most derived first:
+/// what a test pins a kind's step order by (lane ins653).
+pub const nodeStepsLevels = @import("node_steps_of.zig").declaringLevels;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration

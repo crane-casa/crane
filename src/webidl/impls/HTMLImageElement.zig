@@ -131,6 +131,15 @@ const PendingDecode = struct {
 /// - current / pending: the image requests (HTML 4.8.4.3)
 /// - complete: Whether the update in flight has settled
 pub const InternalState = struct {
+    /// Its insertion, removing and moving steps for a picture parent, this
+    /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]); a source
+    /// element's are HTMLSourceElement's.
+    pub const node_steps: dom.node_steps.Steps = .{
+        .insertion = &imgInsertionSteps,
+        .removing = &imgRemovingSteps,
+        .moving = &imgMovingSteps,
+    };
+
     /// Generation counter for load cancellation
     /// Each set_src call increments this; older loads check and abort if superseded
     load_generation: u64 = 0,
@@ -687,17 +696,6 @@ pub fn installHooks() void {
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
     dom.image_sources.installImageElement(imageUsability, updateTheImageData);
-    // The img/source steps that count as relevant image mutations. One
-    // dispatcher for both names avoids two generic-DOM callback lookups.
-    dom.mutation.registerInsertionStepsCallback(&pictureInsertionSteps) catch |err| {
-        log.warn("picture insertion steps not registered: {}", .{err});
-    };
-    dom.mutation.registerRemovingStepsCallback(&pictureRemovingSteps) catch |err| {
-        log.warn("picture removing steps not registered: {}", .{err});
-    };
-    dom.mutation.registerMovingStepsCallback(&pictureMovingSteps) catch |err| {
-        log.warn("picture moving steps not registered: {}", .{err});
-    };
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -854,19 +852,13 @@ fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_
     }
 }
 
-const PictureTarget = struct { element: *runtime.Instance, kind: enum { img, source } };
-
-/// Allocation-free rejection before image state or update work. Ordinary
-/// img/source NodeBases have an empty node_name: ElementData owns their
-/// immutable namespace/local name (Q22). getInstance is a direct field read.
-fn pictureTarget(node: *dom.NodeBase) ?PictureTarget {
+/// The img `node` is, when it is an HTML img element. Allocation-free:
+/// ordinary img NodeBases have an empty node_name, and ElementData owns their
+/// immutable namespace and local name (Q22); getInstance is a field read.
+fn imgOf(node: *dom.NodeBase) ?*runtime.Instance {
     if (node.node_type != interfaces.Node.get_ELEMENT_NODE()) return null;
     const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return null));
-    const data = dom.element_data.of(element) orelse return null;
-    const name = data.localName();
-    const kind: @FieldType(PictureTarget, "kind") = if (std.mem.eql(u8, name, "img")) .img else if (std.mem.eql(u8, name, "source")) .source else return null;
-    if (!std.mem.eql(u8, data.namespaceSlice() orelse "", "http://www.w3.org/1999/xhtml")) return null;
-    return .{ .element = element, .kind = kind };
+    return if (isHtmlElement(element, "img")) element else null;
 }
 
 fn isPictureNode(node: *dom.NodeBase) bool {
@@ -875,65 +867,42 @@ fn isPictureNode(node: *dom.NodeBase) bool {
     return isHtmlElement(element, "picture");
 }
 
-fn updatePictureImages(picture: *dom.NodeBase) void {
-    var node_walk = picture.children();
-    while (node_walk.next()) |node| {
-        const target = pictureTarget(node) orelse continue;
-        if (target.kind == .img) updateTheImageData(target.element);
-    }
+/// HTML img insertion step 1: "If insertedNode's parent is a picture
+/// element", a relevant mutation - update the image data.
+fn imgInsertionSteps(node: *dom.NodeBase) bool {
+    const element = imgOf(node) orelse return false;
+    const parent = node.parent_node orelse return false;
+    if (!isPictureNode(parent)) return false;
+    updateTheImageData(element);
+    return true;
 }
 
-/// HTML img insertion step 1; source insertion step 3. Source's media
-/// resource-selection steps belong to the media loading path.
-fn pictureInsertionSteps(node: *dom.NodeBase) void {
-    const target = pictureTarget(node) orelse return;
-    const parent = node.parent_node orelse return;
-    if (!isPictureNode(parent)) return;
-    switch (target.kind) {
-        .img => updateTheImageData(target.element),
-        .source => updatePictureImages(parent),
-    }
+/// HTML img removing step 1: removed from a picture parent (oldParent; DOM
+/// supplies it to every descendant, and only the removed subtree root has no
+/// parent after the removal). Step 2 has no stored last-auto-sizes width to
+/// clear: this engine's media environment has no rendered auto-size input.
+fn imgRemovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    if (node.parent_node != null) return false;
+    const parent = old_parent orelse return false;
+    const element = imgOf(node) orelse return false;
+    if (!isPictureNode(parent)) return false;
+    updateTheImageData(element);
+    return true;
 }
 
-/// HTML img/source removing step 1. DOM supplies oldAncestor to every
-/// descendant; only the removed subtree root has no parent after removal.
-fn pictureRemovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    if (node.parent_node != null) return;
-    pictureOldParentSteps(node, old_parent);
-    // img removing step 2 has no stored last-auto-sizes width to clear:
-    // this engine's media environment has no rendered auto-size input.
-}
-
-/// HTML img moving step 1 / source moving step 2. DOM supplies old_parent
-/// only for the subtree root; descendants get null.
-fn pictureMovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const previous = old_parent orelse return;
-    const target = pictureTarget(node) orelse return;
-    const current = node.parent_node;
+/// HTML img moving step 1. DOM supplies old_parent only for the subtree
+/// root; descendants get null. Browser ruling, 2026-10-27 (codex-fetchlater
+/// Q27): Chrome 156 and Firefox 158 both reselect in the NEW picture too;
+/// Safari 27 did not ship moveBefore. The live HTML text only names
+/// oldAncestor. WebKit's HTMLImageElement::movingSteps at 9009501f agrees
+/// with the shippers. A same-parent picture updates once.
+fn imgMovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const previous = old_parent orelse return false;
+    const element = imgOf(node) orelse return false;
     const old_picture = isPictureNode(previous);
-    const new_picture = if (current) |parent| isPictureNode(parent) else false;
-    // Browser ruling, 2026-10-27 (codex-fetchlater Q27): Chrome 156 and
-    // Firefox 158 both reselect in the NEW picture too; Safari 27 did not
-    // ship moveBefore. The live HTML text only names oldAncestor. WebKit's
-    // HTMLImageElement/HTMLSourceElement::movingSteps at 9009501f agrees
-    // with the shippers. Update a same-parent picture exactly once.
-    switch (target.kind) {
-        .img => if (old_picture or new_picture) updateTheImageData(target.element),
-        .source => {
-            if (old_picture) updatePictureImages(previous);
-            if (new_picture and current.? != previous) updatePictureImages(current.?);
-        },
-    }
-}
-
-fn pictureOldParentSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const parent = old_parent orelse return;
-    const target = pictureTarget(node) orelse return;
-    if (!isPictureNode(parent)) return;
-    switch (target.kind) {
-        .img => updateTheImageData(target.element),
-        .source => updatePictureImages(parent),
-    }
+    const new_picture = if (node.parent_node) |parent| isPictureNode(parent) else false;
+    if (old_picture or new_picture) updateTheImageData(element);
+    return old_picture or new_picture;
 }
 
 /// HTML "update the image data", as far as this engine models it. After a microtask

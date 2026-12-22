@@ -43,7 +43,7 @@ pub fn installHooks() void {
     // CSS Transitions 1 section 3: an element that leaves the document has
     // its transitions canceled (css_transitions marks it; the next sweep
     // cancels).
-    @import("dom").mutation.registerRemovingStepsCallback(&animations.css_transitions.removingSteps) catch @panic("css transition removing steps allocation");
+    @import("dom").node_steps.registerRemoving(.{ .run = &animations.css_transitions.removingSteps, .filter = .{ .elements = true, .connected = true }, .phase = .before_kind });
 }
 
 /// Animation's own construction steps: its model (CSSAnimation and

@@ -20,6 +20,10 @@ pub const ImplError = error{
 /// The element's poster frame fetch, made the first time it has a poster
 /// (`determinePosterFrame`): a video with none keeps no state.
 pub const InternalState = struct {
+    /// The video's insertion steps, dispatched by kind after the media
+    /// element's own (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
+
     poster: ?*images.Loader = null,
     /// HTML 4.8.9's poster lazy load resumption steps are set: the poster
     /// fetch waits for the lazy load intersection observer (or the loading
@@ -47,10 +51,6 @@ pub fn installHooks() void {
     dom.attribute_change_steps.installForAttribute("http://www.w3.org/1999/xhtml", "loading", .{ .change = &loadingChangeSteps });
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
-    // A video whose poster waits on lazy loading is observed once it is
-    // connected (Blink HTMLMediaElement::InsertedInto: StartMonitoring for
-    // a deferred element); the observer drops a removed one.
-    dom.mutation.registerInsertionStepsCallback(insertionSteps) catch {};
 }
 
 fn loadingChangeSteps(instance: *runtime.Instance, _: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
@@ -62,12 +62,16 @@ fn loadingChangeSteps(instance: *runtime.Instance, _: []const u8, old_value: ?[]
     if (was_lazy and !is_lazy) resumePoster(instance);
 }
 
-fn insertionSteps(node: *dom.NodeBase) void {
-    if (node.node_type != dom.NodeBase.ELEMENT_NODE or !node.is_connected) return;
-    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return;
-    const internal = Registry.get(instance) orelse return;
-    if (!internal.lazy_poster) return;
+/// A video whose poster waits on lazy loading is observed once it is
+/// connected (Blink HTMLMediaElement::InsertedInto: StartMonitoring for
+/// a deferred element); the observer drops a removed one.
+fn insertionSteps(node: *dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE or !node.is_connected) return false;
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    const internal = Registry.get(instance) orelse return false;
+    if (!internal.lazy_poster) return false;
     observePoster(instance);
+    return true;
 }
 
 /// "Start intersection-observing a lazy loading element" for the poster's
