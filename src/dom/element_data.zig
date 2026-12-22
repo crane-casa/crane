@@ -246,7 +246,8 @@ fn namesLocal(tables: Tables, id: NameId, comptime static: NameId) bool {
 /// copy on write, Blink's Element::CreateUniqueElementData). 0 holders is an
 /// element's own, writable list. The count costs no byte: it is the
 /// header's spare one, and a block at `max_holders` takes no more - the next
-/// sharer gets a new block.
+/// sharer gets a new block, which the cache (`SharingCache.share`) or the
+/// clone's source (`ElementData.shareFrom`) holds from then on in its place.
 pub const AttributeList = struct {
     len: u32,
     /// The capacity: 1 to 128 is that many entries (exact, as parse and
@@ -350,6 +351,23 @@ pub const AttributeList = struct {
         // Blink's ElementData keeps mutable bits in an immutable block.
         @constCast(list).holders += 1;
         return true;
+    }
+
+    /// The block that follows full block `list`: the same entries, held by
+    /// the holder of `list` that asks - who lets go of `list` here - and by
+    /// the sharer `list` had no count for.
+    noinline fn followed(list: *const AttributeList, scope: *runtime.BrowserScope) error{OutOfMemory}!*const AttributeList {
+        invariant.assert(list.holders == max_holders, @src());
+        const next = try create(scope, try classFor(list.len));
+        const entries = list.items();
+        @memcpy(next.slots()[0..entries.len], entries);
+        next.len = list.len;
+        next.id_index = list.id_index;
+        next.class_index = list.class_index;
+        next.holders = 2;
+        for (entries) |entry| ElementData.retainEntry(scope, entry);
+        list.drop(scope);
+        return next;
     }
 
     /// Let go of one holder's `list` - a shared block's holder, or an
@@ -707,28 +725,20 @@ pub const ElementData = struct {
     /// (Blink's Element::CloneAttributesFrom makes the source's
     /// UniqueElementData shareable; WebKit's Element::
     /// cloneAttributesFromElement). Across documents too: both elements are
-    /// one Browser's, whose tables the ids are. A block at `max_holders`
-    /// gives the clone a copy of its own.
+    /// one Browser's, whose tables the ids are. A block at `max_holders` is
+    /// followed by a new shared one, to which `source` moves with its copy:
+    /// a source copied again and again while its copies are kept (a
+    /// template's row) makes one list for each `max_holders - 1` of them.
+    /// It gave every further copy a list of its own before (#759).
     pub fn shareFrom(self: *ElementData, scope: *runtime.BrowserScope, source: *ElementData) error{OutOfMemory}!void {
         invariant.assert(self.attrs == null, @src());
         const list = source.attrs orelse return;
         if (!list.isShared()) {
             @constCast(list).holders = 2;
-            self.attrs = list;
-            return;
+        } else if (!list.hold()) {
+            source.attrs = try list.followed(scope);
         }
-        if (list.hold()) {
-            self.attrs = list;
-            return;
-        }
-        const copy = try AttributeList.create(scope, try AttributeList.classFor(list.len));
-        const entries = list.items();
-        @memcpy(copy.slots()[0..entries.len], entries);
-        copy.len = list.len;
-        copy.id_index = list.id_index;
-        copy.class_index = list.class_index;
-        for (entries) |entry| retainEntry(scope, entry);
-        self.attrs = copy;
+        self.attrs = source.attrs;
     }
 
     /// Append an attribute to the list, which takes the entry's references
@@ -1652,7 +1662,7 @@ test "A3: two parsed elements with equal sets hold ONE block, a different set it
     // std.testing.allocator: every block, record and table freed.
 }
 
-test "A3: a block counts at most 255 holders: 300 equal elements are two blocks, counts exact, all freed" {
+test "A3: a block counts at most 255 holders: 300 equal elements are two blocks, a full one's source moves on, counts exact, all freed" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     var cache: SharingCache = .{};
@@ -1667,14 +1677,21 @@ test "A3: a block counts at most 255 holders: 300 equal elements are two blocks,
     for (elements[0..254]) |data| try std.testing.expect(data.attrs.? == first);
     for (elements[254..]) |data| try std.testing.expect(data.attrs.? == second);
     try std.testing.expectEqual(@as(u8, 300 - 254 + 1), second.holders);
-    // A clone of an element of the full block... the first is not full now;
-    // fill it again through clones, then one more clone gets a copy.
-    var clones: [2]ElementData = .{ ElementData.init(), ElementData.init() };
+    // The first is not full now: fill it again with a clone. The next clone
+    // of the same element makes the block that follows it, which the source
+    // moves to with its clone (#759); the clone after it shares that block.
+    var clones: [3]ElementData = .{ ElementData.init(), ElementData.init(), ElementData.init() };
     try clones[0].shareFrom(&scope, &elements[0]);
     try std.testing.expectEqual(@as(u8, 255), first.holders);
     try clones[1].shareFrom(&scope, &elements[0]);
-    try std.testing.expect(clones[1].attrs.? != first and !clones[1].attrs.?.isShared());
-    try std.testing.expectEqual(@as(u8, 255), first.holders);
+    try std.testing.expectEqual(@as(u8, 254), first.holders);
+    const third = clones[1].attrs.?;
+    try std.testing.expect(third != first and third != second);
+    try std.testing.expect(elements[0].attrs.? == third);
+    try std.testing.expectEqual(@as(u8, 2), third.holders);
+    try clones[2].shareFrom(&scope, &elements[0]);
+    try std.testing.expect(clones[2].attrs.? == third);
+    try std.testing.expectEqual(@as(u8, 3), third.holders);
     for (&clones) |*data| data.deinit(&scope);
     cache.deinit();
     for (&elements) |*data| data.deinit(&scope);
