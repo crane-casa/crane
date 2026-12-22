@@ -583,13 +583,11 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // same pointer where nothing could clear it.
     //
     // The Headers object's list IS this response's header list, by reference,
-    // so it keeps this response alive and clears `cached_headers` when it is
-    // collected - see Headers.InternalState.Owner.
+    // so it keeps this response alive - see Headers.InternalState.Owner.
     return interfaces.Headers.initWith(internal.allocator, instance.ctx, .{
         .header_list = &internal.response.header_list,
         .guard = internal.headers_guard,
         .owner = instance,
-        .cache_slot = &state.own.cached_headers,
     });
 }
 

@@ -27,13 +27,13 @@
 //!   The document-tree child navigables named by their target name are the
 //!   Window's to find, not this map's.
 //!
-//! The maps are EXACT, by construction: mutation.zig calls `inserted`,
-//! `removed` and `moved` where it links and unlinks a node - before any
-//! insertion, removing or moving step, form owner reset or slot assignment
+//! The maps are EXACT, by construction: mutation.zig hands them each node of a
+//! subtree it links or unlinks (`Subtree.joins`, `Subtree.leaves`, `moved`) -
+//! before any insertion, removing or moving step, form owner reset or slot assignment
 //! can read them (Blink and WebKit update theirs in InsertedInto/RemovedFrom,
-//! before IdTargetObserver notification) - and Element calls
-//! `beginChange`/`endChange` around its id and name attribute change steps.
-//! Each walks the moved node's LIGHT subtree: a shadow tree inside it keeps
+//! before IdTargetObserver notification) - and Element calls `nameChanged`
+//! in its id and name attribute change steps.
+//! Only the moved node's LIGHT subtree is theirs: a shadow tree inside it keeps
 //! its own tree scope. Adoption needs no step of its own (adopt step 2
 //! removes the node, the insertion that follows adds it). An entry holds
 //! links (instance and slab generation), never a bare pointer a reader would
@@ -90,8 +90,8 @@ pub const NamedKind = enum {
     /// HTMLAllCollection's "all"-named element(s) (HTML 2.6.4.1): an
     /// "all"-named element whose name attribute is the name, or any element
     /// whose ID is. WALKED on every read: no map keeps it - it has no `Kind`
-    /// and no entry - so the mutation path (`inserted`, `removed`, `moved`,
-    /// `beginChange`/`endChange`), which updates only the map kinds of
+    /// and no entry - so the mutation path (`Subtree`, `moved`,
+    /// `nameChanged`), which updates only the map kinds of
     /// `kindsOf`, never knows it exists, and a document no script asks
     /// `document.all` by name pays nothing for it.
     all,
@@ -157,9 +157,10 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
     return node.registeredInstance();
 }
 
+/// The facts of a node reached through its tree (`element_data.ofNode`: the mutation hooks and
+/// this file's own walks).
 fn factsOf(node: *NodeBase) ?Facts {
-    if (node.node_type != NodeBase.ELEMENT_NODE) return null;
-    const data = element_data.of(instanceOf(node) orelse return null) orelse return null;
+    const data = element_data.ofNode(node) orelse return null;
     // No attribute, no key: most nodes an insertion or a removal walks (lane ins653).
     if (data.data.attrs == null) return .{ .named_type = .other, .id = "", .name = "" };
     return factsOfData(data);
@@ -478,6 +479,18 @@ pub const Maps = struct {
         self.degrade();
     }
 
+    /// The kinds an element's ID is a key of when no kind reads its name - nearly every element
+    /// (`keysOf`; lane ins653 D24): an ID of its tree scope, and in a document's one of the
+    /// Window's named objects. None of the document's named elements, so no engine is told.
+    inline fn kindsOfId(self: *const Maps) std.EnumSet(Kind) {
+        const kinds: std.EnumSet(Kind) = switch (self.scope) {
+            .document => comptime .initMany(&.{ .id, .window_named }),
+            .shadow_root => comptime .initOne(.id),
+        };
+        if (builtin.mode == .debug) invariant.assert(kinds.eql(self.kindsWithKey(.{ .named_type = .other, .id = "id", .name = "" }, "id")), @src());
+        return kinds;
+    }
+
     /// An element's distinct keys: its ID and its name (when its type reads
     /// it), each at most once.
     fn distinctKeys(facts: Facts) [2][]const u8 {
@@ -490,6 +503,10 @@ pub const Maps = struct {
     /// named-property names (`namedPropertyChanged`).
     fn register(self: *Maps, facts: Facts, member: Link, root: *NodeBase) void {
         if (self.degraded) return;
+        if (facts.named_type == .other) {
+            if (facts.id.len != 0) _ = self.add(self.kindsOfId(), facts.id, member) catch return self.degrade();
+            return;
+        }
         for (distinctKeys(facts)) |key| {
             if (key.len == 0) continue;
             const kinds = self.kindsWithKey(facts, key);
@@ -501,6 +518,10 @@ pub const Maps = struct {
 
     fn unregister(self: *Maps, facts: Facts, member: Link, root: *NodeBase) void {
         if (self.degraded) return;
+        if (facts.named_type == .other) {
+            if (facts.id.len != 0) _ = self.remove(self.kindsOfId(), facts.id, member);
+            return;
+        }
         for (distinctKeys(facts)) |key| {
             if (key.len == 0) continue;
             const kinds = self.kindsWithKey(facts, key);
@@ -581,18 +602,6 @@ fn mapsOfRoot(root: *NodeBase) ?*Maps {
     return if (maps.ended) null else maps;
 }
 
-/// Whether `parent`'s tree surely has no maps: it is not connected (a connected tree's root is a
-/// document) and its root is an element - a detached tree's root that is no document and no
-/// fragment, which `mapsOfRoot` answers null for. Asked once per mutation, before the subtree
-/// walk reads each element's facts (its local-name compares in `namedTypeOf`): a detached build
-/// - the fragment parser's, cloneNode's, a script's tree before it is attached - read the facts of
-/// every node it inserted, for no map (lane ins653, GitHub #653). A fragment root (a shadow root,
-/// or one that is not) keeps the lazy check: only a shadow root has maps.
-fn cannotHaveMaps(parent: *NodeBase) bool {
-    if (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) return false;
-    return rootOf(parent).node_type == NodeBase.ELEMENT_NODE;
-}
-
 fn rootOf(node: *NodeBase) *NodeBase {
     var at = node;
     while (at.parent_node) |parent| at = parent;
@@ -635,39 +644,70 @@ const LazyScope = struct {
 // The mutation hooks (src/dom/mutation.zig)
 // =============================================================================
 
-/// DOM insert step 7, at the link: `node` was just linked under `parent`.
-/// Its light subtree's elements join `parent`'s tree scope.
-pub fn inserted(node: *NodeBase, parent: *NodeBase) void {
-    if (cannotHaveMaps(parent)) return;
-    var scope: LazyScope = .{ .parent = parent };
-    var at: ?*NodeBase = node;
-    while (at) |current| : (at = nextInTree(current, node)) {
-        const facts = factsOf(current) orelse continue;
-        if (!facts.hasKeys()) continue;
-        const maps = scope.get() orelse return;
-        maps.register(facts, Link.to(current.instance()), scope.root);
-    }
-}
+/// The light nodes of one subtree that joins a tree scope (DOM insert step 7, at the link) or
+/// leaves one (remove step 7, at the unlink), handed over one by one by the walk that connects or
+/// disconnects them (dom.mutation insertedSubtree, removedSubtree): the maps take no walk of their
+/// own (lane ins653 D18; Blink and WebKit update theirs in the same InsertedInto / RemovedFrom
+/// walk that sets the node's connected flag). A node of a shadow tree under the subtree is not
+/// one of these: its scope is its shadow root's, which it neither joins nor leaves.
+///
+/// Nearly every node has no key, and its attributes, which the walk reads once for everything that
+/// asks of them, say so: it has none, or none of them is an `id` or a `name`
+/// (`element_data.Attributes.mayHaveKey`). So nothing is asked of the tree scope until the first
+/// element that has one. The scope is then found once, before its first element's facts where
+/// the tree is not connected: a detached tree's root is mostly an element or a plain
+/// DocumentFragment, which has no maps, and a connected tree's is a document, which has.
+pub const Subtree = struct {
+    scope: LazyScope,
 
-/// DOM remove step 7, at the unlink: `node` was just unlinked from
-/// `old_parent`. Its light subtree's elements leave `old_parent`'s scope.
-pub fn removed(node: *NodeBase, old_parent: *NodeBase) void {
-    if (cannotHaveMaps(old_parent)) return;
-    var scope: LazyScope = .{ .parent = old_parent };
-    var at: ?*NodeBase = node;
-    while (at) |current| : (at = nextInTree(current, node)) {
-        const facts = factsOf(current) orelse continue;
-        if (!facts.hasKeys()) continue;
-        const maps = scope.get() orelse return;
-        maps.unregister(facts, Link.to(current.instance()), scope.root);
+    /// The subtree just linked under `parent`, or just unlinked from it.
+    pub inline fn of(parent: *NodeBase) Subtree {
+        return .{ .scope = .{ .parent = parent } };
     }
+
+    /// `attributes` are `node`'s.
+    pub inline fn joins(self: *Subtree, node: *NodeBase, attributes: element_data.Attributes) void {
+        if (mayHaveKey(node, attributes)) self.change(node, .joins);
+    }
+
+    pub inline fn leaves(self: *Subtree, node: *NodeBase, attributes: element_data.Attributes) void {
+        if (mayHaveKey(node, attributes)) self.change(node, .leaves);
+    }
+
+    inline fn mayHaveKey(node: *NodeBase, attributes: element_data.Attributes) bool {
+        const may = attributes.mayHaveKey();
+        if (builtin.mode == .debug and !may) {
+            const facts = factsOf(node) orelse return false;
+            invariant.assert(!facts.hasKeys(), @src());
+        }
+        return may;
+    }
+
+    fn change(self: *Subtree, node: *NodeBase, comptime way: enum { joins, leaves }) void {
+        const parent = self.scope.parent;
+        if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE and self.scope.get() == null) return;
+        const facts = factsOf(node) orelse return;
+        if (!facts.hasKeys()) return;
+        const maps = self.scope.get() orelse return;
+        const member = Link.to(node.instance());
+        switch (way) {
+            .joins => maps.register(facts, member, self.scope.root),
+            .leaves => maps.unregister(facts, member, self.scope.root),
+        }
+    }
+};
+
+/// Whether `node`'s tree is a tree scope with maps of its own: what a caller that joins no scope
+/// checks in a Debug build.
+pub fn inScope(node: *NodeBase) bool {
+    return mapsOfRoot(rootOf(node)) != null;
 }
 
 /// DOM move steps 13-20, once `node` is linked under `new_parent`: its light
 /// subtree's elements leave `old_parent`'s scope and join `new_parent`'s -
 /// the same one, often, and the move still forgets their order. Not yet
 /// reached: nothing calls mutation.move (moveBefore removes and inserts, so
-/// it reaches `removed` and `inserted`), and mutation.move has never
+/// it reaches a `Subtree`'s `leaves` and `joins`), and mutation.move has never
 /// compiled (docs/lessons/testing-a-hook-in-a-function-nothing-calls-has-never-compiled.md).
 pub fn moved(node: *NodeBase, old_parent: *NodeBase, new_parent: *NodeBase) void {
     var old_scope: LazyScope = .{ .parent = old_parent };
@@ -686,15 +726,7 @@ pub fn moved(node: *NodeBase, old_parent: *NodeBase, new_parent: *NodeBase) void
 // The attribute change hooks (Element's attribute change steps)
 // =============================================================================
 
-/// An element's registration, between `beginChange` and `endChange`.
-pub const Change = struct {
-    maps: *Maps,
-    member: Link,
-    /// The tree scope's root.
-    root: *NodeBase,
-};
-
-/// What changed, for `beginChange`: the element's ID or its name attribute,
+/// What changed, for `nameChanged`: the element's ID or its name attribute,
 /// and the value it had.
 pub const OldName = union(enum) {
     /// Its ID changed from this value ("" for none); its name attribute
@@ -706,38 +738,30 @@ pub const OldName = union(enum) {
     was: []const u8,
 };
 
-/// Before `element`'s ID changes, or after its name attribute did: take it
-/// out of its tree scope's maps as they hold it - its current ID, and
-/// `old_name` or its current name. Null when it is in no tree scope. `data`
-/// is the element's own (Element passes it: no lookup).
-pub fn beginChange(element: *runtime.Instance, data: element_data.View, old_name: OldName) ?Change {
-    var facts = factsOfData(data);
-    switch (old_name) {
-        .id_was => |value| facts.id = value,
+/// `node`'s element's ID or its name attribute changed: it leaves its tree scope's maps as they
+/// hold it - its keys with `old` for the one that changed - and is put back as it is now. Nothing
+/// when it is in no tree scope. `data` is the element's own (Element passes it: no lookup), and
+/// its facts are read once for both (lane ins653 D24).
+pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void {
+    // A parentless element is its own tree's root, no tree scope: the
+    // parser's and createElement's attributes, set before insertion. First:
+    // it costs one load.
+    if (node.parent_node == null) return;
+    const now = factsOfData(data);
+    var were = now;
+    switch (old) {
+        .id_was => |value| were.id = value,
         // No kind reads the name of an element of no named type.
         .was => |value| {
-            if (facts.named_type == .other) return null;
-            facts.name = value;
+            if (now.named_type == .other) return;
+            were.name = value;
         },
     }
-    const node = instance_bridge.getNodeBase(element) orelse return null;
-    // A parentless element is its own tree's root, no tree scope: the
-    // parser's and createElement's attributes, set before insertion.
-    if (node.parent_node == null) return null;
     const root = rootOf(node);
-    const maps = mapsOfRoot(root) orelse return null;
-    if (maps.degraded) return null;
-    const member = Link.to(element);
-    if (facts.hasKeys()) maps.unregister(facts, member, root);
-    return .{ .maps = maps, .member = member, .root = root };
-}
-
-/// After `element`'s ID or name changed: put it back as it is now.
-pub fn endChange(data: element_data.View, change: ?Change) void {
-    const taken = change orelse return;
-    if (taken.maps.degraded) return;
-    const facts = factsOfData(data);
-    if (facts.hasKeys()) taken.maps.register(facts, taken.member, taken.root);
+    const maps = mapsOfRoot(root) orelse return;
+    const member = Link.to(node.registeredInstance() orelse return);
+    maps.unregister(were, member, root);
+    maps.register(now, member, root);
 }
 
 // =============================================================================
@@ -855,7 +879,7 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     return .{ .found = answer.first };
 }
 
-/// What a selector query's ID path (dom.selector_matching `IdPlan`, lane
+/// What a selector query's ID path (dom.selector_matching `forEachById`, lane
 /// perf2) reads of one ID in a tree scope: how many of its elements have the
 /// ID, the first in tree order, and - asked for, with several - all of them
 /// in tree order (Blink's TreeScope GetAllElementsById), borrowed until the
@@ -1350,10 +1374,10 @@ pub fn queryContext(document: *runtime.Instance) ?QueryContext {
 /// Borrowed until the tree next changes; the caller runs no script while it
 /// reads it.
 pub fn queryIndex(document: *runtime.Instance) ?*query_index.Index {
-    const version = live_collections.treeVersion(document) orelse return null;
+    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
     const caches = queryCaches(document) orelse return null;
     const maps = documentMaps(document) orelse return null;
-    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), version);
+    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), counts.version.tree, counts.referencing_nodes);
 }
 
 /// `document`'s image maps at its current tree version (dom.image_maps;
@@ -1420,6 +1444,18 @@ pub const QueryStats = struct {
     fast_all: usize = 0,
     fast_filtered: usize = 0,
     general: usize = 0,
+    /// querySelector and querySelectorAll candidates whose combinators the
+    /// query's chain walked (selector_matching.QueryChain), and those an
+    /// ancestor's remembered answer decided.
+    chained: usize = 0,
+    remembered: usize = 0,
+    /// The elements their walks visited, and those the making of the query
+    /// index's lists did (dom.query_index).
+    visited: usize = 0,
+    listed: usize = 0,
+    /// The querySelector calls that walked a few elements before they looked
+    /// for a list (selector.cache.QueryPlan.ends_early).
+    walked_first: usize = 0,
 };
 
 /// Debug builds: `document`'s query counts so far (zeros otherwise).

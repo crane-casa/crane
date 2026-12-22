@@ -3954,9 +3954,8 @@ pub fn V8Interface(comptime Interface: type) type {
             // properties are its named properties object's). Its names come
             // from the generated getSupportedPropertyNames. It masks the
             // prototype chain with [LegacyOverrideBuiltIns] (3.4.7) on the
-            // interface or an ancestor, and for CSSStyleDeclaration's CSS
-            // attributes (computed style answers every property, and
-            // CSS2Properties-style accessors may sit on a prototype).
+            // interface or an ancestor, and with a named setter
+            // (`named_setter_masks`).
             //
             // Not Document's (lane quick1, GitHub #654): every supported name
             // but an array index is an own property of its wrappers
@@ -5892,9 +5891,29 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        /// Indexed property enumerator for Reflect.ownKeys and Object.keys support
-        /// Returns an array of indices as integers for enumeration
-        /// Called when JavaScript needs to enumerate indexed properties
+        /// Whether the indexed enumerator lists the supported property names
+        /// too, behind the indices: WebIDL 3.9.6 [[OwnPropertyKeys]] puts them
+        /// before the object's own properties, and V8 asks the named
+        /// enumerator after those (listed_names.zig, lane bind621, GitHub
+        /// #741). Crane's CSS attributes are no WebIDL named properties:
+        /// V8's order.
+        const lists_names_behind_indices = has_indexed_getter and exposes(Interface, "get_length") and
+            has_named_getter and special.named_properties_in_own_keys and
+            !shadows_as_own_properties and !is_css_style_declaration;
+
+        /// The keys of the indexed properties (WebIDL 3.9.6 step 2) and, for
+        /// an interface with named properties, those names (step 3) behind
+        /// them - which V8 15.7.112.43's KeyAccumulator::CollectOwnKeys
+        /// (src/objects/keys.cc) lists as it finds them, before the object's
+        /// own strings and symbols (steps 4 and 5).
+        ///
+        /// A NAME AFTER NO INDEX ENDS THE PROCESS, and so does one the query
+        /// interceptor is never told of: for enumerable keys only,
+        /// KeyAccumulator::FilterForEnumerableProperties CHECKs that every
+        /// element is a Number, from the first. listed_names.zig says how the
+        /// names are gone by then, and tests/v8/bind621_collection_keys_test.zig
+        /// holds every reader of keys to it: run that file first at a V8
+        /// update.
         fn indexedPropertyEnumerator(
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) void {
@@ -5945,18 +5964,37 @@ pub fn V8Interface(comptime Interface: type) type {
                 return;
             };
 
+            // The names, when there is an index to list them behind (with
+            // none, no supported name either: each names an indexed one).
+            var names: VisibleNames = if (comptime lists_names_behind_indices)
+                (if (length > 0) VisibleNames.of(instance, info, isolate) else .{})
+            else
+                .{};
+            defer names.deinit();
+
             // Create an array of indices as integers
             // V8's indexed property interceptor expects integer indices here.
             // V8 internally converts these to strings when needed for ownKeys.
-            const indices_arr = v8.v8_Array_New(isolate, @intCast(length));
-            defer v8.v8_Array_Dispose(indices_arr);
+            const indices_arr = v8.v8_Array_New(isolate, @intCast(length + names.keys.items.len));
+            var listed = false;
+            defer if (!listed) v8.v8_Array_Dispose(indices_arr);
             var i: u32 = 0;
             while (i < length) : (i += 1) {
                 const v8_idx = v8.v8_Integer_New(isolate, @intCast(i));
                 defer v8.v8_Value_Dispose(@ptrCast(v8_idx));
                 _ = v8.v8_Array_Set(indices_arr, v8_context, i, @ptrCast(v8_idx));
             }
+            for (names.keys.items) |key| {
+                _ = v8.v8_Array_Set(indices_arr, v8_context, i, key);
+                i += 1;
+            }
             info.setReturnValue(@ptrCast(indices_arr));
+            if (names.keys.items.len > 0) {
+                const storage = @import("isolate_templates.zig").getTemplateStorage(isolate) orelse @panic("a key collection in an isolate with no template storage");
+                // It takes the array.
+                storage.listed_names.list(indices_arr, @intCast(length), i);
+                listed = true;
+            }
         }
 
         /// Indexed property query callback for Object.getOwnPropertyDescriptor attribute queries
@@ -5969,6 +6007,15 @@ pub fn V8Interface(comptime Interface: type) type {
             // Only compile if Interface has an indexed getter and get_length
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) {
                 return .kNo;
+            }
+
+            // V8 may be about to go over the enumerator's answer: its names
+            // are taken out first (listed_names.zig).
+            if (comptime lists_names_behind_indices) {
+                if (index == 0) {
+                    const isolate = info.getIsolate();
+                    if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.listed_names.beforeQuery(isolate);
+                }
             }
 
             // The instance: the object that has the interceptor (`i in list`,
@@ -6372,9 +6419,8 @@ pub fn V8Interface(comptime Interface: type) type {
             //      property setter, then return false."
             // Both are refuseDefine's false - a TypeError for
             // Object.defineProperty and strict code, Reflect.defineProperty's
-            // and the legacy platform object proxy's false otherwise. Thrown
-            // unconditionally, a sloppy-mode `collection[0] = x` through the
-            // proxy threw too.
+            // false otherwise. Thrown unconditionally, a sloppy-mode
+            // `collection[0] = x` threw too.
             if (!has_indexed_setter) return refuseDefine(info, isolate);
             if (!v8.v8_PropertyDescriptor_IsDataDescriptor(desc)) return refuseDefine(info, isolate);
 
@@ -6445,13 +6491,17 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// CSSStyleDeclaration's named properties are Crane's camel-cased CSS
         /// attributes (crane_css_properties): every CSS property name, not
-        /// only the set ones, and the interceptor masks the prototype.
+        /// only the set ones. The interceptor does not mask the prototype, so
+        /// `style.cssText` and `style.length` are its accessors, which V8's
+        /// inline caches reach with no interceptor called (Blink's named
+        /// getter on CSSStyleDeclaration, css_style_declaration.idl, is
+        /// non-masking too).
         const is_css_style_declaration = std.mem.endsWith(u8, interface_name, "CSSStyleDeclaration") or std.mem.endsWith(u8, interface_name, "CSSStyleProperties");
 
         /// Whether named properties shadow the prototype chain: WebIDL 3.4.7
         /// [LegacyOverrideBuiltIns] (the named property visibility
-        /// algorithm's step 3, and a masking interceptor), or CSS's.
-        const named_properties_mask = special.legacy_override_built_ins or is_css_style_declaration;
+        /// algorithm's step 3, and a masking interceptor).
+        const named_properties_mask = special.legacy_override_built_ins;
 
         /// Whether a named SETTER makes the named interceptor masking where
         /// visibility alone would not (no [LegacyOverrideBuiltIns]): WebIDL
@@ -6461,9 +6511,8 @@ pub fn V8Interface(comptime Interface: type) type {
         /// (fa6c1824b06, "[lookup] Support own property lookup in
         /// non-masking interceptors", bug 483413086) no longer consults a
         /// non-masking interceptor in an OWN lookup for a name the prototype
-        /// chain has: the definer the legacy proxy's [[Set]] trap reaches
-        /// through DefineProperty never ran for `localStorage.key = v`, and
-        /// V8 made an own data property. A masking interceptor is consulted
+        /// chain has: `Object.defineProperty(localStorage, "key", ...)` would
+        /// not reach the definer, and V8 would make an own data property. A masking interceptor is consulted
         /// in every lookup; its getter then runs the whole visibility
         /// algorithm (namedGet), as [LegacyOverrideBuiltIns]'s does, and its
         /// query, descriptor and deleter already did. Golden rule 2, no newer
@@ -6477,8 +6526,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// Whether the named interceptor is a masking one, run before the
         /// holder's own properties and its prototype chain: for
-        /// [LegacyOverrideBuiltIns], CSS's attributes and a named setter
-        /// (above) - but not Document's, whose shadowing names are own
+        /// [LegacyOverrideBuiltIns] and a named setter (above) - but not Document's, whose shadowing names are own
         /// properties of its wrappers (`shadows_as_own_properties`, lane
         /// docfast1): V8 asks its interceptor only for a name neither the
         /// document nor its prototype chain has.
@@ -6828,16 +6876,23 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// [[GetOwnProperty]] (3.9.1, LegacyPlatformObjectGetOwnProperty step
-        /// 2) as attributes: a visible named property is configurable,
-        /// writable only with a named setter (step 2.1.7), and enumerable
-        /// unless [LegacyUnenumerableNamedProperties] (step 2.1.8).
+        /// 2) as attributes: a visible named property is configurable, and
+        /// enumerable unless [LegacyUnenumerableNamedProperties] (step 2.1.8).
+        ///
+        /// Whether it is writable (step 2.1.7: only with a named setter) is
+        /// the DESCRIPTOR's to say (namedDescriptor), not said here: V8 reads
+        /// this answer's READ_ONLY only to refuse a [[Set]] that reached the
+        /// interceptor from an heir (15.7.112.43 src/objects/objects.cc
+        /// Object::SetPropertyInternal, LookupIterator::INTERCEPTOR), and
+        /// WebIDL's [[Set]] ignores named properties there (3.9.2 step 2,
+        /// ignoreNamedProps): `Object.create(collection).name = v` makes the
+        /// heir's own property (dom/collections/HTMLCollection-as-prototype
+        /// .html; Firefox and Safari pass, Chrome refuses).
         fn namedQuery(info: *const v8.PropertyCallbackInfo, key: []const u8) v8.Intercepted {
             if (comptime !has_named_getter) return .kNo;
             const instance = holderInstance(info) orelse return .kNo;
             if (!isVisible(instance, info, key)) return .kNo;
-            var attributes: i32 = 0;
-            if (special.legacy_unenumerable_named_properties) attributes |= v8.PropertyAttribute.DontEnum;
-            if (!has_named_setter) attributes |= v8.PropertyAttribute.ReadOnly;
+            const attributes: i32 = if (special.legacy_unenumerable_named_properties) v8.PropertyAttribute.DontEnum else 0;
             info.setReturnValueInt32(attributes);
             return .kYes;
         }
@@ -7348,13 +7403,11 @@ pub fn V8Interface(comptime Interface: type) type {
         /// only names. Step 2's indices are the indexed interceptor's
         /// enumerator's, which V8 lists first (KeyAccumulator::CollectOwnKeys
         /// collects element indices, the indexed interceptor's included,
-        /// before property names; the legacy platform object proxy sorts them
-        /// first too). A number from a NAMED enumerator stops V8 at
+        /// before property names). A number from a NAMED enumerator stops V8 at
         /// FilterForEnumerableProperties' CHECK(IsName(*element)) whenever
         /// Object.keys, for-in or JSON.stringify filters for enumerable keys
-        /// on an unproxied object (2026-10-12: a form, once Codex row 23
-        /// bound both of its getters); the proxy's ownKeys, which never
-        /// filters, had hidden it. Own properties (steps 4-5) are V8's.
+        /// (2026-10-12: a form, once Codex row 23 bound both of its
+        /// getters). Own properties (steps 4-5) are V8's.
         /// Not installed where every browser leaves the names out
         /// (special.named_properties_in_own_keys false: HTMLFormElement).
         fn namedPropertyEnumerator(info: *const v8.PropertyCallbackInfo) callconv(.c) void {
@@ -7373,41 +7426,53 @@ pub fn V8Interface(comptime Interface: type) type {
                 return;
             };
 
-            const alloc = runtime.allocatorOf(instance);
-            const names = Interface.getSupportedPropertyNames(instance, alloc) catch {
-                const empty_arr = v8.v8_Array_New(isolate, 0);
-                defer v8.v8_Array_Dispose(empty_arr);
-                info.setReturnValue(@ptrCast(empty_arr));
-                return;
-            };
-            defer {
-                for (names) |*prop_name| prop_name.deinit(alloc);
-                if (names.len > 0) alloc.free(names);
+            if (comptime lists_names_behind_indices) {
+                // The indexed enumerator listed them already, or they come
+                // here to be filtered as names: its answer is V8's alone now.
+                if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.listed_names.end();
             }
 
-            var keys: std.ArrayListUnmanaged(*v8.Value) = .empty;
-            defer {
-                for (keys.items) |key| v8.v8_Value_Dispose(key);
-                keys.deinit(alloc);
-            }
-
-            // The visible supported property names, in order.
-            for (names) |prop_name| {
-                const text = prop_name.asSlice();
-                const state = NameState.of(instance, info, text);
-                if (state.own) continue;
-                if (!named_properties_mask and state.in_prototype_chain) continue;
-                const v8_str = conv.newStringFromWtf8(isolate, text) orelse continue;
-                keys.append(alloc, v8_str) catch v8.v8_Value_Dispose(v8_str);
-            }
-
-            const result_arr = v8.v8_Array_New(isolate, @intCast(keys.items.len));
+            var names = VisibleNames.of(instance, info, isolate);
+            defer names.deinit();
+            const result_arr = v8.v8_Array_New(isolate, @intCast(names.keys.items.len));
             defer v8.v8_Array_Dispose(result_arr);
-            for (keys.items, 0..) |v8_val, idx| {
+            for (names.keys.items, 0..) |v8_val, idx| {
                 _ = v8.v8_Array_Set(result_arr, v8_context, @intCast(idx), v8_val);
             }
             info.setReturnValue(@ptrCast(result_arr));
         }
+
+        /// O's visible supported property names (WebIDL 3.9.6 step 3), in
+        /// order, as V8 strings: none when the list could not be made.
+        const VisibleNames = struct {
+            keys: std.ArrayListUnmanaged(*v8.Value) = .empty,
+            allocator: std.mem.Allocator = undefined,
+
+            fn of(instance: *runtime.Instance, info: *const anyopaque, isolate: *v8.Isolate) VisibleNames {
+                const alloc = runtime.allocatorOf(instance);
+                var found: VisibleNames = .{ .allocator = alloc };
+                const names = Interface.getSupportedPropertyNames(instance, alloc) catch return found;
+                defer {
+                    for (names) |*prop_name| prop_name.deinit(alloc);
+                    if (names.len > 0) alloc.free(names);
+                }
+                for (names) |prop_name| {
+                    const text = prop_name.asSlice();
+                    const state = NameState.of(instance, info, text);
+                    if (state.own) continue;
+                    if (!named_properties_mask and state.in_prototype_chain) continue;
+                    const v8_str = conv.newStringFromWtf8(isolate, text) orelse continue;
+                    found.keys.append(alloc, v8_str) catch v8.v8_Value_Dispose(v8_str);
+                }
+                return found;
+            }
+
+            fn deinit(self: *VisibleNames) void {
+                if (self.keys.capacity == 0) return;
+                for (self.keys.items) |key| v8.v8_Value_Dispose(key);
+                self.keys.deinit(self.allocator);
+            }
+        };
 
         /// entries() callback - returns iterator yielding [index, value] pairs
         fn entriesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {

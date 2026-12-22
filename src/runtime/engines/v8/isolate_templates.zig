@@ -391,6 +391,9 @@ pub const IsolateTemplates = struct {
     /// (binding_plumbing.Construction), on that call's own stack; null with
     /// none.
     construction: ?*@import("binding_plumbing.zig").Construction = null,
+    /// The names a collection's enumerator listed behind its indices, while
+    /// V8 goes over them (listed_names.zig).
+    listed_names: @import("listed_names.zig").ListedNames = .{},
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {
@@ -411,7 +414,10 @@ pub const IsolateTemplates = struct {
     /// agent for a Window (lane sw1-b2's leaks --atExit: 21 x 16 B from
     /// `V8Interface(Headers).returnNewIterator` on worker threads).
     pub fn deinit(self: *IsolateTemplates, dispose: bool) void {
-        if (dispose) self.disposeAll();
+        if (dispose) {
+            self.disposeAll();
+            self.listed_names.end();
+        }
         self.call_roots.deinit(self.allocator, dispose);
         self.registered.deinit(self.allocator);
         self.templates.deinit();

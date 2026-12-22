@@ -11,7 +11,6 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const webidl = @import("webidl");
 const typedefs = @import("typedefs");
 const css = @import("css");
 
@@ -257,9 +256,11 @@ const mathml_namespace = "http://www.w3.org/1998/Math/MathML";
 
 /// "Commit computed styles" (6.4) for `animation`: its effect values,
 /// evaluated over the partial effect stack with the endpoint-inclusive
-/// active interval, written into its target's style attribute through
-/// CSSStyleDeclaration's setProperty (CSSOM "set a CSS declaration" and
-/// "update style attribute for", with CEReactions as script sees them).
+/// active interval, written into its target's inline declaration block
+/// (CSSOM "set a CSS declaration", one per property) and then, once, into
+/// its style attribute ("update style attribute for"). The block is the
+/// element's: no CSSOM object is made for it (GitHub #764). The reactions
+/// run when commitStyles, a [CEReactions] operation, returns.
 pub fn commitStyles(animation: *model.Animation) !void {
     // 1. The targets: Crane's effects are keyframe effects with one target.
     const effect = animation.effectModel() orelse return;
@@ -267,15 +268,12 @@ pub fn commitStyles(animation: *model.Animation) !void {
     // 2.1. A pseudo-element, or an element with no style attribute.
     if (effect.pseudo != null) return error.NoModificationAllowedError;
     var namespace = (interfaces.Element.get_namespaceURI(target) catch null) orelse return error.NoModificationAllowedError;
-    const kind: enum { html, svg, mathml, other } = blk: {
+    const has_style_attribute = blk: {
         defer namespace.deinit(target.ctx.allocator);
         const ns = namespace.asSlice();
-        if (std.mem.eql(u8, ns, html_namespace)) break :blk .html;
-        if (std.mem.eql(u8, ns, svg_namespace)) break :blk .svg;
-        if (std.mem.eql(u8, ns, mathml_namespace)) break :blk .mathml;
-        break :blk .other;
+        break :blk std.mem.eql(u8, ns, html_namespace) or std.mem.eql(u8, ns, svg_namespace) or std.mem.eql(u8, ns, mathml_namespace);
     };
-    if (kind == .other) return error.NoModificationAllowedError;
+    if (!has_style_attribute) return error.NoModificationAllowedError;
     // 2.2. "If, after applying any pending style changes, target is not being
     // rendered": a display:contents element counts as rendered here (the
     // spec's note).
@@ -292,23 +290,33 @@ pub fn commitStyles(animation: *model.Animation) !void {
     registry.valuesChanged(target.ctx);
     try read;
     if (commit.values.count() == 0 and commit.customs.items.len == 0) return;
-    // 3, 5.5-5.6.
-    const declaration = switch (kind) {
-        .html => try interfaces.HTMLElement.get_style(target),
-        .svg => try interfaces.SVGElement.get_style(target),
-        .mathml, .other => try interfaces.MathMLElement.get_style(target),
-    };
+    // 3, 5.5-6. "Update style attribute for inline style", once and for the
+    // properties set: a commit that changed nothing leaves the attribute as
+    // it is (setProperty's "if updated is true"), and one an edit failed
+    // still writes the edits before it.
+    var changed = false;
+    const committed = setCommitted(target, &commit, &changed);
+    if (changed) try @import("../style/root.zig").inline_style.updateStyleAttribute(target);
+    return committed;
+}
+
+/// Step 5.5 for every value of `commit`: "Set a CSS declaration of property
+/// for effect value in inline style", `target`'s own block. `changed` is set
+/// at the first one that changed it.
+fn setCommitted(target: *runtime.Instance, commit: *const effect_stack.Commit, changed: *bool) !void {
+    const inline_style = @import("../style/root.zig").inline_style;
+    const allocator = target.ctx.allocator;
     var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(target.ctx.allocator);
+    defer text.deinit(allocator);
     for (commit.values.keys(), commit.values.values()) |l, v| {
         text.clearRetainingCapacity();
-        try css.properties.serializeValue(l, v, &text, target.ctx.allocator);
-        try interfaces.CSSStyleDeclaration.call_setProperty(declaration, runtime.DOMString.initInterned(l.name()), runtime.DOMString.initInterned(text.items), webidl.Opt(runtime.DOMString).notPassed());
+        try css.properties.serializeValue(l, v, &text, allocator);
+        if (try inline_style.editProperty(target, l.name(), text.items, "")) changed.* = true;
     }
-    // 5.5 for a custom property: its effect value is its computed token
-    // text; a guaranteed-invalid one has no serialization and is skipped.
+    // For a custom property: its effect value is its computed token text; a
+    // guaranteed-invalid one has no serialization and is skipped.
     for (commit.customs.items) |custom| {
         const value = custom.value orelse continue;
-        try interfaces.CSSStyleDeclaration.call_setProperty(declaration, runtime.DOMString.initInterned(custom.name.bytes), runtime.DOMString.initInterned(value.bytes), webidl.Opt(runtime.DOMString).notPassed());
+        if (try inline_style.editProperty(target, custom.name.bytes, value.bytes, "")) changed.* = true;
     }
 }

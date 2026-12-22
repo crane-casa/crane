@@ -105,6 +105,7 @@ pub const XRWebGLLayer = struct {
         Meta.MixinTypes,
         struct {
             cached_framebuffer: ?*runtime.Instance = null,
+            cached_framebuffer_generation: u64 = 0,
             _internal: ?*XRWebGLLayerImpl.InternalState = null,
         },
     );
@@ -268,11 +269,12 @@ pub const XRWebGLLayer = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_framebuffer) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_framebuffer_generation)) return cached;
         }
         const value = try XRWebGLLayerImpl.get_framebuffer(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "framebuffer", .impl_keeps);
         state.own.cached_framebuffer = value;
+        state.own.cached_framebuffer_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

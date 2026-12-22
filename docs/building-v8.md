@@ -198,10 +198,11 @@ GN creates thin archives for `libv8_libplatform.a` and `libv8_libbase.a` whose m
 
 ## When V8's Version Changes
 
-One place depends on more than V8's API. Look at it before anything else is built on the new version:
+Two places depend on more than V8's API. Look at them before anything else is built on the new version:
 
 1. **The layout the binding reads.** `src/runtime/engines/v8/v8_layout.h` lists every offset, index and tag the binding reads of a call's frame, a handle's slot and the isolate. `v8_wrapper.cpp` holds each to V8's headers with a `static_assert`, so a moved one does not compile. A `static_assert` holds a number, not its meaning: read again the header functions `v8_layout_reads.zig` names beside each read.
 2. **What those reads answer.** Run `tests/v8/bind621_layout_test.zig` first (`zig build test -Dspec=v8 -Dtest-file=bind621_layout_test.zig -j2`). It compares every read with the header function it repeats, for each kind of value and receiver. Every Debug build makes the same comparison at each read.
+3. **The order of a collection's keys.** Run `tests/v8/bind621_collection_keys_test.zig` next, alone (`-Dtest-file=bind621_collection_keys_test.zig`). WebIDL puts an `HTMLCollection`'s names before script's own properties, and V8 asks its interceptors for names after them, so the indexed enumerator answers the indices and then the names. That leans on what `src/objects/keys.cc` does with an indexed enumerator's answer (`KeyAccumulator::CollectInterceptorKeys` and `FilterForEnumerableProperties`): a V8 that expects only numbers there ends the process with a failed check. The test reaches it through every reader of keys, each by name. If one fails, read those two functions in the new version before changing the enumerator.
 
 ## Installed Directory Layout (Static)
 

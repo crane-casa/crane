@@ -72,7 +72,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The link element's DOM steps, dispatched by kind (dom.node_steps;
     /// GitHub #653/#676): its insertion steps run as its post-connection steps.
-    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = &attributeChangeSteps };
 
     /// The stylesheet link's load (`style_sheet_loading`), by id, while it
     /// fetches or its event waits; 0 when there is none.
@@ -143,9 +143,9 @@ pub fn installHooks() void {
     // the attribute change steps that keep expect links current with id and
     // name changes - on every element an expect link can indicate.
     dom_module.document_rendering.installInternalResourceLinks(.{ .process = &processFromSet });
-    // For an element with an attribute: one that can be indicated has an ID or, an HTML `a`, a name
-    // (document_rendering.canBeIndicated), and the step does nothing for any other.
-    dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .after_kind });
+    // For a document that has had an expect link (document_rendering.blockExpectLink): the step
+    // processes the document's own set of them, which is empty in every other document.
+    dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true, .expect_links_seen = true }, .phase = .after_kind });
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "id", .{ .change = &indicatorAttributeChanged });
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "id", .{ .change = &indicatorAttributeChanged });
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "name", .{ .change = &indicatorAttributeChanged });
@@ -746,7 +746,8 @@ fn htmlInsertionSteps(node: *NodeBase) bool {
     if (node.node_type != 1 or !node.is_connected) return false;
     const ptr = instance_bridge.getInstance(node) orelse return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    // Every connected element with an attribute passes here: its node document from its own
+    // Every connected element of a document that has had an expect link passes here
+    // (NodeBase.DocumentBits.expect_links_seen): its node document from its own
     // word, not the ownerDocument getter through the generated interface
     // (about 150 instructions an insertion; lane ins653 D7). A document freed
     // under the element reads as none, as the getter's error did.
@@ -766,7 +767,12 @@ fn indicatorAttributeChanged(element: *runtime.Instance, local_name: []const u8,
     _ = value;
     // Step 1: "If namespace is not null, then return."
     if (namespace != null) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    // Every id and name change of every HTML element asks: the node document
+    // from the node's own word, not the ownerDocument getter.
+    const node_document = dom_module.node_base.ofState(element.state).getNodeDocument() orelse return;
+    // No expect link ever joined the document's render-blocking set.
+    if (!node_document.documentBits().expect_links_seen) return;
+    const document = node_document.registeredInstance() orelse return;
     if (!dom_module.document_rendering.hasExpectLinks(document)) return;
     if (!dom_module.document_rendering.canBeIndicated(element)) return;
     // Step 2: "If element is in a stack of open elements of an HTML parser,

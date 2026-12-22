@@ -99,7 +99,7 @@ pub const Page = struct {
         /// The WindowProxy of a realm this one replaces (a navigation), or a
         /// new one.
         global_this: engine.GlobalThis = .new_window_proxy,
-        /// The realm of the navigable this one's is a child of.
+        /// The realm this one ends with, as an iframe's ends with its page's.
         parent: ?runtime.Context = null,
         secure_context: bool = true,
     };
@@ -180,6 +180,12 @@ pub const Page = struct {
         return frame;
     }
 
+    /// Another Window realm of the page's agent and origin, the caller's to
+    /// end (engine.destroyWindowRealm) before the page.
+    pub fn realmWith(self: *Page, options: RealmOptions) !runtime.Context {
+        return windowRealm(self.agent, self.browser, options);
+    }
+
     /// A child realm of the page's, as an iframe's is: it ends with the page
     /// if it has not ended before.
     pub fn childRealm(self: *Page) !runtime.Context {
@@ -192,12 +198,6 @@ pub const Page = struct {
         const next = try windowRealm(self.agent, self.browser, .{ .global_this = .{ .window_proxy_of = self.realm } });
         self.next = next;
         return next;
-    }
-
-    /// Another Window realm of the page's agent and origin, the caller's to
-    /// end (engine.destroyWindowRealm) before the page.
-    pub fn realmWith(self: *Page, options: RealmOptions) !runtime.Context {
-        return windowRealm(self.agent, self.browser, options);
     }
 
     /// The agent's record (its read-path counts and locked answers).

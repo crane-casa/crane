@@ -61,6 +61,7 @@ pub const InternalState = struct {
         .children_changed = &scriptChildrenChangedCallback,
         .removing = &scriptRemovingStepsCallback,
         .cloning = &cloningSteps,
+        .attribute_changed = &attributeChangeSteps,
     };
 
     fn init(allocator: std.mem.Allocator) InternalState {

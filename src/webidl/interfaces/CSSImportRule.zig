@@ -85,7 +85,9 @@ pub const CSSImportRule = struct {
         Meta.MixinTypes,
         struct {
             cached_media: ?*runtime.Instance = null,
+            cached_media_generation: u64 = 0,
             cached_styleSheet: ?*runtime.Instance = null,
+            cached_styleSheet_generation: u64 = 0,
             _internal: ?*CSSImportRuleImpl.InternalState = null,
         },
     );
@@ -201,11 +203,12 @@ pub const CSSImportRule = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_media) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_media_generation)) return cached;
         }
         const value = try CSSImportRuleImpl.get_media(instance);
         try @import("dom").same_object_cache.made(instance, value, "media", .per_miss);
         state.own.cached_media = value;
+        state.own.cached_media_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -226,11 +229,12 @@ pub const CSSImportRule = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_styleSheet) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheet_generation)) return cached;
         }
         const value = try CSSImportRuleImpl.get_styleSheet(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "styleSheet", .impl_keeps);
         state.own.cached_styleSheet = value;
+        state.own.cached_styleSheet_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

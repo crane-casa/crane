@@ -295,14 +295,23 @@ pub const SVGMarkerElement = struct {
         Meta.MixinTypes,
         struct {
             cached_refX: ?*runtime.Instance = null,
+            cached_refX_generation: u64 = 0,
             cached_refY: ?*runtime.Instance = null,
+            cached_refY_generation: u64 = 0,
             cached_markerUnits: ?*runtime.Instance = null,
+            cached_markerUnits_generation: u64 = 0,
             cached_markerWidth: ?*runtime.Instance = null,
+            cached_markerWidth_generation: u64 = 0,
             cached_markerHeight: ?*runtime.Instance = null,
+            cached_markerHeight_generation: u64 = 0,
             cached_orientType: ?*runtime.Instance = null,
+            cached_orientType_generation: u64 = 0,
             cached_orientAngle: ?*runtime.Instance = null,
+            cached_orientAngle_generation: u64 = 0,
             cached_viewBox: ?*runtime.Instance = null,
+            cached_viewBox_generation: u64 = 0,
             cached_preserveAspectRatio: ?*runtime.Instance = null,
+            cached_preserveAspectRatio_generation: u64 = 0,
             _internal: ?*SVGMarkerElementImpl.InternalState = null,
         },
     );
@@ -467,11 +476,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_refX) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_refX_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_refX(instance);
         try @import("dom").same_object_cache.made(instance, value, "refX", .per_miss);
         state.own.cached_refX = value;
+        state.own.cached_refX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -481,11 +491,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_refY) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_refY_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_refY(instance);
         try @import("dom").same_object_cache.made(instance, value, "refY", .per_miss);
         state.own.cached_refY = value;
+        state.own.cached_refY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -495,11 +506,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_markerUnits) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_markerUnits_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_markerUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "markerUnits", .per_miss);
         state.own.cached_markerUnits = value;
+        state.own.cached_markerUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -509,11 +521,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_markerWidth) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_markerWidth_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_markerWidth(instance);
         try @import("dom").same_object_cache.made(instance, value, "markerWidth", .per_miss);
         state.own.cached_markerWidth = value;
+        state.own.cached_markerWidth_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -523,11 +536,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_markerHeight) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_markerHeight_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_markerHeight(instance);
         try @import("dom").same_object_cache.made(instance, value, "markerHeight", .per_miss);
         state.own.cached_markerHeight = value;
+        state.own.cached_markerHeight_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -537,11 +551,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_orientType) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_orientType_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_orientType(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientType", .per_miss);
         state.own.cached_orientType = value;
+        state.own.cached_orientType_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -551,11 +566,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_orientAngle) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_orientAngle_generation)) return cached;
         }
         const value = try SVGMarkerElementImpl.get_orientAngle(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientAngle", .per_miss);
         state.own.cached_orientAngle = value;
+        state.own.cached_orientAngle_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -574,11 +590,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_viewBox) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewBox_generation)) return cached;
         }
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
+        state.own.cached_viewBox_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -587,11 +604,12 @@ pub const SVGMarkerElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_preserveAspectRatio) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_preserveAspectRatio_generation)) return cached;
         }
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;
+        state.own.cached_preserveAspectRatio_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

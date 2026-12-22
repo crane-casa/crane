@@ -1507,12 +1507,75 @@ fn checkOfNode(instance: *runtime.Instance, view: View) void {
 /// the offset the owners install, and only for a node `ofNode` may read: one reached through the
 /// tree. A Debug build checks it against the checked hook.
 pub inline fn mayHaveAttributes(node: *const NodeBase) bool {
-    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
-    const instance = node.registeredInstance() orelse return true;
-    const layout = implementation.get() orelse return true;
-    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + layout.data_offset - layout.node_state_offset - instance_bridge.nodeBaseOffset());
-    if (debug_checks) checkOfNode(instance, .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) });
-    return data.attrs != null;
+    return Attributes.of(node) != .none;
+}
+
+/// One node's attributes as the steps of an insertion or a removal ask of them, read once for all
+/// of them (dom.mutation insertedInto, removedFrom; lane ins653 D23): what `mayHaveAttributes`
+/// reads, kept.
+pub const Attributes = union(enum) {
+    /// A node that is no element, or an element with no list: it has no attribute.
+    none,
+    list: *const AttributeList,
+    /// An element whose data cannot be read: it may have any.
+    unknown,
+
+    pub inline fn of(node: *const NodeBase) Attributes {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
+        const instance = node.registeredInstance() orelse return .unknown;
+        const layout = implementation.get() orelse return .unknown;
+        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + layout.data_offset - layout.node_state_offset - instance_bridge.nodeBaseOffset());
+        if (debug_checks) checkOfNode(instance, .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) });
+        return if (data.attrs) |list| .{ .list = list } else .none;
+    }
+
+    /// Whether there may be an `id` or a `name` attribute in no namespace: false for an element
+    /// that is in no ID or named-property map (dom.tree_ordered_map).
+    pub inline fn mayHaveKey(self: Attributes) bool {
+        const list = switch (self) {
+            .none => return false,
+            .unknown => return true,
+            .list => |list| list,
+        };
+        if (list.id_index != AttributeList.no_index) return true;
+        const name = comptime attribute_names.comptimeLocalId("name");
+        for (list.items()) |entry| if (entry.name == name) return true;
+        return false;
+    }
+
+    /// `mayHaveNamed` for `node`, whose attributes these are.
+    pub inline fn mayHaveNamed(self: Attributes, node: *const NodeBase, names: *const attribute_names.NameSet) bool {
+        const list = switch (self) {
+            .none => return false,
+            .unknown => return true,
+            .list => |list| list,
+        };
+        const found = for (list.items()) |entry| {
+            if (names.has(entry.name)) break true;
+        } else false;
+        if (debug_checks) checkNamed(node.registeredInstance().?, names, found);
+        return found;
+    }
+};
+
+/// Whether `node` is an element that may have an attribute in no namespace whose name is one of
+/// `names`: `mayHaveAttributes`'s read and its answers for a node whose data cannot be read, then
+/// one bit an attribute (attribute_names.NameSet). A Debug build checks the answer against the
+/// attributes' own names.
+pub fn mayHaveNamed(node: *const NodeBase, names: *const attribute_names.NameSet) bool {
+    return Attributes.of(node).mayHaveNamed(node, names);
+}
+
+/// Debug builds: `mayHaveNamed`'s answer is what the names spell.
+fn checkNamed(instance: *runtime.Instance, names: *const attribute_names.NameSet, found: bool) void {
+    const view = of(instance) orelse invariant.fail(@src(), "mayHaveNamed read an element whose checked data is gone: it is only for a node reached through the tree");
+    var attributes = view.attributeIterator();
+    const spelled = while (attributes.next()) |attribute| {
+        if (attribute.namespace_uri != null) continue;
+        const id = attribute_names.staticLocalId(attribute.local_name) orelse continue;
+        if (names.has(id)) break true;
+    } else false;
+    if (spelled != found) invariant.fail(@src(), "an attribute's name spells a static name and has another id: mayHaveNamed missed it");
 }
 
 const NodeBase = @import("node_base.zig").NodeBase;

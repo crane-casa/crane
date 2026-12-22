@@ -13,7 +13,7 @@ pub const xlink_namespace = "http://www.w3.org/1999/xlink";
 /// Called by both owners at process start: the existing registry makes
 /// installing this same namespace-wide step idempotent.
 pub fn installAttributeSteps() void {
-    attribute_steps.installForAttribute(svg_namespace, "href", .{ .change = attributeChanged });
+    attribute_steps.installForAttribute(svg_namespace, "href", .{ .change = attributeChanged, .namespaced = true });
     attribute_steps.installForAttribute(svg_namespace, "crossorigin", .{ .change = attributeChanged });
 }
 

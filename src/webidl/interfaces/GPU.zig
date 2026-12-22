@@ -78,6 +78,7 @@ pub const GPU = struct {
         Meta.MixinTypes,
         struct {
             cached_wgslLanguageFeatures: ?*runtime.Instance = null,
+            cached_wgslLanguageFeatures_generation: u64 = 0,
             _internal: ?*GPUImpl.InternalState = null,
         },
     );
@@ -183,11 +184,12 @@ pub const GPU = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_wgslLanguageFeatures) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_wgslLanguageFeatures_generation)) return cached;
         }
         const value = try GPUImpl.get_wgslLanguageFeatures(instance);
         try @import("dom").same_object_cache.made(instance, value, "wgslLanguageFeatures", .impl_keeps);
         state.own.cached_wgslLanguageFeatures = value;
+        state.own.cached_wgslLanguageFeatures_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -220,7 +220,7 @@ inline fn targetOf(this: *runtime.Instance, comptime name: []const u8) ?*runtime
 /// The "Window-reflecting body element event handler set", and the attribute
 /// members of WindowEventHandlers: the handlers a body or frameset element
 /// exposes but whose target is its Window.
-const window_reflecting = [_][]const u8{
+pub const window_reflecting = [_][]const u8{
     // Window-reflecting body element event handler set
     "onblur",              "onerror",              "onfocus",
     "onload",              "onresize",             "onscroll",

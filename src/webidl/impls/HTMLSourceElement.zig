@@ -21,6 +21,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .moving = &movingSteps,
+        .attribute_changed = &attributeChanged,
     };
 
     /// What the state owns, without its element (dom.orphan_states).

@@ -82,8 +82,11 @@ pub const XRGPUSubImage = struct {
         Meta.MixinTypes,
         struct {
             cached_colorTexture: ?*runtime.Instance = null,
+            cached_colorTexture_generation: u64 = 0,
             cached_depthStencilTexture: ?*runtime.Instance = null,
+            cached_depthStencilTexture_generation: u64 = 0,
             cached_motionVectorTexture: ?*runtime.Instance = null,
+            cached_motionVectorTexture_generation: u64 = 0,
             _internal: ?*XRGPUSubImageImpl.InternalState = null,
         },
     );
@@ -192,11 +195,12 @@ pub const XRGPUSubImage = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_colorTexture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_colorTexture_generation)) return cached;
         }
         const value = try XRGPUSubImageImpl.get_colorTexture(instance);
         try @import("dom").same_object_cache.made(instance, value, "colorTexture", .impl_keeps);
         state.own.cached_colorTexture = value;
+        state.own.cached_colorTexture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -206,11 +210,12 @@ pub const XRGPUSubImage = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_depthStencilTexture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_depthStencilTexture_generation)) return cached;
         }
         const value = try XRGPUSubImageImpl.get_depthStencilTexture(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "depthStencilTexture", .impl_keeps);
         state.own.cached_depthStencilTexture = value;
+        state.own.cached_depthStencilTexture_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -220,11 +225,12 @@ pub const XRGPUSubImage = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_motionVectorTexture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_motionVectorTexture_generation)) return cached;
         }
         const value = try XRGPUSubImageImpl.get_motionVectorTexture(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "motionVectorTexture", .impl_keeps);
         state.own.cached_motionVectorTexture = value;
+        state.own.cached_motionVectorTexture_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

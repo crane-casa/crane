@@ -2617,3 +2617,12 @@ subtest.3 = Modulepreload with same-origin policy should send full referrer for 
 subtest.4 = Modulepreload with strict-origin policy should send origin-only referrer
 subtest.5 = Modulepreload with strict-origin-when-cross-origin policy should send full referrer for same-origin requests
 subtest.6 = Modulepreload with unsafe-url policy should send full referrer
+
+[fetch/api/abort/general.any.js]
+generation = 247
+kind = test-bug
+why = The subtest fetches infinite-slow-response.py cross-origin in no-cors mode and then asserts that the server still calls the connection open, before it aborts. The response is text/plain, so opaque response blocking refuses its body: the dots are not JavaScript. Crane then closes the connection. When the close reaches the server before the test looks, "Connection is open" reads "closed". Which comes first is chance: about one failure in 80 runs of a page, on either side of an A/B, in the window page and in the worker page. Firefox times out on this subtest for the same reason; Chrome's blocking does not parse the body and Safari has none. No other subtest of the file asks whether a no-cors response's connection is open.
+upstream = https://github.com/web-platform-tests/wpt/issues/66863
+issue = #376
+control = crane/fetch739-dropped-response.any.js
+subtest.1 = Underlying connection is closed when aborting after receiving response - no-cors

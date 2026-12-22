@@ -273,6 +273,7 @@ pub const SVGPathElement = struct {
         Meta.MixinTypes,
         struct {
             cached_pathLength: ?*runtime.Instance = null,
+            cached_pathLength_generation: u64 = 0,
             _internal: ?*SVGPathElementImpl.InternalState = null,
         },
     );
@@ -383,11 +384,12 @@ pub const SVGPathElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_pathLength) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pathLength_generation)) return cached;
         }
         const value = try SVGPathElementImpl.get_pathLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "pathLength", .per_miss);
         state.own.cached_pathLength = value;
+        state.own.cached_pathLength_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -45,7 +45,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The details element's insertion steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom_module.node_steps.Steps = .{ .insertion = &insertionStepsCallback };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .attribute_changed = &attributeChangeSteps };
 
     allocator: std.mem.Allocator,
 
