@@ -2057,7 +2057,8 @@ pub const WrapperCache = struct {
     ///   way, each held an eighth or less (`ended_epoch_peaks`,
     ///   `epoch_peak`) - or at once when the host's critical memory-pressure
     ///   notice has made the cache forget them (`giveBackSlots`) - to a map
-    ///   with room for twice the most of them, never under `map_min_slots`.
+    ///   with room for twice the most of them, never for fewer than
+    ///   `map_min_entries`.
     ///   A make-and-drop loop fills the map between two young collections and
     ///   empties it at each, so the map
     ///   keeps its size while the loop runs, and comes down at the end of
@@ -2096,18 +2097,22 @@ pub const WrapperCache = struct {
     /// share.
     fn shrinkMapIfSparse(self: *Self) void {
         const capacity = self.cache.capacity();
-        if (capacity <= map_min_slots) return;
         const count = self.cache.count();
         if (count > capacity / 8) return;
         const busiest = @max(self.epoch_peak, self.ended_epoch_peaks[0], self.ended_epoch_peaks[1]);
         if (capacity <= map_shrink_floor and busiest > capacity / 8) return;
         if (self.walks != 0 or self.is_tearing_down) return;
-        const slots = if (capacity > map_shrink_floor)
+        // Room for so many ENTRIES, which take more slots: 128 for
+        // `map_min_entries`. A rebuild that would not make the map smaller is
+        // none: a realm of sixteen wrappers or fewer has such a map, and was
+        // rebuilt at 128 slots for every record it freed.
+        const room = if (capacity > map_shrink_floor)
             @max(count * 2, map_shrink_floor / 4)
         else
-            @max(@max(count, busiest) * 2, map_min_slots);
+            @max(@max(count, busiest) * 2, map_min_entries);
+        if (@TypeOf(self.cache).capacityOf(room) >= capacity) return;
         var smaller = @TypeOf(self.cache).init(self.allocator);
-        smaller.ensureTotalCapacity(slots) catch return;
+        smaller.ensureTotalCapacity(room) catch return;
         var entries = self.cache.iterator();
         while (entries.next()) |kv| smaller.putAssumeCapacityNoClobber(kv.key_ptr.*, kv.value_ptr.*);
         self.cache.deinit();
@@ -2121,9 +2126,9 @@ pub const WrapperCache = struct {
     /// bursts of the epochs so far are forgotten and the map comes down to
     /// the wrappers it holds now, as the browsers give back the slack of
     /// their tables and caches at one. A map past `map_shrink_floor` comes
-    /// down in two rebuilds, each at least halving it. While a walk reads the
-    /// slots nothing is rebuilt here: the next record freed does it, for the
-    /// history is gone.
+    /// down in two rebuilds, each at least halving it, so the loop ends.
+    /// While a walk reads the slots nothing is rebuilt here: the next record
+    /// freed does it, for the history is gone.
     fn giveBackSlots(self: *Self) void {
         self.ended_epoch_peaks = .{ 0, 0 };
         self.epoch_peak = self.cache.count();
@@ -2141,9 +2146,9 @@ pub const WrapperCache = struct {
     /// Event rows fill between two young collections.
     pub const map_shrink_floor = 1 << 16;
 
-    /// The map is never rebuilt below this many slots (1 KiB): a realm's
-    /// own few wrappers.
-    pub const map_min_slots = 64;
+    /// The map is never rebuilt with room for fewer entries than this (128
+    /// slots, 2 KiB): a realm's own few wrappers.
+    pub const map_min_entries = 64;
 
     /// The pool's memory, at the cache's end: every record was freed.
     fn freeChunks(self: *Self) void {
