@@ -110,8 +110,9 @@ test "the same String passed again is not read again, and a text answered twice 
     var page = try open();
     defer page.end();
     try page_mod.ok(page.realm, "el.setAttribute('data-one', 'the value'); 'ok'");
-    // One name read a hundred times: once from V8, 99 times from the table. Its value: made twice, kept the second time.
-    try expectHits(&page, 99, 98, "{ const name = 'data-one'; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
+    // One name, a String of its own, read a hundred times: once from V8, 99 times from the table. Its value: made twice,
+    // kept the second time.
+    try expectHits(&page, 99, 98, "{ const part = 'one', name = 'data-' + part; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
     // A setter's value: the same String each time.
     try expectHits(&page, 99, 0, "{ const id = 'the-id'; for (let i = 0; i < 100; i++) el.id = id; 'ok' }");
     // A text of its own each time is never kept: nothing to hit, and nothing held.
@@ -239,7 +240,7 @@ test "a call whose steps make other calls keeps its own argument" {
     // attributeChangedCallback runs inside setAttribute and passes Strings of its own, enough to take every slot; the
     // attribute's name and value are still what the outer call was given.
     try page_mod.ok(page.realm,
-        \\{
+        \\try {
         \\  const seen = [];
         \\  class X extends HTMLElement {
         \\    static observedAttributes = ['data-watched'];
@@ -255,6 +256,6 @@ test "a call whose steps make other calls keeps its own argument" {
         \\  x.setAttribute('data-watched', 'first');
         \\  const got = seen.join() + ' ' + x.getAttribute('data-watched');
         \\  got === 'data-watched=first,data-watched=first+,data-watched=first++ first++' ? 'ok' : got
-        \\}
+        \\} catch (error) { String(error) }
     );
 }
