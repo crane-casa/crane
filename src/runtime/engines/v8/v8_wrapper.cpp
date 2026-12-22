@@ -5679,6 +5679,10 @@ struct IsolateData {
     /// V8 no longer drops it in a young collection: the cache holds it by a
     /// weak handle from here (wrapper_cache.zig `changed`).
     void (*platform_wrapper_changed)(void* data, CraneWrapperCell* cell) = nullptr;
+    /// A run of the queued finalizers is over (`finalizersRan`): what ended
+    /// with no teardown to run in it gives its storage back together
+    /// (wrapper_cache.zig `TornDown`), and the cache answers how many did.
+    uint64_t (*platform_wrappers_drained)(void* data) = nullptr;
     /// Unwrapped owners holding TracedHold values until they receive a wrapper
     /// (wrapper_cache.zig `traceUnwrapped`; lane rc9): called in every full
     /// collection's atomic pause from NodeWrapperRegistry::Trace.
@@ -5694,7 +5698,8 @@ struct IsolateData {
     /// tests/v8 (engine.diagnosticCounters; COUNT_FOR_TESTS).
     uint64_t plain_node_wraps = 0;
     uint64_t plain_object_wraps = 0;
-    /// Objects freed without their destruction chain (v8_Isolate_NotePlainEnd).
+    /// Objects that are no nodes freed without their destruction chain
+    /// (`platform_wrappers_drained`): the same.
     uint64_t plain_object_ends = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
     /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
@@ -6670,6 +6675,11 @@ static size_t finalizersBefore(const IsolateData* record, uint32_t epoch) {
     return record->queued_finalizers.countBefore(epoch) + record->unjudged_finalizers.countBefore(epoch);
 }
 
+/// A run of the queued finalizers is over, and nothing of it is on the stack.
+static inline void finalizersRan(IsolateData* record) {
+    if (record->platform_wrappers_drained) record->plain_object_ends += record->platform_wrappers_drained(record->platform_wrappers);
+}
+
 /// THE DRAIN: run queued finalizers, oldest first, for at most `budget`,
 /// then the node wrappers' releases. One record at a time, the next taken
 /// afresh: a finalizer may force a collection, which runs a full drain
@@ -6722,6 +6732,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
         result.progress = true;
         if (runQueued(entry)) result.ran = true;
     }
+    finalizersRan(record);
     result.out_of_time = bounded && (!record->queued_finalizers.empty() || !record->unjudged_finalizers.empty());
     reopenSettleIfDone(record);
     if (record->node_wrappers_collected) {
@@ -7007,6 +7018,7 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
             record->queued_finalizers.push_back(entry);
         }
     }
+    finalizersRan(record);
     // Beyond what this look left unlooked and what it kept, records arrived.
     const bool arrived = unjudged.size() > to_look;
     for (auto it = kept.rbegin(); it != kept.rend(); ++it) unjudged.push_front(*it);
@@ -8768,21 +8780,25 @@ extern "C" uint64_t v8_test_WrapperCells_Strong(Isolate* isolate, uint64_t* plac
 }
 
 /// The wrapper caches' two steps inside `isolate`'s collections
-/// (IsolateData::platform_wrappers_weak, platform_wrapper_dropped) and their
-/// step when the binding changes a wrapper (platform_wrapper_changed),
+/// (IsolateData::platform_wrappers_weak, platform_wrapper_dropped), their
+/// step when the binding changes a wrapper (platform_wrapper_changed) and
+/// the one at the end of a run of the queued finalizers
+/// (platform_wrappers_drained),
 /// installed once per isolate by its first cache that takes a wrapper; `data`
 /// is handed back to each. The anchors' registry - whose weak processing calls `weak` -
 /// must exist (v8_Isolate_SetNodeWrappers): false without it, or for an
 /// isolate with no record, and then no record is ever attached there.
 extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data, void (*weak)(void*),
                                                    void (*dropped)(void*, CraneWrapperCell*),
-                                                   void (*changed)(void*, CraneWrapperCell*)) {
+                                                   void (*changed)(void*, CraneWrapperCell*),
+                                                   uint64_t (*drained)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get()) return false;
     record->platform_wrappers = data;
     record->platform_wrappers_weak = weak;
     record->platform_wrapper_dropped = dropped;
     record->platform_wrapper_changed = changed;
+    record->platform_wrappers_drained = drained;
     return true;
 }
 

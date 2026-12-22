@@ -677,6 +677,21 @@ pub const EventState = struct {
         if (state.related_keep) |keep| keep.hold.trace(tracer);
     }
 
+    /// Whether an event at `state` - its Event level's State - has nothing
+    /// to end once it is dead (runtime.VTable.ends_plainly): what Event's
+    /// `deinit` lets go of, asked. A type in a block of its own, a target or
+    /// a relatedTarget it keeps, a path, a touch target list; every other
+    /// field is a value, or names what another keeps.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "type", "cancelBubble", "bubbles", "cancelable", "returnValue", "defaultPrevented", "composed", "timeStamp" });
+            runtime.endKnowsFields(EventState, &.{ "path", "touch_target_list", "traced_target", "related_keep", "target_hold", "target", "target_generation", "related_target", "type_storage", "phase", "is_trusted", "stop_propagation_flag", "stop_immediate_propagation_flag", "canceled_flag", "in_passive_listener_flag", "initialized_flag", "dispatch_flag" });
+        }
+        const self: *const EventState = &state._embedded;
+        return state.own.type != .owned and self.path == null and self.touch_target_list.heap == null and
+            self.traced_target == null and self.related_keep == null and self.target_hold.hold.node == null;
+    }
+
     /// Set `event`'s target (and so its srcElement) to `target`, and keep it
     /// while script can reach the event (`keepTarget`).
     pub fn setTarget(self: *EventState, event: *runtime.Instance, target: ?*runtime.Instance) void {

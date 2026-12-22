@@ -4024,6 +4024,44 @@ pub const Engine = struct {
         self.freeInstance(slot);
     }
 
+    /// `freeInstanceWith` of several objects, one after the other: the lock is
+    /// taken once and the task asked about once for all of them (what a safe
+    /// point frees of a collection's dead events: SlabAllocator.
+    /// freeTornDownObjects). Until `end` the caller asks nothing else of this
+    /// heap.
+    pub fn objectFrees(self: *Engine) ObjectFrees {
+        const thread = platform.currentThreadToken();
+        const held = self.holds(thread);
+        if (held) std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        return .{ .engine = self, .thread = thread, .held = held };
+    }
+
+    pub const ObjectFrees = struct {
+        engine: *Engine,
+        thread: usize,
+        /// Whether the frees are held in their spans (the window agent's
+        /// thread, inside its task): then, and only then, the objects lock is.
+        held: bool,
+
+        pub inline fn free(self: *ObjectFrees, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
+            if (self.held and self.engine.freeBothHeld(slot, state, size, alignment, self.thread)) return;
+            self.freeEach(slot, state, size, alignment);
+        }
+
+        /// The two calls' way, each with its own lock.
+        noinline fn freeEach(self: *ObjectFrees, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
+            if (self.held) std.Io.Threaded.mutexUnlock(&self.engine.objects.mutex);
+            defer if (self.held) std.Io.Threaded.mutexLockUncancelable(&self.engine.objects.mutex);
+            self.engine.free(state, size, alignment);
+            self.engine.freeInstance(slot);
+        }
+
+        pub fn end(self: *ObjectFrees) void {
+            if (self.held) std.Io.Threaded.mutexUnlock(&self.engine.objects.mutex);
+            self.* = undefined;
+        }
+    };
+
     // ------------------------------------------------------------------
     // Storage that waits for the next node of its type
     // ------------------------------------------------------------------

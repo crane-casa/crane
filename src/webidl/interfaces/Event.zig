@@ -102,6 +102,10 @@ pub const Event = struct {
         pub const unforgeable_members = webidl.exposure.rows(.{.{ implemented.get_isTrusted, "isTrusted" }});
     };
 
+    /// The object the constructor steps make for one string argument (codegen
+    /// direct_members.zig `constructors`).
+    pub const direct_constructor = EventImpl.direct_constructor;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

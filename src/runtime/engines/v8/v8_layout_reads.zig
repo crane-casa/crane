@@ -262,8 +262,8 @@ pub fn Reads(comptime moved: ?Moved) type {
             const location = load(usize, @intFromPtr(handle), 0);
             if (location == 0) return false;
             const held = load(Tagged, location, 0);
-            const offset = placed("object_map_offset") -% heap_object_tag;
-            return load(u32, held, offset) == load(u32, object, offset);
+            const offset: usize = placed("object_map_offset");
+            return load(u32, held, offset -% heap_object_tag) == load(u32, object, offset -% heap_object_tag);
         }
 
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object

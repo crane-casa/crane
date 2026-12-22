@@ -364,7 +364,7 @@ pub const DeadStorage = struct {
                 SlabAllocator.endRest(node, self.vtable);
                 inst.* = node;
             }
-            SlabAllocator.freeTornDown(some[0..n]);
+            if (self.vtable.counted != null) SlabAllocator.freeTornDown(some[0..n]) else SlabAllocator.freeTornDownObjects(some[0..n]);
             at += n;
         }
     }

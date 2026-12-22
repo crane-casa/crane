@@ -177,6 +177,8 @@ pub const nodeStepsLevels = @import("node_steps_of.zig").declaringLevels;
 /// and its levels, for a test (lane parse2).
 pub const PlainTeardownShape = @import("plain_teardown_of.zig").Shape;
 pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels;
+/// What a level's `endsPlainly` begins with (VTable.ends_plainly, GitHub #650).
+pub const endKnowsFields = @import("plain_end_of.zig").knowsFields;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration

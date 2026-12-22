@@ -2072,6 +2072,9 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     weak: *const fn (?*anyopaque) callconv(.c) void,
     dropped: *const fn (?*anyopaque, *WrapperCell) callconv(.c) void,
     changed: *const fn (?*anyopaque, *WrapperCell) callconv(.c) void,
+    /// A run of the queued finalizers is over, outside any collection: how
+    /// many objects ended plainly in it (`plain_object_ends`).
+    drained: *const fn (?*anyopaque) callconv(.c) u64,
 ) bool;
 /// Unwrapped-owner trace hook (lane rc9): invoked inside NodeWrapperRegistry::
 /// Trace during every full collection's atomic pause so unwrapped platform

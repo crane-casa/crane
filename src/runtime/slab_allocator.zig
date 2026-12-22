@@ -309,6 +309,30 @@ pub const SlabAllocator = struct {
         return slot.loadStamp() == (@as(u64, resting) << generation_bits) | dead_generation;
     }
 
+    /// `freeTornDown` of objects that are no nodes (engines/v8
+    /// wrapper_cache.zig `endPlainly`): each State's block begins with the
+    /// engine's word (`headOf`), which names nothing any more.
+    pub fn freeTornDownObjects(instances: []const *Instance) void {
+        if (instances.len == 0) return;
+        var frees = heap.Engine.of(browser_heap.heapOf(instances[0])).objectFrees();
+        defer frees.end();
+        for (instances) |inst| {
+            const vtable = inst.vtable;
+            const alignment = @max(vtable.state_align, 1);
+            const head = headOf(alignment);
+            invariant.assert(vtable.counted == null and inst.engineWord().* == null, @src());
+            frees.free(@ptrCast(inst), @as([*]u8, @ptrCast(inst.state)) - head, head + vtable.state_size, alignment);
+        }
+    }
+
+    /// Whether the slot holding `inst` is still of `generation`, and none of
+    /// its lifecycle flags but those in `may_be` is set: one read of its stamp.
+    pub inline fn standsAs(inst: *const Instance, generation: u64, may_be: @import("instance_lifecycle.zig").LifecycleFlags) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        const flags: u8 = @bitCast(may_be);
+        return slot.loadStamp() & ~(@as(u64, flags) << generation_bits) == generation;
+    }
+
     const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
     /// The lifecycle flags of a resting slot: every one, which no teardown leaves.
     const resting: u8 = 0xff;

@@ -1185,7 +1185,7 @@ pub fn liveDeferredEdgeCount() usize {
 /// is the agent's record's). A cache still on it outlived its agent's
 /// realms; it is taken off, so that its own end touches no freed list.
 pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
-    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingDropped);
+    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingDropped, &drained);
     v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
     if (caches.items.len != 0) log.err("{d} wrapper cache(s) outlived their agent's realms", .{caches.items.len});
     for (caches.items) |cache| {
@@ -1360,8 +1360,9 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     // collected and counted (`WrapperCache.pending`), off the agent's queue
     // and on no hold, and the realm's end tears it down
     // (`WrapperCache.realm_collected`, `finalizePending`).
-    if (entry.cache().realm_collected) return;
-    if (entry.cache().teardownHolds()) |holds| {
+    const cache = entry.cache();
+    if (cache.realm_collected) return;
+    if (cache.teardownHolds()) |holds| {
         // A record the holds' list has no memory for still waits: it stays
         // collected and counted on its cache's pending list, off the queue
         // and on no hold, and its cache's end tears it down
@@ -1373,8 +1374,97 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
             _ = holds.wait(entry);
             return;
         }
+        if (endPlainly(cache, entry, &holds.torn_down)) return;
     }
     finalizeEntry(entry);
+}
+
+/// The agent's objects whose end had nothing to do (`endPlainly`), their
+/// storage not given back yet: the heap takes a run of them under one lock
+/// (SlabAllocator.freeTornDownObjects), as it takes the nodes of a dead tree
+/// (dom.plain_teardown). None waits past the run of the queued finalizers it
+/// ended in (`drained`), and their bytes stay in what V8 is told of the
+/// agent's memory as every dead wrapper's do (v8_wrapper.cpp, "What the
+/// instances behind non-node wrappers hold").
+pub const TornDown = struct {
+    objects: [64]*runtime.Instance = undefined,
+    count: u8 = 0,
+    /// How many ended so since `drained` last said.
+    ended: u64 = 0,
+
+    inline fn add(self: *TornDown, instance: *runtime.Instance) void {
+        self.objects[self.count] = instance;
+        self.count += 1;
+        if (self.count == self.objects.len) self.giveBack();
+    }
+
+    noinline fn giveBack(self: *TornDown) void {
+        runtime.SlabAllocator.freeTornDownObjects(self.objects[0..self.count]);
+        self.ended += self.count;
+        self.count = 0;
+    }
+};
+
+/// A run of the agent's queued finalizers is over (v8_wrapper.cpp
+/// `drainFinalizers`, v8_Isolate_RunFreshFinalizers): what ended plainly in
+/// it gives its storage back. Answers how many did (`plain_object_ends`).
+fn drained(data: ?*anyopaque) callconv(.c) u64 {
+    const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
+    const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
+    const torn_down = &record.teardown_holds.torn_down;
+    if (torn_down.count != 0) torn_down.giveBack();
+    const ended = torn_down.ended;
+    torn_down.ended = 0;
+    return ended;
+}
+
+/// The end of `entry`'s object when it has nothing to end
+/// (runtime.VTable.ends_plainly: an Event nothing was dispatched at): its
+/// slot reads freed from here, its storage goes back with the others of this
+/// safe point (`TornDown`), and the record goes to its pool. False, and
+/// nothing done, for whatever there is more to - `finalizeEntry` asks each
+/// question by itself, and this asks the same ones:
+/// - the record is its object's, dead by a collection and nothing else: no
+///   hold's, no box, not replaced, not another world's;
+/// - the object is still the one it was made for, no teardown of it has
+///   begun, and script has no newer wrapper of it, here or in another world;
+/// - no realm's coordinated teardown is under way, whose later phases read
+///   what it frees.
+/// A Window, a document and a node are no types that end so.
+fn endPlainly(cache: *WrapperCache, entry: *Cell, torn_down: *TornDown) bool {
+    const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
+    const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
+    if (@as(u32, @bitCast(entry.bits)) & ~either != wanted or cache.world) return false;
+    const instance = entry.instance;
+    if (!runtime.SlabAllocator.standsAs(instance, entry.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) return false;
+    const ends = instance.vtable.ends_plainly orelse return false;
+    if (instance.engineWord().* != null or runtime.cleanup_coordinator.isContextTearingDown()) return false;
+    if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and wrappedElsewhere(instance, cache)) return false;
+    if (!ends(instance)) return false;
+    if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
+
+    runtime.SlabAllocator.markTornDown(instance);
+    // A collection emptied the record's handle and took its share of the
+    // figure (`died`): there is nothing of it but its place.
+    invariant.assert(entry.wrapper == null and entry.stamp.held == 0, @src());
+    cache.pending -= 1;
+    cache.giveBack(entry);
+    torn_down.add(instance);
+    return true;
+}
+
+/// Debug builds: the destruction chain of an object about to be freed without
+/// it gives no block back. (A level that is given a field to end is told so by
+/// the compiler: runtime.endKnowsFields.)
+fn auditPlainEnd(entry: *Cell) void {
+    const instance = entry.instance;
+    invariant.assert(!isRealmWindow(instance) and !engineOwns(instance), @src());
+    const deinit = instance.vtable.deinit orelse return;
+    const heap = runtime.BrowserScope.ofInstance(instance).existingHeapEngine() orelse return deinit(instance);
+    heap.watchFrees();
+    deinit(instance);
+    const freed = heap.endFreeWatch();
+    if (freed != 0) std.debug.panic("wrapper_cache: a {s} was to be freed with no teardown, and its own gave back {d} block(s): a level of its State chain owns something its endsPlainly does not ask about", .{ instance.vtable.name, freed });
 }
 
 /// The stamp of the object a queued finalizer is for, for the agent's safe
@@ -1427,6 +1517,9 @@ pub const TeardownHolds = struct {
     /// The entries waiting, each still on its cache's pending list and
     /// flagged `teardown_deferred`. OWNED storage; the entries are their caches'.
     deferred: std.ArrayListUnmanaged(*Cell) = .empty,
+    /// The other end of the same objects: torn down already, their storage
+    /// not given back yet.
+    torn_down: TornDown = .{},
 
     fn alloc(self: *const TeardownHolds) std.mem.Allocator {
         return self.allocator;
@@ -1454,6 +1547,7 @@ pub const TeardownHolds = struct {
     }
 
     pub fn deinit(self: *TeardownHolds) void {
+        invariant.assert(self.torn_down.count == 0, @src());
         self.deferred.deinit(self.alloc());
         self.deferred = .empty;
         self.count = 0;
@@ -2195,6 +2289,16 @@ pub const WrapperCache = struct {
         // replacement, its realm's end): its share of the figure goes with
         // it.
         takeHeld(self.isolate, entry, .freed);
+        self.giveBack(entry);
+        if (!self.world) return;
+        if (epoch_ended) self.world_records.endEpoch();
+        if (!self.is_tearing_down) self.world_records.shrinkIfSparse(self.allocator);
+    }
+
+    /// `freeCell` of a record with nothing left to let go of: its place in the
+    /// pool is free, and its chunk goes back to the allocator when it was the
+    /// last one in use there.
+    inline fn giveBack(self: *Self, entry: *Cell) void {
         const chunk = Chunk.of(entry);
         const was_full = chunk.free == null;
         const free: *FreeCell = @ptrCast(entry);
@@ -2203,9 +2307,6 @@ pub const WrapperCache = struct {
         chunk.live -= 1;
         if (was_full) self.listPartial(chunk);
         if (chunk.live == 0) self.releaseIfSpare(chunk);
-        if (!self.world) return;
-        if (epoch_ended) self.world_records.endEpoch();
-        if (!self.is_tearing_down) self.world_records.shrinkIfSparse(self.allocator);
     }
 
     /// The pool's memory, at the cache's end: every record was freed.
@@ -2280,6 +2381,7 @@ pub const WrapperCache = struct {
     /// allocates: the record is only made unreachable. A wrap from here on makes a new wrapper; the
     /// instance's teardown is the finalizer's, after the collection.
     fn died(self: *Self, entry: *Cell) void {
+        if (entry.bits.listed and !self.world) return self.diedNamed(entry);
         entry.bits.collected = true;
         // What its instance holds is no live wrapper's any more: it leaves
         // the figure here, where the collector decided - not at the
@@ -2293,6 +2395,23 @@ pub const WrapperCache = struct {
         if (current or slotReissued(entry) or self.recordOf(entry.instance) == null) self.noteWrapperCollected(entry);
         if (current) return self.unlist(entry);
         entry.bits.stale = true;
+    }
+
+    /// `died` of a record its object names, as nearly every one is: the
+    /// object's slot is asked once for the mark and for the name.
+    inline fn diedNamed(self: *Self, entry: *Cell) void {
+        entry.bits.collected = true;
+        entry.bits.listed = false;
+        takeHeld(self.isolate, entry, .dead);
+        self.pending += 1;
+        self.deaths +%= 1;
+        self.listed -= 1;
+        // An instance whose storage went back took its word with it.
+        if (slotReissued(entry)) return;
+        self.noteWrapperCollected(entry);
+        const word = entry.instance.engineWord();
+        invariant.assert(word.* == @as(?*anyopaque, entry), @src());
+        word.* = null;
     }
 
     /// `entry`, an anchored record a collection just took (`died`), joins
@@ -3067,7 +3186,7 @@ pub const WrapperCache = struct {
         // The anchors' registry, whose weak processing calls the caches',
         // is made with the agent's node wrapper registry.
         node_wrappers.prepareHolderTracing(isolate);
-        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed);
+        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &drained);
         if (self.anchors) v8.v8_Isolate_SetUnwrappedTracedHook(isolate, &traceUnwrapped);
     }
 
