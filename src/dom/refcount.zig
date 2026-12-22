@@ -1379,13 +1379,20 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
 pub fn hostTornDown(hosted_root: *NodeBase) bool {
     if (!hosted_root.rc_flags.hosted) return false;
     if (hosted_root.subtree_holds == 0 and refcount_teardown.inCountsTeardown(hosted_root)) {
-        // Unhosted, and never a detached root of its document: its free is
-        // the host's teardown's next step.
-        hosted_root.rc_flags.hosted = false;
+        hostedGoes(hosted_root);
         return true;
     }
     hostGone(hosted_root);
     return false;
+}
+
+/// `hosted_root` goes with its host, whose teardown frees it as its next step:
+/// unhosted, and never a detached root of its document (`hostGone`). Made one,
+/// it was garbage, and the deferred teardown queue was handed a tree about to
+/// be freed: its bytes left the DOM memory figure at the queueing and again at
+/// the free, and came back once, with the item (lane parse2).
+pub fn hostedGoes(hosted_root: *NodeBase) void {
+    hosted_root.rc_flags.hosted = false;
 }
 
 /// The host of a shadow root or of a template's contents is torn down, and

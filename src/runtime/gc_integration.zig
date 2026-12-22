@@ -1565,8 +1565,10 @@ pub const ExternalMemory = struct {
     /// tree predicted dead (`predicted`) that a forced teardown - its
     /// realm's end - frees before its wrappers' references are released.
     /// What `live` cannot give comes off that pool, so `settlePredictions`
-    /// does not put back bytes that are freed. Past the pool too, `live`
-    /// stops at zero, as it always did.
+    /// does not put back bytes that are freed. Past the pool too it is a
+    /// free of bytes nobody counted, or of a queued tree outside its item,
+    /// whose end puts them back for good (a template's contents, GitHub #776):
+    /// a Debug build panics, and `live` stops at zero.
     noinline fn subDying(self: *ExternalMemory, bytes: usize) void {
         const paid = @min(bytes, self.paying);
         invariant.assert(self.dying >= paid, @src());
@@ -1576,6 +1578,7 @@ pub const ExternalMemory = struct {
         const rest = bytes - paid;
         if (rest > self.live) {
             const freed_predicted = @min(rest - self.live, self.predicted);
+            if (debug_checks) invariant.assert(freed_predicted == rest - self.live, @src());
             self.predicted -= freed_predicted;
             self.dying -|= freed_predicted;
             self.live = 0;
