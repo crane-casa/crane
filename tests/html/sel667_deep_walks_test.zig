@@ -281,7 +281,7 @@ test "the accessibility tree of a page 262,144 deep has the nodes within 1,024 l
         \\b.append('far');
         \\let at = document.body;
         \\for (let i = 0; i < 1000; i++) at = at.firstChild;
-        \\at.append('near');
+        \\at.prepend('near');
     , struct {
         fn exercise(document: *Instance) anyerror!void {
             var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -292,7 +292,7 @@ test "the accessibility tree of a page 262,144 deep has the nodes within 1,024 l
             try testing.expect(tree.indexOf(body) != null);
             var at = dom.instance_bridge.getNodeBase(body).?;
             for (0..1000) |_| at = at.firstChild().?;
-            try testing.expect(tree.indexOf(at.lastChild().?.registeredInstance().?) != null);
+            try testing.expect(tree.indexOf(at.firstChild().?.registeredInstance().?) != null);
             try testing.expectEqual(@as(?dom.accessibility_tree.Index, null), tree.indexOf(try bottomOf(body)));
         }
     }.exercise);

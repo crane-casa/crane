@@ -1,5 +1,6 @@
-//! A DevTools client on a page 32,768 elements deep (GitHub #796). The commands that take a whole tree called themselves for
-//! each level of it, on a thread with 16 MB of stack, so a client that asked for such a page's document ended the process.
+//! A DevTools client on a page of 32,768 elements in one another (GitHub #796). The commands that take a whole tree called
+//! themselves for each level of it, on a thread with 16 MB of stack, so a client that asked for such a page's document ended
+//! the process.
 //! They are loops now. A node's description nests its children in it, which a client reads the same way: that stops at a
 //! written depth, and what is under it comes when it is asked for.
 
@@ -11,12 +12,17 @@ const Harness = harness.Harness;
 const testing = std.testing;
 const levels = 32768;
 
+/// For the commands that describe every node. A description has the node's pseudo-elements, so its style is asked for, which
+/// climbs to the root: the square of the depth, two minutes for `levels` in a Debug build. A level of the old descriptions was
+/// kilobytes of stack, so that these overflow it too.
+const described_levels = 8192;
+
 fn fmt(h: *Harness, comptime format: []const u8, args: anytype) ![]const u8 {
     return std.fmt.allocPrint(h.arena(), format, args);
 }
 
-/// `document.body` holds one element, which holds one, `levels` deep; the bottom one has an id.
-const build = std.fmt.comptimePrint(
+/// `document.body` holds one element, which holds one, and so on for as many levels as it is given; the bottom one has an id.
+const build =
     \\(() => {{
     \\  const top = document.createElement('div');
     \\  let bottom = top;
@@ -27,20 +33,20 @@ const build = std.fmt.comptimePrint(
     \\  bottom.id = 'bottom';
     \\  document.body.replaceChildren(top);
     \\}})()
-, .{levels});
+;
 
 const Deep = struct {
     h: Harness,
     /// So many nodes are many more blocks: the allocator that checks for leaks and records no stack at each.
     churn: ChurnAllocator,
 
-    fn open(self: *Deep) !void {
+    fn open(self: *Deep, comptime deep: usize) !void {
         self.churn = .init("a DevTools client on a deep page");
         errdefer self.churn.deinit() catch {};
         try self.h.init(self.churn.allocator());
         errdefer self.h.deinit();
         try self.h.load("data:text/html,<body></body>");
-        try self.h.run(build);
+        try self.h.run(std.fmt.comptimePrint(build, .{deep}));
     }
 
     fn close(self: *Deep) void {
@@ -81,7 +87,7 @@ fn down(node: std.json.Value) struct { std.json.ObjectMap, usize } {
 
 test "DOM.getDocument describes a deep page as far as an answer nests, and DOM.requestChildNodes gives the rest" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(described_levels);
     defer deep.close();
     _ = try deep.call("DOM.enable", "{}");
     const document = try deep.call("DOM.getDocument", "{\"depth\":-1}");
@@ -98,20 +104,20 @@ test "DOM.getDocument describes a deep page as far as an answer nests, and DOM.r
         depth += 1 + under;
     }
     // The document, html and body, and the page's own.
-    try testing.expectEqual(levels + 2, depth);
+    try testing.expectEqual(described_levels + 2, depth);
     try testing.expectEqualStrings("bottom", at.get("attributes").?.array.items[1].string);
-    try testing.expect(rounds > levels / 1024 and rounds <= levels / 512);
+    try testing.expect(rounds > described_levels / 1024 and rounds <= described_levels / 512);
 }
 
 test "DOM.getFlattenedDocument lists every node of a deep page once" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(described_levels);
     defer deep.close();
     _ = try deep.call("DOM.enable", "{}");
     const flat = try deep.call("DOM.getFlattenedDocument", "{\"depth\":-1}");
     const nodes = flat.object.get("nodes").?.array.items;
     // The document, html, head and body, and the page's own.
-    try testing.expectEqual(levels + 4, nodes.len);
+    try testing.expectEqual(described_levels + 4, nodes.len);
     var ids: std.AutoHashMapUnmanaged(i64, i64) = .empty;
     defer ids.deinit(testing.allocator);
     var bottom: i64 = 0;
@@ -125,12 +131,12 @@ test "DOM.getFlattenedDocument lists every node of a deep page once" {
     // From the bottom one up, each node's parent is in the list.
     var depth: usize = 0;
     while (ids.get(bottom)) |parent| : (depth += 1) bottom = parent;
-    try testing.expectEqual(levels + 3, depth);
+    try testing.expectEqual(described_levels + 3, depth);
 }
 
 test "DOM.requestChildNodes with depth -1 goes down a deep page whose nodes the client has already" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(described_levels);
     defer deep.close();
     _ = try deep.call("DOM.enable", "{}");
     // The flat list hands out every node, so the command has nothing to push but goes to the bottom to know it.
@@ -148,7 +154,7 @@ test "DOM.requestChildNodes with depth -1 goes down a deep page whose nodes the 
 
 test "DOM.setOuterHTML replaces a deep tree" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(levels);
     defer deep.close();
     _ = try deep.call("DOM.enable", "{}");
     const document = try deep.call("DOM.getDocument", "{\"depth\":3}");
@@ -160,7 +166,7 @@ test "DOM.setOuterHTML replaces a deep tree" {
 
 test "DOM.getOuterHTML with the shadow trees of a deep page" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(levels);
     defer deep.close();
     try deep.h.run("bottom.attachShadow({ mode: 'closed' }).innerHTML = '<b>in the shadow</b>'");
     _ = try deep.call("DOM.enable", "{}");
@@ -173,7 +179,7 @@ test "DOM.getOuterHTML with the shadow trees of a deep page" {
 
 test "DOMDebugger.getEventListeners finds the listener at the bottom of a deep page" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(levels);
     defer deep.close();
     const body = try deep.call("Runtime.evaluate", "{\"expression\":\"bottom.addEventListener('ping', () => {}); document.body\"}");
     const id = body.object.get("result").?.object.get("objectId").?.string;
@@ -185,7 +191,7 @@ test "DOMDebugger.getEventListeners finds the listener at the bottom of a deep p
 
 test "Accessibility.getFullAXTree of a deep page has what is within 1,024 levels" {
     var deep: Deep = undefined;
-    try deep.open();
+    try deep.open(levels);
     defer deep.close();
     try deep.h.run("let at = document.body; for (let i = 0; i < 500; i++) at = at.firstChild; at.append(Object.assign(document.createElement('button'), { textContent: 'near' })); bottom.append(Object.assign(document.createElement('button'), { textContent: 'far' }))");
     _ = try deep.call("Accessibility.enable", "{}");

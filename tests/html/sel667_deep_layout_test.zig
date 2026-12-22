@@ -79,11 +79,11 @@ test "a page 262,144 deep that is changed and read again, and that shrinks to a 
         \\equal([first.offsetHeight > 0, b.offsetWidth], [true, 0]);
         \\b.append(document.createElement('i'), 'more');
         \\equal([b.offsetWidth, b.firstChild.getClientRects().length], [0, 0]);
-        \\const top = document.body.lastChild;
-        \\top.remove();
+        \\const chain = document.body.lastChild;
+        \\chain.remove();
         \\document.body.append(b);
         \\equal([b.offsetWidth > 0, b.offsetHeight > 0], [true, true]);
-        \\document.body.append(top);
-        \\equal([b.offsetWidth > 0, top.offsetWidth > 0], [true, true]);
+        \\document.body.append(chain);
+        \\equal([b.offsetWidth > 0, chain.offsetWidth > 0], [true, true]);
     );
 }
