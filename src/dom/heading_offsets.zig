@@ -57,20 +57,20 @@ test "headingoffset and headingreset are found by one compare, no other name" {
     try std.testing.expect(adjacent);
 }
 
-test "a Document's bit lives in its NodeBase's element byte, sticky, carried by adoption" {
+test "a Document's bit is sticky, and a document that adopts from it takes it" {
     var a: NodeBase = undefined;
     a.node_type = NodeBase.DOCUMENT_NODE;
-    a.element = .{};
+    a.documentBits().* = .{};
     var b: NodeBase = undefined;
     b.node_type = NodeBase.DOCUMENT_NODE;
-    b.element = .{};
+    b.documentBits().* = .{};
     try std.testing.expect(!seen(&a) and !seen(&b));
-    adopted(&a, &b);
+    b.documentBits().adopt(a.documentBits().*);
     try std.testing.expect(!seen(&b));
     note(&a);
     try std.testing.expect(seen(&a));
-    adopted(&a, &b);
+    b.documentBits().adopt(a.documentBits().*);
     try std.testing.expect(seen(&b));
-    // The byte is the Document's own: no element flag reads as set.
-    try std.testing.expectEqual(@as(u8, 1), @as(u8, @bitCast(a.element)));
+    // No other fact reads as set.
+    try std.testing.expectEqual(NodeBase.DocumentBits{ .heading_offsets_seen = true }, a.documentBits().*);
 }
