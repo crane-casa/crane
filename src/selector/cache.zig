@@ -523,10 +523,22 @@ pub const Narrowing = struct {
     /// The ID of the compound nearest the subject that has one, null in
     /// quirks mode (IDs match ASCII case-insensitively there).
     id: ?[]const u8 = null,
+    /// `id`'s hash, as a std.StringHashMap keys it.
+    id_hash: u64 = 0,
     /// `id` is the subject compound's own.
     id_subject: bool = false,
     /// The combinator right of `id`'s compound is a sibling combinator.
     id_sibling: bool = false,
+    /// `id`'s compound is the subject's own neighbour, left of a descendant
+    /// or child combinator (`complex.combinators[0]`): where one element has
+    /// the ID, that element decides every combinator for every candidate.
+    id_above: bool = false,
+    /// With `id_above`: the ID selector is all there is left of the
+    /// subject, so the element decides them by having the ID.
+    id_alone: bool = false,
+    /// With `id_above`: how a candidate is tested once its combinators are
+    /// decided, by its own compound.
+    below_id: FastPath = .none,
     /// The subject compound has a requirement a document's query index lists
     /// (`listed`).
     subject: bool = false,
@@ -582,11 +594,15 @@ pub const Narrowing = struct {
         if (quirks) return out;
         out.id = idIn(&complex.compound);
         out.id_subject = out.id != null;
-        if (!out.id_subject) for (complex.combinators) |*pair| {
+        if (!out.id_subject) for (complex.combinators, 0..) |*pair, index| {
             out.id = idIn(&pair.compound) orelse continue;
             out.id_sibling = pair.combinator == .NextSibling or pair.combinator == .SubsequentSibling;
+            out.id_above = index == 0 and !out.id_sibling;
+            out.id_alone = out.id_above and complex.combinators.len == 1 and pair.compound.simple_selectors.len == 1;
+            if (out.id_above) out.below_id = .ofCompound(&complex.compound);
             break;
         };
+        if (out.id) |id| out.id_hash = std.hash_map.hashString(id);
         return out;
     }
 
@@ -646,8 +662,13 @@ pub const FastPath = union(enum) {
         if (list.selectors.len != 1) return .none;
         const complex = &list.selectors[0];
         if (complex.is_relative) return .none;
-        const compound = &complex.compound;
-        if (complex.combinators.len == 0 and compound.simple_selectors.len == 1 and !compound.active_hover_quirk) {
+        if (complex.combinators.len == 0) return ofCompound(&complex.compound);
+        return if (SubjectFilter.of(&complex.compound)) |filter| .{ .filtered = filter } else .none;
+    }
+
+    /// How an element is tested against `compound` alone.
+    pub fn ofCompound(compound: *const parser.CompoundSelector) FastPath {
+        if (compound.simple_selectors.len == 1 and !compound.active_hover_quirk) {
             const first = &compound.simple_selectors[0];
             switch (first.*) {
                 .Universal => |universal| if (universal.namespace == .any) return .all,

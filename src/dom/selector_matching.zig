@@ -227,7 +227,7 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, allocator: std.mem.
 /// more of a query that ends at the first elements it meets.
 noinline fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!usize {
     var walk = Walk.init(root);
-    try testEach(matcher, &walk, list, fast, {}, context, take);
+    try testEach(matcher, &walk, list, fast, .open, {}, context, take);
     if (debug_checks) if (matcher.query_stats) |stats| {
         stats.visited += walk.visited;
     };
@@ -238,7 +238,7 @@ noinline fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const S
 /// only; whether that answered: a match, or no more elements.
 noinline fn walkFirst(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, first: *?*NodeBase, comptime take: anytype) error{OutOfMemory}!bool {
     var walk: FirstWalk = .{ .walk = .init(root) };
-    try testEach(matcher, &walk, list, fast, {}, first, take);
+    try testEach(matcher, &walk, list, fast, .open, {}, first, take);
     if (debug_checks) if (matcher.query_stats) |stats| {
         stats.visited += walk.walk.visited;
         stats.walked_first += 1;
@@ -259,7 +259,7 @@ noinline fn walkCollecting(matcher: *const Matcher, root: *NodeBase, list: *cons
     // nothing.
     var passed: Passed = .{ .allocator = index.allocator, .failed = matcher.reader == null };
     defer passed.deinit();
-    try testEach(matcher, &walk, list, fast, &passed, context, take);
+    try testEach(matcher, &walk, list, fast, .open, &passed, context, take);
     if (debug_checks) if (matcher.query_stats) |stats| {
         stats.visited += walk.visited;
     };
@@ -335,19 +335,29 @@ const Passed = struct {
     }
 };
 
+/// The combinators of the one selector of a walk's list: to be tested for
+/// each element that passes the subject compound, or decided already for
+/// every element the walk yields (`forEachBelowId`).
+const Combinators = enum { open, decided };
+
 /// `walkMatches` over the elements `walk` yields (a `Walk`, a `RootsWalk`).
 /// `passed`: a `*Passed` that takes every element the filter passes, or {}.
-fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, comptime combinators: Combinators, passed: anytype, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
     const collects = @TypeOf(passed) != void;
     const reader = matcher.reader orelse {
         while (walk.next()) |node| {
-            if (matcher.matchesForQuery(node, list, fast)) if (!try take(context, node)) return;
+            if (matcher.matchesList(.{ .node = node }, list)) if (!try take(context, node)) return;
         }
         return;
     };
     switch (fast) {
         .none => while (walk.next()) |node| {
-            if (matcher.matchesList(.{ .node = node }, list)) if (!try take(context, node)) return;
+            const ok = switch (combinators) {
+                .open => matcher.matchesList(.{ .node = node }, list),
+                .decided => matcher.matchesCompound(.{ .node = node }, &list.selectors[0].compound),
+            };
+            if (debug_checks and combinators == .decided) checkTestedInline(matcher, node, list, ok);
+            if (ok) if (!try take(context, node)) return;
         },
         .all => while (walk.next()) |node| {
             if (!try take(context, node)) return;
@@ -357,19 +367,22 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
         .filtered => |filter| switch (filter) {
             inline else => |payload, kind| {
                 const own: WalkFilter(kind) = .of(matcher, payload, reader);
-                const chained = list.selectors[0].backtracking.easy_combinators;
+                const chained = combinators == .open and list.selectors[0].backtracking.easy_combinators;
                 var candidates: usize = 0;
                 while (walk.next()) |node| {
                     if (!own.passes(matcher, reader, node)) {
-                        if (debug_checks) checkTestedInline(matcher, node, list, fast, false);
+                        if (debug_checks) checkTestedInline(matcher, node, list, false);
                         continue;
                     }
                     if (collects) passed.add(node);
                     // A view of its own: what goes to a function that is not
                     // inline is kept in memory, and the filter's would be
                     // stored for every element.
-                    const ok = matcher.matchesFiltered(node, &list.selectors[0], reader.viewOf(node));
-                    if (debug_checks) checkTestedInline(matcher, node, list, fast, ok);
+                    const ok = switch (combinators) {
+                        .open => matcher.matchesFiltered(node, &list.selectors[0], reader.viewOf(node)),
+                        .decided => matcher.matchesCompoundData(.{ .node = node }, &list.selectors[0].compound, reader.viewOf(node)),
+                    };
+                    if (debug_checks) checkTestedInline(matcher, node, list, ok);
                     if (ok) if (!try take(context, node)) return;
                     if (!chained) continue;
                     candidates += 1;
@@ -386,7 +399,7 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
             const own: WalkFilter(.class) = .of(matcher, class, reader);
             while (walk.next()) |node| {
                 const ok = own.passes(matcher, reader, node);
-                if (debug_checks) checkTestedInline(matcher, node, list, fast, ok);
+                if (debug_checks) checkTestedInline(matcher, node, list, ok);
                 if (ok) if (!try take(context, node)) return;
             }
         },
@@ -398,7 +411,7 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
                 .attribute => matcher.matchesAttribute(data, payload),
                 .none, .all, .class, .filtered => @compileError("testEach answers these in their own loops"),
             };
-            if (debug_checks) checkTestedInline(matcher, node, list, fast, ok);
+            if (debug_checks) checkTestedInline(matcher, node, list, ok);
             if (ok) if (!try take(context, node)) return;
         },
     }
@@ -435,14 +448,14 @@ fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
     };
 }
 
-/// Debug: `answer`, the walk's own test of `node`, is matchesForQuery's.
-fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const SelectorList, fast: FastPath, answer: bool) void {
+/// Debug: `answer`, the walk's own test of `node`, is the plain matcher's.
+fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const SelectorList, answer: bool) void {
     // Without the query's :has() cache, whose counts a test reads
     // (tests/html/has2_query_cache_test.zig).
     var checker = matcher.*;
     checker.has_cache = null;
-    if (answer != checker.matchesForQuery(node, list, fast))
-        invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
+    if (answer != checker.matchesList(.{ .node = node }, list))
+        invariant.fail(@src(), "the query walk's inline test answered otherwise than the plain matcher");
 }
 
 /// The rest of `testEach`'s walk for a selector of descendant and child
@@ -468,7 +481,7 @@ noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const
         const ok = passes and
             (filter_is_compound or matcher.matchesCompoundData(.{ .node = node }, compound, reader.viewOf(node))) and
             chain.holds(node);
-        if (debug_checks) checkTestedInline(matcher, node, list, .{ .filtered = filter }, ok);
+        if (debug_checks) checkTestedInline(matcher, node, list, ok);
         if (ok) if (!try take(context, node)) return;
     }
 }
@@ -1067,7 +1080,9 @@ pub fn setQueryHasEpoch(document: *runtime.Instance, epoch: u32) void {
 ///   is a sibling combinator, from E's parent - so the walk is of that
 ///   subtree when E is in the scope (Blink's older ExecuteWithId, its
 ///   selector_id_affected_by_sibling_combinator_ start at the parent), and
-///   of the whole scope otherwise; with none, nothing matches.
+///   of the whole scope otherwise; with none, nothing matches. Where E's
+///   compound is the subject's neighbour, E decides the combinators once for
+///   every candidate (`forEachBelowId`).
 /// Which ID, and how it stands to the subject, is read at the parse
 /// (selector.cache.Narrowing).
 ///
@@ -1081,7 +1096,8 @@ inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *con
 
 /// `forEachById` of the elements with `id`.
 noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, id: []const u8, narrowing: *const Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
-    const elements = tree_ordered_map.idElements(rootOf(scope_node), id, narrowing.id_subject) orelse return false;
+    const root = rootOf(scope_node);
+    const elements = tree_ordered_map.idElements(root, id, narrowing.id_hash, narrowing.id_subject) orelse return false;
     if (elements.count == 0) return true;
     if (narrowing.id_subject) {
         if (elements.count == 1) {
@@ -1100,12 +1116,60 @@ noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: 
     }
     if (elements.count > 1) return false;
     const id_node = instance_bridge.getNodeBase(elements.first orelse return false) orelse return false;
+    if (narrowing.id_above) {
+        try forEachBelowId(matcher, root, scope_node, id_node, list, narrowing, context, take);
+        return true;
+    }
     var start = scope_node;
     if (isDescendant(id_node, scope_node)) {
         start = if (narrowing.id_sibling) id_node.parent_node.? else id_node;
     }
     _ = try walkMatches(matcher, start, list, fast, context, take);
     return true;
+}
+
+/// `forEachWithId` for a selector whose compound with the ID is the
+/// subject's neighbour, left of a descendant or child combinator (`#x .a`,
+/// `section > #x.b > .a`): only the one element with the ID, `id_node`, can
+/// be the ancestor or parent that compound asks for, so it is matched once,
+/// with everything left of it, and every candidate - an element of the scope
+/// below it, or its child - by the subject compound alone (lane sel667
+/// round 6, GitHub #689). The answer cannot differ between candidates: what
+/// is left of the subject reads `id_node` and what is around and above it.
+/// Blink's search goes down from the element in the same way, and asks a
+/// candidate for the whole selector only when something is left of the ID's
+/// compound (core/css/selector_query.cc, Execute and ExecuteSearch:
+/// need_full_check). WebKit (dom/SelectorQuery.cpp, filterRootById) and Gecko
+/// (style/dom_apis.rs, query_selector_fast) walk the element's subtree and
+/// match the whole selector against each candidate.
+noinline fn forEachBelowId(matcher: *const Matcher, root: *NodeBase, scope_node: *NodeBase, id_node: *NodeBase, list: *const SelectorList, narrowing: *const Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    const complex = &list.selectors[0];
+    const children = complex.combinators[0].combinator == .Child;
+    // Where the candidates are: below the element where it is in the scope,
+    // else below the scope where that is in the element.
+    const start = if (scope_node == root or isDescendant(id_node, scope_node))
+        id_node
+    else if (id_node == scope_node or (!children and isDescendant(scope_node, id_node)))
+        scope_node
+    else
+        return;
+    if (!narrowing.id_alone and matcher.matchChain(complex, 1, .{ .node = id_node }) != .matched) return;
+    if (children) {
+        var walk: ChildWalk = .{ .at = start.firstChild() };
+        try testEach(matcher, &walk, list, narrowing.below_id, .decided, {}, context, take);
+        noteBelowId(matcher, walk.visited);
+    } else {
+        var walk = Walk.init(start);
+        try testEach(matcher, &walk, list, narrowing.below_id, .decided, {}, context, take);
+        noteBelowId(matcher, walk.visited);
+    }
+}
+
+inline fn noteBelowId(matcher: *const Matcher, visited: usize) void {
+    if (debug_checks) if (matcher.query_stats) |stats| {
+        stats.below_id += visited;
+        stats.visited += visited;
+    };
 }
 
 /// The index path of querySelector and querySelectorAll (lane qperf1,
@@ -1156,7 +1220,7 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
     // is the cheaper answer.
     if (!whole and candidates.count() > max_scoped_candidates) return null;
     var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = if (whole) null else scope_node };
-    try testEach(matcher, &walk, list, fast, {}, context, take);
+    try testEach(matcher, &walk, list, fast, .open, {}, context, take);
     return walk.candidates.at;
 }
 
@@ -1306,7 +1370,7 @@ noinline fn forEachByRoots(matcher: *const Matcher, document_node: *NodeBase, li
     const found = roots orelse return .none;
     if (debug_checks) index.reads.root += 1;
     var walk: RootsWalk = .init(found.candidates);
-    try testEach(matcher, &walk, list, fast, {}, context, take);
+    try testEach(matcher, &walk, list, fast, .open, {}, context, take);
     if (debug_checks) if (matcher.query_stats) |stats| {
         stats.visited += walk.visited;
     };
@@ -1318,7 +1382,7 @@ fn readTag(matcher: *const Matcher, index: *query_index.Index, named: []const *N
     if (debug_checks) index.reads.tag += 1;
     const candidates: query_index.Candidates = .{ .nodes = named };
     var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = inside };
-    try testEach(matcher, &walk, list, fast, {}, context, take);
+    try testEach(matcher, &walk, list, fast, .open, {}, context, take);
     return .{ .tag = walk.candidates.at };
 }
 
@@ -2678,6 +2742,23 @@ const Walk = struct {
                 return candidate;
             }
         }
+    }
+};
+
+/// The element children of a node, in tree order.
+const ChildWalk = struct {
+    at: ?*NodeBase,
+    /// The elements yielded.
+    visited: usize = 0,
+
+    fn next(self: *ChildWalk) ?*NodeBase {
+        while (self.at) |node| {
+            self.at = node.next_sibling;
+            if (node.node_type != ELEMENT_NODE) continue;
+            self.visited +%= 1;
+            return node;
+        }
+        return null;
     }
 };
 

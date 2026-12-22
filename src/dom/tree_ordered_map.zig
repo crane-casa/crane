@@ -550,8 +550,13 @@ pub const Maps = struct {
     }
 
     fn entryOf(self: *Maps, kind: Kind, key: []const u8) ?*Entry {
+        return self.entryOfHashed(kind, key, std.hash_map.hashString(key));
+    }
+
+    /// `entryOf` for a caller that knows `key`'s hash (`std.hash_map.hashString`).
+    fn entryOfHashed(self: *Maps, kind: Kind, key: []const u8, hash: u64) ?*Entry {
         if (self.totals.get(kind) == 0) return null;
-        const slot = self.map.getPtr(key) orelse return null;
+        const slot = self.map.getPtrAdapted(key, CallText.Lookup{ .hashed = hash }) orelse return null;
         const entry = slot.getPtr(kind);
         return if (entry.count == 0) null else entry;
     }
@@ -840,7 +845,11 @@ pub const Answer = struct {
 /// a walk to it (with `first_of_several` unset, none when there are several).
 /// Null when the maps were found inexact (the caller walks).
 fn answerFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: []const u8, first_of_several: bool) ?Answer {
-    const entry = maps.entryOf(kind, key) orelse return .{};
+    return answerOf(maps, root, maps.entryOf(kind, key) orelse return .{}, kind, key, first_of_several);
+}
+
+/// `answerFrom` for (`kind`, `key`)'s entry, found already.
+fn answerOf(maps: *Maps, root: *NodeBase, entry: *Entry, kind: Kind, key: []const u8, first_of_several: bool) ?Answer {
     if (entry.count > 1 and !first_of_several) return .{ .count = entry.count };
     if (entry.first) |link| {
         if (link.get()) |element| return .{ .count = entry.count, .first = element };
@@ -909,19 +918,21 @@ pub const IdElements = struct {
 };
 
 /// `IdElements` for `id` in the tree scope whose root is `root` (a
-/// Document's or a ShadowRoot's). Null when `root` is no tree scope's root
-/// or its maps cannot answer exactly (degraded, or found inexact on the
-/// way): the caller walks the tree, as every reader does.
-pub fn idElements(root: *NodeBase, id: []const u8, all: bool) ?IdElements {
+/// Document's or a ShadowRoot's), `hash` its hash (`std.hash_map
+/// .hashString`; a selector's is worked out at the parse). Null when `root`
+/// is no tree scope's root or its maps cannot answer exactly (degraded, or
+/// found inexact on the way): the caller walks the tree, as every reader
+/// does.
+pub fn idElements(root: *NodeBase, id: []const u8, hash: u64, all: bool) ?IdElements {
     if (root.parent_node != null or id.len == 0) return null;
     const maps = mapsOfRoot(root) orelse return null;
     if (!maps.rebuild(root)) return null;
-    const entry = maps.entryOf(.id, id) orelse return .{};
+    const entry = maps.entryOfHashed(.id, id, hash) orelse return .{};
     if (all and entry.count > 1) {
         const list = orderedFrom(maps, root, .id, id) orelse return null;
         return .{ .count = @intCast(list.len), .first = list[0].get(), .ordered = list };
     }
-    const answer = answerFrom(maps, root, .id, id, true) orelse return null;
+    const answer = answerOf(maps, root, entry, .id, id, true) orelse return null;
     return .{ .count = answer.count, .first = answer.first };
 }
 
