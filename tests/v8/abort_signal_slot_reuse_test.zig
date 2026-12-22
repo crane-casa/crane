@@ -167,19 +167,22 @@ var voice_ctx: u8 = 0;
 
 fn fillerDeinit(_: *runtime.Instance) void {}
 const filler_methods: u8 = 0;
-/// A slot with no state, to take the slots freed after the signal's.
+const ControllerState = interfaces.AbortController.State;
+/// An object with a controller's State, to take the slot and the block the
+/// controller's own teardown freed after the signal's.
 const filler_vtable = runtime.VTable{
     .name = "MockSlotFiller",
     .deinit = fillerDeinit,
     .methods_ptr = &filler_methods,
+    .state_size = @sizeOf(ControllerState),
+    .state_align = @alignOf(ControllerState),
 };
 
 /// The mock's teardown: runs after the controller's and before the signal's
-/// finalizer. The slab's free list is LIFO, and the controller's own slot -
-/// freed after its teardown freed the signal - is on top: stateless fillers
-/// take the slots ahead of the signal's, then a new AbortSignal - speaking -
-/// takes the signal's slot and, the arena's free list being LIFO too, its
-/// state block.
+/// finalizer. The slab's free lists are LIFO, and the controller's own slot
+/// and State block - freed after its teardown freed the signal - are on top:
+/// fillers of a controller's size take them, then a new AbortSignal -
+/// speaking - takes the signal's slot and its State block.
 fn impostorDeinit(_: *runtime.Instance) void {
     const target = seen.target.?;
     const page = seen.page.?;
@@ -188,13 +191,14 @@ fn impostorDeinit(_: *runtime.Instance) void {
     // The slot was never given back: no impostor can take it.
     if (!seen.slot_free_before_finalizer) return;
     while (seen.filler_count < seen.fillers.len) {
-        const filler = slab.alloc(&filler_vtable) catch {
+        const filler = slab.allocWithState(&filler_vtable, ControllerState) catch {
             seen.allocation_failed = true;
             return;
         };
         if (filler == target.instance) {
-            // The signal's slot is next: give it back, on top.
-            slab.free(filler);
+            // The signal's slot is next: give it back, on top - and with it
+            // the signal's block, where the two States are of one size class.
+            runtime.Instance.deinit(filler);
             break;
         }
         filler.ctx = page.realm;
