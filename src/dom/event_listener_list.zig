@@ -208,7 +208,7 @@ const static_ids = struct {
 
 /// A listener's type (DOM 2.7 "type (a string)"), 8 bytes: an id for a
 /// type in `static_types` (the low bit set), else the address of an owned
-/// copy (`Custom`, 8-byte aligned, so the low bit is clear). Which
+/// copy (`Custom`, 4-byte aligned, so the low bit is clear). Which
 /// representation a string gets depends only on the string, so two types
 /// are the same string exactly when they are the same id or equal copies.
 pub const EventType = struct {
@@ -220,14 +220,23 @@ pub const EventType = struct {
     /// is the whole comparison for a type of 8 bytes or fewer (lane evt657
     /// round 3: a byte compare a listener, on every dispatch of a type the
     /// table does not list).
+    ///
+    /// 4-byte aligned, the word too: a page chooses these bytes, so the
+    /// block belongs in the heap's bytes range, apart from every object. The
+    /// general heap puts a block there when its alignment is below a
+    /// pointer's and with the objects when it is not (runtime/heap/general.zig
+    /// `partitionFor`; tests/html/hard1b2_satellite_placement_test.zig B1).
     const Custom = extern struct {
         len: u32,
-        reserved: u32 = 0,
-        word: u64,
+        word: u64 align(4),
 
         fn bytes(self: *const Custom) []const u8 {
             const base: [*]const u8 = @ptrCast(self);
             return base[@sizeOf(Custom)..][0..self.len];
+        }
+
+        comptime {
+            if (@alignOf(Custom) != 4 or @sizeOf(Custom) != 12) @compileError("a custom type's block is page bytes: 4-byte aligned");
         }
     };
 
