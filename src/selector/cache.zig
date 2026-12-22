@@ -87,6 +87,13 @@ pub const SelectorQueryCache = struct {
     /// The entries as a min-heap by hash, the next to evict at the root
     /// (`evictSmallest`).
     by_hash: std.ArrayListUnmanaged(*Entry) = .empty,
+    /// What a caller that keeps an entry beside its text checks before it
+    /// reads the entry again (dom.CallText.Known): no other cache of the
+    /// Browser ever has this number, and the cache draws a new one when it
+    /// frees an entry. 0, the stamp of none, with no `stamps` to draw from:
+    /// nobody may keep an entry then.
+    stamp: u64 = 0,
+    stamps: ?*Stamps = null,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
@@ -142,8 +149,30 @@ pub const SelectorQueryCache = struct {
         max_probe: usize = 0,
     };
 
+    /// The stamps of a Browser's caches (`stamp`), each given once.
+    pub const Stamps = struct {
+        // atomic: documents of one Browser are made on its window agent's thread, but a supplement is any thread's to ask (runtime.BrowserScope)
+        last: std.atomic.Value(u64) = .init(0),
+
+        pub fn init(_: Allocator) Stamps {
+            return .{};
+        }
+
+        pub fn deinit(_: *Stamps) void {}
+
+        fn draw(self: *Stamps) u64 {
+            return self.last.fetchAdd(1, .monotonic) + 1;
+        }
+    };
+
     pub fn init(allocator: Allocator) SelectorQueryCache {
         return .{ .allocator = allocator };
+    }
+
+    /// `init` for a cache whose callers may keep an entry beside its text,
+    /// checked by `stamp`. `stamps` outlives the cache's queries.
+    pub fn initStamped(allocator: Allocator, stamps: *Stamps) SelectorQueryCache {
+        return .{ .allocator = allocator, .stamps = stamps, .stamp = stamps.draw() };
     }
 
     pub fn deinit(self: *SelectorQueryCache) void {
@@ -322,6 +351,7 @@ pub const SelectorQueryCache = struct {
     fn removeAt(self: *SelectorQueryCache, i: usize) void {
         const entry = self.slots[i].entry.?;
         if (self.recent == entry) self.recent = null;
+        if (self.stamps) |stamps| self.stamp = stamps.draw();
         const mask = self.slots.len - 1;
         self.slots[i] = .{};
         var gap = i;
@@ -339,6 +369,12 @@ pub const SelectorQueryCache = struct {
         }
         self.len -= 1;
         self.destroyEntry(entry);
+    }
+
+    /// Debug: `entry`, kept by a caller beside `source`, is the one the
+    /// table has for it.
+    pub fn checkKept(self: *SelectorQueryCache, entry: *const Entry, source: []const u8) void {
+        if (self.find(source, hashOf(source)) != entry) invariant.fail(@src(), "a selector's parse kept beside its text is not its document's");
     }
 
     /// Whether `source` is kept.

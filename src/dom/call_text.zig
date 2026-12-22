@@ -6,6 +6,7 @@
 //! asked. Blink's String is a StringImpl, which keeps its hash and its is-lower-ASCII flag in one word of its header
 //! (platform/wtf/text/string_impl.h, hash_and_flags_); this is the same knowledge for bytes with no header.
 const std = @import("std");
+const SelectorQueryCache = @import("selector").SelectorQueryCache;
 
 /// The text is BORROWED for the call: a direct member runs nothing that could replace it.
 pub const CallText = struct {
@@ -17,6 +18,11 @@ pub const CallText = struct {
         /// `std.hash_map.hashString(bytes)`; 0 while not asked (a text whose hash is 0 is hashed each time).
         hash: u64 = 0,
         case: Case = .unknown,
+        /// `bytes` as a selector: the parse a document's cache keeps of it, and that cache's stamp when it was asked
+        /// (selector.SelectorQueryCache.stamp). Read only by a cache whose stamp is still that one: any other may have
+        /// freed the entry, or be a cache that never had it.
+        selector: ?*SelectorQueryCache.Entry = null,
+        selector_stamp: u64 = 0,
     };
 
     pub const Case = enum(u8) { unknown, no_upper, has_upper };

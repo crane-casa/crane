@@ -1229,7 +1229,7 @@ pub const QueryCaches = struct {
     /// The size at which keeping a list first sweeps out the gone ones.
     lists_sweep_at: u32 = 16,
     /// The parsed selectors, by their text: Blink's SelectorQueryCache.
-    selectors: @import("selector").SelectorQueryCache,
+    selectors: SelectorQueryCache,
     /// The query index at the tree version it was built at (dom.query_index;
     /// lane qperf1): read only at that version.
     index: query_index.Slot = .{},
@@ -1259,6 +1259,7 @@ pub const QueryCaches = struct {
 };
 
 const HasCache = @import("selector_matching.zig").HasCache;
+const SelectorQueryCache = @import("selector").SelectorQueryCache;
 
 fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
     allocator.free(key.name);
@@ -1268,13 +1269,18 @@ fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
 /// `document`'s query caches, made on first use; null for no live document
 /// (or one whose teardown began), or out of memory: the caller does without.
 fn queryCaches(document: *runtime.Instance) ?*QueryCaches {
-    return queryCachesIn(documentMaps(document) orelse return null);
+    return queryCachesIn(document, documentMaps(document) orelse return null);
 }
 
-fn queryCachesIn(maps: *Maps) ?*QueryCaches {
-    if (maps.query_caches) |caches| return caches;
+/// `queryCaches` for a caller that has `document`'s maps.
+inline fn queryCachesIn(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
+    return maps.query_caches orelse makeQueryCaches(document, maps);
+}
+
+noinline fn makeQueryCaches(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
+    const stamps = runtime.BrowserScope.ofInstance(document).of(SelectorQueryCache.Stamps) catch return null;
     const caches = maps.allocator.create(QueryCaches) catch return null;
-    caches.* = .{ .selectors = .init(maps.allocator) };
+    caches.* = .{ .selectors = .initStamped(maps.allocator, stamps) };
     maps.query_caches = caches;
     return caches;
 }
@@ -1285,7 +1291,7 @@ fn queryCachesIn(maps: *Maps) ?*QueryCaches {
 /// document's, for the heap table it grows into.
 pub fn queryHasResults(document: *runtime.Instance) ?*HasCache {
     const maps = documentMaps(document) orelse return null;
-    const caches = queryCachesIn(maps) orelse return null;
+    const caches = queryCachesIn(document, maps) orelse return null;
     if (caches.has_results) |cache| return cache;
     const cache = maps.allocator.create(HasCache) catch return null;
     cache.* = .{ .allocator = maps.allocator };
@@ -1363,7 +1369,7 @@ pub fn cachedLiveCollections(document: *runtime.Instance) usize {
 
 /// `document`'s parsed-selector cache, made on first use; null when it has
 /// none to give (the caller parses for the one call).
-pub fn selectorCache(document: *runtime.Instance) ?*@import("selector").SelectorQueryCache {
+pub fn selectorCache(document: *runtime.Instance) ?*SelectorQueryCache {
     const caches = queryCaches(document) orelse return null;
     return &caches.selectors;
 }
@@ -1390,7 +1396,7 @@ pub fn queryContext(document: *runtime.Instance) ?QueryContext {
     // (Document.treeIndexOf, document_internals) - no impl is named.
     const internal = document_state.Registry.get(document) orelse return null;
     const maps = &internal.tree_index;
-    const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(maps);
+    const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(document, maps);
     if (builtin.mode == .debug) if (caches) |c| {
         c.stats.context_reads += 1;
     };

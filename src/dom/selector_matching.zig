@@ -31,6 +31,7 @@ const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
 const query_index = @import("query_index.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
+const CallText = @import("call_text.zig").CallText;
 /// A reader's view of an element's data: its attributes' ids decode with its
 /// Browser's tables (lane nd2 batch 2). Passed by value.
 const ElementData = element_data.View;
@@ -51,6 +52,7 @@ const document_internals = @import("document_internals.zig");
 const invariant = @import("invariant");
 
 const SelectorList = selector.SelectorList;
+const SelectorQueryCache = selector.SelectorQueryCache;
 const ComplexSelector = selector.ComplexSelector;
 const CompoundSelector = selector.CompoundSelector;
 const SimpleSelector = selector.SimpleSelector;
@@ -102,7 +104,7 @@ inline fn querySelectorWith(operands: *AttributeOperands, scope: *runtime.Instan
     const call = DomCall.of(scope_node, scope, true);
     var matcher = call.matcher(scope_node);
     // DOM "scope-match a selectors string" steps 1-2: parse, or throw.
-    var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
+    var parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
     const list = parsed.list();
     const plan = parsed.plan();
@@ -167,7 +169,7 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, allocator: std.mem.
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorAllGeneral(allocator, scope, selectors, out);
     const call = DomCall.of(scope_node, scope, true);
     var matcher = call.matcher(scope_node);
-    var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
+    var parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
     const list = parsed.list();
     const plan = parsed.plan();
@@ -706,10 +708,20 @@ const QueryChain = struct {
 /// document's cache.
 pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return matchesGeneral(element, selectors);
+    return matchesNode(node, element, selectors);
+}
+
+/// `matches` for a direct member: the receiver is a node already, and the
+/// argument a text whose parse is kept beside it.
+pub fn matchesText(element: *const NodeBase, selectors: CallText) Error!bool {
+    return matchesNode(@constCast(element), element.instance(), selectors);
+}
+
+inline fn matchesNode(node: *NodeBase, element: *runtime.Instance, selectors: anytype) Error!bool {
     const call = DomCall.of(node, element, true);
     const matcher = call.matcher(node);
     // Steps 1-2: parse, or throw a SyntaxError.
-    var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
+    var parsed = try Selectors.get(call.caches(), element, selectors);
     defer parsed.deinit();
     if (node.node_type != ELEMENT_NODE) return false;
     // No attribute operands: for one element, looking each name and value
@@ -728,15 +740,23 @@ pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
 /// Parsed through the document's cache.
 pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     @setRuntimeSafety(false);
+    const node = instance_bridge.getNodeBase(element) orelse return closestGeneral(element, selectors);
     var operands: AttributeOperands = undefined;
-    return closestWith(&operands, element, selectors);
+    const found = try closestWith(&operands, node, element, selectors) orelse return null;
+    return instanceOf(found);
 }
 
-inline fn closestWith(operands: *AttributeOperands, element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
-    const node = instance_bridge.getNodeBase(element) orelse return closestGeneral(element, selectors);
+/// `closest` for a direct member, as `matchesText` is `matches`.
+pub fn closestText(element: *const NodeBase, selectors: CallText) Error!?*const NodeBase {
+    @setRuntimeSafety(false);
+    var operands: AttributeOperands = undefined;
+    return closestWith(&operands, @constCast(element), element.instance(), selectors);
+}
+
+inline fn closestWith(operands: *AttributeOperands, node: *NodeBase, element: *runtime.Instance, selectors: anytype) Error!?*NodeBase {
     const call = DomCall.of(node, element, true);
     var matcher = call.matcher(node);
-    var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
+    var parsed = try Selectors.get(call.caches(), element, selectors);
     defer parsed.deinit();
     const list = parsed.list();
     const plan = parsed.plan();
@@ -756,7 +776,7 @@ inline fn closestWith(operands: *AttributeOperands, element: *runtime.Instance, 
             const probe = ClassProbe.of(&matcher, class, call.browser orelse runtime.BrowserScope.ofInstance(call.instance));
             // The call's reader (no reader: Element installed no element
             // data at all, and the general path answers).
-            const reader = matcher.reader orelse return closestGeneral(element, selectors);
+            const reader = matcher.reader orelse return closestByMatcher(node, element, bytesOf(selectors));
             var current: ?*NodeBase = node;
             // The class as an id of the table: two loads and a compare or
             // two an ancestor (lane sel667 round 5, GitHub #689).
@@ -767,7 +787,7 @@ inline fn closestWith(operands: *AttributeOperands, element: *runtime.Instance, 
                     const data = reader.viewOf(candidate);
                     const answer = hasOperand(table, data.classId(), operand) catch matcher.hasClassBytes(data, class.class_name);
                     if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
-                    if (answer) return instanceOf(candidate);
+                    if (answer) return candidate;
                 }
                 return null;
             }
@@ -776,14 +796,14 @@ inline fn closestWith(operands: *AttributeOperands, element: *runtime.Instance, 
                 const data = reader.viewOf(candidate);
                 const answer = probe.matches(&matcher, data);
                 if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
-                if (answer) return instanceOf(candidate);
+                if (answer) return candidate;
             }
         },
         inline else => |payload, kind| {
             var current: ?*NodeBase = node;
             while (current) |candidate| : (current = candidate.parent_node) {
                 if (candidate.node_type != ELEMENT_NODE) continue;
-                if (matcher.testForCall(candidate, list, kind, payload)) return instanceOf(candidate);
+                if (matcher.testForCall(candidate, list, kind, payload)) return candidate;
             }
         },
     }
@@ -897,6 +917,11 @@ fn nodeDocumentOf(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instan
     return document;
 }
 
+/// The bytes of a query's argument: a slice, or a direct member's text.
+inline fn bytesOf(text: anytype) []const u8 {
+    return if (comptime @TypeOf(text) == CallText) text.bytes else text;
+}
+
 /// A query's parsed selector: the one its document keeps for the text
 /// (dom.tree_ordered_map's QueryCaches.selectors: Blink's SelectorQueryCache,
 /// selector_query.cc SelectorQueryCache::Add - 256 per document, keyed by
@@ -904,7 +929,7 @@ fn nodeDocumentOf(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instan
 /// whose teardown began), a parse of this call's own. Parse errors are DOM's
 /// SyntaxError either way, and are never kept.
 const Selectors = union(enum) {
-    kept: *selector.cache.SelectorQueryCache.Entry,
+    kept: *SelectorQueryCache.Entry,
     /// On the heap, so that what every query is handed is a pointer: with
     /// the list and the plan in it, a kept selector's was copied by a call
     /// to memcpy, 50 instructions of every querySelector() and closest().
@@ -912,7 +937,45 @@ const Selectors = union(enum) {
 
     const Own = struct { list: SelectorList, plan: QueryPlan, allocator: std.mem.Allocator };
 
-    fn get(caches: ?*tree_ordered_map.QueryCaches, allocator: std.mem.Allocator, text: []const u8) Error!Selectors {
+    /// The parse of `text`: the bytes of an argument, or a direct member's
+    /// dom.CallText, which keeps the entry beside them (`ofKnown`).
+    inline fn get(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: anytype) Error!Selectors {
+        if (comptime @TypeOf(text) == CallText) {
+            if (caches) |kept_by| if (ofKnown(&kept_by.selectors, text)) |entry| return .{ .kept = entry };
+            return getAndKeep(caches, scope, text);
+        }
+        return getByText(caches, scope, text);
+    }
+
+    /// The entry kept beside `text`, when `cache` is the one it was asked of
+    /// and has freed no entry since (`SelectorQueryCache.stamp`): two loads
+    /// and a compare, where the text's hash, the table's slot and a compare
+    /// of the bytes were 100 to 250 instructions of a call that asks other
+    /// selectors in between (lane sel667 round 6, GitHub #689). Blink's text
+    /// is an AtomicString, so its table compares pointers.
+    inline fn ofKnown(cache: *SelectorQueryCache, text: CallText) ?*SelectorQueryCache.Entry {
+        const entry = text.known.selector orelse return null;
+        if (text.known.selector_stamp != cache.stamp) return null;
+        if (debug_checks) cache.checkKept(entry, text.bytes);
+        return entry;
+    }
+
+    noinline fn getAndKeep(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: CallText) Error!Selectors {
+        const got = try getByText(caches, scope, text.bytes);
+        switch (got) {
+            .kept => |entry| {
+                const stamp = caches.?.selectors.stamp;
+                if (stamp != 0) {
+                    text.known.selector = entry;
+                    text.known.selector_stamp = stamp;
+                }
+            },
+            .own => {},
+        }
+        return got;
+    }
+
+    fn getByText(caches: ?*tree_ordered_map.QueryCaches, scope: *runtime.Instance, text: []const u8) Error!Selectors {
         if (caches) |kept_by| {
             const kept = kept_by.selectors.getOrParseEntry(text) catch |err| return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
@@ -920,6 +983,7 @@ const Selectors = union(enum) {
             };
             return .{ .kept = kept };
         }
+        const allocator = scope.ctx.getAllocator();
         const own = try allocator.create(Own);
         errdefer allocator.destroy(own);
         own.* = .{ .list = try parse(allocator, text), .plan = undefined, .allocator = allocator };
@@ -1734,18 +1798,29 @@ pub noinline fn matchesGeneral(element: *runtime.Instance, selectors: []const u8
 
 /// closest() by the general path.
 pub noinline fn closestGeneral(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
+    const node = instance_bridge.getNodeBase(element) orelse {
+        // No node to walk from; the selector's SyntaxError all the same.
+        var list = try parse(element.ctx.getAllocator(), selectors);
+        list.deinit();
+        return null;
+    };
+    const found = try closestByMatcher(node, element, selectors) orelse return null;
+    return instanceOf(found);
+}
+
+/// `closestGeneral` from `element`'s node.
+noinline fn closestByMatcher(node: *NodeBase, element: *runtime.Instance, selectors: []const u8) Error!?*NodeBase {
     var parse_memory_buffer: [parse_stack_bytes]u8 = undefined;
     var parse_memory: std.heap.BufferFirstAllocator = .init(&parse_memory_buffer, element.ctx.getAllocator());
     var list = try parse(parse_memory.allocator(), selectors);
     defer list.deinit();
-    const node = instance_bridge.getNodeBase(element) orelse return null;
     const matcher = Matcher.initForQuery(node, element);
     // Steps 3-4: "this's inclusive ancestors that are elements, in reverse
     // tree order".
     var current: ?*NodeBase = node;
     while (current) |candidate| : (current = candidate.parent_node) {
         if (candidate.node_type != ELEMENT_NODE) continue;
-        if (matcher.matchesList(.{ .node = candidate }, &list)) return instanceOf(candidate);
+        if (matcher.matchesList(.{ .node = candidate }, &list)) return candidate;
     }
     return null;
 }
