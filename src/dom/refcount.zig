@@ -1273,7 +1273,8 @@ pub fn copiesMade(counts: *DocumentCounts, copies: usize) void {
 /// The copy `node`, just made, is not linked at once: the root of a detached tree of its document.
 pub fn copyStandsAlone(node: *NodeBase, counts: *DocumentCounts) void {
     node.rc_flags.foreign = true;
-    addTo(&counts.foreign_holds, node.subtree_holds, "foreign_holds");
+    // Its creator's reference, and nothing else yet.
+    addTo(&counts.foreign_holds, @intFromBool(node.subtree_holds != 0), "foreign_holds");
     foreignRootJoined(counts);
 }
 
