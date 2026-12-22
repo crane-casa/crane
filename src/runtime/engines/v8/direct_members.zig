@@ -34,10 +34,11 @@
 //! node and has no wrapper yet, `error.AskGeneric` - has it answer false with nothing done, and the caller runs today's
 //! callback from its first step. So every TypeError, realm and wrap is made by the same code as before.
 //!
-//! A node with no wrapper yet is given one by the generic callback's own conversion (binding_plumbing.returnNewWrapper;
-//! lane sel667 round 6, GitHub #689): `document.querySelector('.menu')` is most often asked once, of an element script has
-//! not seen, and a query run again to answer the same is the dearest read there is. Like a string's, that step is the last
-//! thing the call does.
+//! A node with no wrapper yet is given one (lane sel667 round 6, GitHub #689): `document.querySelector('.menu')` is most
+//! often asked once, of an element script has not seen, and a query run again to answer the same is the dearest read there
+//! is. Its wrapper is a copy of its realm's prepared object, made with no bracket around it (`wrapPlainly`, GitHub #650),
+//! or the generic callback's own conversion's, which takes any object (binding_plumbing.returnNewWrapper). Like a string's,
+//! that step is the last thing the call does.
 //!
 //! A member that MAKES a node (`document.createElement('div')`) is direct too, by its type:
 //!
@@ -46,9 +47,11 @@
 //! whose answer is no node's to be null: the node it made, whole, held by its creator's reference, or `error.AskGeneric`
 //! with nothing made. What can say no is asked before it is called (`tryAnswerMade`), and the wrapper is the last thing
 //! the call makes: one that has no memory takes the node with it, and the generic callback throws what it throws. The
-//! wrapper is a copy of its realm's prepared object (plain_node_wrap.zig), whose reference is the creator's, taken over.
-//! It runs outside the bracket too, but the bracket's end is where an agent frees what collections found dead and tells
-//! its engine what its nodes hold: so while anything is owed there the generic callback answers, and pays it.
+//! wrapper's reference is the creator's, taken over.
+//!
+//! What makes an object for script runs outside the bracket too, but the bracket's end is where an agent frees what
+//! collections found dead and tells its engine what its nodes hold: so while anything is owed there (dom_algorithm.
+//! owesAtReturn) neither a node nor a wrapper is made here, and the bracketed code that makes it pays.
 //!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
@@ -200,7 +203,10 @@ pub inline fn answerIndexed(comptime Interface: type, comptime read: anytype, in
     comptime std.debug.assert(@TypeOf(item) == *const runtime.Instance);
     if (item.vtable.counted == null) return .ask_generic;
     const slot = node_wrappers.slotOfInstance(@constCast(item)) orelse return .ask_generic;
-    if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) return .ask_generic;
+    if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) {
+        if (!wrapPlainly(isolate, @constCast(item))) return .ask_generic;
+        invariant.assert(layout.returnPropertyWrapper(info, @ptrCast(slot)), @src());
+    }
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
 }
@@ -285,6 +291,19 @@ fn returnsWrapper(comptime Result: type) bool {
     };
 }
 
+/// Give `instance`, a node with no wrapper yet that a main-world read met, the one that is a copy of its realm's prepared
+/// object. False, with nothing done, when its wrap is more than a copy or something is owed at a binding's return: the
+/// generic conversion's then. Out of line: the read of a node that has its wrapper is the one to be small.
+noinline fn wrapPlainly(isolate: *ffi.Isolate, instance: *runtime.Instance) bool {
+    return !dom_algorithm.owesAtReturn(isolate) and plain_node_wrap.wrap(isolate, instance) != null;
+}
+
+/// `instance`, a node with no wrapper yet whose slot `slot` is, as the call's return value.
+inline fn returnNewNode(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, instance: *runtime.Instance, slot: *const anyopaque) AskGeneric!void {
+    if (wrapPlainly(isolate, instance)) return invariant.assert(layout.returnNodeWrapper(info, slot), @src());
+    if (!binding_plumbing.returnNewWrapper(info, instance)) return error.AskGeneric;
+}
+
 /// The result as the call's return value. Nothing is set for an object with no wrapper yet that is no node.
 inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!void {
     switch (@TypeOf(value)) {
@@ -295,7 +314,7 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
         ?*const NodeBase, ?*NodeBase => {
             const node = value orelse return layout.returnNull(isolate, info);
             if (layout.returnNodeWrapper(info, &node.wrapper)) return;
-            if (!binding_plumbing.returnNewWrapper(info, node.registeredInstance() orelse return error.AskGeneric)) return error.AskGeneric;
+            try returnNewNode(isolate, info, node.registeredInstance() orelse return error.AskGeneric, &node.wrapper);
         },
         // An object of any kind: a node by its own slot, another by its main-world record - but a realm's global, whose
         // record is a box, or one no main-world cache holds, by the generic conversion.
@@ -304,8 +323,7 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
             if (instance.vtable.counted != null) {
                 const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
                 if (layout.returnNodeWrapper(info, @ptrCast(slot))) return;
-                if (!binding_plumbing.returnNewWrapper(info, @constCast(instance))) return error.AskGeneric;
-                return;
+                return returnNewNode(isolate, info, @constCast(instance), @ptrCast(slot));
             }
             const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
             if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
