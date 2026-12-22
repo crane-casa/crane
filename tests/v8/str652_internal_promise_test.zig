@@ -263,10 +263,12 @@ test "resolved with an engine promise, it settles as that one does, in its turns
     try s.start();
     defer s.end();
     try s.script("globalThis.turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); })");
-    // The first round of each makes what the realm keeps for good.
+    // The first rounds fill the realm's pool of reaction functions, one handle
+    // each; from the fourth on the count stands still (24 rounds: 608 bytes).
     var before: usize = 0;
-    for ([_]bool{ true, false, true, false, true, false }, 0..) |fulfils, round| {
-        if (round == 2) before = s.handles();
+    for (0..12) |round| {
+        const fulfils = round % 2 == 0;
+        if (round == 4) before = s.handles();
         var promise: InternalPromise = .init(s.object);
         defer promise.deinit();
         var waited = s.told("waited");

@@ -36,13 +36,13 @@
 //! The agent's thread only, as every engine object. This module keeps no state
 //! of its own.
 
-const std = @import("std");
 const engine = @import("engine");
 const Context = @import("context.zig").Context;
 const Instance = @import("instance.zig").Instance;
 const JSValue = @import("js_value.zig").JSValue;
 const ObjectHold = @import("object_hold.zig").ObjectHold;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
+const invariant = @import("invariant");
 
 pub const InternalPromise = struct {
     /// The object this is a slot of. It outlives this.
@@ -80,7 +80,7 @@ pub const InternalPromise = struct {
     /// on the promise it was has been settled, or is dropped.
     pub fn renew(self: *InternalPromise) void {
         // A job still to run is to react to the promise it was queued for.
-        std.debug.assert(self.jobs == 0);
+        invariant.assert(self.jobs == 0, @src());
         self.deinit();
         self.* = .{ .owner = self.owner };
     }
