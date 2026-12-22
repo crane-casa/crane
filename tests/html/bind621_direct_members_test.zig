@@ -121,7 +121,7 @@ const generic_calls = [_][]const u8{
     "try { el.getAttribute(); } catch (e) { k++; }",
     "try { el.hasAttribute(Symbol()); } catch (e) { k++; }",
     // An attribute to remove, a name to lowercase, a text that is no selector.
-    "el.setAttribute('gone', ''); el.removeAttribute('gone'); if (el.attributes.length === 2) k++;",
+    "el.setAttribute('gone', ''); el.removeAttribute('gone'); if (el.getAttributeNames().length === 2) k++;",
     "el.removeAttribute('NONE'); k++;",
     "try { el.removeAttribute(); } catch (e) { k++; }",
     "try { el.matches('::'); } catch (e) { if (e.name === 'SyntaxError') k++; }",
