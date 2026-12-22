@@ -30,5 +30,10 @@ pub const bound_ms: u64 = 120_000;
 /// Turn `browser`'s event loop until it has no pending work - every task
 /// queued, and what those tasks queued, has run - `bound_ms` at most.
 pub fn settle(browser: *browser_mod.Browser) !void {
-    _ = try browser.runEventLoopUntilIdle(bound_ms);
+    return settleWithin(browser, bound_ms);
+}
+
+/// `settle` with a limit of its own.
+pub fn settleWithin(browser: *browser_mod.Browser, limit_ms: u64) !void {
+    _ = try browser.runEventLoopUntilIdle(limit_ms);
 }
