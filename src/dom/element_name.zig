@@ -565,6 +565,12 @@ pub fn release(scope: *runtime.BrowserScope, record: *const ElementName) void {
     table.release(record);
 }
 
+/// Whether `record`, the name of an element of `scope`'s that stands, is a static one: `release` has nothing to do for it.
+/// False once `scope`'s tables have ended, when no record is read (`release`).
+pub fn isStatic(scope: *runtime.BrowserScope, record: *const ElementName) bool {
+    return scope.existingTable(.element_names, Table) != null and record.is_static;
+}
+
 /// Debug: `scope`'s names are made and freed on its window agent's thread -
 /// the thread whose agent claimed the Browser's DOM memory
 /// (runtime.gc.ExternalMemory.claim, at the agent's start; released at its

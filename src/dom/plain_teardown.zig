@@ -77,6 +77,7 @@ const NodeBase = node_base.NodeBase;
 const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const ElementData = @import("element_data.zig").ElementData;
+const element_name = @import("element_name.zig");
 const ElementStyle = @import("style/root.zig").ElementStyle;
 const instance_bridge = @import("instance_bridge.zig");
 const refcount = @import("refcount.zig");
@@ -357,6 +358,8 @@ pub const Slice = struct {
     /// Where the lone nodes of the last document and type leave their storage (dom.prepared_elements), null for the heap.
     kept_type: ?*const runtime.VTable = null,
     kept_in: ?*runtime.DeadStorage = null,
+    /// The name of the last lone element that held nothing, a static record: no element of it lets go of one.
+    static_name: ?*const element_name.ElementName = null,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -404,7 +407,7 @@ pub const Slice = struct {
         if (builtin.mode == .debug) invariant.assert(node.wrapper.isEmpty() and node.parent_node == null and refusedBy(node).count() == 0, @src());
         self.owe(node, plain);
         self.lone += @intFromBool(node.rc_flags.foreign);
-        releaseContent(node, plain, self.scope);
+        if (!self.holdsNothing(node, plain)) releaseContent(node, plain, self.scope);
         if (instance.vtable != self.kept_type) {
             self.kept_type = instance.vtable;
             self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
@@ -412,6 +415,24 @@ pub const Slice = struct {
         // Its document's next element of the type is written there.
         if (self.kept_in) |storage| if (storage.keep(instance)) return true;
         self.freeNode(instance);
+        return true;
+    }
+
+    /// Whether `node` is an element that holds nothing beside its storage, as most a script makes to look at and drop: no
+    /// style, no attribute, and a name whose record is every element's (`static_name`).
+    inline fn holdsNothing(self: *Slice, node: *const NodeBase, plain: *const Plain) bool {
+        // The Debug audit wants every level's teardown run.
+        if (audits) return false;
+        const fields = switch (plain.content) {
+            .element => |fields| fields,
+            .text => return false,
+        };
+        const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
+        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
+        if (style.* != null or data.attrs != null) return false;
+        if (data.name == self.static_name) return true;
+        if (!element_name.isStatic(self.scope, data.name)) return false;
+        self.static_name = data.name;
         return true;
     }
 
