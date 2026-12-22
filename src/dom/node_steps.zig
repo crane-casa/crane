@@ -367,13 +367,18 @@ const Facts = struct {
     /// never reads the document. A node that names no live document has them all: the step's own
     /// guard then decides.
     inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool, asks: *const Asks) Set {
+        return ofSeen(node, is_connected, is_root, asks, null);
+    }
+
+    /// `of`, for a node whose document's bits are `seen`.
+    inline fn ofSeen(node: *const NodeBase, is_connected: bool, is_root: bool, asks: *const Asks, seen: Seen) Set {
         var bits: Set = 0;
         if (node.node_type == ELEMENT_NODE) bits |= element;
         if (node.node_type == DOCUMENT_NODE) bits |= document;
         if (is_connected) bits |= connected;
         if (is_root) bits |= subtree_root;
         if (node_rare_data.has(node.rare, .nonce)) bits |= nonce;
-        if (asks.document) bits |= ofDocument(node);
+        if (asks.document) bits |= ofDocumentSeen(node, seen);
         return bits | ofAttributes(node, bits, asks);
     }
 
@@ -391,6 +396,15 @@ const Facts = struct {
 inline fn ofDocument(node: *const NodeBase) Facts.Set {
     const document = node.getNodeDocumentConst() orelse return Facts.document_mask;
     return Facts.fromDocument(document.documentBitsConst());
+}
+
+/// The bits of the node document of the nodes a mutation is about, where it has read them (dom.
+/// mutation Around); null where each node is asked for its own.
+pub const Seen = ?NodeBase.DocumentBits;
+
+/// `ofDocument`, of `seen` when it is known.
+inline fn ofDocumentSeen(node: *const NodeBase, seen: Seen) Facts.Set {
+    return if (seen) |bits| Facts.fromDocument(bits) else ofDocument(node);
 }
 
 /// Before or after the node's kind steps.
@@ -674,11 +688,11 @@ pub fn Due(comptime which: SubtreeStep) type {
         /// For the subtree of `node`, which is connected - for a removal, was, by its old parent -
         /// when `connected`. `parent` is the node its kind's child steps would be `parent`'s for:
         /// null where the caller asks for `node`'s descendants alone. `root`: for a removal,
-        /// whether the nodes asked for are the subtree's root.
-        pub inline fn init(node: *const NodeBase, connected: bool, root: bool, parent: ?*const NodeBase) Self {
+        /// whether the nodes asked for are the subtree's root. `seen`: their document's bits.
+        pub inline fn init(node: *const NodeBase, connected: bool, root: bool, parent: ?*const NodeBase, seen: Seen) Self {
             const lists = if (inserting) generic_insertion.read() else generic_removing.read();
             const post = if (inserting) generic_post_connection.read() else {};
-            var shared: Facts.Set = ofDocument(node);
+            var shared: Facts.Set = ofDocumentSeen(node, seen);
             if (connected) shared |= Facts.connected;
             if (root) shared |= Facts.subtree_root;
             // A filter's tests must all pass, so a node with fewer facts passes no other step.
@@ -739,6 +753,60 @@ pub fn Due(comptime which: SubtreeStep) type {
     };
 }
 
+/// `Due.hasStepFor` for one node that is asked for alone: what the nodes of a subtree share is not
+/// worked out, only this node's own facts and the steps they pass. A Debug build asks `Due` too.
+inline fn hasStepAlone(
+    comptime which: SubtreeStep,
+    node: *const NodeBase,
+    connected: bool,
+    root: bool,
+    parent: ?*const NodeBase,
+    attributes: element_data.Attributes,
+    seen: Seen,
+) bool {
+    const answer = stepAlone(which, node, connected, root, parent, attributes, seen);
+    if (auditingNow()) {
+        var due: Due(which) = .init(node, connected, root, parent, seen);
+        invariant.assert(answer == due.hasStepFor(node, attributes), @src());
+    }
+    return answer;
+}
+
+inline fn stepAlone(
+    comptime which: SubtreeStep,
+    node: *const NodeBase,
+    connected: bool,
+    root: bool,
+    parent: ?*const NodeBase,
+    attributes: element_data.Attributes,
+    seen: Seen,
+) bool {
+    const inserting = which == .insertion;
+    if (parent) |p| if (of(p)) |steps| if (Due(which).childStep(steps)) return true;
+    const instance = node.registeredInstance() orelse return true;
+    if (ofInstance(instance)) |steps| {
+        if (if (inserting) steps.insertion != null or steps.post_connection != null else steps.removing != null) return true;
+    }
+    const lists = if (inserting) generic_insertion.read() else generic_removing.read();
+    var facts: Facts.Set = ofDocumentSeen(node, seen);
+    if (connected) facts |= Facts.connected;
+    if (root) facts |= Facts.subtree_root;
+    if (node.node_type == ELEMENT_NODE) facts |= Facts.element;
+    if (node.node_type == DOCUMENT_NODE) facts |= Facts.document;
+    if (node_rare_data.has(node.rare, .nonce)) facts |= Facts.nonce;
+    if (attributes != .none) {
+        facts |= Facts.attributes;
+        const asks = &lists.asks;
+        if (facts & (asks.names_with | Facts.named) == asks.names_with and attributes.mayHaveNamed(node, &asks.names)) facts |= Facts.named;
+    }
+    if (!lists.steps(facts).none()) return true;
+    if (!inserting) return false;
+    // No post-connection step names an attribute today; one that did would take every element
+    // that has any (`Due.genericFor`).
+    if (attributes != .none) facts |= Facts.named;
+    return !generic_post_connection.read().steps(facts).none();
+}
+
 // ============================================================================
 // The dispatch
 // ============================================================================
@@ -775,14 +843,14 @@ inline fn runPhaseTry(list: anytype, steps: Mask, args: anytype) !void {
 /// insertion whose nodes all answer false has no static node list to make (lane ins653 D18), as
 /// Blink keeps the nodes whose InsertedInto returned kInsertionShouldCallDidNotifySubtreeInsertions.
 pub fn runInsertion(node: *NodeBase) bool {
-    return runInsertionFor(node, element_data.Attributes.of(node));
+    return runInsertionFor(node, element_data.Attributes.of(node), null);
 }
 
-/// `runInsertion` for `node`, whose attributes the caller has read (`attributes`).
-pub inline fn runInsertionFor(node: *NodeBase, attributes: element_data.Attributes) bool {
+/// `runInsertion` for `node`, whose attributes the caller has read (`attributes`), and its
+/// document's bits (`seen`).
+pub inline fn runInsertionFor(node: *NodeBase, attributes: element_data.Attributes, seen: Seen) bool {
     // Nearly every node: no step is for it.
-    var due: Due(.insertion) = .init(node, node.is_connected, false, node.parent_node);
-    if (due.hasStepFor(node, attributes)) return runInsertionSteps(node);
+    if (hasStepAlone(.insertion, node, node.is_connected, false, node.parent_node, attributes, seen)) return runInsertionSteps(node);
     if (auditingNow()) invariant.assert(!runInsertionSteps(node), @src());
     return false;
 }
@@ -866,15 +934,15 @@ inline fn insertionStep(node: *NodeBase, facts: Facts.Set, asks: *const Facts.As
 /// descendant too; remove steps 13-14). Whether any acted: one that did may have changed the
 /// tree, so a list of the subtree's descendants taken before is taken again.
 pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) bool {
-    return runRemovingFor(node, old_parent, element_data.Attributes.of(node));
+    return runRemovingFor(node, old_parent, element_data.Attributes.of(node), null);
 }
 
-/// `runRemoving` for `node`, whose attributes the caller has read (`attributes`).
-pub inline fn runRemovingFor(node: *NodeBase, old_parent: ?*NodeBase, attributes: element_data.Attributes) bool {
+/// `runRemoving` for `node`, whose attributes the caller has read (`attributes`), and its
+/// document's bits (`seen`).
+pub inline fn runRemovingFor(node: *NodeBase, old_parent: ?*NodeBase, attributes: element_data.Attributes, seen: Seen) bool {
     // Nearly every node: no step is for it.
     const root = node.parent_node == null;
-    var due: Due(.removing) = .init(node, if (old_parent) |p| connectedNode(p) else false, root, if (root) old_parent else null);
-    if (due.hasStepFor(node, attributes)) return runRemovingSteps(node, old_parent);
+    if (hasStepAlone(.removing, node, if (old_parent) |p| connectedNode(p) else false, root, if (root) old_parent else null, attributes, seen)) return runRemovingSteps(node, old_parent);
     if (auditingNow()) invariant.assert(!runRemovingSteps(node, old_parent), @src());
     return false;
 }
@@ -900,8 +968,13 @@ fn runRemovingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 
 /// DOM children changed steps for `parent`. Whether any acted.
 pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
+    return runChildrenChangedIn(parent, change, null);
+}
+
+/// `runChildrenChanged` for a parent whose document's bits are `seen`.
+pub inline fn runChildrenChangedIn(parent: *NodeBase, change: ChildrenChange, seen: Seen) bool {
     const lists = generic_children_changed.read();
-    const facts = Facts.of(parent, connectedNode(parent), false, &lists.asks);
+    const facts = Facts.ofSeen(parent, connectedNode(parent), false, &lists.asks, seen);
     const generic = lists.steps(facts);
     var acted = runPhase(&lists.before, generic.before, .{ parent, change });
     if (of(parent)) |steps| if (steps.children_changed) |run| {
