@@ -31,10 +31,11 @@
 //!   free is a panic (hardened_malloc's CONFIG_ZERO_ON_FREE +
 //!   CONFIG_WRITE_AFTER_FREE_CHECK, h_malloc.c:485-503);
 //! - THE TASK-SCOPED QUARANTINE: a block freed on the window agent's thread
-//!   while its event loop runs a task is held until the task ends, with
-//!   random eviction past a cap (Chrome's scheduler-loop quarantine,
-//!   scheduler_loop_quarantine.cc:462-518 @ Chromium 5ae98efaacaf; purged at
-//!   each task's end, 541ac7163f78);
+//!   while its event loop runs a task is held until the task ends, or, in a
+//!   task that frees more than the cap, for at least an eighth of the cap's
+//!   later frees (what it promises: `Quarantine`; Chrome's scheduler-loop
+//!   quarantine, scheduler_loop_quarantine.cc:462-518 @ Chromium
+//!   5ae98efaacaf; purged at each task's end, 541ac7163f78);
 //! - THE EMPTY-SPAN CACHE AND DECOMMIT: an emptied span stays committed, and
 //!   is reused first; one empty for `decommit_age_ms` is decommitted when the
 //!   loop is idle (libpas holds small pages 1.5 s on Mac, ad3ad2c6ea70;
@@ -1035,6 +1036,33 @@ const span_frees_kept: usize = 32;
 /// idle/empty Browsers commit 0 external `layout.quarantine` pages (-16 KiB).
 const quarantine_inline_cap: usize = 512;
 
+/// The task-scoped quarantine. WHAT IT PROMISES of a pointer-bearing block (a
+/// State block, an Instance slot, a general objects block) freed on the window
+/// agent's thread while its event loop runs a task:
+///
+/// - IT IS HELD: zeroed (a general block's first 1 KiB), and issued to nobody,
+///   so a stale pointer to it meets no other object. Until the task ends, if
+///   the task frees less than three quarters of the cap (`Config.
+///   quarantine_cap`).
+/// - FOR AT LEAST AN EIGHTH OF THE CAP'S LATER FREES in a task that frees
+///   more. A page that frees a block and allocates at once to get it back,
+///   with a stale pointer to it still in hand, does not, wherever it stands in
+///   the quarantine when it does this.
+/// - AFTER THAT IT LEAVES AT RANDOM, on its own draw, when what is held would
+///   pass seven eighths of the cap (`Engine.pass`): which block comes back,
+///   and when, does not follow from its neighbours or from the order of the
+///   frees.
+/// - WHAT LEAVES EARLY: a block larger than seven eighths of the cap is not
+///   held at all (nor is one larger than the cap in Chromium's); with no
+///   memory left for the list, a block it has no room for; and with none for
+///   the marks of what is old, every held block of a span without them when a
+///   pass comes. The cap holds in each case.
+/// - A DOUBLE FREE IS CAUGHT AT THE CALL throughout: held or let go, the
+///   block's slot is not `allocated`. A write after free is caught when the
+///   block is issued again.
+///
+/// Not held: bytes blocks (they hold no pointer), a block freed on another
+/// thread, and one freed with no task running.
 const Quarantine = struct {
     /// Whether frees on `thread` are held now: while the window agent's
     /// event loop runs a turn (`beginTask` .. `endTask`). Read by every
@@ -4098,9 +4126,16 @@ pub const Engine = struct {
     /// size (scudo/standalone/quarantine.h, GlobalQuarantine::init's MinSize
     /// and recycle, LLVM 40984676bec4), oldest batches first.
     ///
-    /// THE COST: a word of the slot maps is read once for all its slots. One
-    /// draw a block read a cold one each time and - of a word with few blocks
-    /// left - often found an empty slot: 450 to 600 instructions a block.
+    /// WHY NOT ONE BLOCK A FREE. This heap did that until lane parse2, for the
+    /// same randomness and no minimum. With an entry a block it read a cold
+    /// span and a cold word of its slot map at every free past the cap. With
+    /// an entry for a word of blocks it was not uniform either: the draw picked
+    /// an entry and then a slot of it, a word with few blocks left mostly
+    /// showed an empty slot, and after three of those the last entry drawn gave
+    /// a block whatever it had left, so the blocks of nearly empty words - the
+    /// old ones - were let go too soon (A9 of hard1_state_heap_test.zig and G2
+    /// of parse2_held_spans_test.zig were red on it, and are the pass's tests).
+    /// A pass reads each word once for all its slots.
     fn pass(self: *Engine, just_bytes: usize, just: ?HeldSlot, objects_locked: bool) void {
         const q = &self.quarantine;
         const cap = self.config.quarantine_cap;
