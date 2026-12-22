@@ -1,6 +1,7 @@
 # Testing: A -Dtest-file that names no file passes, having run nothing of yours
 
 **Date**: 2026-12-22
+**Status** (2026-12-22, commit 371b4c034, GitHub #761): the cause is fixed. A step that runs test suites now FAILS when `-Dtest-file` names a file none of its suites holds, and says which step does hold it or how the path is written. What stays true is the takeaway: a `-Dtest-filter` pattern that matches nothing still runs nothing and passes, so read the launcher's line for your own file.
 **Lesson**: `zig build test -Dspec=v8 -Dtest-file=foo_test` exits 0 and runs no test of foo_test.zig: the option takes the path from the repo root (`tests/v8/foo_test.zig`), and a value that matches no file selects no file, silently. A green narrowed run counts only when the log shows the launcher's line for your file's own executable (`test_launcher: foo_test: ... PASS n`).
 
 **Why**: `-Dtest-file` is compared with each suite's file paths as the configure walks the test directories. No match leaves every directory suite out and adds nothing in its place, and the steps that do not depend on the selection (the lints, the tools' and the src/ tests) still run and pass. The Build Summary then shows hundreds of steps and thousands of tests, and exit 0.

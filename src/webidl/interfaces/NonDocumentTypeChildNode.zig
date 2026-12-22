@@ -237,6 +237,11 @@ pub const NonDocumentTypeChildNode = struct {
         return result;
     }
 
+    /// Direct members (codegen direct_members.zig): each reads its node and
+    /// nothing else, as a function of the node, which the binding answers with.
+    pub const direct_previousElementSibling = NonDocumentTypeChildNodeImpl.direct_previousElementSibling;
+    pub const direct_nextElementSibling = NonDocumentTypeChildNodeImpl.direct_nextElementSibling;
+
     /// WebIDL [NewObject] operations: a new platform object per call, which
     /// the binding frees itself when it cannot wrap it.
     pub const new_object_operations = .{

@@ -8,9 +8,9 @@
 //!
 //! - ROOT FIRST: the root's teardown (gc.onObjectFreed) frees the child
 //!   under its live wrapper; the child's entry, reached later, is "started"
-//!   and its storage goes back. It went back INLINE, mid-sweep: the slab's
-//!   free list is LIFO, so the next allocation of any type - one a later
-//!   teardown of the same sweep makes - landed in it while a reader of the
+//!   and its storage goes back. It went back INLINE, mid-sweep: the slab
+//!   may hand a freed slot to the next allocation of any type, so one a later
+//!   teardown of the same sweep makes landed in it while a reader of the
 //!   old node could still come (unwrapped1's rule: a slot goes back only
 //!   after the last step that could read it). Now it goes to the teardown,
 //!   which returns it after its last phase.
@@ -151,7 +151,9 @@ fn speakingRootDeinit(instance: *runtime.Instance) void {
             break;
         }
     }
-    // What a later teardown allocates: never a slot a child still names.
+    // What a later teardown allocates: never a slot a child still names. The
+    // slots claimed before go back, so that one returned too early is found.
+    if (runtime.BrowserScope.ofInstance(instance).heapEngine()) |heap| heap.returnClaims() else |_| {}
     if (interfaces.HTMLDivElement.init(testing.allocator, realm.data)) |impostor| {
         if (childIndex(impostor)) |_| seen.child_slot_reused = true;
         seen.impostors[seen.impostor_count] = impostor;

@@ -330,8 +330,55 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
     // not keep would read it after a collection freed it.
     try o.pin.hold(o.instance, stream);
     o.stream.* = stream;
+    body.stream_made = true;
     if (o.kind.made) |made| made(o.instance, stream);
     return stream;
+}
+
+/// Before "clone a body": a body whose stream was made here, and which script
+/// has neither read nor locked, is put back as it was before script asked for
+/// `body`. The clone then copies its bytes - or tees its pipe - and each copy
+/// gets a stream of its own when script asks. The stream script holds stays
+/// locked, as a teed one is, and the next `body` is a new one.
+///
+/// Deviation (docs/deviations.md; GitHub #751, [rulings bst598-34, bst598-35]): "clone a
+/// body" step 1 tees the stream, and Streams' tee settles a cancelled
+/// branch's promise only when the other branch is cancelled too or the body
+/// ends (ReadableByteStreamTee, cancel1Algorithm steps 3-4). Under it `await
+/// copy.body.cancel()` never finishes while nobody reads the other copy.
+/// Chrome 159 and Firefox 161 settle it at once, body read before or not:
+/// they clone below the stream (Blink BodyStreamBuffer::Tee, core/fetch/
+/// body_stream_buffer.cc, unless `made_from_readable_stream_`; Gecko
+/// InternalResponse::Clone's NS_CloneInputStream, dom/fetch/). Safari 27.3
+/// waits for a body still arriving, whose stream it makes and tees
+/// (FetchResponse::clone, Modules/fetch/). A stream script gave keeps the tee
+/// (`cloneStream`), as in all three.
+pub fn takeBackStream(o: Owner) !void {
+    const stream = o.stream.* orelse return;
+    const body = o.body orelse return;
+    if (!body.stream_made) return;
+    const slots = srd.streamOf(stream) orelse return;
+    // An errored stream has its error, which only a tee hands on.
+    if (slots.disturbed or srd.isLocked(slots) or slots.state == .errored) return;
+    // Nothing is queued in a stream nobody has read: its source is pulled
+    // only by a read. Were a chunk there, the tee would give it to both.
+    _ = (try srd.retireByteStream(stream, body, takeBackPipe)) orelse return;
+    body.stream_made = false;
+    o.pin.release(o.instance);
+    o.stream.* = null;
+}
+
+/// What a made stream's source had of `body`. A body of bytes still has them,
+/// and a file-backed one its source; a closed stream's body had nothing left.
+fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
+    const s = source orelse return;
+    if (s.vtable != &PipeStream.vtable) return;
+    const pipe_stream: *PipeStream = @ptrCast(@alignCast(s.ctx.?));
+    const pipe = pipe_stream.pipe orelse return;
+    if (body.data.items.len > 0) return;
+    pipe_stream.pipe = null;
+    pipe.consumer = null;
+    body.pipe = pipe;
 }
 
 /// Fetch §5.3 textStream(), steps 2–6, after the caller's unusable check.
@@ -383,8 +430,9 @@ pub fn isUnusable(o: Owner) bool {
 }
 
 /// "Clone a body", for `clone` - which has cloned the body itself (a pipe
-/// still arriving is teed there): a stream already made is teed too, this
-/// body reading the first branch and the clone the second.
+/// still arriving is teed there): the stream script gave is teed too, this
+/// body reading the first branch and the clone the second. A stream made
+/// here is gone by now (`takeBackStream`).
 pub fn cloneStream(o: Owner, clone: Owner) !void {
     const stream = o.stream.* orelse return;
     const realm = try js.Realm.of(o.instance);

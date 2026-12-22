@@ -768,6 +768,7 @@ pub fn generateMixin(
     const impl_name = try std.fmt.allocPrint(allocator, "{s}Impl", .{mixin_name});
     defer allocator.free(impl_name);
     try writer.writeDelegateFunctions(w, impl_name, type_registry, attrs.items, ops.items, overload_ops.items, .{
+        .definer = mixin_name,
         .same_object_cache = false,
         .reflect_on_element = reflectsOnElement(model, mixin_name),
         .model = model,
@@ -1897,6 +1898,7 @@ fn generateInterfaceFile(
     // Generate delegate functions (ONLY for own attributes/operations, not inherited)
     const type_reg = if (ir) |ir_ptr| &ir_ptr.type_registry else null;
     try writer.writeDelegateFunctions(w, impl_name, type_reg, own_attrs.items, own_ops.items, own_overload_ops.items, .{
+        .definer = interface.name,
         .reflect_on_element = if (ir) |ir_ptr| reflectsOnElement(ir_ptr, interface.name) else false,
         .model = ir,
         .owner = same_object_owner,

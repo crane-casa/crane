@@ -694,6 +694,21 @@ pub fn acquireByobReader(stream_instance: *runtime.Instance) !*runtime.Instance 
     return reader;
 }
 
+/// Lock an untouched byte stream for good and let its source go: for a
+/// native owner that takes back what the source would have enqueued (Fetch
+/// "clone a body", fetch_body.takeBackStream). Null, and nothing changed,
+/// when the stream has a chunk queued or is no byte stream: what is queued is
+/// the stream's alone. `taking` runs on the source (null for a closed stream,
+/// which has none) before it goes. The stream keeps its reader, which nobody
+/// else reaches, so it stays locked.
+pub fn retireByteStream(stream_instance: *runtime.Instance, context: anytype, comptime taking: fn (@TypeOf(context), ?Source) void) !?void {
+    const c = byteControllerOf(streamSlots(stream_instance).controller orelse return null) orelse return null;
+    if (c.queue.len() > 0) return null;
+    _ = try acquireDefaultReader(stream_instance);
+    taking(context, c.source);
+    byteClearAlgorithms(c);
+}
+
 pub fn newReader(ctx: runtime.Context, kind: ReaderKind) !*runtime.Instance {
     const instance = switch (kind) {
         .default => try interfaces.ReadableStreamDefaultReader.init(ctx.allocator, ctx),

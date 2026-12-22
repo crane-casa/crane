@@ -301,7 +301,10 @@ test "Instance.init - a block a larger state dirtied comes back zeroed for the n
     const first = try runtime.Instance.init(allocator, Larger, &larger_vtable, ctx);
     @memset(&first.getState(Larger).bytes, 0xFF);
     const block = first.state;
+    const scope = runtime.BrowserScope.ofInstance(first);
     runtime.Instance.deinit(first);
+    // The class's bucket had claimed the slots after it (heap `Claim`).
+    (try scope.heapEngine()).returnClaims();
 
     const second = try runtime.Instance.init(allocator, Smaller, &smaller_vtable, ctx);
     defer runtime.Instance.deinit(second);

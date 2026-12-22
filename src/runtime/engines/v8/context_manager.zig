@@ -127,6 +127,13 @@ pub const ContextEntry = struct {
     /// (`InterfaceObjects`).
     interface_objects: InterfaceObjects = .{},
 
+    /// The entry is its context's in `Realms.contexts`: set as it goes in,
+    /// cleared the moment `removeContextByKey` takes it out - what `get`
+    /// answers by not finding it. A context keeps its entry's address in its
+    /// embedder data past that (`currentGlobal`): script of an ended realm can
+    /// still run, and a retired entry lives until its agent's end.
+    registered: bool = false,
+
     /// The realm's world (engine.WorldId; protocol_worlds.zig): 0 for every
     /// realm but a world realm, whose global wraps ANOTHER realm's Window -
     /// its main realm's, which frees it. A world realm's end takes the
@@ -486,7 +493,7 @@ pub fn getOrCreateWithExternalEventLoop(
     try reserveRetirement(state);
     state.guard.beforeInsert(&state.contexts);
     try state.contexts.put(state.alloc(), key, entry);
-    markInRealmMap(&entry.runtime_ctx, true);
+    noteRegistered(entry);
 
     return &entry.runtime_ctx;
 }
@@ -621,7 +628,7 @@ pub fn getOrCreateWithIsolate(v8_ctx: *v8.Context, isolate: ?*v8.Isolate, alloca
     try reserveRetirement(state);
     state.guard.beforeInsert(&state.contexts);
     try state.contexts.put(state.alloc(), key, entry);
-    markInRealmMap(&entry.runtime_ctx, true);
+    noteRegistered(entry);
 
     // Return pointer to context data - stable because entry is heap-allocated
     return &entry.runtime_ctx;
@@ -653,6 +660,39 @@ pub fn getByKey(key: usize) ?runtime.Context {
     const state = currentRealms() orelse return null;
     const entry = state.contexts.get(key) orelse return null;
     return &entry.runtime_ctx;
+}
+
+/// What `currentGlobal` found.
+pub const CurrentGlobal = union(enum) {
+    /// `this` is not the current context's global: realm_global.receiverRealm
+    /// says whether it is another realm's.
+    not_current,
+    /// It is, and that realm has ended: no Window, no realm record.
+    ended,
+    /// It is: the realm's entry.
+    realm: *ContextEntry,
+};
+
+/// Step 1 of the Window-receiver rule (realm_global.receiverRealm) for a call:
+/// `this` is the current realm's own global - every contextual call of a
+/// Window member and every `frame.member()` - answered from the context, with
+/// no handle and no lookup (lane bind621, GitHub #621).
+pub inline fn currentGlobal(info: *const v8.FunctionCallbackInfo) CurrentGlobal {
+    const found = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CurrentGlobalEntry(info) orelse return .not_current;
+    const entry: *ContextEntry = @ptrCast(@alignCast(found));
+    if (!entry.registered) return .ended;
+    protocol_agents.countReadPath(info.getIsolate(), "current_global_calls");
+    return .{ .realm = entry };
+}
+
+/// The global object `this` is when it is the current realm's own
+/// (`currentGlobal`); null for any other receiver and for an ended realm's,
+/// which realm_global.globalOfReceiver answers.
+pub inline fn currentGlobalObject(info: *const v8.FunctionCallbackInfo) ?*runtime.Instance {
+    return switch (currentGlobal(info)) {
+        .realm => |entry| globalObjectOf(entry),
+        .not_current, .ended => null,
+    };
 }
 
 /// Is a context with this raw address still registered?
@@ -705,6 +745,14 @@ fn deinitWindow(window: *runtime.Instance) void {
     lifecycle.markCleanupComplete(window);
 }
 
+/// `entry` just went into its agent's realm map: its context names it
+/// (`currentGlobal`), and its wrapper cache is told.
+fn noteRegistered(entry: *ContextEntry) void {
+    entry.registered = true;
+    v8.v8_Context_SetRealmEntry(entry.v8_ctx, entry);
+    markInRealmMap(&entry.runtime_ctx, true);
+}
+
 /// Tell `ctx_data`'s wrapper cache whether its realm is in its agent's realm
 /// map (`Realms.contexts`) - set as the entry goes in, cleared the moment
 /// `removeContextByKey` takes it out. While it is set, a wrap of an object of
@@ -751,6 +799,7 @@ pub fn removeContextByKey(key: usize) void {
         // Out of the map: from here a wrap of this realm's objects finds no
         // wrapper cache, as `get` finds no realm - before the teardown below
         // dismantles the cache (`markInRealmMap`).
+        entry.registered = false;
         markInRealmMap(&entry.runtime_ctx, false);
         // Retire rather than destroy: Instances created in this context are not
         // destroyed below (they go with the slab) and their `ctx` points into
@@ -1427,7 +1476,10 @@ pub fn getWindowForContextId(isolate: *v8.Isolate, id: usize) ?*runtime.Instance
 pub fn globalObjectForContext(v8_ctx: *v8.Context) ?*runtime.Instance {
     const state = currentRealms() orelse return null;
     const raw_addr = v8.v8_Context_GetRawAddress(v8_ctx) orelse return null;
-    const entry = state.contexts.get(@intFromPtr(raw_addr)) orelse return null;
+    return globalObjectOf(state.contexts.get(@intFromPtr(raw_addr)) orelse return null);
+}
+
+fn globalObjectOf(entry: *const ContextEntry) ?*runtime.Instance {
     if (entry.realm) |record| if (record.global_object) |global| return @ptrCast(@alignCast(global));
     return entry.window_instance;
 }

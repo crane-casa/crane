@@ -7,7 +7,7 @@
 //!                  [--iterations=<n>] [--warmup=<n>] [--warmup-ms=<n>] [--settle-ms=<n>] [--port=<n>]
 //!                  [--collected | --pressure] [--max-timeouts=<n>] [--same-commit]
 //!                  [--shared] [--order=rotate|balanced] [--sample-ms=50]
-//!                  [--skip=<engine>:<page> ...]
+//!                  [--skip=<engine>:<page> ...] [--at-once=<n> [--instructions]]
 //!       every engine pinned on every page of the suite, <runs> times, in
 //!       alternating order; the journal is <out>/journal.jsonl. --collected
 //!       (a memory-only pass of a lane's cost pair, never a round): each
@@ -25,7 +25,10 @@
 //!       `check`'s): several `crane` pins, a shared window's tips, each its
 //!       own binary. --order=balanced: each run's order a Williams design
 //!       (runner.Order), as a shared window runs; rotate (the default) as
-//!       every other run
+//!       every other run. --at-once=<n>: a --collected or --pressure pass of
+//!       Crane builds takes n pages side by side (GitHub #752), and so does a
+//!       default pass whose instruction counts alone are read (--instructions,
+//!       GitHub #756); the journal is the one a single worker writes
 //!   perf_bench cost [--default=<dir>] [--memory=<dir>] [--pressure=<dir>] [--bar=<ratio>]
 //!                  [--second=<dir>] [--judge=instructions|confirm|all]
 //!                  [--fences=<tests/perf/fences.tsv>] [--load=<n> | --regime=quiet|loaded]
@@ -61,6 +64,7 @@
 //!                  --out=<dir> [--out-exists=refuse|move-aside]
 //!                  [--tree-head=<file> [--tree-differs=<reason>]]
 //!                  [--steps=D,M,C (or with P)] [--runs=7] [--memory-runs=9] [--round=10]
+//!                  [--memory-at-once=1] [--instructions-at-once=1]
 //!                  [--suite=...] [--root=...] [--only=<text>] [--stop-file=<f> ...]
 //!                  [--load-max=3] [--quiet-wait-s=3600] [--max-timeouts=3]
 //!                  [--check-timeout-s=60] [--any-host] [--same-commit | --same-console] [--dry-run]
@@ -316,7 +320,12 @@ pub fn main(init: std.process.Init) !void {
             .order = parseOrder(args.get("order")),
             // The footprint sampler's period (queue 81's probe: 50, 5, 1).
             .sample_ms = args.int(u32, "sample-ms", 50),
+            // Pages side by side, in a pass that reads memory or instruction
+            // counts alone.
+            .at_once = args.int(u32, "at-once", 1),
+            .instructions_only = args.get("instructions") != null,
         });
+        if (runner.atOnceProblem(r.config)) |why| fail("{s}", .{why});
         const outcome = try r.run();
         // How the run ended, in its exit status: a window script cannot
         // read a journal a STOP file or the guard cut short as a whole one.

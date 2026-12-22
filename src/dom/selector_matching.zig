@@ -112,11 +112,9 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     };
     if (try forEachById(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
     if (try forEachByIndex(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
-    var walk = Walk.init(scope_node);
-    while (walk.next()) |node| {
-        if (matcher.matchesForQuery(node, list, fast)) return instanceOf(node);
-    }
-    return null;
+    if (try forEachByRoots(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
+    try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
+    return if (first) |node| instanceOf(node) else null;
 }
 
 /// DOM querySelectorAll(selectors): every element among `scope`'s
@@ -152,9 +150,64 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     const sink: Sink = .{ .list = out, .allocator = allocator };
     if (try forEachById(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
     if (try forEachByIndex(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
-    var walk = Walk.init(scope_node);
-    while (walk.next()) |node| {
-        if (matcher.matchesForQuery(node, list, fast)) try out.append(allocator, node);
+    const start = out.items.len;
+    if (try forEachByRoots(&matcher, scope_node, list, fast, &sink, Sink.take)) {
+        if (debug_checks) try checkRootsAnswer(allocator, &matcher, scope_node, list, fast, out.items[start..]);
+        return;
+    }
+    try walkMatches(&matcher, scope_node, list, fast, &sink, Sink.take);
+}
+
+/// The tree walk of querySelector and querySelectorAll: each element of
+/// `root`'s descendants in tree order that matches `list` goes to
+/// `take(context, element)`, until it answers false (GitHub #689, lane
+/// sel667 round 4, R4-1). The loop is made once per fast path (`plan.fast`)
+/// with the element's test inline in it: called through matchesForQuery,
+/// the test was an out-of-line call per element with its frame, saved
+/// registers and stack guard - about a fifth of querySelectorAll's
+/// instructions on a 3,600-element tree. The walk yields elements only, so
+/// no node type is tested again. Debug builds ask matchesForQuery as well
+/// and fail on another answer.
+fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    var walk = Walk.init(root);
+    return testEach(matcher, &walk, list, fast, context, take);
+}
+
+/// `walkMatches` over the elements `walk` yields (a `Walk`, a `RootsWalk`).
+fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    const reader = matcher.reader orelse {
+        while (walk.next()) |node| {
+            if (matcher.matchesForQuery(node, list, fast)) if (!try take(context, node)) return;
+        }
+        return;
+    };
+    switch (fast) {
+        .none => while (walk.next()) |node| {
+            if (matcher.matchesList(.{ .node = node }, list)) if (!try take(context, node)) return;
+        },
+        .all => while (walk.next()) |node| {
+            if (!try take(context, node)) return;
+        },
+        inline .filtered, .tag, .class, .id, .attribute => |payload, kind| while (walk.next()) |node| {
+            const data = reader.viewOf(node);
+            const ok = switch (kind) {
+                .filtered => matcher.passesFilter(data, payload) and matcher.matchesFiltered(node, &list.selectors[0], data),
+                .tag => matcher.matchesType(data, payload.name, payload.lower_name, .any),
+                .class => matcher.hasClass(data, payload),
+                .id => matcher.idIs(data, payload),
+                .attribute => matcher.matchesAttribute(data, payload),
+                .none, .all => @compileError("walkMatches answers .none and .all in their own loops"),
+            };
+            if (debug_checks) {
+                // Without the query's :has() cache, whose counts a test reads
+                // (tests/html/has2_query_cache_test.zig).
+                var checker = matcher.*;
+                checker.has_cache = null;
+                if (ok != checker.matchesForQuery(node, list, fast))
+                    invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
+            }
+            if (ok) if (!try take(context, node)) return;
+        },
     }
 }
 
@@ -555,10 +608,7 @@ fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const Sele
     if (isDescendant(id_node, scope_node)) {
         start = if (plan.sibling) id_node.parent_node.? else id_node;
     }
-    var walk = Walk.init(start);
-    while (walk.next()) |node| {
-        if (matcher.matchesForQuery(node, list, fast) and !try take(context, node)) return true;
-    }
+    try walkMatches(matcher, start, list, fast, context, take);
     return true;
 }
 
@@ -617,6 +667,134 @@ fn forEachByIndex(matcher: *const Matcher, scope_node: *NodeBase, list: *const S
 /// The most index candidates an element's query (not the document's) tests
 /// before it walks its own subtree instead.
 const max_scoped_candidates = 64;
+
+/// The roots path of querySelector and querySelectorAll (lane sel667 round
+/// 4, GitHub #689): a document query whose subject compound has nothing the
+/// index keys (`article .items > li span`) finds its candidates in the
+/// subtrees of the elements an ANCESTOR compound needs. Walking from the
+/// subject leftward through descendant and child combinators only, the
+/// first compound with a class or an attribute name the index lists
+/// (`IndexPlan.applies`) is matched by an ancestor of every match, so every
+/// match is a descendant of an element in that requirement's list - which
+/// the index makes at the second ask of a tree version, as it does for a
+/// subject's (`forEachByIndex`). Those subtrees are walked in tree order,
+/// each once: a root inside another root's subtree is passed over, its
+/// elements walked with the outer one (`RootsWalk`), so the answer is in
+/// tree order and no element is tested twice. Each element is tested by the
+/// query walk's own inline test (`testEach`), so the answer is the general
+/// walk's (tests/dom/sel667_query_roots_test.zig compares them; Debug
+/// builds compare querySelectorAll's answer with the plain walk's too).
+///
+/// The engines (read for the design): Blink's SelectorQuery took the
+/// elements with the nearest such class as traverse roots before its 2025
+/// rewrite (FindTraverseRootsAndExecute over a ClassElementList, walked
+/// again at every query), and since then searches forward from the root
+/// compound by compound, skipping subtrees whose Bloom filter of class and
+/// attribute hashes lacks the query's (selector_query.cc ExecuteSearch,
+/// CouldMatchFilter). Gecko skips subtrees by the same kind of filter
+/// (dom_apis.rs) and WebKit narrows by an ancestor's ID only
+/// (SelectorQuery.cpp filterRootById). Crane has no per-element filters -
+/// the insertion and attribute steps would keep them, which cost 1.5-8.5% on
+/// the DOM mutation rows ([ruling qperf1-10]) - and its index lists are
+/// kept for the tree version, so a page queried again and again reads the
+/// roots instead of walking for them.
+///
+/// The whole document only (the scope is the Document): from an element, an
+/// ancestor of the scope could match the compound, and then every element
+/// of the scope's subtree is a candidate; such queries walk. False when the
+/// path does not apply - one complex selector, not relative, with such a
+/// compound - or no list is made yet, and the caller walks. Neither does it
+/// apply after a mutation, which drops the index (GitHub #566).
+fn forEachByRoots(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+    if (list.selectors.len != 1) return false;
+    const complex = &list.selectors[0];
+    if (complex.is_relative) return false;
+    const document = matcher.document orelse return false;
+    const document_node = instance_bridge.getNodeBase(document) orelse return false;
+    if (scope_node != document_node) return false;
+    const compound = rootCompound(complex, matcher) orelse return false;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    var plan: IndexPlan = .{};
+    switch (plan.read(compound, matcher, scope)) {
+        .none => return false,
+        // A requirement no element has: no ancestor matches the compound,
+        // so nothing matches.
+        .nothing => return true,
+        .some => {},
+    }
+    const index = tree_ordered_map.queryIndex(document) orelse return false;
+    const roots = plan.candidates(index, document_node, scope) orelse return false;
+    var walk: RootsWalk = .init(roots);
+    try testEach(matcher, &walk, list, fast, context, take);
+    return true;
+}
+
+/// The compound nearest the subject, left of a descendant or child
+/// combinator with no sibling combinator between it and the subject, that
+/// has a requirement the index lists; null when there is none. A compound
+/// left of a sibling combinator matches an element beside the match's
+/// ancestor, not above it.
+fn rootCompound(complex: *const ComplexSelector, matcher: *const Matcher) ?*const CompoundSelector {
+    // Each pair's combinator is the one right of its compound.
+    for (complex.combinators) |*pair| {
+        switch (pair.combinator) {
+            .Descendant, .Child => {},
+            .NextSibling, .SubsequentSibling => return null,
+        }
+        if (IndexPlan.applies(&pair.compound, matcher)) return &pair.compound;
+    }
+    return null;
+}
+
+/// The element descendants of a tree-ordered list of roots, in tree order:
+/// each root's subtree in turn (`Walk`), passing over a root its walk
+/// reaches - a root inside another's subtree, whose elements that walk
+/// yields - so each element comes once.
+const RootsWalk = struct {
+    roots: query_index.Candidates.Iterator,
+    /// The next root not yet walked or reached.
+    pending: ?*NodeBase,
+    walk: ?Walk = null,
+
+    fn init(candidates: query_index.Candidates) RootsWalk {
+        var roots = candidates.iterator();
+        const first = roots.next();
+        return .{ .roots = roots, .pending = first };
+    }
+
+    fn next(self: *RootsWalk) ?*NodeBase {
+        while (true) {
+            if (self.walk) |*walk| {
+                if (walk.next()) |node| {
+                    // A root inside this subtree: walked with it.
+                    if (node == self.pending) self.pending = self.roots.next();
+                    return node;
+                }
+                self.walk = null;
+            }
+            const root = self.pending orelse return null;
+            self.pending = self.roots.next();
+            self.walk = Walk.init(root);
+        }
+    }
+};
+
+/// Debug: the roots path's answer, `taken`, is the plain walk's.
+fn checkRootsAnswer(allocator: std.mem.Allocator, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, taken: []const *NodeBase) error{OutOfMemory}!void {
+    var walked: std.ArrayList(*NodeBase) = .empty;
+    defer walked.deinit(allocator);
+    const Sink = struct {
+        list: *std.ArrayList(*NodeBase),
+        allocator: std.mem.Allocator,
+        fn take(self: *const @This(), node: *NodeBase) error{OutOfMemory}!bool {
+            try self.list.append(self.allocator, node);
+            return true;
+        }
+    };
+    const sink: Sink = .{ .list = &walked, .allocator = allocator };
+    try walkMatches(matcher, scope_node, list, fast, &sink, Sink.take);
+    if (!std.mem.eql(*NodeBase, walked.items, taken)) invariant.fail(@src(), "the roots path answered otherwise than the plain walk");
+}
 
 /// The subject compound's requirements the index answers (at most
 /// `query_index.max_keys`): each a list's key and, for an exact value every
@@ -863,7 +1041,25 @@ pub const StateReads = struct {
     /// complex selectors whose combinators the match walked in the easy loop
     /// (`Matcher.matchCombinatorsEasy`); void in every other build.
     easy_chains: if (debug_checks) usize else void = if (debug_checks) 0 else {},
+    /// Lane sel667 (GitHub #667, [ruling sel667-23]): the match read more
+    /// than the names, classes, IDs, attributes and link states of the
+    /// element and its ancestors - its path (style/match_sharing.zig). An
+    /// allowlist: every pseudo-class sets it but the few
+    /// `recordPseudoClassRead` names, and every sibling combinator does.
+    beyond_path: bool = false,
+    /// Debug builds: the structure and :has() marks the match set that were
+    /// not set before (`recordStructure`, `recordHas`, `recordHostHas`).
+    new_marks: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 };
+
+/// Set a mark a style match leaves for the invalidation, counting a new one
+/// in Debug builds.
+inline fn mark(reads: *StateReads, flag: anytype) void {
+    if (debug_checks) if (!flag.*) {
+        reads.new_marks += 1;
+    };
+    flag.* = true;
+}
 
 /// The :has() results of one extent in which no element's tree, attributes
 /// or states can change (GitHub #622): a document's style update and every
@@ -1260,6 +1456,20 @@ pub const HasCache = struct {
 /// matching loop keeps the code it had (tests/perf's dom.query-selector-all).
 noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: PseudoClassKind) void {
     switch (kind) {
+        // Decided by the path alone (match_sharing.zig): the document
+        // element is the one whose parent is the document; a link is an
+        // element whose name and attributes make it one; the logical
+        // combinations record what their arguments read. Nothing here
+        // leaves a mark.
+        .Root, .Is, .Where, .Not, .Link, .AnyLink => return,
+        // Matches nothing, but where DevTools forces it on an element.
+        .Visited => {
+            reads.beyond_path = reads.beyond_path or inspector_probes.active();
+            return;
+        },
+        else => reads.beyond_path = true,
+    }
+    switch (kind) {
         .Focus, .FocusWithin, .FocusVisible => reads.any_focus = true,
         .Hover => reads.any_hover = true,
         .Active => reads.any_active = true,
@@ -1267,20 +1477,20 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
         // The tree reads (Blink's SelectorChecker::CheckPseudoClass:
         // SetChildrenAffectedByFirstChildRules and the rest on the parent,
         // SetStyleAffectedByEmpty on the element).
-        .FirstChild => recordStructure(node, .first_child),
-        .LastChild => recordStructure(node, .last_child),
+        .FirstChild => recordStructure(reads, node, .first_child),
+        .LastChild => recordStructure(reads, node, .last_child),
         .OnlyChild => {
-            recordStructure(node, .first_child);
-            recordStructure(node, .last_child);
+            recordStructure(reads, node, .first_child);
+            recordStructure(reads, node, .last_child);
         },
-        .FirstOfType, .NthChild, .NthOfType => recordStructure(node, .forward),
-        .LastOfType, .NthLastChild, .NthLastOfType => recordStructure(node, .backward),
+        .FirstOfType, .NthChild, .NthOfType => recordStructure(reads, node, .forward),
+        .LastOfType, .NthLastChild, .NthLastOfType => recordStructure(reads, node, .backward),
         .OnlyOfType => {
-            recordStructure(node, .forward);
-            recordStructure(node, .backward);
+            recordStructure(reads, node, .forward);
+            recordStructure(reads, node, .backward);
         },
-        .Empty => recordStructure(node, .empty),
-        .Has => |list| recordHas(node, list, reads.non_subject != 0),
+        .Empty => recordStructure(reads, node, .empty),
+        .Has => |list| recordHas(reads, node, list, reads.non_subject != 0),
         else => {},
     }
 }
@@ -1296,18 +1506,18 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
 /// (invalidation.walkHasAnchors) passes over it - one whose state could not
 /// be made here caches no style either, and its parent, styled before it,
 /// has a state to take the sibling flag.
-noinline fn recordHas(node: *NodeBase, list: *const SelectorList, non_subject: bool) void {
+noinline fn recordHas(reads: *StateReads, node: *NodeBase, list: *const SelectorList, non_subject: bool) void {
     if (node.node_type != ELEMENT_NODE) return;
     const element = instanceOf(node) orelse return;
     const state = element_style.of(element) orelse return;
-    if (non_subject) state.structure.has_non_subject_anchor = true else state.structure.has_anchor = true;
+    if (non_subject) mark(reads, &state.structure.has_non_subject_anchor) else mark(reads, &state.structure.has_anchor);
     for (list.selectors) |*relative| switch (relative.initial_combinator orelse .Descendant) {
         .NextSibling, .SubsequentSibling => {
             const parent = node.parent_node orelse return;
             const holder = if (parent.node_type == ELEMENT_NODE) parent else if (isShadowRoot(parent)) hostOf(parent) orelse return else return;
             const holder_element = instanceOf(holder) orelse return;
             const holder_state = element_style.of(holder_element) orelse return;
-            holder_state.structure.sibling_has_anchors = true;
+            mark(reads, &holder_state.structure.sibling_has_anchors);
             return;
         },
         .Descendant, .Child => {},
@@ -1316,21 +1526,27 @@ noinline fn recordHas(node: *NodeBase, list: *const SelectorList, non_subject: b
 
 /// A featureless shadow host's :host:has() (matchesHostHas), whose
 /// arguments read the host's shadow tree: the host is its anchor - taken as
-/// both kinds, as the compound's position is not followed here.
-noinline fn recordHostHas(host: *NodeBase) void {
+/// both kinds, as the compound's position is not followed here. No read
+/// beyond the path to note: a host, and an element of a shadow tree, takes
+/// no recorded match (style/match_sharing.zig).
+noinline fn recordHostHas(reads: *StateReads, host: *NodeBase) void {
     if (host.node_type != ELEMENT_NODE) return;
     const element = instanceOf(host) orelse return;
     const state = element_style.of(element) orelse return;
-    state.structure.has_anchor = true;
-    state.structure.has_non_subject_anchor = true;
+    mark(reads, &state.structure.has_anchor);
+    mark(reads, &state.structure.has_non_subject_anchor);
 }
 
 /// A style match's sibling combinator from `subject` (`matchCombinators`).
-noinline fn recordAdjacent(subject: Subject, combinator: Combinator) void {
+noinline fn recordAdjacent(reads: *StateReads, subject: Subject, combinator: Combinator) void {
+    switch (combinator) {
+        .NextSibling, .SubsequentSibling => reads.beyond_path = true,
+        .Child, .Descendant => {},
+    }
     if (subject.featureless) return;
     switch (combinator) {
-        .NextSibling => recordStructure(subject.node, .direct_adjacent),
-        .SubsequentSibling => recordStructure(subject.node, .indirect_adjacent),
+        .NextSibling => recordStructure(reads, subject.node, .direct_adjacent),
+        .SubsequentSibling => recordStructure(reads, subject.node, .indirect_adjacent),
         .Child, .Descendant => {},
     }
 }
@@ -1346,7 +1562,7 @@ const StructureRead = enum { first_child, last_child, forward, backward, direct_
 /// when none can be made the flag is lost, and the child-list invalidation
 /// leaves every change under an element with no style state to the whole
 /// document (invalidation.childListChanged).
-noinline fn recordStructure(node: *NodeBase, read: StructureRead) void {
+noinline fn recordStructure(reads: *StateReads, node: *NodeBase, read: StructureRead) void {
     const target = if (read == .empty) node else node.parent_node orelse return;
     // A Document's or a shadow root's children: the invalidation never
     // handles changes there.
@@ -1354,13 +1570,13 @@ noinline fn recordStructure(node: *NodeBase, read: StructureRead) void {
     const element = instanceOf(target) orelse return;
     const state = element_style.of(element) orelse return;
     switch (read) {
-        .first_child => state.structure.first_child = true,
-        .last_child => state.structure.last_child = true,
-        .forward => state.structure.forward = true,
-        .backward => state.structure.backward = true,
-        .direct_adjacent => state.structure.direct_adjacent = true,
-        .indirect_adjacent => state.structure.indirect_adjacent = true,
-        .empty => state.structure.empty = true,
+        .first_child => mark(reads, &state.structure.first_child),
+        .last_child => mark(reads, &state.structure.last_child),
+        .forward => mark(reads, &state.structure.forward),
+        .backward => mark(reads, &state.structure.backward),
+        .direct_adjacent => mark(reads, &state.structure.direct_adjacent),
+        .indirect_adjacent => mark(reads, &state.structure.indirect_adjacent),
+        .empty => mark(reads, &state.structure.empty),
     }
 }
 
@@ -2437,7 +2653,7 @@ const Matcher = struct {
         // IndirectAdjacentRules). Here, once per subject, and out of line:
         // a query's loop keeps the code it had (tests/perf's
         // dom.query-selector-all).
-        if (self.state_reads != null) recordAdjacent(subject, combinator);
+        if (self.state_reads) |reads| recordAdjacent(reads, subject, combinator);
         var candidate = self.relatedElement(combinator, subject) orelse return candidateNotFound(combinator);
         while (true) {
             const result = self.matchChain(complex, index + 1, candidate);
@@ -2610,7 +2826,7 @@ const Matcher = struct {
                 // (css/selectors/featureless-006.html: Chrome and Firefox).
                 .Not => |list| !self.matchesList(subject, list),
                 .Has => |list| blk: {
-                    if (self.state_reads != null) recordHostHas(subject.node);
+                    if (self.state_reads) |reads| recordHostHas(reads, subject.node);
                     // Through the open HasCache, as matchesSimple's :has().
                     if (self.has_cache) |cache| {
                         const shadow = self.treeShadow() orelse break :blk false;

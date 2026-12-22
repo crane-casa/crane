@@ -123,11 +123,12 @@ fn styleEngages() !void {
     try page.run(
         \\document.head.innerHTML = '<style>.wrap span { margin-top: 1px } .wrap > p > span { padding-top: 1px }</style>';
         \\let html = '<div class="wrap">';
-        \\for (let i = 0; i < 100; i++) html += '<p><span>' + i + '</span></p>';
+        \\for (let i = 0; i < 100; i++) html += '<p class="r' + i + '"><span>' + i + '</span></p>';
         \\document.body.innerHTML = html + '</div>';
         \\document.body.innerText;
     );
-    // Each span: the two rules' combinators, walked by the easy loop.
+    // Each span - of a path of its own, so none takes another's match
+    // (match_sharing) -: the two rules' combinators, walked by the easy loop.
     const chains = try easyChains(page);
     if (chains < 200) std.debug.print("easy chains: {d}\n", .{chains});
     try std.testing.expect(chains >= 200);

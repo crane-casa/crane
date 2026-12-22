@@ -1,0 +1,59 @@
+// The V8 constants v8_layout.zig reads a binding call with (lane bind621, GitHub #621).
+//
+// ONE list, read twice. v8_wrapper.cpp includes this file and checks every value against V8's own headers with a
+// static_assert, so a V8 whose layout moved does not compile; v8_layout.zig embeds this file and takes the values from
+// it at comptime, so the Zig side has no copy of a number to keep in step. A static_assert holds a number, not its
+// meaning: v8_layout.zig says, read by read, which header function it repeats, and in every build with Debug modules -
+// the unit tests, the bug-finding WPT run - it compares each answer with that function's own.
+//
+//   CRANE_V8_FRAME(name, value, constant)     a constant of FunctionCallbackInfo's private frame enum
+//                                             (v8-function-callback.h, "Frame block")
+//   CRANE_V8_LAYOUT(name, value, expression)  any other constant expression over V8's public headers
+//
+// One entry a line; `value` is a decimal or 0x integer.
+
+// v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
+CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
+CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)
+CRANE_V8_FRAME(return_value_index, 6, kReturnValueIndex)
+CRANE_V8_FRAME(receiver_index, 9, kReceiverIndex)
+CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
+
+// v8-internal.h, Internals: "IsolateData layout guarantees", byte offsets from the Isolate.
+CRANE_V8_LAYOUT(isolate_embedder_data_offset, 0x2b0, internal::Internals::kIsolateEmbedderDataOffset)
+CRANE_V8_LAYOUT(isolate_embedder_data_slots, 4, internal::Internals::kNumIsolateDataSlots)
+CRANE_V8_LAYOUT(isolate_cpp_heap_pointer_table_offset, 0x2f8, internal::Internals::kIsolateCppHeapPointerTableOffset + internal::Internals::kExternalEntityTableBasePointerOffset)
+CRANE_V8_LAYOUT(isolate_roots_offset, 0x398, internal::Internals::kIsolateRootsOffset)
+
+// v8-internal.h, Internals: the roots the API names.
+CRANE_V8_LAYOUT(undefined_root_index, 0, internal::Internals::kUndefinedValueRootIndex)
+CRANE_V8_LAYOUT(null_root_index, 2, internal::Internals::kNullValueRootIndex)
+CRANE_V8_LAYOUT(true_root_index, 3, internal::Internals::kTrueValueRootIndex)
+CRANE_V8_LAYOUT(false_root_index, 4, internal::Internals::kFalseValueRootIndex)
+
+// v8-internal.h: tagged values. A heap object's address has the low bit set; a Smi is its value shifted.
+CRANE_V8_LAYOUT(heap_object_tag, 1, internal::kHeapObjectTag)
+CRANE_V8_LAYOUT(heap_object_tag_mask, 3, internal::kHeapObjectTagMask)
+CRANE_V8_LAYOUT(smi_shift, 1, internal::kSmiTagSize + internal::kSmiShiftSize)
+CRANE_V8_LAYOUT(smi_tag, 0, internal::kSmiTag)
+CRANE_V8_LAYOUT(smi_value_bits, 31, internal::kSmiValueSize)
+CRANE_V8_LAYOUT(tagged_field_size, 4, internal::kApiTaggedSize)
+CRANE_V8_LAYOUT(cage_base_alignment, 0x100000000, internal::kPtrComprCageBaseAlignment)
+
+// v8-internal.h, Internals: an object's map, and the map's instance type.
+CRANE_V8_LAYOUT(object_map_offset, 0, internal::Internals::kHeapObjectMapOffset)
+CRANE_V8_LAYOUT(map_instance_type_offset, 8, internal::Internals::kMapInstanceTypeOffset)
+CRANE_V8_LAYOUT(js_special_api_object_type, 0x410, internal::Internals::kJSSpecialApiObjectType)
+CRANE_V8_LAYOUT(first_js_api_object_type, 0x422, internal::Internals::kFirstJSApiObjectType)
+CRANE_V8_LAYOUT(last_js_api_object_type, 0x80a, internal::Internals::kLastJSApiObjectType)
+
+// v8-sandbox.h, ReadCppHeapPointerField, and v8-internal.h: the pointer Object::Wrap gives an API object.
+CRANE_V8_LAYOUT(object_cpp_heap_pointer_offset, 12, internal::Internals::kJSObjectHeaderSize)
+CRANE_V8_LAYOUT(cpp_heap_pointer_index_shift, 6, internal::kExternalPointerIndexShift)
+CRANE_V8_LAYOUT(cpp_heap_pointer_tag_shift, 1, internal::kCppHeapPointerTagShift)
+CRANE_V8_LAYOUT(cpp_heap_pointer_payload_shift, 16, internal::kCppHeapPointerPayloadShift)
+CRANE_V8_LAYOUT(cpp_heap_pointer_handle_size, 4, sizeof(internal::CppHeapPointerHandle))
+
+// v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
+CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
+CRANE_V8_LAYOUT(node_anchor_slot_offset, 8, kNodeAnchorSlotOffset)

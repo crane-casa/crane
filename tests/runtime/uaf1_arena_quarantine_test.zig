@@ -30,13 +30,14 @@ fn bugFindingScope(scope: *runtime.BrowserScope) !*heap.Engine {
     return engine;
 }
 
-test "outside a task nothing is held: a freed block goes to the next request of its class" {
+test "outside a task nothing is held: a freed block goes to its class's next claim" {
     var scope = runtime.BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try scope.heapEngine();
     const block = try scope.arena.createRaw(112, 8);
     scope.arena.destroyRaw(block, 112, 8);
     try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_bytes);
+    engine.returnClaims();
     const again = try scope.arena.createRaw(112, 8);
     try testing.expectEqual(block, again);
     scope.arena.destroyRaw(again, 112, 8);
@@ -68,6 +69,7 @@ test "a poisoning heap poisons to the end of the class, and writes nothing else 
     @memset(block[0..held], 0x11);
     scope.arena.destroyRaw(block, 100, 8);
     for (block[0..held]) |byte| try testing.expectEqual(ArenaAllocator.poison_byte, byte);
+    (try scope.heapEngine()).returnClaims();
     try testing.expectEqual(block, try scope.arena.createRaw(100, 8));
     scope.arena.destroyRaw(block, 100, 8);
 }
@@ -111,10 +113,9 @@ test "the quarantine ends with the task: every held block is free again, lowest 
     try testing.expect(engine.isQuarantined(first) and engine.isQuarantined(second));
     engine.endTask();
     try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_bytes);
-    // Not the last block freed: the purge releases the held blocks in the
-    // order they were held (second, then first) into their bucket's
-    // magazine, as production's does (audit report-B M3), and the magazine
-    // reissues the purge's last - here the lower address.
+    // Not the last block freed: the purge gives the held blocks back to
+    // their span, and the bucket's next claim issues the lowest first.
+    engine.returnClaims();
     const lower = @min(@intFromPtr(first), @intFromPtr(second));
     const again = try scope.arena.createRaw(112, 8);
     try testing.expectEqual(lower, @intFromPtr(again));
@@ -152,6 +153,7 @@ test "a write after the free is caught when the block is issued again, in the po
     // A write through a pointer kept past the free - a node's owner word,
     // at +64.
     block[64] = 0;
+    engine.returnClaims();
     const again = try scope.arena.createRaw(112, 8);
     try testing.expectEqual(block, again);
     try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());

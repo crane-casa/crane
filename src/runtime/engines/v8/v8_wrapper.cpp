@@ -3872,6 +3872,90 @@ class NodeAnchor final : public CraneWrappable {
 static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, its registry index and its roots: 24 bytes");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
 
+// ----------------------------------------------------------------------------
+// v8_layout.h: what v8_layout.zig reads and writes of a binding call without
+// calling here (lane bind621, GitHub #621). This block is that file's C++
+// half: every constant it uses checked against V8's headers, the build
+// configuration its reads assume, and - for builds whose Zig is Debug - the
+// API's own answers, which each read is compared with.
+// ----------------------------------------------------------------------------
+
+#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
+#error "v8_layout.zig reads compressed tagged fields in one shared cage"
+#endif
+#if !defined(V8_ENABLE_SANDBOX)
+#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
+#endif
+#if V8_STATIC_ROOTS_BOOL
+#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
+#endif
+#if defined(V8_MAP_PACKING)
+#error "v8_layout.zig reads a map word as the map's address"
+#endif
+#if defined(V8_ENABLE_DIRECT_HANDLE)
+#error "v8_layout.zig reads a TracedReference as the address of its handle"
+#endif
+
+/// Where a NodeAnchor keeps its node's slot. The class is not standard-layout
+/// (it has a vptr), so the language only conditionally supports offsetof on
+/// it; clang does, for a class with no virtual base.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
+#pragma clang diagnostic pop
+
+/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
+/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
+/// so each is checked by one: `Name` only keeps the instantiations apart.
+extern "C++" {
+template <typename Name, int kActual, int kExpected>
+struct V8FrameConstant {
+    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo frame index moved; v8_layout.zig reads the call's frame with it");
+};
+#define CRANE_V8_FRAME(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_LAYOUT(name, value, expression) \
+    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
+                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
+#include "v8_layout.h"
+#undef CRANE_V8_FRAME
+#undef CRANE_V8_LAYOUT
+}  // extern "C++"
+
+/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
+/// comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
+    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
+}
+
+/// The tagged value in the call's return slot, as GetReturnValue reads it.
+/// Debug comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
+    Local<Value> value = (*info)[index];
+    if (!value->IsInt32()) return false;
+    *out = value.As<Int32>()->Value();
+    return true;
+}
+
+/// Whether the call's return value is what a v8_layout.zig setter just put
+/// there (its ReturnKind). Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
+    Local<Value> value = info->GetReturnValue().Get();
+    switch (kind) {
+        case 0: return value->IsUndefined();
+        case 1: return value->IsNull();
+        case 2: return value->IsTrue();
+        case 3: return value->IsFalse();
+        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
+        default: return false;
+    }
+}
+
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
 /// with: a holder of nodes' (crane_tags::kHolderAnchor) and every other's
 /// (crane_tags::kPlatformAnchor); the binding unwraps under both
@@ -9928,10 +10012,14 @@ enum CraneContextSlot : int {
     /// and the one for those with one.
     kLegacyProxyHandlerIndex,
     kLegacyProxyNamedSetterHandlerIndex,
+    /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
+    /// lane bind621), an aligned pointer.
+    kRealmEntryIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5,
-              "a context's embedder-data slots are 1..5, one user each");
+                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5 &&
+                  kRealmEntryIndex == 6,
+              "a context's embedder-data slots are 1..6, one user each");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -9967,6 +10055,19 @@ void* v8_Context_GetRawAddress(Global<Context>* context_handle) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     return CraneContextIdOf(context_handle->Get(isolate));
+}
+
+/// Record `entry` as `context_handle`'s realm in Crane's registry
+/// (context_manager.ContextEntry), for v8_FunctionCallbackInfo_CurrentGlobalEntry
+/// to read with no lookup. BORROWED: the registry owns it, keeps it until its
+/// agent's end - after the last script of the context - and marks it when the
+/// realm ends. Nothing while a snapshot is being built: a snapshot must not
+/// carry pointer embedder data.
+void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
+    if (g_snapshot_mode) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13739,19 +13840,22 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
     return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
 }
 
-// FunctionCallbackInfo - when This() is the current context's global, the
-// context's Crane id (CraneContextIdOf: the key of Crane's realm registry,
-// context_manager.getByKey); 0 for any other receiver. A natively bound Window
-// operation's commonest receiver (page_realm's timers, called contextually or
-// as `frame.setTimeout`: V8 enters the function's creation context, whose
-// global that frame's WindowProxy is). An ID, NOT AN ALLOCATION, as the getter
-// fast path above: Locals only, in the callback's own HandleScope.
-uintptr_t v8_FunctionCallbackInfo_ContextIdIfThisIsCurrentGlobal(const FunctionCallbackInfo<Value>* info) {
+// FunctionCallbackInfo - when This() is the current context's global, that
+// context's realm (v8_Context_SetRealmEntry's `entry`); null for any other
+// receiver, and in a context no realm was registered for. A Window member's
+// commonest receiver: V8 enters the function's creation context, whose global
+// a contextual call's and `frame.setTimeout`'s WindowProxy is (lane bind621,
+// GitHub #621; context_manager.currentGlobal, step 1 of realm_global.
+// receiverRealm's rule). Blink reads its realm the same way, ScriptState from
+// the context's embedder data. Not an allocation: the registry's own pointer.
+// Locals only, in the callback's own HandleScope. `==` of two Locals is
+// identity: the same object.
+void* v8_FunctionCallbackInfo_CurrentGlobalEntry(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    if (context.IsEmpty()) return 0;
-    if (!info->This()->StrictEquals(context->Global())) return 0;
-    return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+    if (context.IsEmpty() || info->This() != context->Global()) return nullptr;
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
+    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
 }
 
 // FunctionCallbackInfo - set a primitive return value straight into the

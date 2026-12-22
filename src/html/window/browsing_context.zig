@@ -609,6 +609,15 @@ pub const BrowsingContext = struct {
     /// or null while it has reported none (the platform's `screenInfo`
     /// answers then). html.screen_info reads it, under a host's override.
     reported_screen: ?@import("platform").ScreenInfo = null,
+    /// The media values a top-level traversable's active document last built
+    /// for its style reads, and the stamp they are valid for (webidl
+    /// Document's styleMediaValues; GitHub #598 round 2). Dropped when
+    /// another Window becomes active. Null for a child navigable, whose
+    /// documents build theirs on every read.
+    kept_media: ?@import("dom").kept_media.KeptMedia = null,
+    /// The style reads that took `kept_media`: counted in Debug only, for the
+    /// tests that see the fast path engage; no product code reads it.
+    kept_media_reads: if (@import("builtin").mode == .debug) u64 else void = if (@import("builtin").mode == .debug) 0 else {},
     /// A child navigable on its initial about:blank whose main world a host
     /// (CDP's Runtime) has not announced yet: the first script to reach its
     /// Window - its container's contentWindow/contentDocument, window[i],
@@ -1295,14 +1304,18 @@ pub const BrowsingContext = struct {
     /// - window: The associated Window instance (runtime.Instance pointer)
     pub fn setActiveDocument(self: *BrowsingContext, doc: InstancePtr, window: InstancePtr) void {
         self.active_document = doc;
-        self.active_window = window;
-        self.activityChanged();
+        self.setActiveWindow(window);
     }
 
     /// Set only the active window for this browsing context
     /// Per HTML spec §7.3, every browsing context has an associated Window.
     /// This is called when creating a Window before the Document is ready.
     pub fn setActiveWindow(self: *BrowsingContext, window: InstancePtr) void {
+        // Media values are read through the active Window (its innerWidth
+        // answers its own size while the tab has no viewport), so another
+        // one's documents build theirs. Dropped every time: a new Window can
+        // be made at the address the old one was freed from.
+        self.kept_media = null;
         self.active_window = window;
         self.activityChanged();
     }

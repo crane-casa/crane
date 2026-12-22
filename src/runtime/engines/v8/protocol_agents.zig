@@ -224,6 +224,12 @@ pub const ReadPathCounts = struct {
     /// listener's, a microtask's, an observer's - where the generic path
     /// entered three realms and made a Global for each.
     callback_one_call_invokes: u64 = 0,
+    /// GitHub #621: the members answered from the node alone, with no
+    /// DOM-algorithm bracket (direct_members.zig).
+    direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #621: the Window members' receivers found in their own context
+    /// (context_manager.currentGlobal), with no handle and no lookup.
+    current_global_calls: DebugCount = debug_zero,
     /// Lane evt657 round 3: one-call invokes whose callback realm was the
     /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
     /// own frame - no realm id read and no context lookup of their own.
@@ -256,6 +262,11 @@ pub const ReadPathCounts = struct {
     /// every count of them is under a comptime `builtin.mode == .debug`.
     pub const DebugCount = if (builtin.mode == .debug) u64 else void;
     const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};
+
+    /// A Debug count as a diagnostics counter's value: 0 outside Debug.
+    pub fn valueOf(count: DebugCount) i64 {
+        return if (builtin.mode == .debug) @intCast(count) else 0;
+    }
 };
 
 comptime {
@@ -871,12 +882,11 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
 /// until the agent's record goes - through the agent's end, while its realms
 /// end; null for an isolate createAgent did not make. They allocate with the
 /// agent's allocator unless a test chose another (context_manager.
-/// useAllocator). Called on the agent's own thread only.
+/// useAllocator). Called on the agent's own thread only - with no lock where
+/// that thread has the isolate entered, which every lookup by context has
+/// (`ownRecordOf`; lane bind621).
 pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
-    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.realms;
 }
 
@@ -2273,7 +2283,9 @@ pub fn queueAgentMicrotask(realm: Context, steps: engine.RealmSteps, data: ?*any
 ///   unless a walk holds the agent's teardowns, when they wait for its end or
 ///   the next turn (engine.deferTeardowns). What the teardown let go of is
 ///   V8's to collect at its next collection, as what a Blink finalizer lets
-///   go of is.
+///   go of is. Last, every wrapper cache of the agent forgets the bursts its
+///   map was kept large for and brings it down to what it holds
+///   (wrapper_cache.memoryPressure) - inside a DOM algorithm too.
 /// Inside a DOM algorithm (a getter a binding's conversion ran, a callback a
 /// native algorithm invoked), `.critical` collects and runs nothing it found
 /// dead: no finalizer - a frame below may hold the object - no checkpoint -
@@ -2293,6 +2305,9 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);
+            // Last, whichever way the notice ends: the wrapper caches' maps
+            // follow what the collection left (wrapper_cache.memoryPressure).
+            defer @import("wrapper_cache.zig").memoryPressure(entered.isolate);
             if (deferredTeardownOf(entered.isolate)) |queue| {
                 if (queue.oweRequestedCollection()) {
                     ffi.v8_Isolate_MemoryPressureNotificationOwing(entered.isolate, .critical);

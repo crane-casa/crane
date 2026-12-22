@@ -19,49 +19,21 @@
 //!
 //! Every case runs twice: FORCED - the later conversion drops the object and
 //! calls TestUtils.gc() - and NATURAL - it drops the object and allocates
-//! until the engine has run two full collections of its own, counted by
-//! `fullCollections()`, a probe of the engine's diagnostic counters. The
-//! natural case checks that the collections happened, so it never passes for
-//! want of one.
+//! until the engine has run two full collections of its own
+//! (natural_collection.zig). The natural case checks that the collections
+//! happened, so it never passes for want of one.
 //!
 //! tests/html is one executable: the engine may already be started.
 
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
-const runtime = @import("runtime");
-const engine = @import("engine");
 const loop_settle = @import("loop_settle.zig");
+const natural_collection = @import("natural_collection.zig");
 
 const page_url = "http://seq1-gc.test/page.html";
 
-/// The page's script: `collectByAllocating()` allocates until the engine has
-/// run two full collections by itself (1 MiB ArrayBuffers, whose backing
-/// stores the engine counts toward its next collection), and leaves the
-/// number it saw in `collectedHere`. The bound only turns a collector that
-/// never runs into a failure (`collectedHere` under 2), never a pass.
-const page_html =
-    \\<!doctype html><script>
-    \\globalThis.collectedHere = 0;
-    \\globalThis.collectByAllocating = function () {
-    \\  const start = fullCollections();
-    \\  let junk = null;
-    \\  for (let i = 0; i < 100000 && fullCollections() < start + 2; i++) junk = [new ArrayBuffer(1 << 20), { i }];
-    \\  junk = null;
-    \\  collectedHere = fullCollections() - start;
-    \\};
-    \\</script>
-;
-
-/// The engine's full collections so far, for the page (`fullCollections()`).
-fn fullCollections(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
-    const counters = engine.diagnosticCounters(testing.allocator) catch return error.OutOfMemory;
-    defer testing.allocator.free(counters);
-    for (counters) |counter| {
-        if (std.mem.eql(u8, counter.name, "full_gc_count")) return runtime.JSValue.fromNumber(@floatFromInt(counter.value));
-    }
-    return error.OperationFailed;
-}
+const page_html = "<!doctype html><script>" ++ natural_collection.script ++ "</script>";
 
 /// What the later conversion runs once it has dropped the object.
 const Collection = enum {
@@ -87,11 +59,11 @@ const Collection = enum {
     }
 };
 
-/// A page with the probe: `probe` is BORROWED by the realm until the
-/// Browser ends, so the Page outlives `browser.deinit()`.
+/// A page with the probes: they are BORROWED by the realm until the Browser
+/// ends, so the Page outlives `browser.deinit()`.
 const Page = struct {
     browser: *browser_mod.Browser,
-    probe: engine.BuiltinFunction = .{ .steps = fullCollections, .data = null },
+    probes: natural_collection.Probes = .{},
 
     fn open(self: *Page) !void {
         try self.browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
@@ -100,7 +72,7 @@ const Page = struct {
         try loop_settle.settle(self.browser);
         // After the load: it gave the page the realm script runs in.
         const realm = self.browser.getRealm() orelse return error.NoRealm;
-        try engine.defineBuiltinFunction(realm, "fullCollections", 0, &self.probe);
+        try self.probes.define(realm);
     }
 
     /// `body` with each `$GC` replaced by `collection`'s script and each
