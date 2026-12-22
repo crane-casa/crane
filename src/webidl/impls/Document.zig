@@ -511,16 +511,13 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     owner_internal.is_template_owner_document = true;
     owner_internal.doc_type = internal.doc_type;
     owner_internal.scripting_enabled = false;
-    // The document keeps it from its wrapper - the edge first (lane
-    // traceerr1): a failed one is undone by the errdefer above, before the
-    // document names it.
-    try engine.traceChildChecked(document, owner, .{ .name = "template owner document" });
     rare.template_owner_document = owner;
     rare.template_owner_generation = runtime.SlabAllocator.generationOf(owner);
     // The document holds its template contents owner document counted
     // (refcount step 5i, H-RC8-DOC-TEMPLATE; WebKit's Document keeps
     // m_templateDocument as a RefPtr<Document>), taking its born reference
-    // over, until its own teardown (deinitOwn).
+    // over, until its own teardown (deinitOwn), and names it to the collector
+    // (dom.document_state InternalState.traceHeldNodes).
     if (@import("dom").instance_bridge.getNodeBase(@ptrCast(owner))) |base| {
         @import("dom").refcount.holderRef(base);
         @import("dom").refcount.takeOverCreatorReference(base);
@@ -952,7 +949,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
                 census.alone,
             });
         }
-        engine.forgetTracedChild(instance, .{ .name = "template owner document" });
         // The template contents owner document outlives this document's
         // counted reference on it only as long as something else holds it
         // or a node of it: the counts free it (refcount step 7). Its nodes

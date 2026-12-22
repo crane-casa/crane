@@ -537,14 +537,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         // a node its tree's teardown frees, or at the realm's end - and the
         // shadow root must go on working as a DocumentFragment. Its `host`
         // then answers InvalidStateError (ShadowRoot.get_host).
-        //
-        // Every hand-out's owner ends its edge (rare_data.keptEndHandOut,
-        // lane mem1). Today this finds nothing: attachShadow's second edge,
-        // the shadow root's to its host, wraps a host script never wrapped
-        // (a declarative shadow root's), which draws the waiting edge at
-        // once (tests/html/mem1_kept_edge_teardown_test.zig pins that the
-        // shadow root goes with such a host).
-        rare_data.keptEndHandOut(internal.rareHolder().*, .shadow_root, instance);
+        // (tests/html/mem1_kept_edge_teardown_test.zig pins that the shadow
+        // root goes with a host script never wrapped.)
         rare_data.keptRelease(internal.rareHolder(), .shadow_root, forgetHost);
         if (rare_data.get(internal.rareHolder().*, .references) != null) dom.element_references.State.releaseUnwrapped(instance);
         // The NamedNodeMap's edge (`get_attributes`), here and not in
@@ -3325,9 +3319,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     const shadow_root = try dom.custom_elements.createShadow(instance, init_data, registry);
 
     // Step 13: "Set element's shadow root to shadow." The element keeps it
-    // for its whole life - nothing else does - by an edge from its wrapper,
-    // which script holds: it is calling this. In place, through the holder
-    // read now (making the shadow root may have grown the block).
+    // for its whole life, natively. In place, through the holder read now
+    // (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
     // The node's shadow host bit, the slot steps' fast-path guard
     // (NodeBase.is_shadow_host), and its document's, which every mutation in
@@ -3339,18 +3332,15 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
     dom.shadow_hosts.attached(instance, shadow_root);
-    // Fails with the attach done (lane traceerr1): the shadow root is the
-    // element's, and the walk keeps its wrapper with its host's tree.
-    try rare_data.keptHandOut(internal.rareHolder(), .shadow_root, instance, shadow_root);
-    // And the shadow root keeps its host, whose `host` it answers for its
-    // whole life: script routinely holds only the shadow root
-    // (`document.createElement("div").attachShadow(...)`). Blink traces it
-    // (Node::Trace visits parent_or_shadow_host_node_), WebKit's shadow root
-    // keeps its host. An edge each way, so the pair keep each other while
-    // script holds either and go together once it holds neither. Drawn
-    // second: until the host's edge above, nothing kept the shadow root's
-    // new wrapper.
-    try engine.traceChildChecked(shadow_root, instance, .{ .name = "host" });
+    // The two keep each other from here on: script routinely holds only the
+    // shadow root (`document.createElement("div").attachShadow(...)`), whose
+    // `host` answers for its whole life. They are one host-including tree,
+    // which a hold on any node of it keeps (docs/refcount-design.md 1.4), and
+    // whose wrappers the collector's walk names from any of them
+    // (dom.wrapper_tracing) - Blink traces it (Node::Trace visits
+    // parent_or_shadow_host_node_), WebKit's shadow root keeps its host. An
+    // edge each way between their wrappers did it before the walk (GitHub
+    // #785), and wrapped both for a declarative shadow root nobody had seen.
 
     return shadow_root;
 }
