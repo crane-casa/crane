@@ -296,6 +296,12 @@ fn StorageOf(comptime Kind: type) type {
             self.room = room;
         }
 
+        /// Another slice of the safe point `open` began is about to free objects its collection found dead: they join the
+        /// others. (Stubbed: begun anew.)
+        pub fn openMore(self: *Self) void {
+            self.open(self.room);
+        }
+
         /// `inst`, of this type and torn down, stays here; false when its storage has to go back to the heap.
         pub inline fn keep(self: *Self, inst: *Instance) bool {
             if (self.room == 0) return false;
