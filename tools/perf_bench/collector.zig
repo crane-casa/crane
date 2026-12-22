@@ -139,13 +139,15 @@ pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const j
             .{ .name = "branch_misses", .value = f(d.branch_misses) },
             .{ .name = "l1d_misses", .value = f(d.l1d_misses) },
             .{ .name = "task_clock_ms", .value = journal.roundUs(f(d.task_clock_ns) / 1e6) },
-            // Named by where it came from: the launch's own counter, or
-            // /proc's live threads where the host refused the kernel event.
-            .{ .name = if (d.context_switches_counted) "context_switches" else "context_switches_proc", .value = f(d.context_switches) },
             .{ .name = "page_faults", .value = f(d.page_faults) },
             .{ .name = "user_ms", .value = journal.roundUs(f(d.user_ns) / 1e6) },
             .{ .name = "system_ms", .value = journal.roundUs(f(d.system_ns) / 1e6) },
         });
+        // Named by where it came from: the launch's own counter, or /proc's
+        // live threads where the host refused the kernel event. Left out when
+        // a thread that ended made /proc's sum fall: 0 would say that no
+        // thread left a CPU.
+        if (d.context_switches) |n| try out.append(arena, .{ .name = if (d.context_switches_counted) "context_switches" else "context_switches_proc", .value = f(n) });
         if (d.hw_enabled_ns > 0) try out.append(arena, .{ .name = "pmu_running_share", .value = @round(f(d.hw_running_ns) / f(d.hw_enabled_ns) * 1e4) / 1e4 });
     }
     return out.items;
@@ -741,6 +743,21 @@ test "#692: a Linux timed record carries the six counters and the OS's waiting c
     counted.context_switches_counted = true;
     try testing.expect(counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, counted) }, "context_switches") != null);
     try testing.expectEqual(@as(?f64, 0.8333), counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, d) }, "pmu_running_share"));
+}
+
+test "#806: a record says nothing of the context switches when a thread that ended left /proc's sum lower than it was" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{"dom.a"} } };
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &linuxReading(20_000_000, 15_000_000, 1000, 50, .{ .instructions = 1_000_000 }));
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1000, .wall_ms = &.{5.0} }, 330, &linuxReading(50_000_000, 40_000_000, 1300, 31, .{ .instructions = 41_000_000 }));
+    const r = c.records.items[0];
+    try journal.validate(r);
+    try testing.expectEqual(@as(?f64, null), counterOf(r, "context_switches_proc"));
+    try testing.expectEqual(@as(?f64, null), counterOf(r, "context_switches"));
+    // The figures beside it are what they are.
+    try testing.expectEqual(@as(?f64, 300), counterOf(r, "page_faults"));
 }
 
 test "#692: a macOS timed record's counters are what they were - none of the launch's" {

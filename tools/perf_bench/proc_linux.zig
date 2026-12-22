@@ -335,20 +335,27 @@ const Switches = struct {
 
     fn add(self: *Switches, name: []const u8) void {
         const tid = pidOfName(name) orelse return;
-        var path_buf: [96]u8 = undefined;
-        var buf: [4096]u8 = undefined;
-        const path = pathZ(&path_buf, "/proc/{d}/task/{d}/status", .{ self.pid, tid }) orelse return;
-        const text = readFile(path, &buf) orelse return;
-        self.total += parseSwitches(text) orelse 0;
+        self.total += threadSwitches(self.pid, tid) orelse 0;
     }
 };
 
-/// The context switches of `pid`'s live threads, summed: /proc keeps them per
-/// thread, and a thread that ended is gone from it - so this is the reading
-/// where the launch's own counter is refused (kernel.perf_event_paranoid 2;
-/// perf_event_linux.zig `Kind.context_switches`), a lower bound across a
-/// thread's end. Read only at a mark (proc.Reading.take with counters), never
-/// by the 50 ms sampler: one file a thread.
+/// The context switches of one thread of `pid` since it started; null once
+/// it has ended. It never goes down.
+fn threadSwitches(pid: i32, tid: i32) ?u64 {
+    var path_buf: [96]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    const path = pathZ(&path_buf, "/proc/{d}/task/{d}/status", .{ pid, tid }) orelse return null;
+    return parseSwitches(readFile(path, &buf) orelse return null);
+}
+
+/// The context switches of `pid`'s live threads, summed: the reading where
+/// the launch's own counter is refused (kernel.perf_event_paranoid 2;
+/// perf_event_linux.zig `Kind.context_switches`). /proc keeps them per
+/// thread and drops a thread that ended with its whole count, so a later sum
+/// can be the LOWER one. The difference of two sums is a lower bound, and no
+/// figure at all when it is negative (proc.Reading.since, GitHub #806). Read
+/// only at a mark (proc.Reading.take with counters), never by the 50 ms
+/// sampler: one file a thread.
 pub fn contextSwitches(pid: i32) u64 {
     var path_buf: [64]u8 = undefined;
     const tasks_path = pathZ(&path_buf, "/proc/{d}/task", .{pid}) orelse return 0;
@@ -406,12 +413,21 @@ test "a /proc file is read to its end, though its size reads 0; this process's c
     const meminfo = readFile("/proc/meminfo", &buf) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.startsWith(u8, meminfo, "MemTotal:"));
     try testing.expectEqual(@as(?[]u8, null), readFile("/proc/no-such-file-perf", &buf));
-    // #692: this process's live threads' context switches, read from their
-    // /proc status files: a sleep leaves the CPU, a voluntary switch.
+    // #692: a thread's context switches, read from its /proc status file: a
+    // sleep leaves the CPU, a voluntary switch. The test asks its own thread,
+    // whose count only grows: the sum over the process falls when a thread
+    // of the test's Io ends between the readings (#806).
     const me: i32 = @intCast(std.c.getpid());
-    const before = contextSwitches(me);
-    try std.Io.sleep(testing.io, .fromMilliseconds(2), .awake);
-    try testing.expect(contextSwitches(me) > before);
+    const own: i32 = @intCast(std.os.linux.gettid());
+    const before = threadSwitches(me, own) orelse return error.TestUnexpectedResult;
+    const nap: std.os.linux.timespec = .{ .sec = 0, .nsec = 2 * std.time.ns_per_ms };
+    _ = std.os.linux.nanosleep(&nap, null);
+    const after = threadSwitches(me, own) orelse return error.TestUnexpectedResult;
+    try testing.expect(after > before);
+    // The process's sum has this thread's in it, whatever the others do.
+    try testing.expect(contextSwitches(me) >= after);
+    // A thread that is not there has none.
+    try testing.expectEqual(@as(?u64, null), threadSwitches(me, std.math.maxInt(i32)));
 }
 
 test "a stat line: the fields are counted from the last parenthesis, whatever the name holds" {
