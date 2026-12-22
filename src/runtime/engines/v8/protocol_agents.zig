@@ -2252,7 +2252,9 @@ pub fn queueAgentMicrotask(realm: Context, steps: engine.RealmSteps, data: ?*any
 ///   unless a walk holds the agent's teardowns, when they wait for its end or
 ///   the next turn (engine.deferTeardowns). What the teardown let go of is
 ///   V8's to collect at its next collection, as what a Blink finalizer lets
-///   go of is.
+///   go of is. Last, every wrapper cache of the agent forgets the bursts its
+///   map was kept large for and brings it down to what it holds
+///   (wrapper_cache.memoryPressure) - inside a DOM algorithm too.
 /// Inside a DOM algorithm (a getter a binding's conversion ran, a callback a
 /// native algorithm invoked), `.critical` collects and runs nothing it found
 /// dead: no finalizer - a frame below may hold the object - no checkpoint -
@@ -2272,6 +2274,9 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);
+            // Last, whichever way the notice ends: the wrapper caches' maps
+            // follow what the collection left (wrapper_cache.memoryPressure).
+            defer @import("wrapper_cache.zig").memoryPressure(entered.isolate);
             if (deferredTeardownOf(entered.isolate)) |queue| {
                 if (queue.oweRequestedCollection()) {
                     ffi.v8_Isolate_MemoryPressureNotificationOwing(entered.isolate, .critical);
