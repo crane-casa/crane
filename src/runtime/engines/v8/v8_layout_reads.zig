@@ -1,0 +1,335 @@
+//! A binding call's own words, read where V8 put them (lane bind621, GitHub #621).
+//!
+//! V8 calls an API function with a `FunctionCallbackInfo`: a view of the call's stack frame. Its accessors - the
+//! isolate, the argument count, an argument, `this`, the return value - are V8_INLINE functions of V8's public headers,
+//! one load or store each, and so are `Isolate::GetData` and `Object::Unwrap`. Blink's generated getters inline all of
+//! them: `node.nodeType`'s callback in Chrome 160 is 24 instructions, with no call. Crane's bindings are Zig, and each
+//! accessor was a C function of v8_wrapper.cpp: a call, a return, the arguments shuffled for it, and - Zig compiles the
+//! C++ with its undefined-behaviour checks on - a null, an alignment and an overflow check for every pointer the
+//! headers add up. `node.nodeType` spent 297 instructions outside V8 on that and what surrounds it.
+//!
+//! So this file reads the same words the same way, in Zig, where the compiler can inline them. It decides nothing: each
+//! function here repeats ONE header function of the pinned V8, named beside it, step for step.
+//!
+//! What keeps it true to V8:
+//! - every constant is v8_layout.h's, and v8_wrapper.cpp checks each against V8's headers with a static_assert: a V8
+//!   whose layout moved does not compile (as Blink would be recompiled);
+//! - a static_assert holds a number, not its meaning. In a build with Debug modules - every unit test, and the
+//!   bug-finding WPT run - each read is compared with the C++ API's own answer (`compared`), and a difference is a
+//!   panic. tests/v8/bind621_layout_test.zig calls every reader with each kind of value it can meet.
+//!
+//! The configuration these reads assume - pointer compression in one shared cage, no static roots, no packed maps,
+//! indirect handles - is checked where the constants are (v8_wrapper.cpp, "v8_layout.h").
+//!
+//! Handles: none. Every function here reads or writes a word of the live call's frame, or of the isolate. A tagged value
+//! (`Tagged`) it answers is a raw address: valid until the next thing that can collect, and never kept.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
+const ffi = @import("ffi.zig");
+
+const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
+const Isolate = ffi.Isolate;
+
+/// A tagged value as V8's handles and frame slots hold it - `internal::Address`: a Smi, or a heap object's full
+/// (uncompressed) address with its tag bit.
+pub const Tagged = usize;
+
+/// Compare every read with the C++ API's answer. Every build whose engine module is Debug.
+pub const compared = builtin.mode == .debug;
+
+/// The constant `name` of v8_layout.h.
+fn constant(comptime name: []const u8) comptime_int {
+    @setEvalBranchQuota(2_000_000);
+    comptime {
+        const source = @embedFile("v8_layout.h");
+        const key = "(" ++ name ++ ", ";
+        const at = std.mem.indexOf(u8, source, key) orelse @compileError("v8_layout.h has no constant " ++ name);
+        const rest = source[at + key.len ..];
+        const end = std.mem.indexOfScalar(u8, rest, ',') orelse @compileError("v8_layout.h: no value for " ++ name);
+        return std.fmt.parseInt(u64, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
+    }
+}
+
+/// The range of a Smi: `PlatformSmiTagging::IsValidSmi`.
+const Smi = @Int(.signed, constant("smi_value_bits"));
+
+comptime {
+    // A Smi's tag bits are zero, so a Smi is its value shifted and nothing else (`IntegralToSmi`).
+    if (constant("smi_tag") != 0) @compileError("a Smi carries a tag: v8_layout.zig smiOf must add it");
+    if (constant("tagged_field_size") != @sizeOf(u32)) @compileError("tagged fields are not compressed");
+    if (constant("cpp_heap_pointer_handle_size") != @sizeOf(u32)) @compileError("a CppHeapPointerHandle is not 32 bits");
+    if (constant("cage_base_alignment") != 1 << 32) @compileError("the cage base is not the upper half of an address");
+}
+
+/// A node's wrapper slot (engine.NodeWrapperSlot, a field of its NodeBase), as the anchor that holds its address types it.
+/// One word: the address of the V8 handle that holds the wrapper, null when there is none.
+pub const NodeSlot = extern struct { handle: ?*const Tagged };
+
+/// What an argument of type `Node?` is, as far as this file can tell.
+pub const NodeArgument = union(enum) {
+    /// null or undefined (WebIDL 3.2.19, a nullable type's conversion).
+    none,
+    /// A node's own wrapper: the node's wrapper slot.
+    slot: *NodeSlot,
+    /// Anything else, a missing argument too: the generic conversion's to answer.
+    other,
+};
+
+/// What `v8_FunctionCallbackInfo_DebugReturnIs` compares the return slot with.
+pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 3, integer = 4 };
+
+/// A layout with one constant a word out of place, for bind621_layout_test.zig: what these reads would give on a V8 that
+/// moved it, had the static_assert not stopped the build. The comparison then says so in `noticed` instead of panicking.
+pub const Moved = struct { constant: []const u8, noticed: *bool };
+
+/// The reads; the adapter's are v8_layout.zig's, with nothing moved.
+pub fn Reads(comptime moved: ?Moved) type {
+    return struct {
+        /// The constant `name`, where this layout has it.
+        fn placed(comptime name: []const u8) comptime_int {
+            comptime {
+                const value = constant(name);
+                const out_of_place = if (moved) |one| std.mem.eql(u8, one.constant, name) else false;
+                if (!out_of_place) return value;
+                return value + (if (std.mem.endsWith(u8, name, "_index")) 1 else @sizeOf(Tagged));
+            }
+        }
+
+        /// Each comparison's verdict: a difference is a panic.
+        inline fn agree(same: bool, src: std.builtin.SourceLocation) void {
+            if (comptime moved) |one| {
+                if (!same) one.noticed.* = true;
+            } else invariant.assert(same, src);
+        }
+
+        const argc_index = placed("argc_index");
+        const isolate_index = placed("isolate_index");
+        const return_value_index = placed("return_value_index");
+        const receiver_index = placed("receiver_index");
+        const first_argument_index = placed("first_argument_index");
+
+        const smi_shift = placed("smi_shift");
+        const heap_object_tag = placed("heap_object_tag");
+
+        // ============================================================================
+        // Words
+        // ============================================================================
+
+        /// `info`'s frame: FunctionCallbackInfo's `values_`, the V8 stack frame it is a view of. Slots, not values: a collection
+        /// rewrites them, so each use reads its slot again.
+        inline fn frameOf(info: *const FunctionCallbackInfo) [*]align(1) Tagged {
+            return @ptrCast(@constCast(info));
+        }
+
+        /// The `T` that V8 - or v8_wrapper.cpp - keeps `offset` bytes after `address`.
+        ///
+        /// V8's headers add these addresses up and read them, and ask nothing of them first. A plain Zig pointer is asked twice
+        /// at every step of a ReleaseSafe build - that it is not null, that it is aligned - which was 28 of the 79 instructions
+        /// of `node.nodeType`'s callback, so the read is typed as what it is: of an address that is another program's word.
+        /// Nothing decides less for it: what may be read is the tag's and the type's to say, a zero address faults at the read,
+        /// and a build with Debug modules asks both questions. A pointer read as one - `load(*Isolate, ...)` - is typed, and
+        /// used like any other.
+        inline fn load(comptime T: type, address: usize, offset: usize) T {
+            const word = address +% offset;
+            if (comptime compared and moved == null) invariant.assert(word != 0 and word % @alignOf(T) == 0, @src());
+            return @as(*allowzero align(1) const T, @ptrFromInt(word)).*;
+        }
+
+        /// `Internals::HasHeapObjectTag`: the value is a heap object's address, not a Smi.
+        inline fn isHeapObject(value: Tagged) bool {
+            return value & placed("heap_object_tag_mask") == heap_object_tag;
+        }
+
+        /// `Internals::ReadTaggedPointerField`: the object a compressed field names, in the cage the object itself is in
+        /// (`GetPtrComprCageBaseFromOnHeapAddress`: the upper half of its address).
+        inline fn taggedField(object: Tagged, offset: usize) Tagged {
+            const compressed = load(u32, object, offset -% heap_object_tag);
+            return (object & ~@as(usize, placed("cage_base_alignment") - 1)) +% compressed;
+        }
+
+        /// `Internals::GetInstanceType`: what kind of object the heap object `object` is, from its map.
+        inline fn instanceType(object: Tagged) u16 {
+            const map = taggedField(object, placed("object_map_offset"));
+            return load(u16, map, placed("map_instance_type_offset") - heap_object_tag);
+        }
+
+        /// `Internals::GetRoot`: undefined, null, true and false, from the isolate's roots.
+        inline fn root(isolate: *Isolate, comptime name: []const u8) Tagged {
+            return load(Tagged, @intFromPtr(isolate), placed("isolate_roots_offset") + placed(name ++ "_root_index") * @sizeOf(Tagged));
+        }
+
+        // ============================================================================
+        // The call: v8-function-callback.h
+        // ============================================================================
+
+        /// `FunctionCallbackInfo::GetIsolate`.
+        pub inline fn isolateOf(info: *const FunctionCallbackInfo) *Isolate {
+            const isolate = load(*Isolate, @intFromPtr(info), isolate_index * @sizeOf(Tagged));
+            if (comptime compared) agree(FunctionCallbackInfo.v8_FunctionCallbackInfo_GetIsolate(info) == isolate, @src());
+            return isolate;
+        }
+
+        /// `FunctionCallbackInfo::Length`: how many arguments the call passed.
+        pub inline fn argumentCount(info: *const FunctionCallbackInfo) c_int {
+            const count: c_int = @truncate(@as(isize, @bitCast(frameOf(info)[argc_index])));
+            if (comptime compared) agree(FunctionCallbackInfo.v8_FunctionCallbackInfo_Length(info) == count, @src());
+            return count;
+        }
+
+        /// `Isolate::GetData` (v8-isolate.h; `Internals::GetEmbedderData`): the embedder data in `slot`.
+        pub inline fn isolateData(isolate: *Isolate, comptime slot: u32) ?*anyopaque {
+            comptime std.debug.assert(slot < placed("isolate_embedder_data_slots"));
+            const data = load(?*anyopaque, @intFromPtr(isolate), placed("isolate_embedder_data_offset") + slot * @sizeOf(usize));
+            if (comptime compared) agree(ffi.v8_Isolate_GetData(isolate, slot) == data, @src());
+            return data;
+        }
+
+        /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object
+        /// always: V8 converts an API function's receiver before it calls (v8_wrapper.cpp
+        /// v8_FunctionCallbackInfo_LeanNodeReceiver says where).
+        pub inline fn receiverNodeSlot(isolate: *Isolate, info: *const FunctionCallbackInfo) ?*NodeSlot {
+            const slot = nodeSlotOf(isolate, frameOf(info)[receiver_index]);
+            if (comptime compared) {
+                var out: ffi.LeanReceiver = undefined;
+                agree(FunctionCallbackInfo.v8_FunctionCallbackInfo_LeanNodeReceiver(info, 0, &out) == @as(?*anyopaque, slot), @src());
+            }
+            return slot;
+        }
+
+        /// Argument `index` when it is a Smi (`Internals::SmiValue`); null for anything else - a missing argument, any other
+        /// number, a value with a conversion to run - which the caller reads as before.
+        pub inline fn smiArgument(info: *const FunctionCallbackInfo, comptime index: c_int) ?i32 {
+            if (argumentCount(info) <= index) return null;
+            const value = frameOf(info)[first_argument_index + index];
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+            if (value & ((1 << smi_shift) - 1) != 0) return null;
+            const integer = @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
+            if (comptime compared) {
+                var answer: i32 = undefined;
+                agree(ffi.v8_FunctionCallbackInfo_DebugArgumentInt32(info, index, &answer) and answer == integer, @src());
+            }
+            return integer;
+        }
+
+        /// Argument `index`, for a parameter of type `Node?`.
+        pub inline fn nodeArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, comptime index: c_int) NodeArgument {
+            if (argumentCount(info) <= index) return .other;
+            const value = frameOf(info)[first_argument_index + index];
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+            if (value == root(isolate, "null") or value == root(isolate, "undefined")) return .none;
+            if (!isHeapObject(value)) return .other;
+            const slot = nodeSlotOf(isolate, value) orelse return .other;
+            return .{ .slot = slot };
+        }
+
+        /// The wrapper slot of the node whose own API wrapper the heap object `object` is; null for any other object - an
+        /// ordinary one, a legacy platform object's proxy, an isolated world's wrapper, a wrapper whose node was torn down.
+        ///
+        /// Two header functions:
+        /// - `v8::Object::IsApiWrapper`, for the object types a template's instance has (`Internals::CanHaveInternalField` names
+        ///   them): `[kFirstJSApiObjectType, kLastJSApiObjectType]`, and `kJSSpecialApiObjectType` for a template with an
+        ///   interceptor - a document, a form, a frame. The rest of IsApiWrapper's answer, a global object, is no node's wrapper.
+        ///   The type comes first because `Object::Unwrap` is for API objects only: an ordinary object of a page's keeps its own
+        ///   first property where an API object keeps its CppHeap pointer, and a number there is a handle of the page's choosing.
+        /// - `v8::Object::Unwrap<NodeAnchor>` under the node anchors' tag (`ReadCppHeapPointerField`, v8-sandbox.h): the
+        ///   object's handle, the isolate's CppHeap pointer table, the entry, the entry's tag tested against the wanted range,
+        ///   and the pointer only when it is in range. Through a volatile word, as there ("Avoid DCE of the entry logic").
+        inline fn nodeSlotOf(isolate: *Isolate, object: Tagged) ?*NodeSlot {
+            const tag = placed("node_anchor_tag");
+            const anchor = wrappedPointer(isolate, object, tag, tag);
+            if (anchor == 0) return null;
+            return load(?*NodeSlot, anchor, placed("node_anchor_slot_offset"));
+        }
+
+        /// `Object::Unwrap` of the heap object `object`, an API wrapper under a tag in `[first, last]`; 0 for any other object
+        /// (`nodeSlotOf` says which two header functions this is, and why the type is asked first).
+        inline fn wrappedPointer(isolate: *Isolate, object: Tagged, comptime first: u16, comptime last: u16) usize {
+            const first_type = placed("first_js_api_object_type");
+            const object_type = instanceType(object);
+            if (object_type -% @as(u16, first_type) > placed("last_js_api_object_type") - first_type) {
+                @branchHint(.unlikely);
+                if (object_type != placed("js_special_api_object_type")) return 0;
+            }
+
+            const handle = load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+            const index: usize = handle >> placed("cpp_heap_pointer_index_shift");
+            const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
+            const entry = @atomicLoad(usize, &table[index], .monotonic);
+            // The tag is shifted left by one; the low bit is the collector's mark.
+            const actual_tag: u32 = @as(u16, @truncate(entry));
+            const first_tag: u32 = @as(u32, first) << placed("cpp_heap_pointer_tag_shift");
+            const last_tag: u32 = (@as(u32, last) << placed("cpp_heap_pointer_tag_shift")) + 1;
+            var safe_entry: usize = undefined;
+            const checked: *volatile usize = &safe_entry;
+            checked.* = if (actual_tag >= first_tag and actual_tag <= last_tag) entry >> placed("cpp_heap_pointer_payload_shift") else 0;
+            return checked.*;
+        }
+
+        // ============================================================================
+        // The result: v8-function-callback.h, ReturnValue
+        // ============================================================================
+
+        /// `ReturnValue::SetInternal`, with no static roots: the call's return slot holds `value`.
+        inline fn setReturn(info: *const FunctionCallbackInfo, value: Tagged) void {
+            frameOf(info)[return_value_index] = value;
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReturnValue(info) == value, @src());
+        }
+
+        inline fn compareReturn(info: *const FunctionCallbackInfo, kind: ReturnKind, integer: i64) void {
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReturnIs(info, kind, integer), @src());
+        }
+
+        /// `ReturnValue::Set(bool)`: the true or false root.
+        pub inline fn returnBool(isolate: *Isolate, info: *const FunctionCallbackInfo, value: bool) void {
+            setReturn(info, if (value) root(isolate, "true") else root(isolate, "false"));
+            compareReturn(info, if (value) .true else .false, 0);
+        }
+
+        /// `ReturnValue::SetNull`.
+        pub inline fn returnNull(isolate: *Isolate, info: *const FunctionCallbackInfo) void {
+            setReturn(info, root(isolate, "null"));
+            compareReturn(info, .null, 0);
+        }
+
+        /// `ReturnValue::SetUndefined`.
+        pub inline fn returnUndefined(isolate: *Isolate, info: *const FunctionCallbackInfo) void {
+            setReturn(info, root(isolate, "undefined"));
+            compareReturn(info, .undefined, 0);
+        }
+
+        /// `ReturnValue::Set` of an integer: a Smi where it fits (`Internals::IntegralToSmi`; every 8- and 16-bit value does,
+        /// with no test), else the C++ API's, which makes a heap number.
+        pub inline fn returnInteger(info: *const FunctionCallbackInfo, value: anytype) void {
+            const T = @TypeOf(value);
+            const wide: i64 = value;
+            if (comptime std.math.maxInt(T) > std.math.maxInt(Smi) or std.math.minInt(T) < std.math.minInt(Smi)) {
+                if (wide > std.math.maxInt(Smi) or wide < std.math.minInt(Smi)) {
+                    FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatFromInt(wide));
+                    return;
+                }
+            }
+            setReturn(info, @as(usize, @bitCast(@as(isize, wide))) << smi_shift);
+            compareReturn(info, .integer, wide);
+        }
+
+        /// `ReturnValue::Set(const Global<S>&)`: the object the Global `value` holds - what every `v8_*` function that answers
+        /// a `*Value` makes, and what a node's wrapper slot is read as (node_wrappers.wrapperOf). False, and nothing set, for
+        /// a pointer that is no handle's address - null, or an allocator's poison - and for an empty handle.
+        pub inline fn returnHandle(info: *const FunctionCallbackInfo, value: *const ffi.Value) bool {
+            if (@intFromPtr(value) -% 0x1000 > 0x0000_FFFF_FFFF_FFFF - 0x1000 or @intFromPtr(value) & 7 != 0) return false;
+            return returnNodeWrapper(info, value);
+        }
+
+        /// `ReturnValue::Set(BasicTracedReference)` of a node's wrapper slot (engine.NodeWrapperSlot: a TracedReference, whose
+        /// one word is the address of the V8 handle that holds the wrapper). False, and nothing set, for an empty slot: a node
+        /// with no wrapper yet, which the caller's conversion makes.
+        pub inline fn returnNodeWrapper(info: *const FunctionCallbackInfo, slot: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(slot), 0);
+            if (location == 0) return false;
+            setReturn(info, load(Tagged, location, 0));
+            return true;
+        }
+    };
+}

@@ -18,8 +18,8 @@
 //!   own, and a holder of the address may ask;
 //! - a FREED block's owner word is the arena's poison in a build that
 //!   poisons freed state (every Debug build, the bug-finding WPT runner),
-//!   until the block is reissued - at the next request of its size in a
-//!   unit test, after the arena's quarantine in the bug-finding runner;
+//!   until the block is reissued - a later request of its size once its
+//!   task has ended, after the arena's quarantine in the bug-finding runner;
 //! - a liveness test that reads that word panics in a Debug build
 //!   (`NodeBase.freedBlockReadPanics`, which `registeredInstance` and
 //!   `stands` ask first). The panic ends the process, so the tests pin the
@@ -135,7 +135,10 @@ test "released, then freed: the owner word is 0 while the block is the node's ow
 
     // It stays so while other nodes of its size are made in the task: the
     // heap does not hand a held block to the next request (its
-    // quarantine), so the stale read finds the poison, not the next div.
+    // quarantine), so the stale read finds the poison, not the next div. The
+    // blocks claimed before go back, so that the block would be found if it
+    // were free.
+    engine.returnClaims();
     var i: usize = 0;
     while (i < 64) : (i += 1) {
         const other = try nodes.element(doc, "div");

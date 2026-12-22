@@ -97,6 +97,7 @@ test "production satellite config zeroes whole block on free and catches write-a
 
     // Simulate a write-after-free near the tail of the block; reissue catches it.
     block[260] = 0x1;
+    engine.returnClaims();
     const reissued = try engine.allocSatellite(272, 8, @returnAddress());
     defer engine.freeSatellite(reissued, 272, 8);
     try testing.expectEqual(@intFromPtr(block), @intFromPtr(reissued));

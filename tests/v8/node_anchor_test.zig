@@ -522,9 +522,10 @@ test "wrappers a collection of V8's own found dead are released at the next bind
         try page.run("{ for (let i = 0; i < 20000; i++) d.createElement('div'); const junk = []; for (let i = 0; i < 20000; i++) junk.push({ i, s: 'x' + i }); }");
         if (try counterOf(page, "full_gc_count") + try counterOf(page, "minor_gc_count") != collections + 1) continue;
         // One more binding call returns into script: the agent's safe
-        // point. No platform task has run since the collection and no other
-        // collection has begun.
-        try page.run("d.nodeType;");
+        // point - of a member with a DOM algorithm, which nodeType and the
+        // other direct members have not. No platform task has run since the
+        // collection and no other collection has begun.
+        try page.run("d.isEqualNode(null);");
         // The released references made the dropped elements garbage: queued.
         try testing.expect(queue.queued_total > queued);
         proved = true;

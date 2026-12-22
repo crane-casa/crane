@@ -611,9 +611,10 @@ pub const ElementData = struct {
         return if (self.attrs) |list| list.len else 0;
     }
 
-    /// The stored entries, for this file's loops. Read afresh after
-    /// anything that can change the list.
-    fn stored(self: *const ElementData) []const Entry {
+    /// The stored entries, for this file's loops and a style walk's paths
+    /// (style/match_sharing.zig). Read afresh after anything that can
+    /// change the list.
+    pub fn stored(self: *const ElementData) []const Entry {
         const list = self.attrs orelse return &.{};
         return list.items();
     }

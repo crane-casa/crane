@@ -1,0 +1,195 @@
+//! Direct members: the DOM members that only read their node, which the binding answers with a function of the node
+//! alone (lane bind621, GitHub #621; engines/v8 direct_members.zig says what the binding leaves out for them, and what
+//! Gecko and WebKit do for the same members).
+//!
+//! An entry is a promise about the member's algorithm: it reads a node, or two, and changes nothing - no object made,
+//! no string made, no script run, no exception thrown. IDL has no word for that - Gecko adds its own, [Pure] and
+//! [Affects=Nothing] - so it is declared here, a member at a time. The promise is kept by the TYPE of what the impl
+//! declares, `direct_<member>`:
+//!
+//!     fn (node: *const NodeBase) T                                 an attribute, or an operation with no argument
+//!     fn (node: *const NodeBase, other: ?*const NodeBase) T        an operation with one `Node?` argument
+//!
+//! T is a boolean, an integer or `?*const NodeBase`, or an error union of one with `error.AskGeneric` for a state the
+//! generic callback should answer. Nothing it could make an object or run script with is in reach. A member with an
+//! entry and no such function does not compile.
+//!
+//! Codegen writes each entry beside the member's other delegates - in its definer's own module, and by alias in every
+//! interface that includes a mixin's - and refuses one whose IDL asks for a step the direct path leaves out (`refusal`).
+//! An entry that names no member of its definer writes nothing: a generation over part of the IDL - every codegen test's
+//! - has a `Node` of its own. tests/html/bind621_direct_members_test.zig counts a call of each entry, over the whole.
+
+const std = @import("std");
+const types = @import("types.zig");
+
+pub const Entry = struct {
+    /// The interface or mixin that declares the member.
+    definer: []const u8,
+    member: []const u8,
+};
+
+pub const entries = [_]Entry{
+    .{ .definer = "Node", .member = "nodeType" },
+    .{ .definer = "Node", .member = "isConnected" },
+    .{ .definer = "Node", .member = "ownerDocument" },
+    .{ .definer = "Node", .member = "parentNode" },
+    .{ .definer = "Node", .member = "parentElement" },
+    .{ .definer = "Node", .member = "firstChild" },
+    .{ .definer = "Node", .member = "lastChild" },
+    .{ .definer = "Node", .member = "previousSibling" },
+    .{ .definer = "Node", .member = "nextSibling" },
+    .{ .definer = "Node", .member = "hasChildNodes" },
+    .{ .definer = "Node", .member = "isSameNode" },
+    .{ .definer = "Node", .member = "contains" },
+    .{ .definer = "ParentNode", .member = "firstElementChild" },
+    .{ .definer = "ParentNode", .member = "lastElementChild" },
+    .{ .definer = "ParentNode", .member = "childElementCount" },
+    .{ .definer = "NonDocumentTypeChildNode", .member = "previousElementSibling" },
+    .{ .definer = "NonDocumentTypeChildNode", .member = "nextElementSibling" },
+    .{ .definer = "Document", .member = "documentElement" },
+    .{ .definer = "Document", .member = "head" },
+    .{ .definer = "Document", .member = "body" },
+};
+
+pub const CheckError = error{DirectMember};
+
+pub fn has(list: []const Entry, definer: []const u8, member: []const u8) bool {
+    for (list) |entry| {
+        if (std.mem.eql(u8, entry.definer, definer) and std.mem.eql(u8, entry.member, member)) return true;
+    }
+    return false;
+}
+
+/// The result types the direct path sets: a boolean, an integer a Smi or a heap number holds, a node.
+const result_types = [_][]const u8{ "bool", "u8", "u16", "i16", "i32", "u32", "*runtime.Instance" };
+
+/// The extended attributes whose steps the direct path does not run.
+const refused_attributes = [_][]const u8{ "SameObject", "NewObject", "CEReactions", "LegacyLenientThis", "Reflect" };
+
+fn refusedAttribute(ext_attrs: []const types.ExtendedAttribute) ?[]const u8 {
+    for (ext_attrs) |ext| {
+        for (refused_attributes) |name| if (std.mem.eql(u8, ext.name, name)) return name;
+    }
+    return null;
+}
+
+/// Why `attr`, whose getter returns `return_type`, cannot be a direct member, or null when it can. A writable
+/// attribute's getter can, its setter keeping its own path: [CEReactions] on an attribute is its setter's, so it is no
+/// refusal here (document.body, HTML 3.1.3). [Reflect] is one: that getter reads a content attribute.
+pub fn refusal(attr: types.Attribute, return_type: []const u8) ?[]const u8 {
+    if (attr.static) return "it is static";
+    if (refusedAttribute(attr.extAttrs)) |name| {
+        if (!std.mem.eql(u8, name, "CEReactions")) return "its extended attribute asks for a step the direct path does not run";
+    }
+    for (result_types) |name| if (std.mem.eql(u8, name, return_type)) return null;
+    return "its type is not a boolean, an integer or a node";
+}
+
+/// Why the operation `op` cannot be a direct member, or null when it can. `overloads` is how many operations of its
+/// definer have its name.
+pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
+    if (op.static) return "it is static";
+    if (overloads != 1) return "it is overloaded";
+    if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
+    if (op.arguments.len > 1) return "it takes more than one argument";
+    if (op.arguments.len == 1) {
+        const argument = op.arguments[0];
+        if (argument.optional or argument.variadic or !argument.idlType.nullable or !std.mem.eql(u8, argument.idlType.type, "Node"))
+            return "its argument is not a required `Node?`";
+    }
+    if (!std.mem.eql(u8, op.idlType.type, "boolean")) return "its result is not a boolean";
+    return null;
+}
+
+/// Every entry of `definer`, checked against its own members: each that names one names one `refusal` or
+/// `operationRefusal` allows. `types_of` answers an attribute's getter return type (`returnType(attr)`).
+pub fn check(
+    definer: []const u8,
+    own_attributes: []const types.Attribute,
+    every_operation: []const types.Operation,
+    list: []const Entry,
+    types_of: anytype,
+) CheckError!void {
+    for (list) |entry| {
+        if (!std.mem.eql(u8, entry.definer, definer)) continue;
+        const why = refusalOf(entry.member, own_attributes, every_operation, types_of) orelse continue;
+        std.debug.print("codegen: direct_members.zig: {s}.{s} cannot be a direct member: {s}\n", .{ definer, entry.member, why });
+        return error.DirectMember;
+    }
+}
+
+fn refusalOf(member: []const u8, own_attributes: []const types.Attribute, every_operation: []const types.Operation, types_of: anytype) ?[]const u8 {
+    for (own_attributes) |attr| {
+        if (attr.mixin == null and std.mem.eql(u8, attr.name, member)) return refusal(attr, types_of.returnType(attr));
+    }
+    var found: ?types.Operation = null;
+    var overloads: usize = 0;
+    for (every_operation) |op| {
+        if (op.mixin != null or op.name == null or !std.mem.eql(u8, op.name.?, member)) continue;
+        if (found == null) found = op;
+        overloads += 1;
+    }
+    return operationRefusal(found orelse return null, overloads);
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+const testing = std.testing;
+
+const Typed = struct {
+    answer: []const u8,
+
+    fn returnType(self: Typed, _: types.Attribute) []const u8 {
+        return self.answer;
+    }
+};
+
+test "an attribute that is a boolean, an integer or a node can be a direct member; one that is not, or that caches or reflects, cannot" {
+    var same_object = [_]types.ExtendedAttribute{.{ .name = "SameObject" }};
+    var reflect = [_]types.ExtendedAttribute{.{ .name = "Reflect" }};
+    var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
+    const plain: types.Attribute = .{ .name = "a", .idlType = .{ .type = "Node" }, .readonly = true };
+    for (result_types) |name| try testing.expectEqual(@as(?[]const u8, null), refusal(plain, name));
+    try testing.expect(refusal(plain, "runtime.DOMString") != null);
+    try testing.expect(refusal(plain, "runtime.JSValue") != null);
+    try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .static = true }, "bool") != null);
+    try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &same_object }, "*runtime.Instance") != null);
+    try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "boolean" }, .extAttrs = &reflect }, "bool") != null);
+    // [CEReactions] on an attribute is its setter's.
+    try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
+}
+
+test "an operation can be a direct member with no argument or one required `Node?`, and a boolean result" {
+    var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
+    var node_or_null = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
+    var node = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node" } }};
+    var string = [_]types.Argument{.{ .name = "name", .idlType = .{ .type = "DOMString" } }};
+    var optional = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true }, .optional = true }};
+    const boolean: types.IDLType = .{ .type = "boolean" };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node_or_null }, 1));
+    // `Node` alone throws a TypeError for null: the conversion's.
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &string }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &optional }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean }, 2) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .extAttrs = &reactions }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Node" } }, 1) != null);
+}
+
+test "an entry is checked against its definer's own member, and one that names none is no error" {
+    const attributes = [_]types.Attribute{
+        .{ .name = "nodeType", .idlType = .{ .type = "unsigned short" }, .readonly = true },
+        .{ .name = "firstElementChild", .idlType = .{ .type = "Element" }, .readonly = true, .mixin = "ParentNode" },
+    };
+    const list = [_]Entry{.{ .definer = "Box", .member = "nodeType" }};
+    try check("Box", &attributes, &.{}, &list, Typed{ .answer = "u16" });
+    try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &list, Typed{ .answer = "runtime.DOMString" }));
+    try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "missing" }}, Typed{ .answer = "u16" });
+    // A mixin's member is listed under the mixin, and checked there.
+    try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "runtime.DOMString" });
+    // Another definer's entries are not this one's.
+    try check("Box", &attributes, &.{}, &.{.{ .definer = "Other", .member = "missing" }}, Typed{ .answer = "u16" });
+}

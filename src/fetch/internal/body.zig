@@ -94,6 +94,10 @@ pub const Body = struct {
     /// not `data`, until a reader takes them. The body owns its reader's end.
     pipe: ?*BodyPipe = null,
 
+    /// The object's stream was made from this body (fetch_body.bodyStream),
+    /// not given by script: clone() can take it back.
+    stream_made: bool = false,
+
     /// A request body still arriving from another thread: the reader's end
     /// of the relay a stream body's bytes cross to a service worker's thread
     /// on (service_worker_fetch.Upload), while requestForServiceWorker is on
@@ -263,6 +267,15 @@ pub const Body = struct {
         self.length = self.data.items.len;
         self.pipe = null;
         pipe.release();
+    }
+
+    /// The object that owns this body was garbage collected, and nothing had
+    /// taken the body: a body still arriving goes on arriving with no reader
+    /// (BodyPipe.releaseCollected). Call it before `deinit`.
+    pub fn ownerCollected(self: *Self) void {
+        const pipe = self.pipe orelse return;
+        self.pipe = null;
+        pipe.releaseCollected();
     }
 
     /// Materialize a lazy body into `data` and release `lazy`. No-op if the

@@ -62,6 +62,7 @@ test "a Link reads gone once its Window's teardown starts or its slot is reissue
     slab.free(window);
     try testing.expectEqual(@as(?*runtime.Instance, null), link.get());
     try testing.expect(!link.is(window));
+    (try slab_scope.heapEngine()).returnClaims();
     const newcomer = try slab.alloc(&window_vtable);
     newcomer.ctx = &realm;
     try testing.expectEqual(@intFromPtr(window), @intFromPtr(newcomer));
