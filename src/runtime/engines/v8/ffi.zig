@@ -3710,10 +3710,10 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// The isolate's record takes `registry` over, and its node anchors'
 /// registry is made on its C++ heap: `collected` is told the slot of each
 /// node wrapper whose anchor a collection found dead (in its atomic pause:
-/// it writes the slot empty and records the release), `dropped` first of each
-/// a young collection drops, its slot emptied (whether the wrapper's reference
-/// went there and then: `collected` hears of the others), `drain` releases what
-/// was recorded (after the collection), `end` is the registry's end at the
+/// it writes the slot empty and records the release), `dropped` of each a young
+/// collection drops, its slot emptied (whether the release was recorded there
+/// too, and did not go in place), `drain` releases what was recorded (after the
+/// collection), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
 /// record or no C++ heap.

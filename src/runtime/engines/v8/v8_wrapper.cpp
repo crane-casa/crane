@@ -5140,18 +5140,16 @@ struct IsolateData {
     /// the isolate's thread only.
     void* node_wrappers = nullptr;
     /// A node wrapper's anchor was found dead in a collection's atomic pause
-    /// (NodeWrapperRegistry::ProcessWeak), or a young-generation collection
-    /// dropped its wrapper and its reference has to wait
-    /// (`node_wrapper_dropped`): `slot` is its node's slot. Zig bookkeeping
-    /// only - the slot written empty (raw: V8 frees the TracedNode itself),
-    /// the release recorded. No V8 call, no count change, no free.
+    /// (NodeWrapperRegistry::ProcessWeak): `slot` is its node's slot. Zig
+    /// bookkeeping only - the slot written empty (raw: V8 frees the TracedNode
+    /// itself), the release recorded. No V8 call, no count change, no free.
     void (*node_wrapper_collected)(void* registry, void* slot) = nullptr;
     /// A young-generation collection dropped the wrapper of the node whose
-    /// slot, emptied by now, `slot` is (NodeWrapperRootsHandler::ResetRoot):
-    /// whether the wrapper's reference on the node went there and then. False
-    /// when it may be the last hold of the node's tree, or a document's:
-    /// nothing changed, and `node_wrapper_collected` records it. Counts only,
-    /// on the agent's thread: no V8 call, no allocation, no free.
+    /// slot, emptied by now, `slot` is (NodeWrapperRootsHandler::ResetRoot).
+    /// The wrapper's reference on the node goes there and then, by counting -
+    /// or is recorded, as a full collection's are, when it may be the last
+    /// hold of the node's tree or is a document's: true then. On the agent's
+    /// thread: no V8 call, no free, nothing allocated on V8's heaps.
     bool (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
@@ -7199,12 +7197,8 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // safe point has V8 told of what the dropped wrappers left
         // (reportDroppedTableEntries), so a collection that dropped any owes
         // it, once.
-        if (record->node_wrapper_dropped(record->node_wrappers, slot)) {
-            if (record->node_wrappers_collected) return;
-        } else {
-            record->node_wrapper_collected(record->node_wrappers, slot);
-        }
-        noteNodeWrappersCollected(record);
+        const bool recorded = record->node_wrapper_dropped(record->node_wrappers, slot);
+        if (recorded || !record->node_wrappers_collected) noteNodeWrappersCollected(record);
     }
 
     /// Which kind of anchor a droppable reference's wrapper points at, by its
@@ -8590,11 +8584,15 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
 /// The object is a Local until the slot has it: the copy may collect, and
 /// then the anchor's allocation, both before anything of the node is reached.
 /// No strong handle is made: the caller hands the slot's handle to script
-/// before anything else allocates, as it does with a wrapper `arm` let go.
+/// before anything else allocates, as it does with a wrapper `arm` let go. And
+/// none is made of `prepared`: its handle outlives the call, and a handle is
+/// what the copy reads its object through.
 extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+    static_assert(sizeof(Local<Object>) == sizeof(Global<Object>), "a Local and a Global are each the address of a handle");
     IsolateData* record = isolateData(isolate);
     HandleScope scope(isolate);
-    linkNodeWrapper(isolate, record, prepared->Get(isolate)->Clone(isolate), slot, true);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    linkNodeWrapper(isolate, record, pattern->Clone(isolate), slot, true);
     record->plain_node_wraps += 1;
 }
 

@@ -288,6 +288,18 @@ pub const Registry = struct {
     /// Null - the walk asks nothing more - while the agent has no world.
     worlds: ?*const @import("protocol_worlds.zig").AgentWorlds = null,
 
+    /// The dead wrapper's reference on `target`, `instance`'s counted object,
+    /// waits for the agent's safe point (`drain`). Inside a collection.
+    pub fn record(self: *Registry, target: *anyopaque, instance: *runtime.Instance) void {
+        self.released.append(self.allocator, .{
+            .target = target,
+            .instance = instance,
+            .generation = runtime.SlabAllocator.generationOf(instance),
+        }) catch {
+            self.lost_releases += 1;
+        };
+    }
+
     /// Release what the collections recorded - unless a walk holds the
     /// agent's teardowns: its last resume drains (`drainOf`). `at` says
     /// whether a node nothing holds any more may be freed on the way
@@ -484,13 +496,7 @@ fn collected(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void
         // slab bit, no allocation): a teardown that runs before the drain
         // returns its storage itself, and a wrap meanwhile clears it.
         runtime.instance_lifecycle.markWrapperGone(instance);
-        registry.released.append(registry.allocator, .{
-            .target = target,
-            .instance = instance,
-            .generation = runtime.SlabAllocator.generationOf(instance),
-        }) catch {
-            registry.lost_releases += 1;
-        };
+        registry.record(target, instance);
     } else registry.lost_releases += 1;
 }
 
