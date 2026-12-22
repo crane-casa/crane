@@ -3693,13 +3693,21 @@ pub fn call_createEvent(instance: *runtime.Instance, interface: runtime.DOMStrin
     // Steps 6-8 fall out of that: type is "", timeStamp is the current high
     // resolution time, isTrusted is false.
     const event = try createLegacyEvent(instance.ctx, constructor);
+    errdefer runtime.gc.releaseFailedConstruction(event);
+
+    // Step 7, "Initialize event's timeStamp attribute to the result of calling
+    // current high resolution time with this's relevant global object", for an
+    // interface with no constructor whose steps did it (TextEvent), or none
+    // that is written yet: with the Event part of its state.
+    const event_dispatch = @import("dom").event_dispatch;
+    if (event_dispatch.of(event) == null) try @import("dom").event_construction.initializeEventState(event);
 
     // Step 9: "Unset event's initialized flag." Creating it SETS it, so
     // without this the event is indistinguishable from `new Event("")` and
     // dispatchEvent never throws - which is exactly what "If the event's
     // initialized flag is not set, an InvalidStateError must be thrown"
     // checks. initEvent() sets it again.
-    if (@import("dom").event_dispatch.of(event)) |state| state.initialized_flag = false;
+    if (event_dispatch.of(event)) |state| state.initialized_flag = false;
 
     // Step 10.
     return event;

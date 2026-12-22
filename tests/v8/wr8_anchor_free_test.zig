@@ -1,36 +1,27 @@
-//! The wrapper redesign's P8, lane wr1 batch 8: a node anchor whose wrapper V8
-//! dropped in a young-generation collection is freed after that collection,
-//! not at the next full one.
+//! The wrapper redesign's P8, lane wr1 batch 8: what a young-generation
+//! collection that drops a node's wrapper leaves behind it, and what becomes
+//! of it before the next full collection.
 //!
 //! P8 (tests/v8/wr8_young_generation_test.zig) lets V8 drop an unmodified
 //! node wrapper in a scavenge: the isolate's EmbedderRootsHandler::ResetRoot
 //! empties the node's slot - V8 frees the TracedNode - and the drain releases
-//! the wrapper's reference. The wrapper's NodeAnchor, 16 bytes of the agent's
-//! C++ heap then (24 with the registry index below), and its slot in the
-//! anchors' registry waited for the next FULL
-//! collection, which V8 schedules rarely: gc_bench's wrapper-churn-nogc held
-//! 15.47 B of C++ heap per element where P2 held none, and the full
-//! collection's pause grew with the anchors waiting for it (lane wr1 batch 7,
-//! tmp/plans/lane-wr1-handoff.md). The integrator's option (a), 2026-11-09
-//! 23:48 UTC: free each such anchor in the drain after the scavenge, outside
-//! any collection, with cppgc::subtle::FreeUnreferencedObject, and take it out
-//! of the registry in O(1) through an index the anchor holds. cppgc refuses
-//! the free - a silent no-op - while its heap is collecting (13.1.203
-//! src/heap/cppgc/explicit-management.cc InGC: the atomic pause, a marker, or
-//! sweeping in progress); a refused free is counted and the anchor goes later,
-//! never leaks.
+//! the wrapper's reference. Two things of the wrapper's stay: its NodeAnchor
+//! on the agent's C++ heap, and its entry in V8's CppHeapPointerTable. Until
+//! batch 8 both waited for the next FULL collection, which V8 schedules
+//! rarely. Then each anchor was freed in the drain after the scavenge, which
+//! cppgc refuses while its heap collects; since GitHub #650 the next wrap
+//! takes it (tests/v8/node650_anchor_reuse_test.zig: how many are made, V8
+//! marking or not).
 //!
 //! What this file pins:
 //! - the counters that separate a full collection's pause (the anchors' weak
 //!   processing - its time and slots - and the atomic pause's phases, whole
 //!   heap and C++ heap, as V8 reports them to the isolate's metrics recorder);
-//! - wrapper churn with only scavenges leaves the C++ heap and the anchors'
-//!   registry where they began: no anchor waits for a full collection;
-//! - a free refused while the C++ heap is collecting (here: still sweeping
-//!   after a full collection V8 did not force) is counted, and its anchor
-//!   goes with the next full collection;
-//! - a node whose wrapper was dropped is wrapped again with a fresh anchor,
-//!   and each anchor is freed exactly once.
+//! - an anchor dropped while the C++ heap sweeps after a full collection V8
+//!   did not force - when a free would be refused - is taken again at once,
+//!   and is its new node's through the sweep and the next full collection;
+//! - V8 is told of the table entries dropped wrappers leave;
+//! - a node whose wrapper was dropped is wrapped again, any number of times.
 //!
 //! The scavenges are asked for by filling the young generation
 //! (v8_test_Isolate_MinorGC); the full collections are requested ones. The
@@ -214,11 +205,6 @@ fn liveBytes(page: Page) i64 {
     return @intCast(ffi.v8_test_CppHeap_LiveBytes(page.isolate()));
 }
 
-/// The anchors not yet freed: in the registry, or dropped and waiting.
-fn anchorsHeld(page: Page) !i64 {
-    return try counter(page, "node_anchors_registered") + try counter(page, "node_anchors_dropped_waiting");
-}
-
 test "wr8 b8: a full collection's anchor weak processing and its atomic pause's phases are counted" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
@@ -242,60 +228,21 @@ test "wr8 b8: a full collection's anchor weak processing and its atomic pause's 
     page.fullGC();
 }
 
-test "wr8 b8: wrapper churn with only scavenges leaves the C++ heap and the anchors' registry where they began - no anchor waits for a full collection" {
+test "node650: an anchor dropped while the C++ heap sweeps is taken again at once, and is its new node's from there on" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
     defer page.close();
-    try page.run("globalThis.d = new Document();");
+    try page.run("globalThis.d = new Document(); globalThis.root = d.createElement('div');");
     page.fullGC();
-    const full_before = try counter(page, "full_gc_count");
-    const held_before = try anchorsHeld(page);
-    const cpp_before = liveBytes(page);
-    const dropped_before = page.dropped();
-
-    // wrapper-churn-nogc's shape: made and dropped at once.
-    const count = 50_000;
-    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(50000); }");
-    try page.minorGC(4);
-    const dropped = page.dropped() - dropped_before;
-    const held = try anchorsHeld(page) - held_before;
-    const cpp = liveBytes(page) - cpp_before;
-    std.debug.print("wr8 b8 fact: {d} of {d} dropped in scavenges; anchors held +{d}; C++ heap +{d} B ({d:.2} B/elem); freed {d}, frees deferred {d}\n", .{
-        dropped,                                                       count,                                   held,                                            cpp,
-        @as(f64, @floatFromInt(cpp)) / @as(f64, @floatFromInt(count)), try counter(page, "node_anchors_freed"), try counter(page, "node_anchor_frees_deferred"),
-    });
-    // Only scavenges ran: this is the young generation's path.
-    try testing.expectEqual(full_before, try counter(page, "full_gc_count"));
-    try testing.expect(dropped >= count - 1000);
-    // Every dropped wrapper's anchor is gone from the registry and freed.
-    try testing.expect(held < 1000);
-    // ~0 B/element of C++ heap, counted object by object (cpp_heap_used_bytes
-    // counts a whole allocation buffer from the moment it is taken, and an
-    // explicit free only at the next allocation's safepoint): 50,000 anchors
-    // left waiting would be 1.2 MB. Beyond the anchors still held (24 bytes
-    // each), at most a few objects' worth.
-    try testing.expect(cpp < held * 24 + 16 * 1024);
-}
-
-test "wr8 b8: a free refused while the C++ heap is collecting is counted, and its anchor goes with the next full collection - never leaked" {
-    var queue = DeferredTeardown.init(testing.allocator);
-    defer queue.deinit();
-    const page = try Page.open(&queue);
-    defer page.close();
-    try page.run("globalThis.d = new Document();");
-    page.fullGC();
-    const held_before = try anchorsHeld(page);
-    const cpp_before = try counter(page, "cpp_heap_used_bytes");
-    const deferred_before = try counter(page, "node_anchor_frees_deferred");
+    const live_before = liveBytes(page);
 
     // A full collection V8 does not force - its answer to critical memory
     // pressure - of 100,000 dead wrappers: its C++ heap sweeps on after it,
     // concurrently and then on the agent's thread (15.7.112.43 cpp-heap.cc
     // CppHeap::SelectSweepingType; cppgc-internal/sweeper.cc SweeperImpl::Start
-    // posts a low-priority foreground task and a regular one 100 ms later;
-    // the anchors' finalizers run only on the agent's thread), so cppgc
-    // refuses every free until its pages are finalized.
+    // posts a low-priority foreground task; the anchors' finalizers run only
+    // on the agent's thread).
     try page.run("globalThis.keep = (() => { const a = []; for (let i = 0; i < 100000; i++) a.push(d.createElement('div')); return a; })();");
     try page.run("globalThis.keep = null;");
     {
@@ -303,80 +250,34 @@ test "wr8 b8: a free refused while the C++ heap is collecting is counted, and it
         defer page.leave(entered);
         try testing.expect(ffi.v8_test_Isolate_CollectUnforced(page.isolate()));
     }
-    // Wrappers dropped in a scavenge meanwhile, and the agent's safe point
-    // INSIDE the task (a binding's return into script: the next scavenge's
-    // start owed the drain, as V8's own second passes would run there) while
-    // the C++ heap still sweeps: each refused free is counted, and its
-    // anchor waits. Not the pump: on V8 15.7 the sweeper's own foreground
-    // task is ahead of the drain's in the agent's queue, so a pump finishes
-    // the sweep first and no free is refused (lane wr1 b11, the merge onto
-    // 15.7; on 13.1.203 the sweep waited for an idle task or 100 ms).
+    // Wrappers dropped in a scavenge meanwhile, on anchors made during the
+    // sweep, and as many nodes wrapped again on those. No pump: V8's
+    // foreground task, which ends the sweep, has not run.
     try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(5000); }");
     try page.scavenge(2);
     const waiting = try counter(page, "node_anchors_dropped_waiting");
-    {
-        const entered = page.enter();
-        defer page.leave(entered);
-        _ = ffi.v8_Isolate_RunQueuedFinalizers(page.isolate());
-    }
-    const deferred = try counter(page, "node_anchor_frees_deferred") - deferred_before;
-    std.debug.print("wr8 b8 fact: {d} anchors waiting after the scavenge; {d} frees refused while the C++ heap swept; {d} still waiting\n", .{ waiting, deferred, try counter(page, "node_anchors_dropped_waiting") });
-    try testing.expect(waiting > 0);
-    try testing.expect(deferred > 0);
-    try testing.expect(try counter(page, "node_anchors_dropped_waiting") > 0);
+    const reused_before = try counter(page, "node_anchors_reused");
+    try page.run("globalThis.kept = Array.from({ length: 4000 }, (_, i) => { const e = root.appendChild(d.createElement('p')); e.id = 'n' + i; return e; });");
+    const reused = try counter(page, "node_anchors_reused") - reused_before;
+    std.debug.print("node650 fact: {d} anchors waiting after the scavenge; {d} taken again while the C++ heap swept\n", .{ waiting, reused });
+    try testing.expect(waiting >= 4900);
+    try testing.expect(reused >= 4000);
 
-    // The next full collection: the anchors nothing reached die in it, none
-    // waits, and the C++ heap is back where it began - nothing leaked.
-    page.fullGC();
-    try testing.expectEqual(@as(i64, 0), try counter(page, "node_anchors_dropped_waiting"));
-    try testing.expect(try anchorsHeld(page) - held_before < 10);
-    try testing.expect(try counter(page, "cpp_heap_used_bytes") - cpp_before < 4096);
-}
-
-test "wr11: a free refused while the C++ heap swept is made once the pump has run the sweeper's task - with no further collection" {
-    var queue = DeferredTeardown.init(testing.allocator);
-    defer queue.deinit();
-    const page = try Page.open(&queue);
-    defer page.close();
-    try page.run("globalThis.d = new Document();");
-    page.fullGC();
-    const deferred_before = try counter(page, "node_anchor_frees_deferred");
-
-    // As the test above: a collection V8 does not force leaves its C++ heap
-    // sweeping, wrappers are dropped in scavenges meanwhile, and the agent's
-    // safe point inside the task finds every free refused.
-    try page.run("globalThis.keep = (() => { const a = []; for (let i = 0; i < 100000; i++) a.push(d.createElement('div')); return a; })();");
-    try page.run("globalThis.keep = null;");
-    {
-        const entered = page.enter();
-        defer page.leave(entered);
-        try testing.expect(ffi.v8_test_Isolate_CollectUnforced(page.isolate()));
-    }
-    try page.run("{ const make = (n) => { for (let i = 0; i < n; i++) d.createElement('div'); }; make(5000); }");
-    try page.scavenge(2);
-    {
-        const entered = page.enter();
-        defer page.leave(entered);
-        _ = ffi.v8_Isolate_RunQueuedFinalizers(page.isolate());
-    }
-    const waiting = try counter(page, "node_anchors_dropped_waiting");
-    try testing.expect(try counter(page, "node_anchor_frees_deferred") - deferred_before > 0);
-    try testing.expect(waiting > 0);
-
-    // The event loop's pump runs V8's tasks - the C++ heap's sweeper among
-    // them (15.7 finishes its sweep in foreground tasks) - and the pump that
-    // ran one tries the refused frees again (v8_wrapper.cpp
-    // `oweWaitingAnchorFrees`): no collection has to come first. Until lane
-    // wr1 b11 a task the collection's epilogue posted did that; with the
-    // releases owed by the collection itself nothing else would, and the
-    // anchors would wait for the next collection that dropped a wrapper.
-    const freed_before = try counter(page, "node_anchors_freed");
-    const collections = try counter(page, "full_gc_count") + try counter(page, "minor_gc_count");
+    // The sweep ends (V8's own tasks), a young collection, two full ones:
+    // each kept wrapper is there, on its own node.
+    const whole = "kept.length === 4000 && kept.every((e, i) => e.id === 'n' + i && e === root.childNodes[i])";
     page.pump();
-    try testing.expectEqual(collections, try counter(page, "full_gc_count") + try counter(page, "minor_gc_count"));
-    try testing.expectEqual(@as(i64, 0), try counter(page, "node_anchors_dropped_waiting"));
-    try testing.expectEqual(waiting, try counter(page, "node_anchors_freed") - freed_before);
+    try page.expectHolds(whole);
+    try page.minorGC(4);
+    try page.expectHolds(whole);
     page.fullGC();
+    try page.expectHolds(whole);
+
+    // Nothing leaked: the C++ heap is back where it began.
+    try page.run("globalThis.kept = null; root.replaceChildren();");
+    page.fullGC();
+    try testing.expectEqual(@as(i64, 0), try counter(page, "node_anchors_dropped_waiting"));
+    try testing.expect(liveBytes(page) - live_before < 4096);
 }
 
 /// What a full collection's end saw of the table-entry figure.
@@ -461,8 +362,7 @@ fn wrapperChurnMakesAFullCollection(allocator: std.mem.Allocator) !void {
     const dropped_before = page.dropped();
 
     // Nothing but elements made and dropped: no script object survives, the
-    // anchors are freed after each young collection, the nodes by the
-    // counts. What grows is V8's pointer table, 8 bytes a wrapper, swept by
+    // next wraps take the anchors, the nodes go by the counts. What grows is V8's pointer table, 8 bytes a wrapper, swept by
     // full collections only. Reported, it reaches V8's global limit (at
     // least 8 MB above what the last collection left: 1,048,576 wrappers)
     // and V8 starts a marking cycle, which its tasks - the pump - finish.
@@ -481,16 +381,13 @@ fn wrapperChurnMakesAFullCollection(allocator: std.mem.Allocator) !void {
     page.fullGC();
 }
 
-test "wr8 b8: a node whose wrapper was dropped is wrapped again with a fresh anchor, and each anchor is freed exactly once" {
+test "wr8 b8: a node whose wrapper was dropped is wrapped again, any number of times, on an anchor that names it alone" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
     defer page.close();
     try page.run("globalThis.d = new Document(); globalThis.root = d.createElement('section');");
     page.fullGC();
-    const freed_before = try counter(page, "node_anchors_freed");
-    const deferred_before = try counter(page, "node_anchor_frees_deferred");
-    const dropped_before = page.dropped();
     const registered_before = try counter(page, "node_anchors_registered");
 
     // A node that lives on in a tree, its wrapper dropped by script at once.
@@ -500,22 +397,20 @@ test "wr8 b8: a node whose wrapper was dropped is wrapped again with a fresh anc
     try testing.expect(page.probe(node).anchor != null);
     const count_unwrapped = dom.refcount.count(node) - 1;
 
-    for (0..3) |round| {
+    for (0..3) |_| {
         // Dropped in a scavenge: its slot empty, its reference released, its
-        // anchor freed after the scavenge.
+        // anchor among the spare ones.
+        const dropped_before = page.dropped();
         try page.minorGC(4);
+        try testing.expect(page.dropped() > dropped_before);
         try testing.expect(runtime.lifetime.slotOf(node).isEmpty());
         try testing.expectEqual(count_unwrapped, dom.refcount.count(node));
-        try testing.expectEqual(@as(i64, 0), try counter(page, "node_anchors_dropped_waiting"));
-        // Every wrapper dropped so far had its anchor freed once: never twice,
-        // never refused.
-        const dropped = page.dropped() - dropped_before;
-        try testing.expectEqual(deferred_before, try counter(page, "node_anchor_frees_deferred"));
-        try testing.expectEqual(@as(i64, @intCast(dropped)), try counter(page, "node_anchors_freed") - freed_before);
-        try testing.expect(dropped >= round + 1);
-        // Wrapped again: a fresh anchor in the registry, holding the node's
-        // slot, the node the same one.
+        const waiting = try counter(page, "node_anchors_dropped_waiting");
+        try testing.expect(waiting >= 1);
+        // Wrapped again: a spare anchor, holding the node's slot, the node
+        // the same one.
         try page.expectHolds("root.firstChild.localName === 'b' && root.firstChild === root.lastChild && Object.getPrototypeOf(root.firstChild) === Element.prototype");
+        try testing.expect(try counter(page, "node_anchors_dropped_waiting") < waiting);
         try testing.expectEqual(generation, SlabAllocator.generationOf(b));
         const seen = page.probe(node);
         try testing.expect(seen.has_wrapper);
@@ -524,7 +419,7 @@ test "wr8 b8: a node whose wrapper was dropped is wrapped again with a fresh anc
         try testing.expectEqual(count_unwrapped + 1, dom.refcount.count(node));
         try testing.expect(try counter(page, "node_anchors_registered") - registered_before <= 4);
     }
-    // And script that holds it keeps it: its anchor stays registered.
+    // And script that holds it keeps it: its anchor stays its own.
     try page.run("globalThis.held = root.firstChild;");
     try page.minorGC(4);
     try testing.expect(!runtime.lifetime.slotOf(node).isEmpty());

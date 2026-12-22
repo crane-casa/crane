@@ -1190,15 +1190,17 @@ pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const Diction
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
 pub const NodeAnchorStats = extern struct {
-    /// Anchors in the agent's registry: their wrapper may live.
+    /// Node anchors that name a node: their wrapper may live.
     registered: u64 = 0,
-    /// Anchors whose wrapper a scavenge dropped, waiting for their free.
+    /// Anchors whose wrapper a scavenge dropped, of a node or of any other
+    /// platform object, waiting for the next wrap of their kind.
     dropped_waiting: u64 = 0,
-    /// Anchors freed after a scavenge dropped their wrapper, so far.
-    freed: u64 = 0,
-    /// Frees cppgc refused so far - its heap was collecting - each anchor
-    /// counted once per refusal.
-    frees_deferred: u64 = 0,
+    /// Anchors made on the C++ heap so far, and wraps that took one whose
+    /// wrapper a scavenge had dropped instead.
+    made: u64 = 0,
+    reused: u64 = 0,
+    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain) so far.
+    plain_node_wraps: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
@@ -2910,8 +2912,14 @@ pub extern fn v8_FunctionTemplate_PrototypeTemplate(tpl: *FunctionTemplate) *Obj
 /// One call and one Global, the wrapper's, OWNED (v8_Object_Dispose); null
 /// when the instance cannot be made. A realm whose interface objects are
 /// built on first read builds this interface's first
-/// (template_registry.wrapInstanceAsV8Object).
-pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context) ?*Object;
+/// (template_registry.wrapInstanceAsV8Object). A copy of the realm's prepared
+/// object of the interface, which `interface_index` - its registration index
+/// in this isolate (isolate_templates.Registered) - finds in the context.
+pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context, interface_index: u16) ?*Object;
+/// The prepared objects `isolate`'s realms have made: one a realm for each
+/// interface it wraps an object of (tests). 0 for an isolate the adapter did
+/// not make.
+pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;
@@ -3700,7 +3708,9 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// The isolate's record takes `registry` over, and its node anchors'
 /// registry is made on its C++ heap: `collected` is told the slot of each
 /// node wrapper whose anchor a collection found dead (in its atomic pause:
-/// it writes the slot empty and records the release), `drain` releases what
+/// it writes the slot empty and records the release), `dropped` first of each
+/// a young collection drops, its slot emptied (whether the wrapper's reference
+/// went there and then: `collected` hears of the others), `drain` releases what
 /// was recorded (after the collection), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
@@ -3709,6 +3719,7 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     isolate: *Isolate,
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
+    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) bool,
     drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
@@ -3725,6 +3736,16 @@ pub extern fn v8_NodeWrapper_Wrappable(isolate: *Isolate, box: *Object) bool;
 /// nothing reaches; else a root there - the anchor registered. `box` stays
 /// the caller's: it holds the wrapper strongly until the caller disposes it.
 pub extern fn v8_NodeWrapper_Attach(isolate: *Isolate, box: *Object, slot: *anyopaque, droppable: bool) void;
+/// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
+/// wrapper of the node whose empty slot `slot` is: droppable, anchored, held
+/// by the slot alone when this returns - no Global is made. The isolate has
+/// wrapped a node before (its anchors' registry stands). It cannot fail.
+pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+/// The prepared object `context`'s realm keeps of the interface with
+/// registration index `interface_index`, by a WEAK handle: OWNED
+/// (v8_Object_Dispose), empty once the collector took the context. Null when
+/// the realm has made none.
+pub extern fn v8_Context_PreparedObject(context: *Context, interface_index: u16) ?*Object;
 /// The non-empty traced reference `slot` - a node's slot, or a wrapper cache
 /// record's word - is made again as a default TracedReference (`keep`): young-
 /// generation collections keep its wrapper from here
@@ -3799,6 +3820,12 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 /// TryResetRoot - from any thread - so far. It answers false and touches no
 /// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
+
+/// A node's wrapper dropped as a young-generation collection drops one it
+/// found unreachable and unmodified, with no collection run
+/// (NodeWrapperRootsHandler::ResetRoot). The wrapper must be unreachable from
+/// script. False for an empty slot.
+pub extern fn v8_test_NodeWrapper_DropAsYoung(isolate: *Isolate, slot: *anyopaque) bool;
 
 /// tests/v8: at least `n` young-generation collections of `isolate`
 /// (entered), by filling its young generation with unreachable arrays.
