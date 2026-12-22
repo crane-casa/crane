@@ -78,7 +78,8 @@ test "#708: evaluate_script stops a script that still runs at its timeout, and t
     try expectGives(&h, "\"function\":\"() => ran\"", "1");
     try expectFails(&h, "\"function\":\"window.ran = 2; for (;;);\",\"format\":\"script\",\"timeout\":40", message);
     try expectGives(&h, "\"function\":\"() => ran\"", "2");
-    // A loop the function comes to after an await runs in the same call.
+    // A loop the function comes to after an await: the page is in it when the
+    // promise's time is up, and would answer nothing more.
     try expectFails(&h, "\"function\":\"async () => { await 0; window.ran = 3; for (;;); }\",\"timeout\":40", message);
     try expectGives(&h, "\"function\":\"() => ran\"", "3");
 }
@@ -87,26 +88,32 @@ test "#708: evaluate_script within its timeout gives what it gives without one" 
     var h: Harness = .{};
     try h.start();
     defer h.stop();
-    // 0 and less stand for the default, as for the other tools.
-    for ([_][]const u8{ "", ",\"timeout\":20000", ",\"timeout\":0", ",\"timeout\":-1" }) |timeout| {
-        var buffer: [256]u8 = undefined;
-        const say = struct {
-            fn say(out: []u8, given: []const u8, more: []const u8) ![]const u8 {
-                return std.fmt.bufPrint(out, "\"function\":\"{s}\"{s}", .{ given, more });
-            }
-        }.say;
-        try expectGives(&h, try say(&buffer, "() => ({a: [1, null]})", timeout), "{\"a\":[1,null]}");
-        try expectGives(&h, try say(&buffer, "async () => ({a: 2})", timeout), "{\"a\":2}");
-        try expectGives(&h, try say(&buffer, "() => new Promise((r) => setTimeout(() => r('late'), 5))", timeout), "\"late\"");
-        try expectGives(&h, try say(&buffer, "() => undefined", timeout), "undefined");
-        try expectFails(&h, try say(&buffer, "() => { throw new TypeError('at once'); }", timeout), "Error: at once");
-        try expectFails(&h, try say(&buffer, "async () => { await 0; throw new TypeError('later'); }", timeout), "Error: later");
-        try expectFails(&h, try say(&buffer, "() => Promise.reject({code: 7})", timeout), "Error: {\"code\":7}");
-        var script: [288]u8 = undefined;
-        try expectGives(&h, try say(&script, "1 + 2\",\"format\":\"script", timeout), "3");
-        try expectGives(&h, try say(&script, "({b: 1})\",\"format\":\"script", timeout), "{\"b\":1}");
-        try expectGives(&h, try say(&script, "Promise.resolve({b: 2})\",\"format\":\"script", timeout), "{\"b\":2}");
-        try expectFails(&h, try say(&script, "Promise.reject(new Error('no'))\",\"format\":\"script", timeout), "Error: no");
+    const Case = struct { arguments: []const u8, says: []const u8, is_error: bool = false };
+    for ([_]Case{
+        .{ .arguments = "\"function\":\"() => ({a: [1, null]})\"", .says = "{\"a\":[1,null]}" },
+        .{ .arguments = "\"function\":\"async () => ({a: 2})\"", .says = "{\"a\":2}" },
+        .{ .arguments = "\"function\":\"() => new Promise((r) => setTimeout(() => r('late'), 5))\"", .says = "\"late\"" },
+        .{ .arguments = "\"function\":\"() => undefined\"", .says = "undefined" },
+        .{ .arguments = "\"function\":\"() => { throw new TypeError('at once'); }\"", .says = "Error: at once", .is_error = true },
+        .{ .arguments = "\"function\":\"async () => { await 0; throw new TypeError('later'); }\"", .says = "Error: later", .is_error = true },
+        .{ .arguments = "\"function\":\"() => Promise.reject({code: 7})\"", .says = "Error: {\"code\":7}", .is_error = true },
+        .{ .arguments = "\"function\":\"1 + 2\",\"format\":\"script\"", .says = "3" },
+        .{ .arguments = "\"function\":\"({b: 1})\",\"format\":\"script\"", .says = "{\"b\":1}" },
+        .{ .arguments = "\"function\":\"Promise.resolve({b: 2})\",\"format\":\"script\"", .says = "{\"b\":2}" },
+        .{ .arguments = "\"function\":\"Promise.reject(new Error('no'))\",\"format\":\"script\"", .says = "Error: no", .is_error = true },
+    }) |case| {
+        errdefer std.debug.print("for {s}\n", .{case.arguments});
+        var buffer: [512]u8 = undefined;
+        const without = try h.tool("evaluate_script", try onPage(&buffer, case.arguments));
+        try testing.expect(std.mem.indexOf(u8, without.text, case.says) != null);
+        try testing.expectEqual(case.is_error, without.is_error);
+        // 0 and less stand for the default, as for the other tools.
+        for ([_][]const u8{ "20000", "0", "-1" }) |timeout| {
+            var more: [512]u8 = undefined;
+            const with = try h.tool("evaluate_script", try onPage(&buffer, try std.fmt.bufPrint(&more, "{s},\"timeout\":{s}", .{ case.arguments, timeout })));
+            try testing.expectEqualStrings(without.text, with.text);
+            try testing.expectEqual(case.is_error, with.is_error);
+        }
     }
 }
 

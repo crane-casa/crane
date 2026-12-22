@@ -197,25 +197,45 @@ const Limit = struct {
 
 /// A command that runs script, on the page's session, within the limit. Past
 /// it the tool fails; with a `timeout` given the script is what still runs -
-/// its promise is `settled`'s to wait for - and it is stopped:
-/// Runtime.terminateExecution ends the script the tab runs now and nothing
-/// after it (domains/runtime.zig), so that the page answers the next call.
+/// its promise is `settled`'s to wait for - and it is stopped.
 fn runs(ctx: *Context, where: Where, method: []const u8, params: []const u8) !client_mod.Response {
-    const client = &ctx.session.client;
-    return client.call(method, params, where.page.session_id, where.limit.left()) catch |err| switch (err) {
+    return ctx.session.client.call(method, params, where.page.session_id, where.limit.left()) catch |err| switch (err) {
         error.Timeout => {
             if (where.limit.deadline == null) return ctx.fail("Evaluation timed out: no answer within {d} ms.", .{where.limit.ms});
-            client.post("Runtime.terminateExecution", "{}", where.page.session_id) catch {};
-            return ctx.fail("Evaluation timed out: the script was still running after {d} ms and was stopped.", .{where.limit.ms});
+            return stopped(ctx, where);
         },
         else => err,
     };
+}
+
+/// A script still runs past the limit: it is stopped, so that the page answers
+/// the next call - Runtime.terminateExecution ends the script the tab runs now
+/// and nothing after it (domains/runtime.zig) - and the tool fails.
+fn stopped(ctx: *Context, where: Where) error{ToolFailed} {
+    ctx.session.client.post("Runtime.terminateExecution", "{}", where.page.session_id) catch {};
+    return ctx.fail("Evaluation timed out: the script was still running after {d} ms and was stopped.", .{where.limit.ms});
+}
+
+/// How long a page may take over a command that asks for nothing before it is
+/// taken to be in a script that does not end: the time one of the page's own
+/// long tasks is given.
+const busy_ms: u32 = 1000;
+
+/// Whether the page is in a script it does not come back from.
+fn isBusy(ctx: *Context, where: Where) bool {
+    var r = ctx.session.client.call("Runtime.evaluate", "{\"expression\":\"0\"}", where.page.session_id, busy_ms) catch |err| return err == error.Timeout;
+    r.deinit();
+    return false;
 }
 
 /// The remote object `method` gave, `r` its answer - or, for a promise that
 /// an evaluation with a `timeout` gave, what the promise settled with, waited
 /// for within the limit (Runtime.awaitPromise; `by_value` as its
 /// returnByValue). The answer the object is read from is kept in `kept`.
+///
+/// Past the limit the promise is let go, unless a script is what keeps it: a
+/// loop the function came to after an await, or in a timer of its own. The
+/// page would answer nothing after it either, so that script is stopped.
 fn settled(ctx: *Context, where: Where, method: []const u8, r: *const client_mod.Response, by_value: bool, kept: *?client_mod.Response) !?std.json.ObjectMap {
     const result = try answer(ctx, r, method);
     const remote = (result.object.get("result") orelse return null).object;
@@ -225,7 +245,10 @@ fn settled(ctx: *Context, where: Where, method: []const u8, r: *const client_mod
     const client = &ctx.session.client;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"promiseObjectId\":{f},\"returnByValue\":{}}}", .{ std.json.fmt(promise, .{}), by_value });
     kept.* = client.call("Runtime.awaitPromise", params, where.page.session_id, where.limit.left()) catch |err| switch (err) {
-        error.Timeout => return ctx.fail("Evaluation timed out: the promise the script returned did not settle within {d} ms.", .{where.limit.ms}),
+        error.Timeout => {
+            if (isBusy(ctx, where)) return stopped(ctx, where);
+            return ctx.fail("Evaluation timed out: the promise the script returned did not settle within {d} ms.", .{where.limit.ms});
+        },
         else => return err,
     };
     const outcome = try answer(ctx, &kept.*.?, "Runtime.awaitPromise");
