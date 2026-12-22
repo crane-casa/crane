@@ -1,28 +1,13 @@
-//! A legacy platform object's proxy shares its realm's handler (lane wrap1 b2, the integrator's ruling of
-//! 2026-11-13 on the batch's finding 1).
+//! A legacy platform object's wrapper is an ordinary API object: it costs no more of V8's heap than any other
+//! wrapper, and nothing of the binding stands between it and script.
 //!
-//! A legacy platform object with named properties - an HTMLCollection, an HTMLFormControlsCollection, an
-//! HTMLOptionsCollection, a NamedNodeMap, a Storage, a CSSStyleDeclaration (template_registry.zig
-//! legacy_platform_objects) - is wrapped in a Proxy so that [[OwnPropertyKeys]] answers in WebIDL's order
-//! (3.9.6). The proxy's handler was made afresh for every wrapper:
-//! an object and ten FunctionTemplates with their Functions, 3,860 B of V8's heap per wrapper (gc_bench, lane
-//! wrap1 b2 step 0: a kept NamedNodeMap 4,800 B resident; 400,000 of them reached V8's heap limit). The handler
-//! holds nothing of its proxy: ES 10.5 calls every trap with the target as its first argument, and the traps
-//! read it there. So one handler per realm serves every proxy of the realm (two: the "set" trap is told whether
-//! its interface has a named property setter).
-//!
-//! Script cannot tell: no ES operation returns a proxy's [[ProxyHandler]], and the traps are API functions, which
-//! V8 leaves out of stack traces (15.7.112.43 src/execution/isolate.cc IsNotHidden: an API function is hidden
-//! unless --experimental-stack-trace-frames, off by default and not in Crane's flags) - pinned below, with
-//! `caller`. A debugger can read [[Handler]] (a REPL-mode inspector session), so the shared handler is frozen
-//! and has a null prototype: nothing reached that way can change another object's traps. The null prototype
-//! also closes a hole the per-wrapper handler had: it inherited from %Object.prototype%, and a proxy looks its
-//! traps up with GetMethod, so `Object.prototype.get = f` became every legacy platform object's [[Get]] trap.
-//!
-//! Blink has no such proxy: its bindings generator installs named and indexed property interceptors on the
-//! interface's instance template (third_party/blink/renderer/bindings/scripts/bind_gen/interface.py), which
-//! costs nothing per wrapper - and takes V8's own key order, a named interceptor's names after the object's own
-//! string keys (KeyAccumulator::CollectOwnPropertyNames), where WebIDL and WPT put them before.
+//! An HTMLCollection, an HTMLFormControlsCollection, an HTMLOptionsCollection, a NamedNodeMap, a Storage, a
+//! CSSStyleDeclaration and the plugin arrays were Proxies over their platform object, for the order of
+//! [[OwnPropertyKeys]] (WebIDL 3.9.6) and for [[Set]] (3.9.2), until lane bind621 (GitHub #741): each had a second
+//! object, and at first a handler with ten functions of its own (3,860 B a wrapper: lane wrap1 b2, 2026-11-13).
+//! The interceptors of their instance templates answer both now (interface.zig indexedPropertyEnumerator,
+//! listed_names.zig; bind621_collection_keys_test.zig holds the order, legacy_platform_object_methods_test.zig the
+//! internal methods), as Blink's do.
 //!
 //! The collections are V8's own. The file shares tests/v8's process and makes its own agent per test.
 
@@ -109,9 +94,9 @@ const setup =
     \\"made"
 ;
 
-test "a kept legacy platform object costs no handler of its own" {
-    // Each row keeps an element's object, and so the element (the object's edge to it): two wrappers, a proxy
-    // and their edges - under 300 B of V8's heap. With a handler per proxy it was 3,900.
+test "a kept legacy platform object costs its wrapper alone" {
+    // Each row keeps an element's object, and so the element (the object's edge to it): two wrappers and their
+    // edges - under 300 B of V8's heap. With a proxy and a handler of its own it was 3,900.
     test_process.start();
     const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer protocol.destroyAgent(agent);
@@ -125,8 +110,7 @@ test "a kept legacy platform object costs no handler of its own" {
         .{ .name = "HTMLCollection (el.children)", .make = "element().children" },
         .{ .name = "HTMLFormControlsCollection (form.elements)", .make = "form().elements" },
         .{ .name = "HTMLOptionsCollection (select.options)", .make = "select().options" },
-        // Not behind a proxy (its interface is not in legacy_platform_objects): the same before and after.
-        .{ .name = "DOMStringMap (el.dataset), no proxy", .make = "element().dataset" },
+        .{ .name = "DOMStringMap (el.dataset)", .make = "element().dataset" },
     };
     var wrong: usize = 0;
     for (kinds) |kind| {
@@ -144,88 +128,26 @@ test "a kept legacy platform object costs no handler of its own" {
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "the proxies of a realm share one handler, frozen and with no prototype; another realm has its own" {
+test "no legacy platform object is a Proxy" {
     test_process.start();
     const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer protocol.destroyAgent(agent);
-    const here = try windowRealm(agent);
-    defer protocol.destroyWindowRealm(here, .global_detached);
-    const there = try windowRealm(agent);
-    defer protocol.destroyWindowRealm(there, .global_detached);
-    (try evalOwned(here, setup)).release();
-    (try evalOwned(there, setup)).release();
-
-    const Handler = struct {
-        /// The handler of the proxy `source` evaluates to in `realm`, OWNED (v8_Value_Dispose).
-        fn of(realm: runtime.Context, source: []const u8) !*ffi.Value {
-            const got = try evalOwned(realm, source);
-            defer got.release();
-            const object: *ffi.Object = @ptrCast(@alignCast(got.value.handle.ptr));
-            try testing.expect(ffi.v8_Value_IsProxy(@ptrCast(object)));
-            return ffi.v8_Proxy_GetHandler(object) orelse error.NoHandler;
-        }
-
-        /// The handler of a new legacy platform object proxy made in `realm` around a plain object, for an
-        /// interface with (`named_setter`) or without a named property setter; OWNED.
-        fn ofNew(realm: runtime.Context, named_setter: bool) !*ffi.Value {
-            const target = try evalOwned(realm, "({})");
-            defer target.release();
-            const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return error.NoContext));
-            const proxy = ffi.v8_CreateLegacyPlatformObjectProxy(context, @ptrCast(@alignCast(target.value.handle.ptr)), named_setter) orelse return error.NoProxy;
-            defer ffi.v8_Object_Dispose(proxy);
-            return ffi.v8_Proxy_GetHandler(proxy) orelse error.NoHandler;
-        }
-    };
-    const collection = try Handler.of(here, "element().children");
-    defer ffi.v8_Value_Dispose(collection);
-    const collection_again = try Handler.of(here, "element().children");
-    defer ffi.v8_Value_Dispose(collection_again);
-    const attributes = try Handler.of(here, "element().attributes");
-    defer ffi.v8_Value_Dispose(attributes);
-    const their_collection = try Handler.of(there, "element().children");
-    defer ffi.v8_Value_Dispose(their_collection);
-    // The interfaces with a named property setter (Storage: template_registry.hasNamedPropertySetter) need a
-    // page; the adapter's function takes any target, and whether its interface has one.
-    const with_setter = try Handler.ofNew(here, true);
-    defer ffi.v8_Value_Dispose(with_setter);
-    const with_setter_again = try Handler.ofNew(here, true);
-    defer ffi.v8_Value_Dispose(with_setter_again);
-    const without_setter = try Handler.ofNew(here, false);
-    defer ffi.v8_Value_Dispose(without_setter);
-
-    try testing.expect(ffi.v8_Value_StrictEquals(collection, collection_again));
-    try testing.expect(ffi.v8_Value_StrictEquals(collection, attributes));
-    try testing.expect(ffi.v8_Value_StrictEquals(collection, without_setter));
-    try testing.expect(ffi.v8_Value_StrictEquals(with_setter, with_setter_again));
-    // The "set" trap of an interface with a named property setter is told so: another handler.
-    try testing.expect(!ffi.v8_Value_StrictEquals(collection, with_setter));
-    // A handler's traps run in the realm that made them: each realm has its own.
-    try testing.expect(!ffi.v8_Value_StrictEquals(collection, their_collection));
-
-    // What a debugger that reads [[Handler]] holds: nothing it can change.
-    const global = try evalOwned(here, "globalThis");
-    defer global.release();
-    try protocol.setProperty(here, global.value, "handlerSeen", runtime.JSValue.fromHandle(collection));
-    try protocol.setProperty(here, global.value, "setterHandlerSeen", runtime.JSValue.fromHandle(with_setter));
-    try expectOk(here,
-        \\for (const [name, h] of [["handler", handlerSeen], ["named-setter handler", setterHandlerSeen]]) {
-        \\  check(name + " is frozen", Object.isFrozen(h), true);
-        \\  check(name + " has no prototype", Object.getPrototypeOf(h), null);
-        \\  check(name + " has no get trap", "get" in h, false);
-        \\  // The three internal methods the target's interceptors do not answer as WebIDL says (3.9.6, 3.9.5,
-        \\  // 3.9.2); the proxy forwards every other one to its target (wrap1_legacy_proxy_traps_test.zig).
-        \\  check(name + " traps", Reflect.ownKeys(h).sort().join(), "ownKeys,preventExtensions,set");
-        \\}
-        \\delete globalThis.handlerSeen; delete globalThis.setterHandlerSeen;
-        \\failures.join("; ") || "ok"
-    );
+    const realm = try windowRealm(agent);
+    defer protocol.destroyWindowRealm(realm, .global_detached);
+    (try evalOwned(realm, setup)).release();
+    for ([_][]const u8{ "element().children", "element().attributes", "form().elements", "select().options", "element().style" }) |source| {
+        const got = try evalOwned(realm, source);
+        defer got.release();
+        testing.expect(!ffi.v8_Value_IsProxy(@ptrCast(@alignCast(got.value.handle.ptr)))) catch |err| {
+            std.debug.print("{s} is a Proxy\n", .{source});
+            return err;
+        };
+    }
 }
 
 test "a property of Object.prototype named like a proxy trap is no trap of a legacy platform object" {
-    // A proxy finds its traps with GetMethod(handler, name), which reads the handler's prototype chain: the
-    // handler has none. (It has no own "get" on purpose - v8_wrapper.cpp, "No get trap" - so with
-    // %Object.prototype% above it, a page's Object.prototype.get was the [[Get]] trap of every legacy platform
-    // object in the realm.)
+    // A Proxy finds its traps with GetMethod(handler, name), which reads the handler's prototype chain: when these
+    // objects were Proxies, a page's Object.prototype.get was the [[Get]] trap of every one in the realm.
     test_process.start();
     const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer protocol.destroyAgent(agent);
@@ -253,7 +175,7 @@ test "a property of Object.prototype named like a proxy trap is no trap of a leg
     );
 }
 
-test "every trap answers for its own target through the shared handler, and none is visible to script" {
+test "every internal method answers for its own object, and nothing of the binding is a frame script can see" {
     test_process.start();
     const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer protocol.destroyAgent(agent);
@@ -263,7 +185,7 @@ test "every trap answers for its own target through the shared handler, and none
     try expectOk(realm,
         \\const a = element(), b = element();
         \\b.setAttribute("data-other", "w");
-        \\// has / getOwnPropertyDescriptor / ownKeys: each proxy's own target.
+        \\// has / getOwnPropertyDescriptor / ownKeys: each object's own.
         \\check("'data-k' in a.attributes", "data-k" in a.attributes, true);
         \\check("'data-other' in a.attributes", "data-other" in a.attributes, false);
         \\check("'data-other' in b.attributes", "data-other" in b.attributes, true);
@@ -295,7 +217,7 @@ test "every trap answers for its own target through the shared handler, and none
         \\check("changed b.children's prototype", Object.getPrototypeOf(b.children), other);
         \\check("and not a.children's", Object.getPrototypeOf(a.children), HTMLCollection.prototype);
         \\
-        \\// No trap is a frame script can see: a setter the "set" trap runs sees only script's functions, in
+        \\// A setter an assignment reaches on the prototype sees only script's functions, in
         \\// its structured stack trace and as its caller.
         \\let frames = null, caller = "unread";
         \\Object.defineProperty(HTMLCollection.prototype, "probe", {
