@@ -253,10 +253,10 @@ inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
 }
 
 /// What `document`, a live Document's node, has prepared, or null: it made no element for script since it last let go, or a
-/// DevTools agent is told of every node made (inspector_probes).
+/// DevTools agent of its Browser records each new node (inspector_probes.recordsNewNodes).
 pub inline fn of(document: *const NodeBase) ?*const PreparedElements {
     const elements = fieldOf(document).* orelse return null;
-    return if (inspector_probes.active()) null else elements;
+    return if (inspector_probes.recordsNewNodes(document.instance())) null else elements;
 }
 
 /// What an element of the tag whose place is `tag` is copied from, or null when the document has made none of it, or its
@@ -304,7 +304,7 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
 /// Debug builds: `node`, made in `document` from a prepared State, is what "create an element" makes now.
 fn audit(node: *const NodeBase, document: *const NodeBase) void {
     invariant.assert(plain_teardown.isAsMade(node), @src());
-    invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive(), @src());
+    invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and !inspector_probes.recordsNewNodes(document.instance()), @src());
     // Step 3 of createElement, "flatten element creation options": the document's registry; and the custom element
     // definition "create an element" looks up in it, for a name that is no custom element's. A registry that is gone reads
     // as none through the document, as from an element that has none.
