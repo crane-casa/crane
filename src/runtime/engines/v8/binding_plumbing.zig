@@ -2041,7 +2041,7 @@ pub fn thisInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
 /// receiver.
 pub fn thisNodeInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
     const slot = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info) orelse return null;
-    return @ptrCast(@import("node_wrappers.zig").instanceOfSlot(slot) orelse return null);
+    return @ptrCast(@import("node_wrappers.zig").instanceOfSlot(@alignCast(slot)) orelse return null);
 }
 
 /// `this`'s instance for a member of a node interface: the main world's node

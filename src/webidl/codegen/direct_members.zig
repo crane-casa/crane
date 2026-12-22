@@ -1,18 +1,21 @@
-//! Direct members: the DOM members that only read their node, which the binding answers with a function of the node
+//! Direct members: the DOM members that only read their object, which the binding answers with a function of the object
 //! alone (lane bind621, GitHub #621; engines/v8 direct_members.zig says what the binding leaves out for them, and what
 //! Gecko and WebKit do for the same members).
 //!
-//! An entry is a promise about the member's algorithm: it reads a node, or two, and changes nothing - no object made,
-//! no script run, no exception thrown. IDL has no word for that - Gecko adds its own, [Pure] and
+//! An entry is a promise about the member's algorithm: it reads its object, or two nodes, and changes nothing a program
+//! can see - no object made, no script run, no exception thrown. IDL has no word for that - Gecko adds its own, [Pure] and
 //! [Affects=Nothing] - so it is declared here, a member at a time. The promise is kept by the TYPE of what the impl
 //! declares, `direct_<member>`:
 //!
 //!     fn (node: *const NodeBase) T                                 an attribute, or an operation with no argument
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T        an operation with one `Node?` argument
 //!     fn (node: *const NodeBase, text: dom.CallText) T             an operation with one `DOMString` argument
+//!     fn (node: *const NodeBase, index: u32) T                     an operation with one `unsigned long` argument
 //!
-//! T is a boolean, an integer, `?*const NodeBase` or `[]const u8` (or null for `DOMString?`), or an error union of one
-//! with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
+//! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.
+//!
+//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance` or `[]const u8` (or null for `DOMString?`),
+//! or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. Nothing it could
 //! make an object or run script with is in reach. A member with an
 //! entry and no such function does not compile.
@@ -59,6 +62,22 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
+    .{ .definer = "NodeList", .member = "length" },
+    .{ .definer = "NodeList", .member = "item" },
+    .{ .definer = "DOMTokenList", .member = "length" },
+    .{ .definer = "DOMTokenList", .member = "contains" },
+    .{ .definer = "AbortSignal", .member = "aborted" },
+    .{ .definer = "Event", .member = "type" },
+    .{ .definer = "Event", .member = "target" },
+    .{ .definer = "Event", .member = "srcElement" },
+    .{ .definer = "Event", .member = "currentTarget" },
+    .{ .definer = "Event", .member = "eventPhase" },
+    .{ .definer = "Event", .member = "cancelBubble" },
+    .{ .definer = "Event", .member = "bubbles" },
+    .{ .definer = "Event", .member = "cancelable" },
+    .{ .definer = "Event", .member = "returnValue" },
+    .{ .definer = "Event", .member = "defaultPrevented" },
+    .{ .definer = "Event", .member = "composed" },
 };
 
 pub const CheckError = error{DirectMember};
@@ -109,8 +128,10 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.arguments.len == 1) {
         const argument = op.arguments[0];
         const node = argument.idlType.nullable and std.mem.eql(u8, argument.idlType.type, "Node");
-        const string = !argument.idlType.nullable and std.mem.eql(u8, argument.idlType.type, "DOMString") and argument.extAttrs.len == 0;
-        if (argument.optional or argument.variadic or !(node or string)) return "its argument is not a required `Node?` or `DOMString`";
+        const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
+        const string = plain and std.mem.eql(u8, argument.idlType.type, "DOMString");
+        const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
+        if (argument.optional or argument.variadic or !(node or string or index)) return "its argument is not a required `Node?`, `DOMString` or `unsigned long`";
     }
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
     return "its result is not a boolean, a string or a node";
@@ -176,7 +197,7 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
 }
 
-test "an operation can be a direct member with no argument or one required `Node?` or `DOMString`" {
+test "an operation can be a direct member with no argument or one required `Node?`, `DOMString` or `unsigned long`" {
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     var node_or_null = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
     var node = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node" } }};
@@ -184,6 +205,9 @@ test "an operation can be a direct member with no argument or one required `Node
     var scalar_string = [_]types.Argument{.{ .name = "name", .idlType = .{ .type = "USVString" } }};
     var null_to_empty = [_]types.ExtendedAttribute{.{ .name = "LegacyNullToEmptyString" }};
     var marked_string = [_]types.Argument{.{ .name = "name", .idlType = .{ .type = "DOMString" }, .extAttrs = &null_to_empty }};
+    var index = [_]types.Argument{.{ .name = "index", .idlType = .{ .type = "unsigned long" } }};
+    var clamp = [_]types.ExtendedAttribute{.{ .name = "Clamp" }};
+    var clamped = [_]types.Argument{.{ .name = "index", .idlType = .{ .type = "unsigned long" }, .extAttrs = &clamp }};
     var optional = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true }, .optional = true }};
     const boolean: types.IDLType = .{ .type = "boolean" };
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean }, 1));
@@ -192,6 +216,9 @@ test "an operation can be a direct member with no argument or one required `Node
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &string }, 1));
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &scalar_string }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &index }, 1));
+    // [Clamp] and [EnforceRange] are other conversions.
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &clamped }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &marked_string }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &optional }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean }, 2) != null);

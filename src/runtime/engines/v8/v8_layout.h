@@ -58,3 +58,13 @@ CRANE_V8_LAYOUT(cpp_heap_pointer_handle_size, 4, sizeof(internal::CppHeapPointer
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
 CRANE_V8_LAYOUT(node_anchor_slot_offset, 8, kNodeAnchorSlotOffset)
+
+// v8_wrapper.cpp's own: any other platform object's wrapper's anchor (PlatformAnchor) - the tags it is wrapped with, its
+// [SameObject] owner and its link, and the link's bit that says it is the wrapper cache's record of the wrapper
+// (CraneWrapperCell, wrapper_cache.zig `Cell`), which names the instance.
+CRANE_V8_LAYOUT(platform_anchor_first_tag, 0x80, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.first))
+CRANE_V8_LAYOUT(platform_anchor_last_tag, 0x81, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.last))
+CRANE_V8_LAYOUT(platform_anchor_owner_offset, 8, kPlatformAnchorOwnerOffset)
+CRANE_V8_LAYOUT(platform_anchor_link_offset, 16, kPlatformAnchorLinkOffset)
+CRANE_V8_LAYOUT(platform_link_record_bit, 1, PlatformAnchor::kCellBit)
+CRANE_V8_LAYOUT(wrapper_record_instance_offset, 8, offsetof(CraneWrapperCell, instance))

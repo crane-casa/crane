@@ -322,6 +322,25 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return @intCast(internal.held.holds.len);
 }
 
+/// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds, and a node's
+/// childNodes, whose count the tree keeps. The other live lists walk or allocate: the generic callback's.
+fn directList(state: *const State) error{AskGeneric}!*InternalState {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    return if (!internal.is_live or internal.live_type == .children) internal else error.AskGeneric;
+}
+
+/// `get_length`, a direct member.
+pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    const internal = try directList(state);
+    return if (internal.is_live) getLiveLength(internal) else @intCast(internal.held.holds.len);
+}
+
+/// `call_item`, a direct member.
+pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+    const internal = try directList(state);
+    return if (internal.is_live) getLiveItem(internal, index) else internal.held.get(index);
+}
+
 /// Operation: item(index)
 /// Spec: https://dom.spec.whatwg.org/#dom-nodelist-item
 /// Returns the node at the given index, or null if out of bounds.

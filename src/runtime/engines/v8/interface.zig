@@ -4364,6 +4364,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
                     if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
+                    if (comptime keeps_child) if (direct_members.answerKept(Interface, node_interface, @field(Interface, "kept_" ++ prop_name), info)) return;
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
@@ -4373,9 +4374,14 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// off this one.
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(prop_name))) break :blk false;
-                    if (!lean) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must be one the lean path could take");
+                    if (!plain) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
+
+                /// The attribute is [SameObject] and its owner keeps the object
+                /// (codegen's `kept_<attribute>`): a read that finds it kept,
+                /// and its wrapper tied to the owner, has nothing more to do.
+                const keeps_child = plain and same_object and @hasDecl(Interface, "kept_" ++ prop_name);
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
@@ -4389,11 +4395,15 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and kind == .instance and !is_global_interface and !returns_promise and
+                const lean = node_interface and plain and binding_plumbing.leanGetterResult(LeanPayload);
+
+                /// An instance attribute with none of the generic callback's
+                /// own steps, of any interface.
+                const plain = kind == .instance and !is_global_interface and !returns_promise and
                     !plumbing.checks_receiver and !plumbing.answers_window and !plumbing.returns_global_this and
                     !plumbing.lenient_this and plumbing.window_access == null and acceptsAnyReceiver(prop_name, .getter) and
                     !returnsByteString(Interface, getter_name) and !frozenArrayAttribute(prop_name) and
-                    !freshResultAttribute(prop_name) and binding_plumbing.leanGetterResult(LeanPayload);
+                    !freshResultAttribute(prop_name);
 
                 /// The getter's result type, its error union unwrapped.
                 const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
@@ -4718,7 +4728,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// The operation is a direct member (codegen's direct_members.zig).
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(operation_name))) break :blk false;
-                    if (!lean) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must be one the lean path could take");
+                    if (!plain) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
 
@@ -4730,7 +4740,11 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// dispatch runs (their binding catch scope), not
                 /// promise-typed (the rejection), no overload set and no
                 /// variadic argument, not a [Default] toJSON.
-                const lean = node_interface and !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
+                const lean = node_interface and plain;
+
+                /// An instance operation with none of the generic callback's
+                /// own steps, of any interface.
+                const plain = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
                     !plumbing.returns_promise and !plumbing.ce_reactions and !plumbing.checks_receiver and
                     plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json and
                     !has_variadic_param;

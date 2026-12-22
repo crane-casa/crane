@@ -5617,7 +5617,7 @@ fn writeSameObjectHow(writer: anytype, entry: ?same_object_children.Entry, refle
 }
 
 /// This interface's or mixin's direct members (direct_members.zig): the
-/// impl's `direct_<member>`, a function of the node alone, which the binding
+/// impl's `direct_<member>`, a function of the object alone, which the binding
 /// answers script with (engines/v8 direct_members.zig; lane bind621) - or a
 /// mixin's own module's, for a member this interface includes. An entry whose
 /// member's IDL does not allow it fails the generation.
@@ -5653,8 +5653,8 @@ pub fn writeDirectMembers(
 fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, member: []const u8, any: *bool) !void {
     if (!any.*) {
         any.* = true;
-        try writer.writeAll("    /// Direct members (codegen direct_members.zig): each reads its node and\n");
-        try writer.writeAll("    /// nothing else, as a function of the node, which the binding answers with.\n");
+        try writer.writeAll("    /// Direct members (codegen direct_members.zig): each reads its object and\n");
+        try writer.writeAll("    /// nothing else, a function the binding answers with.\n");
     }
     if (mixin) |name| {
         try writer.print("    pub const direct_{s} = mixins.{s}.direct_{s};\n", .{ member, name, member });
@@ -6157,6 +6157,31 @@ pub fn writeDelegateFunctions(
             try implemented.add(get_prefix, sanitized_name, getter_steps);
         }
 
+        // [SameObject]: the getter's first step as a function of its own, which
+        // the binding answers a read with (engines/v8 direct_members.zig
+        // `answerKept`): of the node, for a cache in its rare data, else of the
+        // State. A nullable attribute's cache holds null as a value, so its
+        // getter reads it alone.
+        const collection = if (same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name)) |entry| entry.collection else false;
+        const keeps = caches and !is_nullable and std.mem.eql(u8, return_type, "*runtime.Instance");
+        if (keeps) {
+            if (rare_field) |field| {
+                try writer.print("    pub inline fn kept_{s}(node: *const @import(\"dom\").NodeBase) ?*runtime.Instance {{\n", .{sanitized_name});
+                try writer.print("        return @import(\"dom\").same_object_cache.keptByNode(node, .{s});\n", .{field});
+            } else {
+                try writer.print("    pub inline fn kept_{s}(state: *const State) ?*runtime.Instance {{\n", .{sanitized_name});
+                if (collection) {
+                    // A live collection's cache is weak: a collection freed before
+                    // its owner is made again, never read freed.
+                    try writer.print("        const cached = state.own.cached_{s} orelse return null;\n", .{sanitized_name});
+                    try writer.print("        return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) cached else null;\n", .{sanitized_name});
+                } else {
+                    try writer.print("        return state.own.cached_{s};\n", .{sanitized_name});
+                }
+            }
+            try writer.writeAll("    }\n\n");
+        }
+
         // For nullable types, return ?T instead of T (allows returning null instead of error)
         if (is_nullable) {
             try writer.print("    pub fn {s}{s}(instance: *runtime.Instance) anyerror!?{s} {{\n", .{ get_prefix, sanitized_name, return_type });
@@ -6199,22 +6224,19 @@ pub fn writeDelegateFunctions(
         } else if (caches) {
             // [SameObject] - Cache the result and return same instance every time
             const child_entry = same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name);
-            const collection = if (child_entry) |entry| entry.collection else false;
             if (collection and is_nullable) {
                 std.debug.print("codegen: {s}.{s}: a live collection's [SameObject] cache is never nullable\n", .{ options.owner.interface_name, attr.name });
                 return error.SameObjectChild;
             }
             try writer.writeAll("        const state = instance.getState(State);\n");
             try writer.print("        // [SameObject] - Return cached instance\n", .{});
-            try writer.print("        if (state.own.cached_{s}) |cached| {{\n", .{sanitized_name});
-            if (collection) {
-                // A live collection's cache is weak: a collection freed before
-                // its owner is made again, never read freed.
-                try writer.print("            if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) return cached;\n", .{sanitized_name});
+            if (keeps) {
+                try writer.print("        if (kept_{s}(state)) |cached| return cached;\n", .{sanitized_name});
             } else {
+                try writer.print("        if (state.own.cached_{s}) |cached| {{\n", .{sanitized_name});
                 try writer.writeAll("            return cached;\n");
+                try writer.writeAll("        }\n");
             }
-            try writer.writeAll("        }\n");
             if (reflect_getter and getter_steps_over_stub) {
                 try writer.print("        const value = try reflection.get({s}, instance, ", .{value_type});
                 try reflect.writeSpec(writer, reflection.?);

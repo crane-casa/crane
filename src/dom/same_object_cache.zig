@@ -274,6 +274,16 @@ pub fn end(comptime State: type, owner: *runtime.Instance) void {
 // An element's caches: in its rare data
 // ============================================================================
 
+/// The child `node` keeps in its rare data's `field`, or null before it made
+/// one: `elementGet` and `nodeGet` for a caller that has the node (a node's
+/// rare data and an element's are one word, its NodeBase's) - the binding's
+/// read of a [SameObject] attribute, through the generated `kept_<attribute>`
+/// (engines/v8 direct_members.zig `answerKept`, lane bind621).
+pub inline fn keptByNode(node: *const @import("node_base.zig").NodeBase, comptime field: node_rare_data.Field) ?*runtime.Instance {
+    comptime std.debug.assert(node_rare_data.Value(field) == *runtime.Instance);
+    return node_rare_data.get(node.rare, field);
+}
+
 /// The child `owner`, an element, keeps in its rare data's `field`, or null
 /// before it made one. The generated getter's hit: the element's holder,
 /// then the field's slot (bit 0 needs no popcount). Never allocates.
