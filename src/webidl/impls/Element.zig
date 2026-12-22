@@ -1909,6 +1909,13 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
         return;
     }
 
+    // Steps 1-3 for a fragment that is one Text, given to an element whose one child is a Text nobody
+    // could tell from the new one: its data is written in place (mutation.replaceOnlyText says who
+    // could tell). WebKit's innerHTML does the same (canUseSetDataOptimization, markup.cpp).
+    if (compliant.options == null and element_base.firstChild() != null and @import("html").dom_parser.isOnlyText(instance, html_string)) {
+        if (try dom.mutation.replaceOnlyText(element_base, html_string)) return;
+    }
+
     // Step 1: "Let fragment be the result of invoking the fragment parsing
     // algorithm steps with context and compliantString."
     const fragment = @import("html").html_insertion.legacyParse(instance, html_string, if (compliant.options) |*options| options else null) catch |err| switch (err) {

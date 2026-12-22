@@ -483,6 +483,15 @@ pub fn parseFragment(
     return parseFragmentIn(allocator, ctx, html, target, .inert);
 }
 
+/// Whether the fragment parsing algorithm, given `markup` and the element `context`, makes one Text
+/// with `markup`'s own characters: they are plain text ("in body" inserts each where the last went),
+/// in a context whose fragment case starts "in body" with the tokenizer in the data state, and the
+/// fast fragment parser's own rules say so (html_core.parser.fast_fragment).
+pub fn isOnlyText(context: *runtime.Instance, markup: []const u8) bool {
+    if (!html_core.parser.fast_fragment.isPlainText(markup)) return false;
+    return (fastModel(context) orelse return false) == .flow and xmlFragmentContext(context) == null;
+}
+
 /// What the children of a fragment parsed for `context` start in, or null for a context the fast
 /// fragment parser does not take: any but an HTML element with no prefix of a tag it knows.
 fn fastModel(context: *runtime.Instance) ?html_core.parser.fast_fragment.Model {
