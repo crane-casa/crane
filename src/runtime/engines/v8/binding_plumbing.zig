@@ -848,6 +848,9 @@ fn operationReceiver(self: *const Operation, info: *const v8.FunctionCallbackInf
             }
         }
     }
+    // The current realm's own global, from its context (step 1 of the rule
+    // below, with no handle: context_manager.currentGlobalObject, lane bind621).
+    if (@import("context_manager.zig").currentGlobalObject(info)) |global| return global;
     const this_obj = info.getThis();
     defer v8.v8_Object_Dispose(this_obj);
     if (!self.global_interface) {
@@ -1069,7 +1072,12 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
     // makes no handle: the Global, made and disposed per read,
     // was most of `list.length` in NodeList-static-length-
     // getter-tampered-[123].html (~6e7 reads each).
-    const this_handle: ?*v8.Object = if (self.needs_this_handle) info.getThis() else null;
+    //
+    // Nor does a [Global] interface's where `this` is the current realm's own
+    // global, read from its context (context_manager.currentGlobalObject, step 1
+    // of the Window-receiver rule; lane bind621): nearly every read.
+    const own_global: ?*runtime.Instance = if (self.global_interface) @import("context_manager.zig").currentGlobalObject(info) else null;
+    const this_handle: ?*v8.Object = if (self.needs_this_handle and own_global == null) info.getThis() else null;
     defer if (this_handle) |held| v8.v8_Object_Dispose(held);
 
     // Check if this is a [LegacyLenientThis] attribute
@@ -1088,6 +1096,7 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
             // (a missing receiver V8 made it), a realm's WindowProxy, or V8's
             // detached copy of one; anything else - Object.create(Window.
             // prototype), a plain object - is no Window, and throws below.
+            if (own_global) |global| break :blk global;
             if (windowOf(isolate_inner, this_handle.?)) |window| break :blk window;
             // Fall through to throw TypeError
         } else {
@@ -1731,7 +1740,7 @@ pub fn setDirectResult(info: *const v8.FunctionCallbackInfo, comptime T: type, v
         if (value) |present| {
             setDirectResult(info, @typeInfo(T).optional.child, present);
         } else {
-            v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnNull(info);
+            conv.setReturnNull(info);
         }
     } else if (comptime T == runtime.DOMString) {
         setReturnWtf8(info, value.asSlice());
@@ -2024,7 +2033,7 @@ pub fn thisInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
 /// receiver.
 pub fn thisNodeInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
     const slot = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info) orelse return null;
-    return @ptrCast(@import("node_wrappers.zig").instanceOfSlot(slot) orelse return null);
+    return @ptrCast(@import("node_wrappers.zig").instanceOfSlot(@alignCast(slot)) orelse return null);
 }
 
 /// `this`'s instance for a member of a node interface: the main world's node
@@ -2125,9 +2134,11 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     // See PropertyGetterCallback for detailed explanation.
     const resolved_instance: ?*anyopaque = blk: {
         if (self.global_interface) {
-            // A handle for `this`, for THE Window-receiver rule (windowOf):
-            // the only setters that still make one; `thisInstance` serves
-            // every other.
+            // The current realm's own global, from its context, as in the
+            // getter; else a handle for `this`, for THE Window-receiver rule
+            // (windowOf): the only setters that still make one;
+            // `thisInstance` serves every other.
+            if (@import("context_manager.zig").currentGlobalObject(info)) |global| break :blk global;
             const this_obj = info.getThis();
             defer v8.v8_Object_Dispose(this_obj);
             if (windowOf(isolate_inner, this_obj)) |window| break :blk window;
@@ -2727,8 +2738,8 @@ pub fn registerMethod(
 // callback's hand-offs until this frame returns, as for any binding call),
 // the member's own steps, the result. What it drops is how the generic
 // callback reached them: four or five calls across the FFI for the isolate,
-// the adapter's storage and the receiver (now one,
-// v8_FunctionCallbackInfo_LeanNodeReceiver), a runtime descriptor read field
+// the adapter's storage and the receiver (now none: v8_layout.zig reads the
+// call's own words, lane bind621), a runtime descriptor read field
 // by field, and the poison checks of a pointer read from an internal field -
 // a node's instance comes from its anchor's slot, which teardown severs
 // before the node is freed, so one poison check remains, on the instance the
@@ -2758,16 +2769,15 @@ const node_wrappers = @import("node_wrappers.zig");
 
 /// The lean path's receiver: `this`'s instance when it is a node's own
 /// wrapper and the node implements the interface (`implements`, the state
-/// ancestry at the interface's depth), with the call's isolate and adapter
-/// storage in `out`; null for any other receiver, which the generic callback
-/// then reads.
+/// ancestry at the interface's depth); null for any other receiver, which the
+/// generic callback then reads.
 pub inline fn leanNodeReceiver(
     info: *const v8.FunctionCallbackInfo,
+    isolate: *v8.Isolate,
     implements: *const fn (instance: *const runtime.Instance) bool,
-    out: *v8.LeanReceiver,
 ) ?*runtime.Instance {
-    const slot = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_LeanNodeReceiver(info, isolate_templates.TEMPLATE_SLOT, out) orelse return null;
-    const instance = node_wrappers.instanceOfSlot(slot) orelse return null;
+    const slot = v8.v8_layout.receiverNodeSlot(isolate, info) orelse return null;
+    const instance = node_wrappers.instanceOfSlot(@ptrCast(slot)) orelse return null;
     // [ruling lean1-5]: the instance the brand check reads is checked for an
     // allocator's poison in every build - the net for the day a severed
     // anchor stops being the rule - and the rest in Debug.
@@ -2777,7 +2787,7 @@ pub inline fn leanNodeReceiver(
         invariant.assert(@intFromPtr(instance.ctx) != 0 and !isPoisoned(@intFromPtr(instance.ctx)), @src());
         invariant.assert(!isPoisoned(@intFromPtr(instance.ctx.allocator.vtable)), @src());
     }
-    protocol_agents.countReadPath(out.isolate, "lean_member_calls");
+    protocol_agents.countReadPath(isolate, "lean_member_calls");
     return instance;
 }
 
@@ -2793,10 +2803,6 @@ pub inline fn leanNodeReceiver(
 inline fn existingNodeWrapper(instance: *runtime.Instance) ?*v8.Value {
     if (protocol_worlds.mayConvertInWorld(instance)) return null;
     return @ptrCast(node_wrappers.wrapperOfInstance(instance) orelse return null);
-}
-
-fn adapterStorage(receiver: *const v8.LeanReceiver) ?*isolate_templates.IsolateTemplates {
-    return @ptrCast(@alignCast(receiver.storage orelse return null));
 }
 
 /// What a lean attribute getter needs that is its own: the generic callback's
@@ -2825,15 +2831,15 @@ pub fn leanGetterResult(comptime T: type) bool {
 /// A lean attribute getter (`LeanGetter`): instantiated per result type, the
 /// member's own part a function pointer, as the generic callback's is.
 pub fn leanAttributeGetter(comptime PayloadType: type, info: *const v8.FunctionCallbackInfo, self: *const LeanGetter(PayloadType)) void {
-    var receiver: v8.LeanReceiver = undefined;
-    const instance = leanNodeReceiver(info, self.generic.implements, &receiver) orelse return attributeGetter(info, self.generic);
-    const algorithm = dom_algorithm.enterWith(adapterStorage(&receiver));
+    const isolate = info.getIsolate();
+    const instance = leanNodeReceiver(info, isolate, self.generic.implements) orelse return attributeGetter(info, self.generic);
+    const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
     // Captured before the getter runs, as the generic read does: a
     // collection the conversion triggers may free the instance's context.
     const cleanup_allocator = instance.ctx.allocator;
     const result = self.get(instance) catch |err| {
-        var error_realm: ErrorRealm = .{ .info = info, .isolate = receiver.isolate };
+        var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate };
         defer error_realm.release();
         getterFailed(info, err, &error_realm);
         return;
@@ -2854,16 +2860,15 @@ pub fn leanAttributeGetter(comptime PayloadType: type, info: *const v8.FunctionC
 /// A lean operation (`Operation`, the generic callback's descriptor, whose
 /// `invoke` converts the arguments and calls the impl).
 pub fn leanOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation) void {
-    var receiver: v8.LeanReceiver = undefined;
-    const instance = leanNodeReceiver(info, self.implements, &receiver) orelse return operation(info, self);
-    const algorithm = dom_algorithm.enterWith(adapterStorage(&receiver));
+    const isolate = info.getIsolate();
+    const instance = leanNodeReceiver(info, isolate, self.implements) orelse return operation(info, self);
+    const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    // CallFrame.init's frame, with the isolate the receiver's call read.
-    var frame: CallFrame = .{ .info = info, .isolate = receiver.isolate, .retain_current = self.params_retain_context };
+    var frame: CallFrame = .{ .info = info, .isolate = isolate, .retain_current = self.params_retain_context };
     defer frame.release();
-    const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(receiver.isolate) catch {
-        conv.throwError(receiver.isolate, "Failed to get isolate allocator");
+    const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch {
+        conv.throwError(isolate, "Failed to get isolate allocator");
         return;
     };
-    operationSteps(info, self, receiver.isolate, instance, &frame, allocator);
+    operationSteps(info, self, isolate, instance, &frame, allocator);
 }

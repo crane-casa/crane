@@ -93,7 +93,7 @@ fn reissuedSlotsStartClean() !void {
     const page = try helpers.Page.open();
     defer page.close();
     // Nodes with state of every kind, dropped: their slots go back to the
-    // slab, LIFO, and the next nodes made take them.
+    // slab, and nodes made later take them.
     try page.run(
         \\globalThis.fired = 0;
         \\(() => {

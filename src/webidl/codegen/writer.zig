@@ -11,6 +11,7 @@ const ir = @import("ir.zig");
 const argument_unions = @import("argument_unions.zig");
 const special_operations = @import("special_operations.zig");
 const fresh_results = @import("fresh_results.zig");
+const direct_members = @import("direct_members.zig");
 const same_object_children = @import("same_object_children.zig");
 const stubs_mod = @import("stubs.zig");
 
@@ -5615,6 +5616,53 @@ fn writeSameObjectHow(writer: anytype, entry: ?same_object_children.Entry, refle
     try writer.writeAll(".impl_keeps");
 }
 
+/// This interface's or mixin's direct members (direct_members.zig): the
+/// impl's `direct_<member>`, a function of the node alone, which the binding
+/// answers script with (engines/v8 direct_members.zig; lane bind621) - or a
+/// mixin's own module's, for a member this interface includes. An entry whose
+/// member's IDL does not allow it fails the generation.
+pub fn writeDirectMembers(
+    writer: anytype,
+    impl_name: []const u8,
+    definer: []const u8,
+    own_attributes: []const types.Attribute,
+    own_operations: []const types.Operation,
+    overload_ops: []const types.Operation,
+    type_registry: ?*const @import("ir.zig").TypeRegistry,
+    list: []const direct_members.Entry,
+) !void {
+    const ReturnTypes = struct {
+        registry: ?*const @import("ir.zig").TypeRegistry,
+
+        pub fn returnType(self: @This(), attr: types.Attribute) []const u8 {
+            return getterReturnType(attr, self.registry);
+        }
+    };
+    try direct_members.check(definer, own_attributes, overload_ops, list, ReturnTypes{ .registry = type_registry });
+    var any = false;
+    for (own_attributes) |attr| {
+        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, attr.name, &any);
+    }
+    for (own_operations) |op| {
+        const name = op.name orelse continue;
+        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, name, &any);
+    }
+    if (any) try writer.writeAll("\n");
+}
+
+fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, member: []const u8, any: *bool) !void {
+    if (!any.*) {
+        any.* = true;
+        try writer.writeAll("    /// Direct members (codegen direct_members.zig): each reads its node and\n");
+        try writer.writeAll("    /// nothing else, as a function of the node, which the binding answers with.\n");
+    }
+    if (mixin) |name| {
+        try writer.print("    pub const direct_{s} = mixins.{s}.direct_{s};\n", .{ member, name, member });
+    } else {
+        try writer.print("    pub const direct_{s} = {s}.direct_{s};\n", .{ member, impl_name, member });
+    }
+}
+
 /// `Meta.fresh_result_attributes`: this interface's attributes in codegen's
 /// fresh-results list (fresh_results.zig) - each getter makes a new platform
 /// object per read, which the binding frees itself when it cannot wrap it
@@ -5698,6 +5746,9 @@ pub fn writeNewObjectOperations(writer: anytype, overload_ops: []const types.Ope
 
 /// How `writeDelegateFunctions` writes one file's delegates.
 pub const DelegateOptions = struct {
+    /// The interface or mixin whose file it is: the definer of the members no
+    /// mixin gave it (`writeDirectMembers`). Empty only in tests.
+    definer: []const u8 = "",
     /// Cache a [SameObject] attribute's value in the file's own `State`. False
     /// for a mixin's module: a mixin has no instances and so no State - each
     /// includer caches in its own, around the inherited getter.
@@ -6419,6 +6470,9 @@ pub fn writeDelegateFunctions(
     // binding resolves among them with.
     try writeOverloadDelegates(writer, impl_name, type_registry, overload_ops, options, &ce_functions);
 
+    // The members that only read their node, as functions of the node alone.
+    try writeDirectMembers(writer, impl_name, options.definer, own_attributes, own_operations, overload_ops, type_registry, &direct_members.entries);
+
     // Which string arguments and attribute values null converts to "" for.
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);
     try writeLegacyCallbackAttributes(writer, own_attributes, options.model);
@@ -7049,6 +7103,7 @@ test "writeFrozenArrayAttributes resolves typedefs: an alias of a FrozenArray<T>
 }
 
 test {
+    _ = direct_members;
     _ = fresh_results;
     _ = same_object_children;
 }
@@ -7083,6 +7138,40 @@ test "writeNewObjectOperations lists the [NewObject] operations that return no p
     defer none.deinit();
     try writeNewObjectOperations(&none.writer, ops[3..4]);
     try testing.expectEqualStrings("", none.written());
+}
+
+test "writeDirectMembers names the impl's function for a member of its own, and the mixin's for one it includes" {
+    const attributes = [_]types.Attribute{
+        .{ .name = "nodeType", .idlType = .{ .type = "unsigned short" }, .readonly = true },
+        .{ .name = "childElementCount", .idlType = .{ .type = "unsigned long" }, .readonly = true, .mixin = "ParentNode" },
+        .{ .name = "nodeName", .idlType = .{ .type = "DOMString" }, .readonly = true },
+    };
+    var other = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
+    const ops = [_]types.Operation{
+        .{ .name = "contains", .idlType = .{ .type = "boolean" }, .arguments = &other },
+        .{ .name = "normalize", .idlType = .{ .type = "undefined" } },
+    };
+    const list = [_]direct_members.Entry{
+        .{ .definer = "Box", .member = "nodeType" },
+        .{ .definer = "Box", .member = "contains" },
+        .{ .definer = "ParentNode", .member = "childElementCount" },
+    };
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeDirectMembers(&buffer.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &list);
+    const output = buffer.written();
+    try testing.expect(std.mem.indexOf(u8, output, "pub const direct_nodeType = BoxImpl.direct_nodeType;") != null);
+    try testing.expect(std.mem.indexOf(u8, output, "pub const direct_contains = BoxImpl.direct_contains;") != null);
+    try testing.expect(std.mem.indexOf(u8, output, "pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;") != null);
+    try testing.expect(std.mem.indexOf(u8, output, "nodeName") == null);
+    try testing.expect(std.mem.indexOf(u8, output, "normalize") == null);
+
+    // Nothing listed: nothing written. A string: refused.
+    var none: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer none.deinit();
+    try writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{});
+    try testing.expectEqualStrings("", none.written());
+    try testing.expectError(error.DirectMember, writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{.{ .definer = "Box", .member = "nodeName" }}));
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

@@ -52,15 +52,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 ///
 /// Returns the first preceding sibling that is an element, or null if none exists.
 pub fn get_previousElementSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    var sibling = interfaces.Node.get_previousSibling(instance) catch null;
-    while (sibling) |s| {
-        const node_type = interfaces.Node.get_nodeType(s) catch 0;
-        if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            return s;
-        }
-        sibling = interfaces.Node.get_previousSibling(s) catch null;
-    }
-    return null;
+    return instanceOf(direct_previousElementSibling(nodeOf(instance) orelse return null));
 }
 
 /// nextElementSibling - Returns the next sibling that is an element
@@ -68,15 +60,28 @@ pub fn get_previousElementSibling(instance: *runtime.Instance) anyerror!?*runtim
 ///
 /// Returns the first following sibling that is an element, or null if none exists.
 pub fn get_nextElementSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    var sibling = interfaces.Node.get_nextSibling(instance) catch null;
-    while (sibling) |s| {
-        const node_type = interfaces.Node.get_nodeType(s) catch 0;
-        if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            return s;
-        }
-        sibling = interfaces.Node.get_nextSibling(s) catch null;
-    }
-    return null;
+    return instanceOf(direct_nextElementSibling(nodeOf(instance) orelse return null));
+}
+
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): functions of the node alone, which the binding answers script with.
+
+const NodeBase = @import("dom").NodeBase;
+
+fn nodeOf(instance: *runtime.Instance) ?*const NodeBase {
+    return @import("dom").instance_bridge.getNodeBase(instance);
+}
+
+fn instanceOf(node: ?*const NodeBase) ?*runtime.Instance {
+    return (node orelse return null).registeredInstance();
+}
+
+pub fn direct_previousElementSibling(node: *const NodeBase) ?*const NodeBase {
+    return node.previousElementSibling();
+}
+
+pub fn direct_nextElementSibling(node: *const NodeBase) ?*const NodeBase {
+    return node.nextElementSibling();
 }
 
 // ============================================================================
