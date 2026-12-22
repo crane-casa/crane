@@ -2744,13 +2744,32 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
     const realm = instance.ctx;
     const allocator = realm.allocator;
 
+    // Steps 1-5 for an already-lowercase known HTML element name, in an HTML
+    // document, with no options (node650, GitHub #650): the name is valid
+    // and lowering leaves it as it is (steps 1-2), flattening gives the
+    // document's registry and no `is` (3), the namespace is HTML's (4), and
+    // no custom element definition can match it (5:
+    // custom_element_creation.knownHtmlTag says why). The same element the
+    // steps below make, with no lowered copy and no definition lookup.
+    if (internal.doc_type == .html and !options.was_passed) {
+        const custom_element_creation = @import("html").custom_element_creation;
+        if (custom_element_creation.knownHtmlTag(localName.asSlice())) |which| {
+            return custom_element_creation.createKnownHtml(instance, which, localName.asSlice());
+        }
+    }
+
     // DOM 4.5 createElement step 1: "If localName is not a valid element local
     // name, then throw an "InvalidCharacterError" DOMException."
     if (!names.isValidElementLocalName(localName.asSlice())) return error.InvalidCharacterError;
 
     // Step 2: "If this is an HTML document, then set localName to localName in
     // ASCII lowercase."
-    const lowered: ?[]u8 = if (internal.doc_type == .html) try std.ascii.allocLowerString(allocator, localName.asSlice()) else null;
+    // A name with no ASCII upper alpha is its own lowercase: no copy
+    // (Gecko's Document::CreateElement lowers only when !IsLowercaseASCII).
+    const needs_lowering = internal.doc_type == .html and for (localName.asSlice()) |c| {
+        if (std.ascii.isUpper(c)) break true;
+    } else false;
+    const lowered: ?[]u8 = if (needs_lowering) try std.ascii.allocLowerString(allocator, localName.asSlice()) else null;
     defer if (lowered) |l| allocator.free(l);
     const local_name_slice: []const u8 = lowered orelse localName.asSlice();
 

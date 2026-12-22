@@ -1,0 +1,12 @@
+# Architecture: The end of a hand-over asks whether the collector took the wrapper, not only whether there is one
+
+**Date**: 2026-12-21
+**Lesson**: Host code that frees "whatever nothing wrapped" after a callback must tell three states apart: never wrapped (free it), wrapped (its wrapper's), and wrapped with the wrapper already collected and its finalizer still queued (that finalizer's). `hasWrapper` answers "no" for the first and the third.
+
+**Why**: A collection inside a callback takes a wrapper in its pause, but the instance's teardown waits for the agent's safe point, which does not come while a DOM algorithm is on the stack. Between the two, the instance is alive, has no wrapper, and is owed a teardown. An "if unwrapped, free it" there frees it from under the finalizer.
+
+**What Happened**: Lane node650 was asked for a test in which a MutationObserver's callback disconnects its observers during delivery. That test passed. Three harder variants written beside it did not: the callback sets `records.length = 0` and collects, and at the end of the delivery `dom.callback_sequences.HandedObjects.end` freed each record natively. The Debug guard that GitHub #604 had added stopped at it, for MutationObserver, ResizeObserver and IntersectionObserver alike, on main as on the branch (GitHub #736). #604 had closed the class for a callback's `this` and its direct arguments, by keeping their wrappers until the native frame ends; the elements of a sequence argument are made one level down and were never among them. In a release build the late finalizer finds the slot stamped with the dead generation and skips it, by the code; no release run was made to show it.
+
+**Fix**: `end` reads the instance's `wrapper_collected` flag, after the generation check, and leaves such an object alone. It is not kept wrapped for the frame as #604's objects are: those are handed out again (an event, to the next listener), while a delivered record is handed out once, so a root per record would keep what nobody can read. An isolated world's wrapper does not set the flag; there the native free stays, and the generation protects the finalizer (a test of its own).
+
+**Takeaway**: **When a rule is fixed for an argument, ask what else reaches script in that call: the elements of a sequence, the members of a dictionary. And test a hand-over with the receiver letting go and collecting before it returns.**
