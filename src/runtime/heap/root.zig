@@ -51,6 +51,7 @@
 //! the embedder's v8::PageAllocator.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
 const runtime_options = @import("runtime_options");
@@ -1233,7 +1234,8 @@ const Quarantine = struct {
     /// concurrently with the window thread's lock-free `cacheFree`.
     window_cache: std.atomic.Value(?*AgentCache) = .init(null),
     /// What it holds, and past how many bytes the next pass (`Engine.pass`)
-    /// comes: read by every free that is held.
+    /// comes: read by every free that is held. Where more leaves between two
+    /// passes than came (`Engine.hold`), the next one comes sooner by as much.
     held_bytes: usize = 0,
     next_pass: usize = 0,
     /// Over the heap's life: blocks held, those of them let go before their
@@ -1268,8 +1270,6 @@ const Quarantine = struct {
     /// span is in one of them, and `old_span_bytes` is what those blocks take.
     old_spans: usize = 0,
     old_span_bytes: usize = 0,
-    /// Whether this task made a pass.
-    passed: bool = false,
     /// Entries committed for the spans' list at the end of `layout.quarantine`,
     /// from which it grows down; 0 while it fits in `inline_spans`.
     committed_spans: usize = 0,
@@ -1311,7 +1311,6 @@ const Quarantine = struct {
         q.spans = 0;
         q.old_spans = 0;
         q.old_span_bytes = 0;
-        q.passed = false;
         q.count = 0;
         q.block_bytes = 0;
         q.old_blocks = 0;
@@ -1627,7 +1626,7 @@ pub const Engine = struct {
             interior(satellite_at, satellite_bucket_count * @sizeOf(Bucket), page),
             stateRange(page),
         };
-        std.mem.sort(StateRange, &ranges, {}, struct {
+        sorting.stable(StateRange, &ranges, {}, struct {
             fn lessThan(_: void, a: StateRange, b: StateRange) bool {
                 return a.start < b.start;
             }
@@ -4549,8 +4548,12 @@ pub const Engine = struct {
     /// the stacks spilled them to their spans under the lock and fetched them
     /// again a refill at a time: 4 to 9 % of the style and event rows that
     /// allocate a few blocks a rule or a listener (lane parse2, GitHub #735).
-    /// No free lets more than twice its own bytes go; the rest waits for the
-    /// next one, or for the pass.
+    /// No free lets more than twice its own bytes go, and what the last block of
+    /// them is larger by; the rest waits for the next one, or for the pass.
+    ///
+    /// A LARGE BLOCK leaves so too, for a small one that is freed. Its room is
+    /// not the later frees' to fill before a pass comes: they would be most of
+    /// what is held, and too little of it old (`pass`, NEVER PAST THE CAP).
     fn hold(self: *Engine, entry_raw: usize, bytes: usize, objects_locked: bool) void {
         const q = &self.quarantine;
         const most = heldBlockMax(self.config.quarantine_cap);
@@ -4558,6 +4561,7 @@ pub const Engine = struct {
             _ = self.releaseHeldLocked(entry_raw, objects_locked);
             return;
         }
+        const before = q.held_bytes;
         q.held_bytes += bytes;
         q.block_bytes += bytes;
         q.total_held += 1;
@@ -4572,6 +4576,7 @@ pub const Engine = struct {
             q.settled = q.held_bytes;
             // What went past what was owed is room for both kinds now.
             if (q.held_bytes <= most) q.owed = @max(q.owed, 0);
+            if (q.held_bytes < before) q.next_pass -= before - q.held_bytes;
         }
         if (q.held_bytes > q.next_pass) self.pass(bytes, &.{}, objects_locked);
     }
@@ -4587,9 +4592,7 @@ pub const Engine = struct {
     /// An eighth of the cap was freed since the last mark, the last of it a
     /// general block of `bytes` that is the list's last: what was held at that
     /// mark is old, and what came since waits for the next. A block that is an
-    /// interval by itself makes every other old. True when a pass must come
-    /// now: for such a block, and when the spans hold an interval's worth that
-    /// is not old (`pass`, NEVER PAST THE CAP).
+    /// interval by itself makes every other old, and a pass must come now: true.
     fn markBlocks(self: *Engine, bytes: usize) bool {
         const q = &self.quarantine;
         const interval = passInterval(self.config.quarantine_cap);
@@ -4597,7 +4600,7 @@ pub const Engine = struct {
         q.waiting = q.count;
         q.next_mark = q.held_bytes + interval;
         q.share = (q.block_bytes << 8) / q.held_bytes;
-        return bytes >= interval or (q.passed and q.held_bytes - q.block_bytes - q.old_span_bytes >= interval);
+        return bytes >= interval;
     }
 
     /// One old general or large block, any of them as likely, is free again.
@@ -4724,13 +4727,15 @@ pub const Engine = struct {
     /// pass before it returns, so a free of up to I bytes leaves at most C. A
     /// pass always gets there, because what is not old is little. After a block
     /// of I bytes or more that is this block alone, and none larger than C - I is
-    /// held. Else it is under 4I:
+    /// held. Else it is under 5I:
     ///
-    /// - the spans' blocks freed before the last mark (`markBlocks`): under I,
-    ///   or a pass had come at that mark;
-    /// - what was freed since that mark: under I, and the block just freed;
-    /// - the general blocks of the interval before it: under 2I, and old if the
-    ///   block just freed makes the next mark.
+    /// - the block just freed: under I;
+    /// - the spans' blocks freed since the last pass: under I. What the general
+    ///   blocks do in between only makes the pass come sooner: one that comes
+    ///   adds to what is held, and where more leaves than came the next pass
+    ///   moves down with what is held (`hold`);
+    /// - the general blocks freed since the last mark (`markBlocks`): under I;
+    /// - those of the interval before it: under 2I.
     ///
     /// HOW MANY: to free I of at most C - I old bytes, 1 in 7 leaves on
     /// average: a block outlives a cap's worth of later frees past its first
@@ -4792,7 +4797,6 @@ pub const Engine = struct {
             q.owed = @intCast((most - q.held_bytes) * q.share >> 8);
         }
         self.markOld();
-        q.passed = true;
         q.settled = q.held_bytes;
         q.next_pass = q.held_bytes + interval;
         q.share = (q.block_bytes << 8) / q.held_bytes;

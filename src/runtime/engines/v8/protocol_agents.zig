@@ -113,7 +113,7 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // data race between Browsers (ThreadSanitizer, lane tsanfix1;
     // docs/testing/test-variant-findings-2026-11-02.tsv F1); AGENTS.md
     // "Global state" rule 2: installed once, at process start.
-    ffi.v8_SetProtocolPromiseRejectDispatcher(onPromiseReject);
+    ffi.v8_SetProtocolPromiseDispatch(&promise_dispatch);
     ffi.v8_SetProtocolModuleDispatchers(protocol_modules.onDynamicImport, protocol_modules.onImportMetaUrl, protocol_modules.onImportMetaResolve);
     // HostCreateShadowRealmContextCallback's, the same way.
     shadow_realm.installDispatcher();
@@ -266,6 +266,16 @@ pub const ReadPathCounts = struct {
     /// wrapper its node has, with no hold of the call's (engine.
     /// CallbackInterface.this_rooted).
     callback_receivers_lent: DebugCount = debug_zero,
+    /// Lane evt657 round 5: the functions queueMicrotask() queued in the
+    /// record of the microtask itself (enqueueFunctionMicrotask).
+    function_microtasks: DebugCount = debug_zero,
+    /// Lane evt657 round 5: the native microtasks queued for a host's steps
+    /// that carry nothing to drop (engine.queueMicrotask, queueAgentMicrotask).
+    native_microtasks: DebugCount = debug_zero,
+    /// Lane evt657 round 6: the host's microtasks of every kind, and the
+    /// microtasks made in V8 for them, one for each run (MicrotaskQueueState).
+    host_microtasks: DebugCount = debug_zero,
+    host_microtask_runs: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
@@ -482,12 +492,9 @@ pub const AgentRecord = struct {
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
     interrupted_abort: InterruptedAbort = .none,
-    /// Small L1-hot freelist of `.objects`-allocated `QueuedMicrotask` nodes
-    /// (capped at `free_microtasks_cap`), avoiding per-microtask quarantine
-    /// churn on tight microtask chains (`observers.mutation-deliver`). Every
-    /// cached node is freed in `endAgent`.
-    free_microtasks: ?*QueuedMicrotask = null,
-    free_microtasks_count: u8 = 0,
+    /// The records of the host's microtasks (`QueuedMicrotask`), whatever
+    /// queue they are in. The agent's thread only; ended by `endAgent`.
+    microtask_records: MicrotaskRecords = .{},
     /// Small L1-hot freelist of `.objects`-allocated `Reaction` nodes (capped
     /// at `free_reactions_cap`), avoiding per-reaction quarantine churn in
     /// tight async pipelines (`streams.pipe-through-decoder`,
@@ -1248,6 +1255,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
         // The dispatcher is the process's (initializeEngine).
         ffi.v8_Isolate_SetProtocolPromiseRejectCallback(isolate);
     }
+    if (options.hooks.reportPromiseJobException != null) ffi.v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate);
     // Every agent's, hook or none: a checkpoint that termination ended
     // marks the host microtasks it discarded (`onMicrotasksCompleted`).
     ffi.v8_Isolate_AddMicrotasksCompletedCallback(isolate, onMicrotasksCompleted, &record.default_queue);
@@ -1462,23 +1470,19 @@ pub fn endAgent(agent: *Agent) void {
         invariant.assert(queue.isEmpty(), @src());
         queue.close();
     }
-    // Transfer any queued callback microtasks off `record` before `removeAgent`
-    // destroys it - every queue's, the window agents' too: clear `owner` so
-    // microtasks running in the final checkpoints below destroy themselves
-    // directly instead of touching freed `record`, and drain the small L1-hot
-    // `free_microtasks` freelist now. The window agents' queues come off the
-    // record too, for the final checkpoints and then their end.
+    // The host microtasks still queued - every queue's, the window agents' too
+    // - outlive `record`, which `removeAgent` frees: the final checkpoints
+    // below run them, or they are freed after. The default queue's state is
+    // the record's own, so its microtasks move to one of this call's; the
+    // window agents' queues come off the record too, for the final checkpoints
+    // and then their end. The record's pools of records go now.
+    var default_left: MicrotaskQueueState = .{};
     const window_agent_queues: ?*WindowAgentQueue = if (record) |r| blk: {
         const head = r.window_agent_queues;
         r.window_agent_queues = null;
-        break :blk head;
-    } else null;
-    var pending_microtasks: ?*QueuedMicrotask = if (record) |r| blk: {
-        while (r.free_microtasks) |cached| {
-            r.free_microtasks = cached.next;
-            cached.allocator.destroy(cached);
-        }
-        r.free_microtasks_count = 0;
+        // The records in use stay: each goes when its microtask has run or is
+        // freed.
+        r.microtask_records.end();
         while (r.free_reactions) |cached| {
             r.free_reactions = cached.next_free;
             cached.allocator.destroy(cached);
@@ -1489,18 +1493,11 @@ pub fn endAgent(agent: *Agent) void {
             cached.allocator.destroy(cached);
         }
         r.free_promise_handles_count = 0;
-        // One list of every queue's: each window agent's after the
-        // default's.
-        var head: ?*QueuedMicrotask = r.default_queue.takePending();
-        var window_agent = window_agent_queues;
-        while (window_agent) |queue| : (window_agent = queue.next) {
-            head = QueuedMicrotask.concat(head, queue.state.takePending());
-        }
-        var cur = head;
-        while (cur) |node| : (cur = node.next) node.owner = null;
+        default_left.takeLeft(&r.default_queue);
+        var window_agent = head;
+        while (window_agent) |queue| : (window_agent = queue.next) queue.state.takeLeft(&queue.state);
         break :blk head;
     } else null;
-    if (pending_microtasks) |first| first.prev_link = &pending_microtasks;
     // [memory_limit] The near-heap-limit callback off, before its data - the
     // record - goes; a killed agent's limit stays raised for the collections
     // below. And a killed agent's queues are dropped, not run: with the
@@ -1523,21 +1520,13 @@ pub fn endAgent(agent: *Agent) void {
             ffi.v8_MicrotaskQueue_PerformCheckpoint(isolate, queue.v8Queue());
         }
     }
-    while (pending_microtasks) |queued| {
-        queued.unlink();
-        // A realm microtask still armed: its realm ends before its agent,
-        // so none should be; one that is ends here, once.
-        if (queued.realm_steps) |host| {
-            queued.node.unlink();
-            if (host.dropped) |dropped| dropped(queued.data);
-        }
-        queued.allocator.destroy(queued);
-    }
+    default_left.freeLeft();
     // The window agents' queues go, before the isolate's C++ heap does (a
     // Persistent outliving its heap is not allowed).
     var window_agent = window_agent_queues;
     while (window_agent) |queue| {
         window_agent = queue.next;
+        queue.state.freeLeft();
         queue.destroy();
     }
     // [repl_mode] Step 2 of the console session's end (above): the
@@ -1627,7 +1616,9 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     if (!in_algorithm) @import("external_memory.zig").reportIfMovedOn(entered.isolate);
 }
 
-const free_microtasks_cap: u8 = 8;
+/// 24 records to a block: under 4 KB, one block of which an agent that queues
+/// microtasks one at a time keeps.
+const MicrotaskRecords = @import("record_pool.zig").RecordPool(QueuedMicrotask, 24);
 const free_reactions_cap: u8 = 32;
 const free_promise_handles_cap: u8 = 32;
 
@@ -1702,93 +1693,190 @@ pub inline fn releasePromiseHandle(handle: *@import("engine.zig").V8PromiseHandl
     handle.allocator.destroy(handle);
 }
 
-/// A queued microtask's steps and their data, until the microtask runs (or
-/// `endAgent` frees discarded records after the final microtask checkpoint).
+/// A host microtask's steps and their data, until it runs (or `endAgent` frees
+/// what its last checkpoints left).
 ///
 /// A REALM microtask (engine.queueRealmMicrotask; GitHub #658) also carries
 /// its realm, the host's PromiseReactionSteps and a node on the realm's
 /// finalizer list, whose drain at the realm's end runs `dropped` - exactly
 /// one of `fulfilled` and `dropped` runs (`enqueueRealmMicrotask`).
+///
+/// A FUNCTION microtask (engine.queueFunctionMicrotask; GitHub #657, #665) is
+/// a realm microtask with no host steps: it carries the function, and `call`
+/// calls it (`enqueueFunctionMicrotask`).
 const QueuedMicrotask = struct {
-    allocator: std.mem.Allocator,
-    steps: engine.RealmSteps,
-    data: ?*anyopaque,
+    /// Whose memory it is by itself, for an isolate createAgent did not make;
+    /// null for a record of the agent's pool (`AgentRecord.microtask_records`).
+    alone_in: ?std.mem.Allocator = null,
+    steps: engine.RealmSteps = disarmedSteps,
+    data: ?*anyopaque = null,
     owner: ?*AgentRecord = null,
-    prev_link: ?*?*QueuedMicrotask = null,
-    next: ?*QueuedMicrotask = null,
+    /// The queue it was queued in. Null for an isolate createAgent did not
+    /// make, which has no list of them: V8 alone holds the record.
+    queue: ?*MicrotaskQueueState = null,
+    /// Its place in that queue's `waiting`, or `discarded`.
+    link: std.DoublyLinkedList.Node = .{},
+    /// The first of a run: V8 holds a microtask whose data is this record
+    /// (`MicrotaskQueueState`).
+    starts_run: bool = false,
+    /// In `discarded`, and no microtask of V8's runs it. Cleared when it is
+    /// queued again.
+    discarded: bool = false,
     /// A realm microtask's steps, until one of them runs; null for an
     /// agent's microtask and once a realm microtask ended.
     realm_steps: ?*const engine.PromiseReactionSteps = null,
     /// The realm a realm microtask runs in.
     realm: ?Context = null,
+    /// A function microtask's function; empty for the other kinds, and once
+    /// it was taken out to be called or let go.
+    function: ffi.GlobalSlot = .{},
+    /// What runs a function microtask (`FunctionRun`), the record in hand;
+    /// null for the other kinds and once it ended.
+    call: ?*const fn (queued: *QueuedMicrotask) void = null,
     /// A realm microtask's place on its realm's finalizer list.
     node: realm_finalizers.Node = .{ .drop = droppedByRealm },
-    /// The queue it was queued in, for a realm microtask (whose drop must
-    /// keep the queue's `discarded_microtasks` pointing at a listed record).
-    queue: ?*MicrotaskQueueState = null,
-    /// A terminated checkpoint deleted V8's job of it (`onMicrotasksCompleted`):
-    /// V8 no longer holds the record. Cleared when it is queued again.
-    discarded: bool = false,
 
-    fn unlink(self: *QueuedMicrotask) void {
-        const prev = self.prev_link orelse return;
-        prev.* = self.next;
-        if (self.next) |n| n.prev_link = prev;
-        self.prev_link = null;
-        self.next = null;
+    /// A realm's - host steps' or a function's - and not the agent's own.
+    fn isRealms(self: *const QueuedMicrotask) bool {
+        return self.realm_steps != null or self.call != null;
     }
 
-    /// List `rest` after `list`'s last record; the head of the whole.
-    fn concat(list: ?*QueuedMicrotask, rest: ?*QueuedMicrotask) ?*QueuedMicrotask {
-        const head = list orelse return rest;
-        const tail_rest = rest orelse return head;
-        var last = head;
-        while (last.next) |next| last = next;
-        last.next = tail_rest;
-        tail_rest.prev_link = &last.next;
-        return head;
+    fn of(link: *std.DoublyLinkedList.Node) *QueuedMicrotask {
+        return @alignCast(@fieldParentPtr("link", link));
+    }
+
+    /// Back to the pool it came from, or freed. Nothing of it is read after.
+    fn free(self: *QueuedMicrotask) void {
+        if (self.alone_in) |allocator| allocator.destroy(self) else MicrotaskRecords.give(self);
     }
 };
 
 /// One of an agent's microtask queues - the isolate's default, or a window
-/// agent's - and the host microtasks (`QueuedMicrotask`) queued in it, so
-/// that a checkpoint a termination ended marks only its own queue's as
-/// discarded (`onMicrotasksCompleted`), and an interrupt's abort queues only
-/// those again, in it (`requeueDiscardedMicrotasks`). The agent's thread
-/// only.
+/// agent's - and the host microtasks (`QueuedMicrotask`) queued in it. The
+/// agent's thread only.
+///
+/// V8 holds one microtask for a RUN of them (lane evt657 round 6, GitHub
+/// #658): those queued one after another, with nothing else queued in V8's
+/// queue between two of them. V8 runs it, and it runs them all
+/// (`runHostMicrotasks`), so everything in the queue still runs first in,
+/// first out: a promise job queued after a run began ends it, and the next
+/// host microtask begins another. What V8's queue makes and does for each of
+/// its microtasks - a CallbackTask and two Foreigns, an entry from its
+/// builtin - is a fifth of queueMicrotask()'s instructions.
+///
+/// Whether anything was queued between is read from V8's own two counts, how
+/// many microtasks wait in the queue and how many it has finished
+/// (v8_wrapper.cpp `microtasksEntered`): nothing tells the host of a promise
+/// job.
+///
+/// The engines: WebKit keeps every microtask in one C++ deque that both the
+/// engine and the page's queueMicrotask() append to (JSC::MicrotaskQueue,
+/// WebCore::MicrotaskQueue), and Gecko puts the browser's runnables into
+/// SpiderMonkey's job queue: neither has a border to cross. Blink pays V8's
+/// price for each (blink::scheduler::EventLoop::EnqueueMicrotask), and so
+/// did this adapter. Taking neighbours from a queue as one is Milman et al.,
+/// "BQ: A Lock-Free Queue with Batching" (SPAA 2018).
 pub const MicrotaskQueueState = struct {
     /// The window agent's V8 queue; null for the isolate's default, which is
     /// reached through the Isolate's own API.
     queue: ?*ffi.MicrotaskQueue = null,
     /// The agent's record; set as the record is made.
     record: ?*AgentRecord = null,
-    /// Queued callback microtasks still owned by V8's queue (or discarded
-    /// when a checkpoint aborted on script termination), newest first.
-    /// Unlinked when `runQueuedMicrotask` runs; any still left after
-    /// `endAgent`'s final microtask checkpoints are freed before the isolate
-    /// is disposed.
-    pending_microtasks: ?*QueuedMicrotask = null,
-    /// `pending_microtasks` as it was when a checkpoint of this queue that
-    /// execution termination ended deleted V8's ring
-    /// (`onMicrotasksCompleted`): this record and every one after it were
-    /// discarded with it, and an interrupt's abort queues them again
-    /// (`requeueDiscardedMicrotasks`). Null otherwise.
-    discarded_microtasks: ?*QueuedMicrotask = null,
+    /// The host microtasks no checkpoint has run yet, in the order they were
+    /// queued. V8 holds one for each that `starts_run`, in the same order; it
+    /// runs that one and the ones after it, up to the next that does.
+    waiting: std.DoublyLinkedList = .{},
+    /// The ones a checkpoint that execution termination ended left unrun:
+    /// V8 deleted its microtasks with it (`onMicrotasksCompleted`). An
+    /// interrupt's abort queues them again (`requeueDiscardedMicrotasks`);
+    /// after any other they stay here until their realm's end or the agent's.
+    discarded: std.DoublyLinkedList = .{},
+    /// The last run, and whether the next host microtask can join it.
+    run: ffi.HostMicrotaskRun = .{},
 
-    /// Its pending records, off it (endAgent).
-    fn takePending(self: *MicrotaskQueueState) ?*QueuedMicrotask {
-        const head = self.pending_microtasks;
-        self.pending_microtasks = null;
-        self.discarded_microtasks = null;
-        return head;
+    /// `queued` after everything that is in the queue.
+    fn add(self: *MicrotaskQueueState, isolate: *ffi.Isolate, queued: *QueuedMicrotask) void {
+        self.list(queued, ffi.v8_MicrotaskQueue_EnqueueHost(isolate, self.queue, &self.run, &runHostMicrotasks, queued));
     }
 
-    /// `callback(data)` at the queue's next checkpoint.
-    fn enqueue(self: *const MicrotaskQueueState, isolate: *ffi.Isolate, queued: *QueuedMicrotask) void {
-        if (self.queue) |queue| {
-            ffi.v8_MicrotaskQueue_EnqueueMicrotask(isolate, queue, &runQueuedMicrotask, queued);
-        } else {
-            ffi.v8_Isolate_EnqueueMicrotask(isolate, @ptrCast(&runQueuedMicrotask), queued);
+    /// `queued`, which V8 has just been told of, as the last that waits.
+    fn list(self: *MicrotaskQueueState, queued: *QueuedMicrotask, told: ffi.HostMicrotaskQueued) void {
+        queued.queue = self;
+        queued.starts_run = told == .started;
+        self.waiting.append(&queued.link);
+        if (comptime builtin.mode == .debug) if (self.record) |record| {
+            record.read_path_counts.host_microtasks += 1;
+            if (queued.starts_run) record.read_path_counts.host_microtask_runs += 1;
+        };
+    }
+
+    /// The next of the run V8 is running, whose earlier ones have run; null
+    /// when none is left. Never held over a microtask's steps, which may
+    /// queue more of it or end the realm of one.
+    fn nextOfRun(self: *const MicrotaskQueueState) ?*QueuedMicrotask {
+        const queued = QueuedMicrotask.of(self.waiting.first orelse return null);
+        return if (queued.starts_run) null else queued;
+    }
+
+    /// `queued` out of the list it is in.
+    fn remove(self: *MicrotaskQueueState, queued: *QueuedMicrotask) void {
+        (if (queued.discarded) &self.discarded else &self.waiting).remove(&queued.link);
+    }
+
+    /// Whether any host microtask is still kept, waiting or discarded.
+    fn holdsAny(self: *const MicrotaskQueueState) bool {
+        return self.waiting.first != null or self.discarded.first != null;
+    }
+
+    /// V8 deleted its microtasks unrun: every one that waits is discarded.
+    fn discardWaiting(self: *MicrotaskQueueState) void {
+        var it = self.waiting.first;
+        while (it) |link| : (it = link.next) {
+            const queued = QueuedMicrotask.of(link);
+            queued.discarded = true;
+            queued.starts_run = false;
+            // A function never runs now: it goes at once, its record with
+            // the realm's others.
+            queued.function.reset();
+        }
+        self.discarded.concatByMoving(&self.waiting);
+    }
+
+    /// The microtasks of `from` - this one's own, for a window agent's - on
+    /// from the end of the agent's record (`endAgent`), which none of them
+    /// names any more.
+    fn takeLeft(self: *MicrotaskQueueState, from: *MicrotaskQueueState) void {
+        const left = .{ from.waiting, from.discarded };
+        from.waiting = .{};
+        from.discarded = .{};
+        self.record = null;
+        self.waiting, self.discarded = left;
+        for ([_]std.DoublyLinkedList{ self.waiting, self.discarded }) |kept| {
+            var it = kept.first;
+            while (it) |link| : (it = link.next) {
+                const queued = QueuedMicrotask.of(link);
+                queued.owner = null;
+                queued.queue = self;
+            }
+        }
+    }
+
+    /// What the agent's last checkpoints did not run.
+    fn freeLeft(self: *MicrotaskQueueState) void {
+        self.discarded.concatByMoving(&self.waiting);
+        while (self.discarded.popFirst()) |link| {
+            const queued = QueuedMicrotask.of(link);
+            // A realm microtask still armed: its realm ends before its agent,
+            // so none should be; one that is ends here, once.
+            if (queued.call != null) {
+                queued.node.unlink();
+                dropFunction(queued);
+            }
+            if (queued.realm_steps) |host| {
+                queued.node.unlink();
+                if (host.dropped) |dropped| dropped(queued.data);
+            }
+            queued.free();
         }
     }
 
@@ -1906,7 +1994,7 @@ pub fn releaseWindowAgentQueue(queue: *WindowAgentQueue) void {
 fn releaseEndedWindowAgents(isolate: *ffi.Isolate, record: *AgentRecord) void {
     var link: *?*WindowAgentQueue = &record.window_agent_queues;
     while (link.*) |queue| {
-        if (queue.realms != 0 or queue.state.pending_microtasks != null or ffi.v8_MicrotaskQueue_IsRunningMicrotasks(queue.v8Queue())) {
+        if (queue.realms != 0 or queue.state.holdsAny() or ffi.v8_MicrotaskQueue_IsRunningMicrotasks(queue.v8Queue())) {
             link = &queue.next;
             continue;
         }
@@ -1996,10 +2084,31 @@ pub fn inMicrotaskCheckpoint(isolate: *ffi.Isolate) bool {
     return ffi.v8_Isolate_AnyMicrotaskQueueRunning(isolate);
 }
 
-/// V8 runs a callback microtask as `void (*)(void*)`.
-fn runQueuedMicrotask(raw: ?*anyopaque) callconv(.c) void {
-    const queued: *QueuedMicrotask = @ptrCast(@alignCast(raw orelse return));
-    queued.unlink();
+/// V8 runs one of its microtasks that the host's are the work of: the run
+/// that begins with the record `raw` (`MicrotaskQueueState`). The first runs
+/// here, as V8's own microtask; for the others the adapter does what V8 does
+/// between two of its own (v8_wrapper.cpp v8_Isolate_RunHostMicrotasks).
+fn runHostMicrotasks(raw: ?*anyopaque) callconv(.c) void {
+    const first: *QueuedMicrotask = @ptrCast(@alignCast(raw orelse return));
+    const queue = first.queue orelse return runQueued(first);
+    // V8 runs its microtasks in the order the list has them.
+    invariant.assert(queue.waiting.first == &first.link, @src());
+    runQueued(first);
+    if (queue.nextOfRun() != null) ffi.v8_Isolate_RunHostMicrotasks(&runNextOfRun, queue);
+}
+
+/// The next host microtask of the run of `raw`, a MicrotaskQueueState:
+/// whether another is left after it.
+fn runNextOfRun(raw: ?*anyopaque) callconv(.c) bool {
+    const queue: *MicrotaskQueueState = @ptrCast(@alignCast(raw orelse return false));
+    runQueued(queue.nextOfRun() orelse return false);
+    return queue.nextOfRun() != null;
+}
+
+/// One host microtask: off its queue's list, and its steps.
+fn runQueued(queued: *QueuedMicrotask) void {
+    if (queued.queue) |queue| queue.remove(queued);
+    if (queued.call) |call| return call(queued);
     const steps = queued.steps;
     const data = queued.data;
     const realm_steps = queued.realm_steps;
@@ -2013,27 +2122,23 @@ fn runQueuedMicrotask(raw: ?*anyopaque) callconv(.c) void {
     steps(data);
 }
 
-/// The record back to its agent's small freelist, or freed. Nothing of it is
-/// read after.
+/// The record as the next microtask expects to find it, and back to its
+/// agent's pool. Nothing of it is read after.
 fn releaseQueued(queued: *QueuedMicrotask) void {
+    // A function was taken out to be called, or let go (`dropFunction`): a
+    // record that goes with one would keep it for good.
+    invariant.assert(queued.function.isEmpty(), @src());
     queued.data = null;
+    queued.call = null;
     queued.realm_steps = null;
     queued.realm = null;
     queued.queue = null;
     queued.discarded = false;
-    if (queued.owner) |r| {
-        if (r.free_microtasks_count < free_microtasks_cap) {
-            queued.next = r.free_microtasks;
-            r.free_microtasks = queued;
-            r.free_microtasks_count += 1;
-            return;
-        }
-    }
-    queued.allocator.destroy(queued);
+    queued.free();
 }
 
 /// Steps of a realm microtask its realm's end disarmed: V8 still holds the
-/// record, and runs this, which does nothing.
+/// record, the first of a run, and runs this, which does nothing.
 fn disarmedSteps(_: ?*anyopaque) void {}
 
 /// A realm microtask's run: `fulfilled(data, undefined)` with its realm
@@ -2080,29 +2185,32 @@ const RealmRun = struct {
 };
 
 /// The realm's end (its finalizer list's drain; the node already off it):
-/// the steps are disarmed and `dropped` runs. A record V8 still holds stays
-/// listed for V8 to run (it runs nothing) or for `endAgent` to free; one a
-/// terminated checkpoint discarded is V8's no more, and goes now.
+/// the steps are disarmed and `dropped` runs. A record V8 still holds - the
+/// first of a run - stays listed for V8 to run (it runs nothing) or for
+/// `endAgent` to free; any other goes now.
 fn droppedByRealm(node: *realm_finalizers.Node) void {
     const queued: *QueuedMicrotask = @fieldParentPtr("node", node);
+    if (queued.call != null) {
+        dropFunction(queued);
+        queued.realm = null;
+        forgetUnheld(queued);
+        return;
+    }
     const host = queued.realm_steps orelse return;
     const data = queued.data;
     queued.realm_steps = null;
     queued.realm = null;
     queued.data = null;
     queued.steps = disarmedSteps;
-    if (queued.discarded) forgetDiscarded(queued);
+    forgetUnheld(queued);
     if (host.dropped) |dropped| dropped(data);
 }
 
-/// A discarded record off its queue's pending list and freed: the queue's
-/// `discarded_microtasks` moves past it if it named it (every record after
-/// it is older, and discarded with it).
-fn forgetDiscarded(queued: *QueuedMicrotask) void {
-    if (queued.queue) |queue| {
-        if (queue.discarded_microtasks == queued) queue.discarded_microtasks = queued.next;
-    }
-    queued.unlink();
+/// A disarmed record off its queue's list and freed, unless V8 holds it.
+fn forgetUnheld(queued: *QueuedMicrotask) void {
+    if (queued.starts_run) return;
+    const queue = queued.queue orelse return;
+    queue.remove(queued);
     releaseQueued(queued);
 }
 
@@ -2112,12 +2220,13 @@ fn dropRealmRecord(queued: *QueuedMicrotask) void {
     const host = queued.realm_steps;
     const data = queued.data;
     queued.node.unlink();
+    dropFunction(queued);
     releaseQueued(queued);
     if (host) |h| if (h.dropped) |dropped| dropped(data);
 }
 
-/// engine.queueRealmMicrotask on the native path (GitHub #658): one V8
-/// CallbackTask in the queue of `realm`'s window agent - the queue of the
+/// engine.queueRealmMicrotask on the native path (GitHub #658): a host
+/// microtask in the queue of `realm`'s window agent - the queue of the
 /// realm's context, where its promise jobs go, so it runs first in, first
 /// out with them - whose record carries the host's steps and sits on the
 /// realm's finalizer list. Gecko's shape (nsIGlobalObject::QueueMicrotask:
@@ -2145,38 +2254,112 @@ pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactio
     const queued = try acquireQueued(record, disarmedSteps, data);
     queued.realm_steps = steps;
     queued.realm = realm;
-    queued.queue = state;
     list.add(&queued.node) catch {
         releaseQueued(queued);
         return error.OperationFailed;
     };
-    linkPending(state, queued);
-    state.enqueue(entered.isolate, queued);
+    state.add(entered.isolate, queued);
 }
 
-/// A record for `steps(data)` from the agent's freelist, or made.
-fn acquireQueued(r: *AgentRecord, steps: engine.RealmSteps, data: ?*anyopaque) Error!*QueuedMicrotask {
-    if (r.free_microtasks) |cached| {
-        r.free_microtasks = cached.next;
-        r.free_microtasks_count -= 1;
-        cached.steps = steps;
-        cached.data = data;
-        cached.owner = r;
-        cached.prev_link = null;
-        cached.next = null;
-        return cached;
+/// engine.queueFunctionMicrotask: `callback`, a script function of `realm`,
+/// in the record of a host microtask - `enqueueRealmMicrotask`'s, in the
+/// same queue and with the same ends - with nothing else made for it: no host
+/// record, no box for its handle, no incumbent. HTML queueMicrotask() keeps
+/// the incumbent settings object (WebIDL 3.2.19 step 2), but a script
+/// function is the topmost script on the stack for as long as it runs, so no
+/// one asks for the one kept beside it (protocol_callbacks.invokeDirectIn).
+///
+/// Not V8's own queue of functions (MicrotaskQueue::EnqueueMicrotask(Function),
+/// a CallableTask, which Blink's EventLoop does not use either): V8 makes the
+/// message of what such a function throws after its frames are gone
+/// (Runtime_ReportMessageFromMicrotask), so a thrown string or number would
+/// be reported with no place, and a muted script's in full ([ruling
+/// evt657-31]).
+///
+/// False - nothing was done - for what it does not cover: a function that is
+/// not a script's or not `realm`'s (V8's to say, in the one call), a realm of
+/// a Browser with isolated worlds (invokeDirect's reason), one with no
+/// finalizer list or whose end began, another thread's agent.
+pub fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+    const function = support.handleOf(callback.function) orelse return false;
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(realm.agent orelse return false));
+    const record = fastRecordOf(isolate) orelse return false;
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return false));
+    const list = realm_finalizers.listOf(realm) orelse return false;
+    if (list.ended or @import("protocol_worlds.zig").realmMayHaveWorlds(realm)) return false;
+    const state = queueOfRealm(record, realm);
+    const queued = try acquireQueued(record, disarmedSteps, null);
+    const told = ffi.v8_MicrotaskQueue_EnqueueFunction(isolate, state.queue, &state.run, function, context, &queued.function, &runHostMicrotasks, queued);
+    if (told == .refused) {
+        releaseQueued(queued);
+        return false;
     }
-    const made = r.allocator.create(QueuedMicrotask) catch return error.OutOfMemory;
-    made.* = .{ .allocator = r.allocator, .steps = steps, .data = data, .owner = r };
-    return made;
+    queued.call = FunctionRun(host).run;
+    queued.realm = realm;
+    // The list has not ended (above), and queueing ran nothing.
+    list.add(&queued.node) catch |err| invariant.unexpected(err, @src());
+    state.list(queued, told);
+    if (comptime builtin.mode == .debug) record.read_path_counts.function_microtasks += 1;
+    return true;
 }
 
-/// `queued` first on `queue`'s pending list (newest first).
-fn linkPending(queue: *MicrotaskQueueState, queued: *QueuedMicrotask) void {
-    queued.prev_link = &queue.pending_microtasks;
-    queued.next = queue.pending_microtasks;
-    if (queue.pending_microtasks) |first| first.prev_link = &queued.next;
-    queue.pending_microtasks = queued;
+/// Let go of a function microtask's function: it never runs. The record runs
+/// nothing if V8 still holds it.
+fn dropFunction(queued: *QueuedMicrotask) void {
+    queued.function.reset();
+    queued.call = null;
+}
+
+/// A function microtask's run, for the host's `host`: "invoke callback with «
+/// » and "report"" in the realm it was queued in, which is its own. The
+/// JavaScript execution context stack counts as not empty meanwhile, as for a
+/// realm microtask (`runRealmMicrotask`); the realm is entered by the call,
+/// not here. A realm that can run no script any more refuses the callback, as
+/// everywhere (protocol_callbacks refusalOf): nothing is run or reported.
+fn FunctionRun(comptime host: engine.FunctionMicrotask) type {
+    return struct {
+        fn run(queued: *QueuedMicrotask) void {
+            const realm = queued.realm.?;
+            const owner = queued.owner;
+            // Off its realm's list and back to the agent before the function
+            // runs: it may end the realm, and queue others.
+            queued.node.unlink();
+            // Moved out: a strong Global is the one word.
+            var function = queued.function;
+            defer function.reset();
+            queued.function = .{};
+            releaseQueued(queued);
+            if (owner) |r| r.prepared_scripts += 1;
+            defer if (owner) |r| {
+                r.prepared_scripts -|= 1;
+            };
+            const callback: engine.CallbackInterface = .{
+                .object = .{ .value = .{ .handle = .{ .ptr = function.asValue() } } },
+                .context = null,
+                .realm = realm,
+                .script_function = true,
+            };
+            // An error is a realm that refused it or the host's abort: no
+            // completion, nothing to report.
+            const returned = engine.callUserObjectOperationAs(void, .{ .identifier = host.identifier }, realm, &callback, "", .undefined, .{}, .{
+                .report = .{ .report = host.report, .host = realm },
+            }, realm.allocator) catch return;
+            switch (returned) {
+                .normal => |held| held.release(realm.allocator),
+                // Never: the behaviour is "report".
+                .throw => |thrown| thrown.release(),
+            }
+        }
+    };
+}
+
+/// A record for `steps(data)`, from the agent's pool.
+fn acquireQueued(r: *AgentRecord, steps: engine.RealmSteps, data: ?*anyopaque) Error!*QueuedMicrotask {
+    const queued = try r.microtask_records.take(r.allocator);
+    queued.steps = steps;
+    queued.data = data;
+    queued.owner = r;
+    return queued;
 }
 
 /// Shared callback microtask enqueue on an entered `isolate`: tracks the record
@@ -2219,18 +2402,17 @@ fn queueOfRealm(record: *AgentRecord, realm: Context) *MicrotaskQueueState {
 }
 
 fn enqueueMicrotaskIn(isolate: *ffi.Isolate, record: ?*AgentRecord, state: ?*MicrotaskQueueState, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
+    if (comptime builtin.mode == .debug) if (record) |r| {
+        r.read_path_counts.native_microtasks += 1;
+    };
     const queued: *QueuedMicrotask = if (record) |r| try acquireQueued(r, steps, data) else blk: {
         const alloc = allocatorOf(isolate);
         const made = alloc.create(QueuedMicrotask) catch return error.OutOfMemory;
-        made.* = .{ .allocator = alloc, .steps = steps, .data = data, .owner = null };
+        made.* = .{ .alone_in = alloc, .steps = steps, .data = data };
         break :blk made;
     };
-    if (state) |queue| {
-        linkPending(queue, queued);
-        queue.enqueue(isolate, queued);
-    } else {
-        ffi.v8_Isolate_EnqueueMicrotask(isolate, @ptrCast(&runQueuedMicrotask), queued);
-    }
+    if (state) |queue| return queue.add(isolate, queued);
+    ffi.v8_Isolate_EnqueueMicrotask(isolate, @ptrCast(&runHostMicrotasks), queued);
 }
 
 /// The queue of the context current on `isolate`: its window agent's, or
@@ -2527,6 +2709,25 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
     tracker(record.host, realm, support.owned(promise), operation, handed_reason);
 }
 
+/// The process's dispatchers for what V8 says of promises, for every agent.
+const promise_dispatch: ffi.ProtocolPromiseDispatch = .{
+    .rejection = onPromiseReject,
+    .job_exception = onPromiseJobException,
+};
+
+/// HTML HostEnqueuePromiseJob step 2.4, for the host of the agent whose
+/// isolate this is: a promise job ended with the exception `info` tells of
+/// (v8_wrapper.cpp ProtocolMessageListener), V8 having made the job's realm
+/// current. An agent that has ended hears nothing.
+fn onPromiseJobException(isolate: *ffi.Isolate, info: *ffi.V8ErrorInfo) callconv(.c) void {
+    defer ffi.v8_FreeErrorInfo(info);
+    const record = callbackRecordOf(isolate) orelse return;
+    const report = record.hooks.reportPromiseJobException orelse return;
+    const realm: Context = current_realm.currentRealm() orelse return;
+    const extracted = @import("protocol_scripts.zig").protocolErrorInfo(info, realm);
+    report(record.host, realm, &extracted);
+}
+
 // ---- lane: cspenforce ----
 
 /// A realm of `isolate`'s agent, just made as `context`: when the agent's
@@ -2635,21 +2836,17 @@ fn onWasmCodeGeneration(isolate: *ffi.Isolate, context: *ffi.Context) callconv(.
 /// First, before anything else the checkpoint's end runs could queue: a
 /// checkpoint execution termination ended deleted V8's whole queue
 /// (MicrotaskQueue::RunMicrotasks: the ring goes when execution terminates,
-/// and V8 still calls this after), so every host microtask still listed was
-/// discarded with it - marked for `requeueDiscardedMicrotasks`.
+/// and V8 still calls this after), so every host microtask that waits was
+/// discarded with it - kept for `requeueDiscardedMicrotasks`. And the last
+/// run is over: what is queued from here on starts another.
 ///
 /// Every queue of the agent has it - the default's and each window agent's
 /// ([window_agent_microtask_queues]) - with that queue's state: a
 /// terminated checkpoint discards only its own queue's microtasks.
 fn onMicrotasksCompleted(isolate: *ffi.Isolate, data: ?*anyopaque) callconv(.c) void {
     const queue: *MicrotaskQueueState = @ptrCast(@alignCast(data orelse return));
-    if (queue.pending_microtasks != null and ffi.v8_Isolate_IsExecutionTerminating(isolate)) {
-        queue.discarded_microtasks = queue.pending_microtasks;
-        // V8 holds none of them any more: a realm microtask's end then frees
-        // its record (`droppedByRealm`).
-        var it = queue.pending_microtasks;
-        while (it) |queued| : (it = queued.next) queued.discarded = true;
-    }
+    queue.run = .{ .drained = true };
+    if (queue.waiting.first != null and ffi.v8_Isolate_IsExecutionTerminating(isolate)) queue.discardWaiting();
     const record = queue.record orelse return;
     // Inside the event loop's checkpoint of every queue: once, after the
     // last (`checkpointEveryQueue`).
@@ -2874,47 +3071,29 @@ fn endInterruptedAbortAfterCheckpoint(isolate: *ffi.Isolate, data: ?*anyopaque) 
     ffi.v8_Isolate_CancelTerminateExecution(isolate);
 }
 
-/// The host microtasks a terminated checkpoint of `queue` discarded (from
-/// `queue.discarded_microtasks` to the oldest), queued again in it in the order
-/// they were first queued: the agent's own bookkeeping - a mutation
-/// observer's notify, a custom element reaction's backup queue, a timer's
-/// nesting reset - each of which leaves its owner waiting on a flag until it
-/// runs. Each record is still listed in `pending_microtasks`, newest first;
-/// a record's `prev_link` is the `next` of the one queued after it.
+/// The host microtasks a terminated checkpoint of `queue` discarded, queued
+/// again in it in the order they were first queued: the agent's own
+/// bookkeeping - a mutation observer's notify, a custom element reaction's
+/// backup queue, a timer's nesting reset - each of which leaves its owner
+/// waiting on a flag until it runs. A realm microtask's job is the realm's,
+/// not the agent's: V8 deleted it with the queue, as it deleted the realm's
+/// promise jobs, and it is dropped rather than queued again (GitHub #658: it
+/// was a promise job until then). `dropped` runs no script and ends no realm.
 fn requeueDiscardedMicrotasks(isolate: *ffi.Isolate, queue: *MicrotaskQueueState) void {
-    const first = queue.discarded_microtasks orelse return;
-    queue.discarded_microtasks = null;
-    // A realm microtask's job is the realm's, not the agent's: V8 deleted it
-    // with the queue, as it deleted the realm's promise jobs, and it is
-    // dropped rather than queued again (GitHub #658: it was a promise job
-    // until then). The rest go back in, and are V8's again.
-    var realm_records: ?*QueuedMicrotask = null;
-    var newest_kept: ?*QueuedMicrotask = null;
-    var it: ?*QueuedMicrotask = first;
-    while (it) |queued| {
-        it = queued.next;
-        if (queued.realm_steps != null) {
-            queued.unlink();
-            queued.next = realm_records;
-            realm_records = queued;
-            continue;
-        }
+    var agents_own = queue.discarded;
+    queue.discarded = .{};
+    var realms_own: std.DoublyLinkedList = .{};
+    var it = agents_own.first;
+    while (it) |link| {
+        it = link.next;
+        if (!QueuedMicrotask.of(link).isRealms()) continue;
+        agents_own.remove(link);
+        realms_own.append(link);
+    }
+    while (realms_own.popFirst()) |link| dropRealmRecord(QueuedMicrotask.of(link));
+    while (agents_own.popFirst()) |link| {
+        const queued = QueuedMicrotask.of(link);
         queued.discarded = false;
-        if (newest_kept == null) newest_kept = queued;
-    }
-    while (realm_records) |queued| {
-        realm_records = queued.next;
-        queued.next = null;
-        dropRealmRecord(queued);
-    }
-    const newest = newest_kept orelse return;
-    var oldest = newest;
-    while (oldest.next) |next| oldest = next;
-    var node = oldest;
-    while (true) {
-        queue.enqueue(isolate, node);
-        if (node == newest) break;
-        const link = node.prev_link orelse break;
-        node = @fieldParentPtr("next", link);
+        queue.add(isolate, queued);
     }
 }

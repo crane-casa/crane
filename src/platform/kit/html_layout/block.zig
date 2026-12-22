@@ -28,6 +28,7 @@
 //! containing block's padding box, else at their static position.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const source_mod = @import("source.zig");
@@ -905,7 +906,7 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             try order.append(ctx.allocator, .{ .depth = depth, .box = box });
         };
         if (order.items.len == 0) return;
-        std.mem.sort(Order, order.items, {}, struct {
+        sorting.stable(Order, order.items, {}, struct {
             fn lessThan(_: void, a: Order, b: Order) bool {
                 if (a.depth != b.depth) return a.depth < b.depth;
                 return a.box < b.box;

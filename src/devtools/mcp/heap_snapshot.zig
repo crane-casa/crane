@@ -8,6 +8,7 @@
 //! 2026 Google LLC, Apache-2.0). See THIRD_PARTY_NOTICES.md.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const paths_mod = @import("paths.zig");
 const heap_regex = @import("heap_regex.zig");
@@ -1743,7 +1744,7 @@ pub const HeapSnapshot = struct {
         if (candidates.count() == 0) return;
 
         const sorted = try tmp.dupe(Candidate, candidates.values());
-        std.sort.block(Candidate, sorted, {}, struct {
+        sorting.stable(Candidate, sorted, {}, struct {
             fn lessThan(_: void, a: Candidate, b: Candidate) bool {
                 return a.count > b.count;
             }
@@ -1798,7 +1799,7 @@ pub const HeapSnapshot = struct {
         root.* = .{};
         for (definitions, 0..) |def, def_idx| {
             const props_sorted = try tmp.dupe([]const u8, def.properties);
-            std.sort.block([]const u8, props_sorted, {}, stringLessThan);
+            sorting.stable([]const u8, props_sorted, {}, stringLessThan);
             var cur = root;
             for (props_sorted) |prop| {
                 const next_node = cur.next.get(prop) orelse blk: {
@@ -1840,7 +1841,7 @@ pub const HeapSnapshot = struct {
                     try node_props.append(tmp, try self.edgeNameAlloc(tmp, ei));
                 }
             }
-            std.sort.block([]const u8, node_props.items, {}, stringLessThan);
+            sorting.stable([]const u8, node_props.items, {}, stringLessThan);
 
             states.clearRetainingCapacity();
             try states.put(tmp, root, {});
@@ -2489,7 +2490,7 @@ pub const HeapSnapshot = struct {
         }
 
         // Stable sort descending by retainedSize (matching JS Array.prototype.sort).
-        std.sort.block(AggregateInfo, out.items, {}, struct {
+        sorting.stable(AggregateInfo, out.items, {}, struct {
             fn lessThan(_: void, a: AggregateInfo, b: AggregateInfo) bool {
                 return a.retained_size > b.retained_size;
             }
@@ -2528,7 +2529,7 @@ pub const HeapSnapshot = struct {
         }
 
         // McpResponse.ts:1419 sorts NodeLike items descending by retainedSize (stable).
-        std.sort.block(NodeItem, items.items, {}, struct {
+        sorting.stable(NodeItem, items.items, {}, struct {
             fn lessThan(_: void, a: NodeItem, b: NodeItem) bool {
                 return a.retained_size > b.retained_size;
             }
@@ -2611,7 +2612,7 @@ pub const HeapSnapshot = struct {
             }
         }.cmp;
 
-        std.sort.block(SortEntry, entries.items, options.sort_by, struct {
+        sorting.stable(SortEntry, entries.items, options.sort_by, struct {
             fn lessThan(sort_by: EdgeSortBy, a: SortEntry, b: SortEntry) bool {
                 const ord1: std.math.Order = switch (sort_by) {
                     .retained_size => std.math.order(b.retained_size, a.retained_size),
@@ -2865,7 +2866,7 @@ pub const HeapSnapshot = struct {
                     }
                 }
 
-                std.sort.block(RetainerCand, retainers.items, {}, struct {
+                sorting.stable(RetainerCand, retainers.items, {}, struct {
                     fn lessThan(_: void, a: RetainerCand, c: RetainerCand) bool {
                         return a.dist < c.dist;
                     }
@@ -3065,7 +3066,7 @@ pub const HeapSnapshot = struct {
             }
         }
 
-        std.sort.block(DuplicateStringGroup, all_groups.items, {}, struct {
+        sorting.stable(DuplicateStringGroup, all_groups.items, {}, struct {
             fn lessThan(_: void, a: DuplicateStringGroup, b: DuplicateStringGroup) bool {
                 return a.total_retained_size > b.total_retained_size;
             }
@@ -3136,7 +3137,7 @@ pub const HeapSnapshot = struct {
             snap: *const HeapSnapshot,
             sort_by: ObjectQuerySortBy,
         };
-        std.sort.block(u32, matching.items, SortCtx{ .snap = self, .sort_by = options.sort_by }, struct {
+        sorting.stable(u32, matching.items, SortCtx{ .snap = self, .sort_by = options.sort_by }, struct {
             fn lessThan(ctx: SortCtx, a: u32, b: u32) bool {
                 return switch (ctx.sort_by) {
                     .retained_size => ctx.snap.nodeRetainedSize(a) > ctx.snap.nodeRetainedSize(b),
@@ -3214,7 +3215,7 @@ pub const HeapSnapshot = struct {
                 root.* = .{};
                 for (defs, 0..) |def, def_idx| {
                     const props_sorted = try arena.dupe([]const u8, def.properties);
-                    std.sort.block([]const u8, props_sorted, {}, stringLessThan);
+                    sorting.stable([]const u8, props_sorted, {}, stringLessThan);
                     var cur = root;
                     for (props_sorted) |prop| {
                         const next_node = cur.next.get(prop) orelse blk: {
@@ -3249,7 +3250,7 @@ pub const HeapSnapshot = struct {
                             try node_props.append(arena, try self.edgeNameAlloc(arena, ei));
                         }
                     }
-                    std.sort.block([]const u8, node_props.items, {}, stringLessThan);
+                    sorting.stable([]const u8, node_props.items, {}, stringLessThan);
                     states.clearRetainingCapacity();
                     try states.put(arena, root, {});
                     var best = selectBetter(initial_match, root.match_info);
@@ -3304,7 +3305,7 @@ pub const HeapSnapshot = struct {
         var out: std.StringArrayHashMapUnmanaged(DiffAggregate) = .empty;
         for (map.keys(), map.values()) |key, entry| {
             const idxs = entry.idxs.items;
-            std.sort.block(u32, idxs, self, struct {
+            sorting.stable(u32, idxs, self, struct {
                 fn lessThan(snap: *const HeapSnapshot, a: u32, b: u32) bool {
                     return snap.nodeId(a) < snap.nodeId(b);
                 }
@@ -3387,7 +3388,7 @@ pub const HeapSnapshot = struct {
             }
         }
 
-        std.sort.block(RawClassDiff, diffs.items, {}, struct {
+        sorting.stable(RawClassDiff, diffs.items, {}, struct {
             fn lessThan(_: void, a: RawClassDiff, b: RawClassDiff) bool {
                 return a.size_delta > b.size_delta;
             }
@@ -3452,7 +3453,7 @@ pub const HeapSnapshot = struct {
         for (raw.deleted_ids.items, raw.deleted_self_sizes.items) |id, sz| {
             try objects.append(arena, .{ .id = id, .self_size = sz, .change = .deleted });
         }
-        std.sort.block(DiffObject, objects.items, {}, struct {
+        sorting.stable(DiffObject, objects.items, {}, struct {
             fn lessThan(_: void, a: DiffObject, b: DiffObject) bool {
                 return a.self_size > b.self_size;
             }
@@ -3925,7 +3926,7 @@ pub const HeapSnapshot = struct {
                 }
                 if (dead_fields.items.len == 0) continue;
 
-                std.sort.block(DeadContextField, dead_fields.items, {}, struct {
+                sorting.stable(DeadContextField, dead_fields.items, {}, struct {
                     fn lessThan(_: void, a: DeadContextField, b: DeadContextField) bool {
                         return a.retained_size > b.retained_size;
                     }
@@ -3941,7 +3942,7 @@ pub const HeapSnapshot = struct {
             }
             if (analyzed_ctxs.items.len == 0) continue;
 
-            std.sort.block(AnalyzedContext, analyzed_ctxs.items, {}, compareAnalyzedContextLess);
+            sorting.stable(AnalyzedContext, analyzed_ctxs.items, {}, compareAnalyzedContextLess);
             try scope_analyses.append(arena, .{
                 .scope_info_node_index = cs.scope_info_node_index,
                 .scope_info_node_id = cs.scope_info_node_id,
@@ -3956,14 +3957,14 @@ pub const HeapSnapshot = struct {
             });
         }
 
-        std.sort.block(AnalyzedScope, scope_analyses.items, {}, struct {
+        sorting.stable(AnalyzedScope, scope_analyses.items, {}, struct {
             fn lessThan(_: void, a: AnalyzedScope, b: AnalyzedScope) bool {
                 return compareAnalyzedContextLess({}, a.contexts[0], b.contexts[0]);
             }
         }.lessThan);
 
         const sws = try arena.dupe(ScriptWithoutScopes, scripts_without_scopes_map.values());
-        std.sort.block(ScriptWithoutScopes, sws, {}, struct {
+        sorting.stable(ScriptWithoutScopes, sws, {}, struct {
             fn lessThan(_: void, a: ScriptWithoutScopes, b: ScriptWithoutScopes) bool {
                 return a.script_node_index < b.script_node_index;
             }

@@ -37,6 +37,7 @@
 //!   old entry, and navigation type "replace".
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
@@ -2734,7 +2735,7 @@ fn sameDocumentNavigation(window: *runtime.Instance, kind: Kind) void {
         // Steps 5.3 and 6 append them in entry list order; the map has none.
         // The entries are gone from the history, so their ids - made in the
         // order the entries were - stand for their places in the list.
-        std.mem.sort(*Handed, disposed.items, {}, struct {
+        sorting.stable(*Handed, disposed.items, {}, struct {
             fn lessThan(_: void, a: *Handed, b: *Handed) bool {
                 return dom.navigation_history_entries.entryId(a.instance) < dom.navigation_history_entries.entryId(b.instance);
             }

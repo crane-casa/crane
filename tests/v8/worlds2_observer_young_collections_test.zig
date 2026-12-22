@@ -315,15 +315,19 @@ test "an observer observed again after disconnect() is kept through scavenges ag
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
 }
 
-// An observer with records waiting is kept by the agent's pending mutation
-// observers (a keep until it is notified: dom.mutation_observer_algorithms,
-// Blink's HasPendingActivity `!records_.empty()`), not by the young-collection
-// keep - and the release cannot come first: a record holds its target, so a
-// node the observer is registered on and has records for is not released, and
-// a transient registration (the removed nodes) keeps the keep until the
-// notify step takes it off. Here every script reference goes while a record
-// waits: the observer stays through scavenges and a full collection.
-test "an observer no script names with a record waiting stays alive through scavenges and a full collection until it is notified" {
+// An observer with records waiting is kept by its agent's pending mutation
+// observers until it is notified (dom.mutation_observer_algorithms; Blink's
+// HasPendingActivity, `!records_.empty()`), not by the young-collection keep:
+// tests/html/worlds2_unreferenced_observers_test.zig has the record of one no
+// script names delivered after young churn and two full collections.
+//
+// This fixture's agent has no host, so no such set and nothing that will ever
+// notify, which shows the other half: a waiting record is no root itself. It
+// holds its target, the target lists the observer, the observer names what the
+// record holds, and once script names none of the three they go together.
+// Until GitHub #662 the record queue held its targets' wrappers beside that
+// (WebKit's m_pendingTargets), and here the three stayed for good.
+test "an observer no script names goes with its waiting record and the record's target, where no agent waits to notify it" {
     var queue: DeferredTeardown = .init(std.heap.c_allocator);
     defer queue.deinit();
     var leaked_heap_blocks: usize = 0;
@@ -340,11 +344,14 @@ test "an observer no script names with a record waiting stays alive through scav
         const registered = observers.next().?;
         const observer: *runtime.Instance = @ptrCast(@alignCast(dom.handles.mutationObserverToAnyopaque(registered.observer).?));
         const generation = registered.observer_generation;
-        try page.expect("e.setAttribute('a', '1'); globalThis.e = null; 'queued'", "queued");
+        try page.expect("e.setAttribute('a', '1'); 'queued'", "queued");
+        // While script names the target, all of it stays.
         try page.minorGC(4);
-        try testing.expect(!freed(observer, generation));
         try page.fullGC();
         try testing.expect(!freed(observer, generation));
+        try page.expect("globalThis.e = null; 'dropped'", "dropped");
+        try page.fullGC();
+        try testing.expect(freed(observer, generation));
     }
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
 }

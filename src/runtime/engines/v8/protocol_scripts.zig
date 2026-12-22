@@ -153,7 +153,7 @@ pub fn cleanUpAfterRunningJob(scope: JobScope) void {
 
 /// `info` - what V8 caught - as HTML "extract error information" gives it.
 /// Every field is BORROWED from `info`.
-fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.ErrorInfo {
+pub fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.ErrorInfo {
     return .{
         .message = info.getMessage() orelse "Uncaught exception",
         .filename = info.getResourceName() orelse "",
@@ -162,6 +162,7 @@ fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.Error
         .colno = if (info.column_number >= 0) @intCast(info.column_number + 1) else 0,
         .error_value = if (info.exception) |exception| .{ .handle = .{ .ptr = exception } } else JSValue.jsUndefined,
         .realm = realm,
+        .muted = info.muted,
     };
 }
 
@@ -769,5 +770,6 @@ pub fn extractErrorInformation(realm: Context, value: JSValue, allocator: Alloca
         .colno = found.colno,
         .error_value = value,
         .realm = realm,
+        .muted = found.muted,
     };
 }

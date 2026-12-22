@@ -381,6 +381,9 @@ pub fn runTaskInRealm(_: Context, _: engine.RealmSteps, _: ?*anyopaque) Error!vo
     return error.NotSupported;
 }
 pub fn performMicrotaskCheckpoint(_: *Agent) Error!void {}
+pub fn performingMicrotaskCheckpoint(_: *Agent) bool {
+    return false;
+}
 pub fn queueMicrotask(_: *Agent, _: engine.RealmSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
@@ -813,6 +816,9 @@ pub fn reactToPromise(_: Context, _: JSValue, _: *const engine.PromiseReactionSt
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
+pub fn queueFunctionMicrotask(_: Context, comptime _: engine.FunctionMicrotask, _: engine.BorrowedCallbackFunction) Error!bool {
+    return false;
+}
 pub fn markPromiseAsHandled(_: Context, _: JSValue) void {}
 pub fn promiseIsHandled(_: Context, _: JSValue) bool {
     return false;
@@ -890,6 +896,10 @@ pub fn abortWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: ?J
 pub fn hasWrapper(_: *Instance) bool {
     return false;
 }
+/// Nothing is wrapped, so nothing was told. (Once the adapter wraps platform
+/// objects: JSReportExtraMemoryCost would tell the collector, and it is not
+/// public API - the `external_memory` line of docs/engine-protocol.md.)
+pub fn instanceStorageChanged(_: *Instance) void {}
 /// Nothing is wrapped, so there is no wrapper to keep. Once the adapter wraps
 /// platform objects, a keep is a `JSValueProtect` of the wrapper, which is
 /// counted as the protocol is ("must be unprotected an equal number of times",

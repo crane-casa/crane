@@ -314,7 +314,7 @@ test "what a young collection drops stays in what V8 is told until the next full
 
 test "a record takes out of the figure exactly what it put in" {
     // The figure is a sum that stays true only if every record's share leaves it once, and whole. The record
-    // keeps what it added in a byte of its own, in units of 8 B (wrapper_cache.zig `Cell.Stamp.held`), and
+    // keeps what it added in a byte of its own, in units of 8 B up to 1,016 B (wrapper_cache.zig `Cell.Stamp.held`), and
     // nothing of the instance is read when it leaves - the instance may be freed by then, or its slot another
     // object's. So after any mix of objects is made, dropped and collected, the figure is back where it was: to
     // the byte.
@@ -323,9 +323,9 @@ test "a record takes out of the figure exactly what it put in" {
     const held = try page.heldBy(traced_shape);
     // One unit is 8 B and these shapes' shares are whole units: counted exactly.
     try testing.expectEqual(held, wrapper_cache.countedBytes(held));
-    // The record's byte saturates: an instance that holds more than 2,040 B is counted as 2,040 (a floor).
-    try testing.expectEqual(@as(usize, 2040), wrapper_cache.countedBytes(5000));
-    try testing.expectEqual(@as(usize, 2040), wrapper_cache.countedBytes(2040));
+    // A share over 1,016 B is counted as less than it is, by under an eighth (a floor; GitHub #784).
+    try testing.expectEqual(@as(usize, 4608), wrapper_cache.countedBytes(5000));
+    try testing.expectEqual(@as(usize, 1016), wrapper_cache.countedBytes(1016));
     try testing.expectEqual(@as(usize, 8), wrapper_cache.countedBytes(1));
     try testing.expectEqual(@as(usize, 0), wrapper_cache.countedBytes(0));
 

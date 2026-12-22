@@ -6,6 +6,7 @@
 //! that is not printable ASCII) is accepted here; what it fails, fails.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const bytes = @import("bytes.zig");
 
 pub const Error = error{ Corrupt, OutOfMemory };
@@ -131,7 +132,7 @@ pub fn checkRecords(allocator: std.mem.Allocator, records: []const Record, data_
         edges[2 * i] = .{ .at = record.offset, .start = 1 };
         edges[2 * i + 1] = .{ .at = @as(u64, record.offset) + record.length, .start = 0 };
     }
-    std.mem.sort(Edge, edges, {}, Edge.less);
+    sorting.stable(Edge, edges, {}, Edge.less);
     var open: i32 = 0;
     for (edges) |edge| {
         open += if (edge.start == 1) 1 else -1;
@@ -165,7 +166,7 @@ pub fn collectionOffsets(allocator: std.mem.Allocator, data: []const u8) Error![
 pub fn writeStandalone(allocator: std.mem.Allocator, face: Face) Error![]u8 {
     const sorted = try allocator.dupe(Table, face.tables);
     defer allocator.free(sorted);
-    std.mem.sort(Table, sorted, {}, struct {
+    sorting.stable(Table, sorted, {}, struct {
         fn less(_: void, a: Table, b: Table) bool {
             return a.tag < b.tag;
         }

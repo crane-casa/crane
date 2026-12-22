@@ -4,12 +4,10 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const clock = @import("clock");
 const PopStateEvent = interfaces.PopStateEvent;
 
 pub const State = PopStateEvent.State;
@@ -73,7 +71,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // DOM "inner event creation steps": the initialized flag, the type, and
     // each EventInit member initializing the attribute of its name.
     state.base.own.type = try @"type".clone(ctx.allocator);
-    state.base.own.timeStamp = @as(typedefs.DOMHighResTimeStamp, @floatFromInt(clock.monotonicMillis()));
     state.base.own.bubbles = init_dict.base.bubbles orelse false;
     state.base.own.cancelable = init_dict.base.cancelable orelse false;
     state.base.own.composed = init_dict.base.composed orelse false;

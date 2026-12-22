@@ -33,6 +33,7 @@
 //! Spec: https://w3c.github.io/ServiceWorker/#algorithms
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 /// A cookie change subscription (Cookie Store 2.3).
 pub const ChangeSubscription = @import("cookiestore").ChangeSubscription;
@@ -2693,7 +2694,7 @@ pub const Registry = struct {
         }
         // Environment ids are given in creation order; the list's own order
         // is not kept (an environment's end swaps the last one in).
-        std.mem.sort(*Environment, list.items, {}, struct {
+        sorting.stable(*Environment, list.items, {}, struct {
             fn lessThan(_: void, a: *Environment, b: *Environment) bool {
                 return a.id < b.id;
             }

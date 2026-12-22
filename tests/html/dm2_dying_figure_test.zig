@@ -376,17 +376,18 @@ test "the engine is told a queued tree's bytes are gone at the next safe point, 
 }
 
 /// THE DESIGN'S HOST-SIDE RED (tmp/plans/dom-memory-figure-design.md 6,
-/// batch A): a script makes and drops 400,000 divs in one task, and the
-/// figure never holds a queued tree. The divs' wrappers die in young
-/// collections; the agent's safe points release their references and the
-/// counts queue each div; nothing frees them but the queue's own bound
+/// batch A): a script makes and drops 400,000 divs in one task, in pairs, one
+/// in the other, and the figure never holds a queued tree. The divs' wrappers
+/// die in young collections; the agent's safe points release their references
+/// and the counts queue each pair (a div alone is freed at once, GitHub #650);
+/// nothing frees them but the queue's own bound
 /// (100,000 queued nodes), because no event loop turns. On main the figure
 /// was the counter: with P divs queued it read P x 224 B more than was
 /// alive (5.6, 14.3 and 26.8 MB at V8's three full collections of this
 /// script).
 ///
 /// The Browser allocates from the churn tests' allocator: the queue makes
-/// and frees an item per dropped div (tests/AGENTS.md, "Tests come first").
+/// and frees an item per dropped pair (tests/AGENTS.md, "Tests come first").
 fn theFigureHoldsNoQueuedTreeInOneTask() !void {
     var churn = @import("root").poisoning.ChurnAllocator.init("dm2_dying_figure_test: 400,000 dropped divs in one task");
     {
@@ -420,7 +421,7 @@ fn theFigureHoldsNoQueuedTreeInOneTask() !void {
         var most_over: usize = 0;
         for (0..8) |_| {
             // One chunk of the task: no event loop turn before or after it.
-            try page.run("for (let i = 0; i < 50000; i++) document.createElement('div');");
+            try page.run("for (let i = 0; i < 25000; i++) document.createElement('div').appendChild(document.createElement('div'));");
             const queued = queue.pendingNodes();
             most_queued = @max(most_queued, queued);
             // Divs not freed yet, less those queued: the ones whose

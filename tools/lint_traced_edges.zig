@@ -32,6 +32,18 @@
 //! A site with no such line, or one classified anything but leak-shape,
 //! fails: convert it to the checked operation instead.
 //!
+//! Counted beside them, as `to_node`: a slot that says its edge keeps a NODE,
+//! `.to_node = .<reason>` (engine.TracedSlot.to_node; GitHub #785). An object
+//! that keeps a node for script holds it by a counted hold its
+//! `traceHeldNodes` names to the collector (dom.node_holds): no private
+//! property written, no wrapper made for a node nobody asked for. An edge is
+//! left where the node itself keeps the object, natively or by its own edge -
+//! a count back would be a cycle - and at a few that are drawn once. In Debug
+//! the engine protocol refuses an edge to a node whose slot says nothing, so
+//! none hides from this count. Each carries, directly above the slot,
+//!     // traced-edges: to-node: <why it is not a counted hold>
+//! under the name of the declaration, or of the function, that makes the slot.
+//!
 //! Key: `path Qualified.function op` - the enclosing function qualified by
 //! its containers. The baseline is `key count | reasons`, the reasons copied
 //! from the sites' lines by `--update` (never edited by hand), and only goes
@@ -86,6 +98,10 @@ fn countedOp(receiver: []const u8, member: []const u8) ?[]const u8 {
 const marker = "// traced-edges:";
 const leak_shape = "leak-shape:";
 
+/// The op of a slot whose edge keeps a node, and what its reason follows.
+const to_node_op = "to_node";
+const to_node = "to-node:";
+
 /// The classification of the comment block directly above `line` (1-based):
 /// the text after a `// traced-edges:` line's marker, or null when the block
 /// has none.
@@ -111,12 +127,28 @@ pub fn classificationAbove(source: []const u8, line: u32) ?[]const u8 {
 /// The reason of a leak-shape classification, or null when `class` is not
 /// one (no reason, or another shape).
 pub fn leakReason(class: []const u8) ?[]const u8 {
-    if (!std.mem.startsWith(u8, class, leak_shape)) return null;
-    const why = std.mem.trim(u8, class[leak_shape.len..], " \t");
+    return reasonAfter(leak_shape, class);
+}
+
+fn reasonAfter(kind: []const u8, class: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, class, kind)) return null;
+    const why = std.mem.trim(u8, class[kind.len..], " \t");
     return if (why.len > 0) why else null;
 }
 
-/// One call of a void helper.
+/// The reason `class` gives for the site `key` - a void call's leak-shape one,
+/// an edge to a node's to-node one - or null when it gives none of its kind.
+fn reasonOf(key: []const u8, class: ?[]const u8) ?[]const u8 {
+    return reasonAfter(if (isToNode(key)) to_node else leak_shape, class orelse return null);
+}
+
+/// Whether `key`, `path Qualified.name op`, is a slot's whose edge keeps a
+/// node.
+fn isToNode(key: []const u8) bool {
+    return std.mem.endsWith(u8, key, " " ++ to_node_op);
+}
+
+/// One call of a void helper, or one slot whose edge keeps a node.
 pub const Finding = struct {
     line: u32,
     /// `Qualified.function op`, owned by the caller's allocator.
@@ -157,7 +189,36 @@ fn enclosingName(gpa: std.mem.Allocator, named: []const Named, token: u32) ![]u8
     return out.toOwnedSlice(gpa);
 }
 
-/// Every call of a void helper in `source`, outside tests.
+/// Whether the tokens from `first` on have these tags.
+fn tagsAt(tree: *const Ast, first: u32, tags: []const std.zig.Token.Tag) bool {
+    if (first + tags.len > tree.tokens.len) return false;
+    for (tags, first..) |tag, token| if (tree.tokenTag(@intCast(token)) != tag) return false;
+    return true;
+}
+
+/// The op of the void helper's call that starts at `t`: `R . M (` or
+/// `@import ( "engine" ) . M (`.
+fn voidCallOp(tree: *const Ast, t: u32) ?[]const u8 {
+    if (tagsAt(tree, t, &.{ .identifier, .period, .identifier, .l_paren })) {
+        // Not the tail of a longer chain (`a.engine.traceChild(`).
+        if (t > 0 and tree.tokenTag(t - 1) == .period) return null;
+        return countedOp(tree.tokenSlice(t), tree.tokenSlice(t + 2));
+    }
+    if (!tagsAt(tree, t, &.{ .builtin, .l_paren, .string_literal, .r_paren, .period, .identifier, .l_paren })) return null;
+    if (!std.mem.eql(u8, tree.tokenSlice(t), "@import") or !std.mem.eql(u8, tree.tokenSlice(t + 2), "\"engine\"")) return null;
+    return countedOp("engine", tree.tokenSlice(t + 5));
+}
+
+/// Whether a slot says at `t` that its edge keeps a node: `. to_node =` and a
+/// reason. `.no`, the default, says that it does not.
+fn saysToNode(tree: *const Ast, t: u32) bool {
+    if (!tagsAt(tree, t, &.{ .period, .identifier, .equal })) return false;
+    if (!std.mem.eql(u8, tree.tokenSlice(t + 1), to_node_op)) return false;
+    return !(tagsAt(tree, t + 3, &.{ .period, .identifier }) and std.mem.eql(u8, tree.tokenSlice(t + 4), "no"));
+}
+
+/// Every call of a void helper in `source`, and every slot whose edge keeps a
+/// node, outside tests.
 pub fn findings(gpa: std.mem.Allocator, source: [:0]const u8) !std.ArrayList(Finding) {
     var tree = try Ast.parse(gpa, source, .{ .mode = .zig });
     defer tree.deinit(gpa);
@@ -191,28 +252,9 @@ pub fn findings(gpa: std.mem.Allocator, source: [:0]const u8) !std.ArrayList(Fin
         for (out.items) |f| gpa.free(f.name);
         out.deinit(gpa);
     }
-    const token_count: u32 = @intCast(tree.tokens.len);
-    var t: u32 = 0;
-    while (t + 3 < token_count) : (t += 1) {
-        // `R . M (` or `@import ( "engine" ) . M (`.
-        var receiver: []const u8 = undefined;
-        var member_token: u32 = undefined;
-        if (tree.tokenTag(t) == .identifier and tree.tokenTag(t + 1) == .period and
-            tree.tokenTag(t + 2) == .identifier and tree.tokenTag(t + 3) == .l_paren)
-        {
-            // Not the tail of a longer chain (`a.engine.traceChild(`).
-            if (t > 0 and tree.tokenTag(t - 1) == .period) continue;
-            receiver = tree.tokenSlice(t);
-            member_token = t + 2;
-        } else if (tree.tokenTag(t) == .builtin and std.mem.eql(u8, tree.tokenSlice(t), "@import") and
-            t + 6 < token_count and tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t + 2) == .string_literal and
-            std.mem.eql(u8, tree.tokenSlice(t + 2), "\"engine\"") and tree.tokenTag(t + 3) == .r_paren and
-            tree.tokenTag(t + 4) == .period and tree.tokenTag(t + 5) == .identifier and tree.tokenTag(t + 6) == .l_paren)
-        {
-            receiver = "engine";
-            member_token = t + 5;
-        } else continue;
-        const op = countedOp(receiver, tree.tokenSlice(member_token)) orelse continue;
+    for (0..tree.tokens.len) |token| {
+        const t: u32 = @intCast(token);
+        const op = voidCallOp(&tree, t) orelse if (saysToNode(&tree, t)) to_node_op else continue;
         if (inRanges(tests.items, t)) continue;
         const line: u32 = @intCast(tree.tokenLocation(0, t).line + 1);
         const function = try enclosingName(gpa, named.items, t);
@@ -301,6 +343,9 @@ const header =
     \\# `zig build test`, fails if a count rises or a new key appears. After converting some
     \\# to the checked operations, lower it with `zig build lint-traced-edges -- --update`.
     \\# Never edit it by hand. At 0 the void helpers go (ruling traceerr1-3).
+    \\# `to_node`: a slot whose edge keeps a NODE (engine.TracedSlot.to_node; GitHub #785),
+    \\# where a counted hold (dom.node_holds) would be a cycle, or the edge is drawn once;
+    \\# its reason is the `// traced-edges: to-node: <why>` line above the slot.
     \\
 ;
 
@@ -340,7 +385,8 @@ pub const Site = struct { path: []const u8, line: u32, key: []const u8, class: ?
 
 /// What the tool does with a scan: the rule, apart from its printing.
 pub const Decision = struct {
-    /// Sites not classified leak-shape - no line, or another shape. Any
+    /// Sites that give no reason of their kind (`reasonOf`): a void call not
+    /// classified leak-shape, an edge to a node with no to-node line. Any
     /// fails the check, and no baseline is written, --update or not.
     unclassified: usize = 0,
     /// Keys above their baseline count (a key the baseline lacks: above 0).
@@ -362,8 +408,7 @@ pub const Decision = struct {
 pub fn decide(gpa: std.mem.Allocator, sites: []const Site, current: *const Counts, baseline: ?*const Counts, update: bool) !Decision {
     var decision: Decision = .{};
     for (sites) |site| {
-        if (site.class) |class| if (leakReason(class) != null) continue;
-        decision.unclassified += 1;
+        if (reasonOf(site.key, site.class) == null) decision.unclassified += 1;
     }
     if (decision.unclassified > 0) return decision;
     const base = baseline orelse {
@@ -409,12 +454,16 @@ fn scanDir(arena: std.mem.Allocator, io: std.Io, current: *Counts, sites: *std.A
             const gop = try current.getOrPut(arena, key);
             if (!gop.found_existing) gop.value_ptr.* = .{ .count = 0, .reasons = "" };
             gop.value_ptr.count += 1;
-            if (finding.class) |class| if (leakReason(class)) |why| {
-                gop.value_ptr.reasons = try addReason(arena, gop.value_ptr.reasons, why);
-            };
+            if (reasonOf(key, finding.class)) |why| gop.value_ptr.reasons = try addReason(arena, gop.value_ptr.reasons, why);
             try sites.append(arena, .{ .path = path, .line = finding.line, .key = key, .class = finding.class });
         }
     }
+}
+
+fn countToNode(sites: []const Site) usize {
+    var count: usize = 0;
+    for (sites) |site| count += @intFromBool(isToNode(site.key));
+    return count;
 }
 
 fn siteLessThan(_: void, a: Site, b: Site) bool {
@@ -457,18 +506,16 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout_writer.interface;
     defer out.flush() catch {};
 
+    const to_nodes = countToNode(sites.items);
+    const total = sites.items.len - to_nodes;
     if (list) {
         for (sites.items) |site| {
             const name = site.key[site.path.len + 1 ..];
             try out.print("{s}:{d} {s} | {s}\n", .{ site.path, site.line, name, site.class orelse "(unclassified)" });
         }
-        try out.print("{d} void edge or keep call(s)\n", .{sites.items.len});
+        try out.print("{d} void edge or keep call(s), {d} slot(s) of an edge to a node\n", .{ total, to_nodes });
         return;
     }
-
-    var total: usize = 0;
-    var values = current.valueIterator();
-    while (values.next()) |value| total += value.count;
 
     const text: ?[]u8 = std.Io.Dir.cwd().readFileAlloc(io, baseline_path, arena, .limited(64 << 20)) catch |err| switch (err) {
         error.FileNotFound => null,
@@ -485,12 +532,14 @@ pub fn main(init: std.process.Init) !void {
     } else null;
     const decision = try decide(arena, sites.items, &current, baseline, update);
 
-    // 1. Every site says why a dropped failure there only leaks.
+    // 1. Every site says why a dropped failure there only leaks, or why an
+    // edge keeps a node.
     if (decision.unclassified > 0) {
-        try out.print("traced-edges: a void edge or keep call that is not classified leak-shape:\n\n", .{});
+        try out.print("traced-edges: a void edge or keep call that is not classified leak-shape, or an edge to a node with no reason:\n\n", .{});
         for (sites.items) |site| {
-            if (site.class) |class| if (leakReason(class) != null) continue;
-            try out.print("  {s}:{d} {s} - {s}\n", .{ site.path, site.line, site.key[site.path.len + 1 ..], site.class orelse "no `// traced-edges: leak-shape: <why>` line above it" });
+            if (reasonOf(site.key, site.class) != null) continue;
+            const missing = if (isToNode(site.key)) "no `// traced-edges: to-node: <why>` line above it" else "no `// traced-edges: leak-shape: <why>` line above it";
+            try out.print("  {s}:{d} {s} - {s}\n", .{ site.path, site.line, site.key[site.path.len + 1 ..], site.class orelse missing });
         }
         try out.print(
             \\
@@ -499,6 +548,9 @@ pub fn main(init: std.process.Init) !void {
             \\it could free an object something still points at - a child wrapped or reachable
             \\with no edge, a teardown inside a hold - converts to the checked operation
             \\(engine.traceChildChecked, traceValueChecked, keepPlatformObjectAliveChecked).
+            \\An object that keeps a NODE holds it by a counted hold its traceHeldNodes names
+            \\(dom.node_holds; src/AGENTS.md, "DOM lifetime"). Where the node itself keeps the
+            \\object, say so on a `// traced-edges: to-node: <why>` line above the slot.
             \\
         , .{decision.unclassified});
         try out.flush();
@@ -532,11 +584,11 @@ pub fn main(init: std.process.Init) !void {
     }
     if (decision.write) {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = baseline_path, .data = try formatBaseline(arena, &current) });
-        try out.print("traced-edges: baseline {s} - {d} void edge or keep call(s).\n", .{ if (baseline == null) "recorded" else "lowered", total });
+        try out.print("traced-edges: baseline {s} - {d} void edge or keep call(s), {d} slot(s) of an edge to a node.\n", .{ if (baseline == null) "recorded" else "lowered", total, to_nodes });
     } else if (decision.lowered > 0) {
         try out.print("traced-edges: {d} key(s) paid down; record it with `zig build lint-traced-edges -- --update`.\n", .{decision.lowered});
     } else {
-        try out.print("traced-edges: {d} void edge or keep call(s), every one leak-shape, none above the baseline.\n", .{total});
+        try out.print("traced-edges: {d} void edge or keep call(s), every one leak-shape, and {d} slot(s) of an edge to a node, each with its reason; none above the baseline.\n", .{ total, to_nodes });
     }
 }
 
@@ -637,6 +689,49 @@ test "leakReason: only leak-shape, and only with a why" {
     try testing.expectEqual(@as(?[]const u8, null), leakReason("leak-shape:"));
     try testing.expectEqual(@as(?[]const u8, null), leakReason("uaf-shape: why"));
     try testing.expectEqual(@as(?[]const u8, null), leakReason("why"));
+}
+
+test "a slot that says its edge keeps a node is counted, under the declaration or the function that makes it" {
+    try expectFindings(
+        \\const element_slot: engine.TracedSlot = .{ .name = "ownerElement", .to_node = .kept_by_the_node };
+        \\const Effect = struct {
+        \\    pub const target_slot: engine.TracedSlot = .{ .to_node = .kept_by_the_node, .name = "target" };
+        \\};
+        \\fn newSlot(id: u64) engine.TracedSlot {
+        \\    return .{ .name = nameOf(id), .to_node = .written_once };
+        \\}
+    , &.{ "element_slot to_node", "Effect.target_slot to_node", "newSlot to_node" });
+}
+
+test "a slot whose edge keeps no node is not counted, whether it says so or not" {
+    try expectFindings(
+        \\const plain: engine.TracedSlot = .{ .name = "selection" };
+        \\const said: engine.TracedSlot = .{ .name = "selection", .to_node = .no };
+        \\const Slot = struct { name: []const u8, to_node: ToNode = .no };
+        \\fn f(slot: Slot) bool {
+        \\    return slot.to_node == .no;
+        \\}
+    , &.{});
+}
+
+test "an edge to a node takes a to-node reason, and a void call a leak-shape one: neither stands for the other" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Expected = struct { key: []const u8, class: ?[]const u8, passes: bool };
+    for ([_]Expected{
+        .{ .key = "src/a.zig slot to_node", .class = "to-node: the node keeps the holder", .passes = true },
+        .{ .key = "src/a.zig slot to_node", .class = "to-node:", .passes = false },
+        .{ .key = "src/a.zig slot to_node", .class = "leak-shape: a generation link", .passes = false },
+        .{ .key = "src/a.zig slot to_node", .class = null, .passes = false },
+        .{ .key = "src/a.zig f traceChild", .class = "to-node: the node keeps the holder", .passes = false },
+    }) |case| {
+        var counts: Counts = .empty;
+        try counts.put(arena, case.key, .{ .count = 1, .reasons = "r" });
+        const decision = try decide(arena, &.{testSite(case.key, case.class)}, &counts, &counts, false);
+        errdefer std.debug.print("{s} | {?s}\n", .{ case.key, case.class });
+        try testing.expectEqual(case.passes, !decision.fails());
+    }
 }
 
 test "a file that does not parse is an error, not a pass" {

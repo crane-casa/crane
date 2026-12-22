@@ -65,6 +65,7 @@
 //! documents that asked for one are BORROWED identities, checked by slab
 //! generation before every use.
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const log = std.log.scoped(.rendering);
 const engine = @import("engine");
@@ -1409,7 +1410,7 @@ fn collectDocumentsCounting(
     }
     // No script runs while sorting, so the live navigable tree and every
     // container's node tree are stable.
-    std.mem.sort(OrderEntry, entries.items, OrderContext{ .stats = stats }, documentLessThan);
+    sorting.stable(OrderEntry, entries.items, OrderContext{ .stats = stats }, documentLessThan);
     for (entries.items) |entry| documents.appendAssumeCapacity(entry.document);
     return documents;
 }

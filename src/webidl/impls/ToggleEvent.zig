@@ -49,24 +49,28 @@ pub const InternalState = struct {
     /// Owned copies.
     old_state: []u8 = &.{},
     new_state: []u8 = &.{},
-    /// The source element. The event keeps it alive: an edge from the
-    /// event's wrapper (engine.traceChild, `source_slot`), drawn in the
-    /// constructor and ended in deinit, so an element whose listener keeps
+    /// The source element. The event keeps it alive: one counted reference
+    /// (`source_hold`), named to the collector, taken in the constructor and
+    /// ended in deinit (GitHub #785), so an element whose listener keeps
     /// its event (`el.last = e`) is collected with it once script holds
     /// neither. Blink: ToggleEvent::Trace visits source_ (Member<Element>).
     /// The pointer, its slab generation and its realm (KeptInstance) are
     /// only the teardown net: it reads null once a realm's teardown freed
     /// the element, never a freed or reissued object.
     source: ?KeptInstance = null,
-    /// One counted reference on the source (refcount step 5g), taken beside
-    /// the edge. SHADOW MODE: the edge keeps it until refcount step 9b.
-    source_hold: @import("dom").node_holds.RefHold = .{},
+    source_hold: @import("dom").node_holds.NodeMemberHold = .{},
 
     fn clear(self: *InternalState) void {
         self.allocator.free(self.old_state);
         self.allocator.free(self.new_state);
         self.old_state = &.{};
         self.new_state = &.{};
+    }
+
+    /// VTable.trace_held_nodes.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.source_hold.trace(tracer);
     }
 };
 
@@ -96,10 +100,7 @@ pub fn init(
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // An event freed without ever being wrapped lets the hold waiting
-        // for its wrapper go; a collected one's edge went with the wrapper.
-        if (internal.source != null) engine.forgetTracedChild(instance, source_slot);
-        internal.source_hold.release();
+        internal.source_hold.releaseNoted(instance, source_slot);
         internal.clear();
         internal.allocator.destroy(internal);
         state.own._internal = null;
@@ -122,9 +123,8 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     internal.old_state = old_state;
     internal.new_state = new_state;
     if (dict.source) |element| {
-        try engine.traceChildChecked(instance, element, source_slot);
         internal.source = KeptInstance.of(element);
-        internal.source_hold.set(element);
+        internal.source_hold.takeNoted(instance, element, source_slot);
     }
 }
 

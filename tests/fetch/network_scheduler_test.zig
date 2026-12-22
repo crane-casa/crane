@@ -5,13 +5,18 @@
 //! response arrived: script, timers and every other fetch waited with it, and
 //! a response that never ends hung the process. A transfer on the scheduler
 //! is moved along by `pump`, which does as much as the sockets allow and
-//! returns - the property every test here measures, alongside the ones the
+//! returns - the property every test here shows, alongside the ones the
 //! blocking path already had: responses complete, a refused connection is
 //! reported at once, and nothing leaks (`std.testing.allocator`).
+//!
+//! Shown by what happened before what, never by how long it took: a server
+//! that holds its answers until the test lets them go (HoldServer) says which
+//! requests are open at one moment. The clock is read only to give up.
 
 const std = @import("std");
 const testing = std.testing;
 const clock = @import("clock");
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const network = fetch.network;
 const NetworkScheduler = network.NetworkScheduler;
@@ -27,13 +32,11 @@ const Outcome = struct {
     status: u16 = 0,
     body_len: usize = 0,
     err: ?NetworkError = null,
-    finished_at_ms: i64 = 0,
     queue_wait_ms: f64 = 0,
 
     fn record(context: ?*anyopaque, result: NetworkError!NetworkResponse) void {
         const self: *Outcome = @ptrCast(@alignCast(context.?));
         self.calls += 1;
-        self.finished_at_ms = clock.monotonicMillis();
         var response = result catch |err| {
             self.err = err;
             return;
@@ -49,18 +52,29 @@ fn get(url: []const u8) NetworkRequest {
     return .{ .url = url, .method = "GET", .headers = &.{}, .body = null };
 }
 
-/// Pump until `done` holds or `limit_ms` passes, as an event loop would -
-/// with a short sleep between turns - and return the longest single pump.
-fn pumpUntil(scheduler: *NetworkScheduler, limit_ms: i64, done: *const fn (*anyopaque) bool, ctx: *anyopaque) i64 {
-    const deadline = clock.monotonicMillis() + limit_ms;
-    var longest: i64 = 0;
-    while (!done(ctx) and clock.monotonicMillis() < deadline) {
-        const before = clock.monotonicMillis();
+/// Pump until `done` holds, as an event loop would - with a short sleep
+/// between turns.
+fn pumpUntil(scheduler: *NetworkScheduler, done: *const fn (*anyopaque) bool, ctx: *anyopaque) error{GaveUp}!void {
+    const deadline = give_up.Deadline.default();
+    while (!done(ctx)) {
+        try deadline.check("a transfer");
         _ = scheduler.pump();
-        longest = @max(longest, clock.monotonicMillis() - before);
         clock.sleep(std.time.ns_per_ms);
     }
-    return longest;
+}
+
+/// Five transfers, each started when the one before it has ended: what was
+/// still to come of an earlier one has had its turn.
+fn pumpFiveMore(scheduler: *NetworkScheduler, context: *network.NetworkContext, server: *HoldServer) !void {
+    var url_buf: [256]u8 = undefined;
+    var request = get(try server.url(&url_buf, "/mark"));
+    request.network = context;
+    for (0..5) |_| {
+        var outcome: Outcome = .{};
+        _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
+        try pumpUntil(scheduler, outcomeDone, &outcome);
+        try testing.expectEqual(@as(u16, 200), outcome.status);
+    }
 }
 
 fn outcomeDone(ctx: *anyopaque) bool {
@@ -76,116 +90,130 @@ fn urlFor(buf: []u8, server: *TestServer, path: []const u8) ![]const u8 {
 test "a transfer completes through pump, and no pump waits for the response" {
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try TestServer.start(testing.allocator);
+    var server: HoldServer = undefined;
+    try server.start();
     defer server.stop();
-
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
     var url_buf: [256]u8 = undefined;
-    const request = get(try urlFor(&url_buf, server, "/delay/1"));
+    var request = get(try server.url(&url_buf, "/hold"));
+    request.network = &context;
     var outcome: Outcome = .{};
-    const started_at = clock.monotonicMillis();
     _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
     try testing.expectEqual(@as(usize, 1), scheduler.inFlight());
 
-    const longest = pumpUntil(&scheduler, 5_000, outcomeDone, &outcome);
+    // The server has the request and keeps its answer until this test lets it
+    // go: a pump that waited for the answer would not come back.
+    try server.awaitHolds(1);
+    for (0..100) |_| _ = scheduler.pump();
+    try testing.expectEqual(@as(usize, 0), outcome.calls);
+    try testing.expectEqual(@as(usize, 1), scheduler.inFlight());
 
+    server.release();
+    try pumpUntil(&scheduler, outcomeDone, &outcome);
     try testing.expectEqual(@as(usize, 1), outcome.calls);
     try testing.expectEqual(@as(?NetworkError, null), outcome.err);
     try testing.expectEqual(@as(u16, 200), outcome.status);
-    try testing.expect(outcome.body_len > 0);
-    // The server held the response for a second; no single pump did.
-    try testing.expect(outcome.finished_at_ms - started_at >= 900);
-    try testing.expect(longest < 250);
+    try testing.expectEqual(@as(usize, 2), outcome.body_len);
     try testing.expectEqual(@as(usize, 0), scheduler.inFlight());
 }
 
 test "a transfer is under way from start, not from the first pump" {
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try TestServer.start(testing.allocator);
+    var server: HoldServer = undefined;
+    try server.start();
     defer server.stop();
-
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
     var url_buf: [256]u8 = undefined;
-    const request = get(try urlFor(&url_buf, server, "/delay/1"));
+    var request = get(try server.url(&url_buf, "/hold"));
+    request.network = &context;
     var outcome: Outcome = .{};
-    const started_at = clock.monotonicMillis();
     _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
 
-    // Script runs for longer than the server takes, and nothing pumps: the
-    // request must already have gone out, as it would from a browser's
-    // network thread, or the second only starts counting now.
-    clock.sleep(1_200 * std.time.ns_per_ms);
-    _ = pumpUntil(&scheduler, 5_000, outcomeDone, &outcome);
+    // Script runs on, and nothing pumps: the request reaches the server all the
+    // same, as it does from a browser's network thread.
+    try server.awaitHolds(1);
+    try testing.expectEqual(@as(usize, 0), outcome.calls);
 
+    server.release();
+    try pumpUntil(&scheduler, outcomeDone, &outcome);
     try testing.expectEqual(@as(u16, 200), outcome.status);
-    try testing.expect(outcome.finished_at_ms - started_at < 1_900);
 }
 
 test "transfers to two servers are in flight at once" {
     try network.globalInit();
     defer network.globalCleanup();
-    // The test server answers one connection at a time, so concurrency needs
-    // two of them.
-    const a = try TestServer.start(testing.allocator);
+    var a: HoldServer = undefined;
+    try a.start();
     defer a.stop();
-    const b = try TestServer.start(testing.allocator);
+    var b: HoldServer = undefined;
+    try b.start();
     defer b.stop();
-
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
     var url_a: [256]u8 = undefined;
     var url_b: [256]u8 = undefined;
-    const request_a = get(try urlFor(&url_a, a, "/delay/1"));
-    const request_b = get(try urlFor(&url_b, b, "/delay/1"));
+    var request_a = get(try a.url(&url_a, "/hold"));
+    var request_b = get(try b.url(&url_b, "/hold"));
+    request_a.network = &context;
+    request_b.network = &context;
     var outcomes = [2]Outcome{ .{}, .{} };
-    const started_at = clock.monotonicMillis();
     _ = try scheduler.start(testing.allocator, &request_a, Outcome.record, &outcomes[0]);
     _ = try scheduler.start(testing.allocator, &request_b, Outcome.record, &outcomes[1]);
 
-    const Both = struct {
-        fn done(ctx: *anyopaque) bool {
-            const o: *[2]Outcome = @ptrCast(@alignCast(ctx));
-            return o[0].calls > 0 and o[1].calls > 0;
-        }
-    };
-    _ = pumpUntil(&scheduler, 5_000, Both.done, &outcomes);
+    // Each server has its request and neither has answered: both are open at
+    // this moment.
+    try a.awaitHolds(1);
+    try b.awaitHolds(1);
+    _ = scheduler.pump();
+    try testing.expectEqual(@as(usize, 0), outcomes[0].calls + outcomes[1].calls);
+    try testing.expectEqual(@as(usize, 2), scheduler.inFlight());
 
-    try testing.expectEqual(@as(u16, 200), outcomes[0].status);
-    try testing.expectEqual(@as(u16, 200), outcomes[1].status);
-    // One after the other would be two seconds.
-    const elapsed = @max(outcomes[0].finished_at_ms, outcomes[1].finished_at_ms) - started_at;
-    try testing.expect(elapsed < 1_800);
+    // The second to start ends first: it waits for nothing of the first's.
+    b.release();
+    try pumpUntil(&scheduler, outcomeDone, &outcomes[1]);
+    try testing.expectEqual(@as(usize, 0), outcomes[0].calls);
+    a.release();
+    try pumpUntil(&scheduler, outcomeDone, &outcomes[0]);
+    try expectAllOk(&outcomes);
 }
 
 test "a cancelled transfer never completes, and leaves nothing behind" {
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try TestServer.start(testing.allocator);
+    var server: HoldServer = undefined;
+    try server.start();
     defer server.stop();
-
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
     var url_buf: [256]u8 = undefined;
-    const request = get(try urlFor(&url_buf, server, "/delay/1"));
+    var request = get(try server.url(&url_buf, "/hold"));
+    request.network = &context;
     var outcome: Outcome = .{};
     const job = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
     // Let it reach the server first.
+    try server.awaitHolds(1);
     _ = scheduler.pump();
     scheduler.cancel(job);
     try testing.expectEqual(@as(usize, 0), scheduler.inFlight());
 
-    const deadline = clock.monotonicMillis() + 1_500;
-    while (clock.monotonicMillis() < deadline) {
-        _ = scheduler.pump();
-        clock.sleep(5 * std.time.ns_per_ms);
-    }
+    // Its answer goes out now, and transfers started after that come and go.
+    server.release();
+    try pumpFiveMore(&scheduler, &context, &server);
     try testing.expectEqual(@as(usize, 0), outcome.calls);
 }
 
@@ -201,25 +229,26 @@ test "a refused connection fails the transfer at once with a network error, as t
     // has.
     try network.globalInit();
     defer network.globalCleanup();
-
+    var server: HoldServer = undefined;
+    try server.start();
+    defer server.stop();
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
     // Port 9 (discard) on loopback: refused at once, with no DNS lookup and no
     // external network.
-    const request = get("http://127.0.0.1:9/");
+    var request = get("http://127.0.0.1:9/");
+    request.network = &context;
     var outcome: Outcome = .{};
-    const started_at = clock.monotonicMillis();
     _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
 
-    _ = pumpUntil(&scheduler, 5_000, outcomeDone, &outcome);
-
+    // One attempt: it has ended by the time five more have come and gone, one
+    // after the other. Waits of 100 and 200 ms between attempts outlast them.
+    try pumpFiveMore(&scheduler, &context, &server);
     try testing.expectEqual(@as(usize, 1), outcome.calls);
     try testing.expectEqual(@as(?NetworkError, NetworkError.ConnectionRefused), outcome.err);
-    // One attempt: a refused loopback connect fails within a millisecond, and
-    // the retries' backoff alone was 300 ms - this bound leaves the host
-    // nearly all of that to be slow in.
-    try testing.expect(outcome.finished_at_ms - started_at < 290);
 }
 
 test "a completion callback may start the next transfer" {
@@ -258,7 +287,7 @@ test "a completion callback may start the next transfer" {
     const first = get(try urlFor(&first_buf, server, "/status/204"));
     _ = try scheduler.start(testing.allocator, &first, Chain.firstDone, &chain);
 
-    _ = pumpUntil(&scheduler, 5_000, Chain.done, &chain);
+    try pumpUntil(&scheduler, Chain.done, &chain);
 
     try testing.expectEqual(@as(u16, 204), chain.first.status);
     try testing.expectEqual(@as(u16, 200), chain.second.status);
@@ -290,10 +319,11 @@ fn allDone(ctx: *anyopaque) bool {
 }
 
 /// Pump both schedulers - two agents of one Browser - until every outcome is in.
-fn pumpBothUntil(a: *NetworkScheduler, b: *NetworkScheduler, limit_ms: i64, outcomes: []Outcome) void {
-    const deadline = clock.monotonicMillis() + limit_ms;
+fn pumpBothUntil(a: *NetworkScheduler, b: *NetworkScheduler, outcomes: []Outcome) error{GaveUp}!void {
+    const deadline = give_up.Deadline.default();
     var all = outcomes;
-    while (!allDone(@ptrCast(&all)) and clock.monotonicMillis() < deadline) {
+    while (!allDone(@ptrCast(&all))) {
+        try deadline.check("two agents' transfers");
         _ = a.pump();
         _ = b.pump();
         clock.sleep(std.time.ns_per_ms);
@@ -334,7 +364,7 @@ test "a Browser opens six connections to a destination; more transfers wait thei
 
     server.release();
     var all: []Outcome = &outcomes;
-    _ = pumpUntil(&scheduler, 10_000, allDone, @ptrCast(&all));
+    try pumpUntil(&scheduler, allDone, @ptrCast(&all));
     try expectAllOk(&outcomes);
     try testing.expectEqual(@as(usize, 0), scheduler.inFlight());
     // The six that started at once waited for nothing; the two that waited
@@ -350,7 +380,7 @@ test "a Browser opens six connections to a destination; more transfers wait thei
     for (&again) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
     try testing.expectEqual(@as(usize, 0), scheduler.waitingForSlot());
     var rest: []Outcome = &again;
-    _ = pumpUntil(&scheduler, 10_000, allDone, @ptrCast(&rest));
+    try pumpUntil(&scheduler, allDone, @ptrCast(&rest));
     try expectAllOk(&again);
 }
 
@@ -377,7 +407,7 @@ test "connection slots are the Browser's: two agents' schedulers share a destina
     try testing.expectEqual(@as(usize, 2), worker.waitingForSlot());
     // A slot the window's transfers give back starts the worker's.
     server.release();
-    pumpBothUntil(&window, &worker, 10_000, &outcomes);
+    try pumpBothUntil(&window, &worker, &outcomes);
     try expectAllOk(&outcomes);
     try testing.expectEqual(@as(usize, 0), worker.inFlight());
 }
@@ -407,12 +437,14 @@ test "a cancelled transfer gives its slot to the next, and a waiting one cancell
     // the network thread, which drops the transfer and hands the slot on
     // (a state awaited, bounded).
     scheduler.cancel(jobs[0]);
-    const deadline = clock.monotonicMillis() + 10_000;
-    while (scheduler.waitingForSlot() != 0 and clock.monotonicMillis() < deadline) clock.sleep(std.time.ns_per_ms / 2);
-    try testing.expectEqual(@as(usize, 0), scheduler.waitingForSlot());
+    const deadline = give_up.Deadline.default();
+    while (scheduler.waitingForSlot() != 0) {
+        try deadline.check("the cancelled transfer's slot");
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
     server.release();
     var live: []Outcome = outcomes[1..7];
-    _ = pumpUntil(&scheduler, 10_000, allDone, @ptrCast(&live));
+    try pumpUntil(&scheduler, allDone, @ptrCast(&live));
     try expectAllOk(outcomes[1..7]);
     try testing.expectEqual(@as(usize, 0), outcomes[0].calls);
     try testing.expectEqual(@as(usize, 0), outcomes[7].calls);
@@ -497,7 +529,7 @@ test "a transfer waiting for a connection slot is given one before any transfer 
     try testing.expectEqual(@as(usize, 1), scheduler.waitingForSlot());
     server.release();
 
-    _ = pumpUntil(&scheduler, 20_000, SlotChain.done, &chain);
+    try pumpUntil(&scheduler, SlotChain.done, &chain);
     try testing.expectEqual(@as(usize, 1), chain.waiter.calls);
     try testing.expectEqual(@as(u16, 200), chain.waiter.status);
     try testing.expectEqual(@as(usize, 66), chain.links_done);
@@ -539,8 +571,9 @@ test "a waiting transfer of another agent's scheduler is not passed either" {
     try testing.expectEqual(@as(usize, 1), worker.waitingForSlot());
     server.release();
 
-    const deadline = clock.monotonicMillis() + 20_000;
-    while (!(SlotChain.done(&chain) and worker.inFlight() == 0) and clock.monotonicMillis() < deadline) {
+    const deadline = give_up.Deadline.default();
+    while (!(SlotChain.done(&chain) and worker.inFlight() == 0)) {
+        try deadline.check("the chains and the waiter");
         _ = window.pump();
         _ = worker.pump();
         clock.sleep(std.time.ns_per_ms);
@@ -572,7 +605,7 @@ test "a destination that speaks HTTP/2 is not limited to six transfers" {
     for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
     try testing.expectEqual(@as(usize, 0), scheduler.waitingForSlot());
     var all: []Outcome = &outcomes;
-    _ = pumpUntil(&scheduler, 10_000, allDone, @ptrCast(&all));
+    try pumpUntil(&scheduler, allDone, @ptrCast(&all));
     try expectAllOk(&outcomes);
 }
 
@@ -604,13 +637,10 @@ const StreamRecord = struct {
     /// Whether the head measured a TCP connect time (ms after the transfer
     /// started) above 0.
     connect_measured: ?bool = null,
-    head_at_ms: i64 = 0,
     chunks: usize = 0,
     bytes: std.ArrayListUnmanaged(u8) = .empty,
-    first_data_at_ms: i64 = 0,
     ended: bool = false,
     end_error: ?NetworkError = null,
-    end_at_ms: i64 = 0,
     order_ok: bool = true,
 
     fn client(self: *StreamRecord) network.scheduler.StreamClient {
@@ -625,7 +655,6 @@ const StreamRecord = struct {
         self.status = r.status;
         self.connection_reused = r.connection_reused;
         self.connect_measured = r.connect_time_ms > 0;
-        self.head_at_ms = clock.monotonicMillis();
         for (r.headers) |h| {
             if (std.ascii.eqlIgnoreCase(h.name, "content-type")) self.content_type_seen = true;
         }
@@ -635,7 +664,6 @@ const StreamRecord = struct {
     fn data(context: ?*anyopaque, bytes: []const u8) void {
         const self: *StreamRecord = @ptrCast(@alignCast(context.?));
         if (self.status == 0 or self.ended) self.order_ok = false;
-        if (self.chunks == 0) self.first_data_at_ms = clock.monotonicMillis();
         self.chunks += 1;
         self.bytes.appendSlice(testing.allocator, bytes) catch {};
     }
@@ -644,7 +672,6 @@ const StreamRecord = struct {
         const self: *StreamRecord = @ptrCast(@alignCast(context.?));
         if (self.ended) self.order_ok = false;
         self.ended = true;
-        self.end_at_ms = clock.monotonicMillis();
         result catch |err| {
             self.end_error = err;
         };
@@ -658,35 +685,53 @@ const StreamRecord = struct {
         const self: *StreamRecord = @ptrCast(@alignCast(ctx));
         return self.ended;
     }
+
+    fn hasHead(ctx: *anyopaque) bool {
+        const self: *StreamRecord = @ptrCast(@alignCast(ctx));
+        return self.status != 0;
+    }
+
+    fn hasData(ctx: *anyopaque) bool {
+        const self: *StreamRecord = @ptrCast(@alignCast(ctx));
+        return self.chunks > 0;
+    }
 };
 
 test "a streamed transfer hands on its headers before its body, and its body as it arrives" {
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try TestServer.start(testing.allocator);
+    var server: HoldServer = undefined;
+    try server.start();
     defer server.stop();
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
     var url_buf: [256]u8 = undefined;
-    const request = get(try urlFor(&url_buf, server, "/trickle/10"));
+    var request = get(try server.url(&url_buf, "/parts"));
+    request.network = &context;
     var record: StreamRecord = .{};
     defer record.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &request, record.client());
 
-    const longest = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &record);
-
-    try testing.expect(record.order_ok);
+    // The server sends a part when the test says so: each is handed on while
+    // the next is not even written.
+    server.sendPart();
+    try pumpUntil(&scheduler, StreamRecord.hasHead, &record);
     try testing.expectEqual(@as(u16, 200), record.status);
     try testing.expect(record.content_type_seen);
+    try testing.expectEqual(@as(usize, 0), record.chunks);
+    server.sendPart();
+    try pumpUntil(&scheduler, StreamRecord.hasData, &record);
+    try testing.expectEqualStrings("first ", record.bytes.items);
+    try testing.expect(!record.ended);
+    server.sendPart();
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &record);
+
+    try testing.expect(record.order_ok);
     try testing.expectEqual(@as(?NetworkError, null), record.end_error);
-    // Ten chunks, 100ms apart: the headers and the first piece arrive long
-    // before the end, and the body comes in more than one piece.
-    try testing.expectEqual(@as(usize, 60), record.bytes.items.len);
-    try testing.expect(record.chunks >= 3);
-    try testing.expect(record.end_at_ms - record.head_at_ms >= 700);
-    try testing.expect(record.end_at_ms - record.first_data_at_ms >= 700);
-    try testing.expect(longest < 250);
+    try testing.expectEqualStrings("first second", record.bytes.items);
     try testing.expectEqual(@as(usize, 0), scheduler.inFlight());
 }
 
@@ -709,7 +754,7 @@ test "a streamed transfer's head says whether its connection was reused" {
     var first: StreamRecord = .{};
     defer first.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &request, first.client());
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &first);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &first);
     try testing.expectEqual(@as(?NetworkError, null), first.end_error);
     try testing.expectEqualStrings("ok", first.bytes.items);
     try testing.expectEqual(@as(?bool, false), first.connection_reused);
@@ -717,7 +762,7 @@ test "a streamed transfer's head says whether its connection was reused" {
     var second: StreamRecord = .{};
     defer second.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &request, second.client());
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &second);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &second);
     try testing.expectEqual(@as(?NetworkError, null), second.end_error);
     try testing.expectEqualStrings("ok", second.bytes.items);
     try testing.expectEqual(@as(?bool, true), second.connection_reused);
@@ -743,7 +788,7 @@ test "a fresh connection's connect time keeps its fraction of a millisecond" {
     var record: StreamRecord = .{};
     defer record.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &request, record.client());
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &record);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &record);
     try testing.expectEqual(@as(?NetworkError, null), record.end_error);
     try testing.expectEqual(@as(?bool, false), record.connection_reused);
     try testing.expectEqual(@as(?bool, true), record.connect_measured);
@@ -769,14 +814,14 @@ test "a connection is not reused after a bodyless response that announced a body
     var first: StreamRecord = .{};
     defer first.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &first_request, first.client());
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &first);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &first);
     try testing.expectEqual(@as(?NetworkError, null), first.end_error);
     try testing.expectEqual(@as(u16, 304), first.status);
 
     var second: StreamRecord = .{};
     defer second.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &second_request, second.client());
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &second);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &second);
     try testing.expectEqual(@as(?NetworkError, null), second.end_error);
     try testing.expectEqual(@as(u16, 200), second.status);
     try testing.expectEqualStrings("ok", second.bytes.items);
@@ -797,7 +842,7 @@ test "a streamed transfer that fails after its headers ends in error" {
     defer record.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &request, record.client());
 
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &record);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &record);
 
     try testing.expect(record.order_ok);
     try testing.expectEqual(@as(u16, 200), record.status);
@@ -816,7 +861,7 @@ test "a streamed transfer that never connects ends with no headers" {
     defer record.deinit();
     _ = try scheduler.startStreaming(testing.allocator, &request, record.client());
 
-    _ = pumpUntil(&scheduler, 5_000, StreamRecord.isEnded, &record);
+    try pumpUntil(&scheduler, StreamRecord.isEnded, &record);
 
     try testing.expectEqual(@as(u16, 0), record.status);
     try testing.expectEqual(@as(?NetworkError, NetworkError.ConnectionRefused), record.end_error);
@@ -825,8 +870,11 @@ test "a streamed transfer that never connects ends with no headers" {
 test "a streamed transfer cancelled from its own head callback hears nothing more" {
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try TestServer.start(testing.allocator);
+    var server: HoldServer = undefined;
+    try server.start();
     defer server.stop();
+    var browser_network = network.NetworkContext.init(testing.allocator);
+    defer browser_network.deinit();
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
@@ -858,7 +906,8 @@ test "a streamed transfer cancelled from its own head callback hears nothing mor
     };
 
     var url_buf: [256]u8 = undefined;
-    const request = get(try urlFor(&url_buf, server, "/trickle/5"));
+    var request = get(try server.url(&url_buf, "/parts"));
+    request.network = &browser_network;
     var canceller: Canceller = .{ .scheduler = &scheduler };
     canceller.job = try scheduler.startStreaming(testing.allocator, &request, .{
         .context = &canceller,
@@ -866,12 +915,11 @@ test "a streamed transfer cancelled from its own head callback hears nothing mor
         .data = Canceller.data,
         .end = Canceller.end,
     });
-    _ = pumpUntil(&scheduler, 5_000, Canceller.gotHead, &canceller);
-    const deadline = clock.monotonicMillis() + 800;
-    while (clock.monotonicMillis() < deadline) {
-        _ = scheduler.pump();
-        clock.sleep(5 * std.time.ns_per_ms);
-    }
+    server.sendPart();
+    try pumpUntil(&scheduler, Canceller.gotHead, &canceller);
+    // The body goes out now, and transfers started after that come and go.
+    server.release();
+    try pumpFiveMore(&scheduler, &browser_network, &server);
     try testing.expectEqual(@as(usize, 1), canceller.heads);
     try testing.expectEqual(@as(usize, 0), canceller.others);
     try testing.expectEqual(@as(usize, 0), scheduler.inFlight());

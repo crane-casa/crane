@@ -24,6 +24,7 @@
 //! on woff2's output.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const bytes = @import("bytes.zig");
 const brotli = @import("kit_brotli");
@@ -305,7 +306,7 @@ fn rebuild(allocator: std.mem.Allocator, out: *Output, tables: []Table, fonts: [
         if (collection_version == 0x00020000) try out.zeros(12);
         for (fonts, 0..) |*font, i| {
             // A collection's fonts list their tables in tag order.
-            std.mem.sort(u16, font.indices, Less{ .tables = tables }, Less.less);
+            sorting.stable(u16, font.indices, Less{ .tables = tables }, Less.less);
             out.put32(offsets_at + 4 * i, @intCast(out.len()));
             try writeOffsetTable(out, font.flavor, font.indices.len);
             for (font.indices) |index| {
@@ -319,7 +320,7 @@ fn rebuild(allocator: std.mem.Allocator, out: *Output, tables: []Table, fonts: [
         // WOFF2 order.
         const sorted = try allocator.dupe(u16, fonts[0].indices);
         sorted_order = sorted;
-        std.mem.sort(u16, sorted, Less{ .tables = tables }, Less.less);
+        sorting.stable(u16, sorted, Less{ .tables = tables }, Less.less);
         try writeOffsetTable(out, fonts[0].flavor, sorted.len);
         for (sorted) |index| {
             try entry_at[0].append(allocator, .{ .index = index, .at = out.len() });

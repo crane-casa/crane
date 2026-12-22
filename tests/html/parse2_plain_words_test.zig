@@ -90,14 +90,15 @@ fn wrapperSeen() !void {
     defer page.close();
     const first = try furnish(page, "'<p><b>x</b></p><p><b>y</b></p>'");
     // Script read it once and let it go. Its wrapper lives as long as its tree is held, holding it,
-    // and is collected with the tree: the mark is all that is left of it when the node is freed.
+    // and is collected with the tree: nothing of it is left when the node is freed
+    // (node650_dead_wrappers_test.zig).
     try page.run("(() => { return host.firstChild.nodeType; })();");
     try expectWords(.initMany(&.{ .slot, .counts }), first, "a p script read");
     try expectWords(.empty, first.firstChild().?, "its b");
-    try dropped(page, 6, 1);
+    try dropped(page, 6, 0);
 }
 
-test "a node that ever had a wrapper goes through its chain, whoever is gone since" {
+test "a node that has a wrapper is refused by its slot and its counts, and by neither once it is gone" {
     try h.onFreshThread(wrapperSeen);
 }
 
@@ -191,16 +192,15 @@ fn liveRange() !void {
     const instance = engine.convertToPlatformObject(page.browser.getRealm().?, range.borrow()) orelse return error.NotAPlatformObject;
     try interfaces.Range.call_setStart(@ptrCast(instance), below.instance(), 0);
     try interfaces.Range.call_setEnd(@ptrCast(instance), below.instance(), 1);
-    // Script holds the range, so the node its boundary points are in has a wrapper too (the range
-    // keeps it for script); a range nothing wrapped leaves the counts alone
-    // (tests/dom/parse2_plain_teardown_test.zig).
-    try expectWords(.initMany(&.{ .slot, .counts }), below, "a b two boundary points are in");
+    // The range counts the node its boundary points are in, wrapped or not, and makes no wrapper for
+    // it (GitHub #785).
+    try expectWords(only(.counts), below, "a b two boundary points are in");
     try expectWords(only(.counts), first, "the p above it");
     try expectWords(.empty, first.next_sibling.?, "the p beside it");
-    // The range goes on to another node, and the tree goes: the wrapper with it, so the p has
-    // nothing to say any more. The b was wrapped, once.
+    // The range goes on to another node, and the tree goes: nothing in it has anything to say any
+    // more.
     try page.run("range.selectNodeContents(document.body);");
-    try dropped(page, 6, 1);
+    try dropped(page, 6, 0);
 }
 
 test "a node a live range's boundary point is in is refused by its counts" {
@@ -310,9 +310,9 @@ fn clones() !void {
     // span and its text.
     const each = 1 + 1 + 200 * 5;
     try testing.expectEqual(before.freed_nodes + 20 * each, books.freed_nodes);
-    try testing.expectEqual(before.freed_plain + 20 * (each - 1), books.freed_plain);
+    try testing.expectEqual(before.freed_plain + 20 * each, books.freed_plain);
 }
 
-test "a dropped clone goes the plain way but for its root, which script held" {
+test "a dropped clone goes the plain way, its root, which script held, too" {
     try h.onFreshThread(clones);
 }

@@ -51,6 +51,7 @@
 //! Browser's extra bundle goes to CURLOPT_CAINFO (options.zig), as before.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 
 /// Whether this build's libcurl is the bundled one, over the BoringSSL this
@@ -389,7 +390,7 @@ fn parse(allocator: std.mem.Allocator, source: ?Source, extra: []const u8) ?*Anc
 /// `extra` (empty: none); null when nothing is trusted.
 fn build(allocator: std.mem.Allocator, collected: *Collector, extra: []const u8) ?*Anchors {
     // The denied, sorted, each once.
-    std.mem.sort([32]u8, collected.denied.items, {}, digestLessThan);
+    sorting.stable([32]u8, collected.denied.items, {}, digestLessThan);
     var unique: usize = 0;
     for (collected.denied.items) |digest| {
         if (unique != 0 and std.mem.eql(u8, &collected.denied.items[unique - 1], &digest)) continue;
@@ -444,7 +445,7 @@ fn trustAnchorIds(allocator: std.mem.Allocator, collected: *const Collector, anc
         if (anchors.isDenied(der)) continue;
         try trusted.append(allocator, digestOf(der));
     }
-    std.mem.sort([32]u8, trusted.items, {}, digestLessThan);
+    sorting.stable([32]u8, trusted.items, {}, digestLessThan);
     var ids: std.ArrayList(u8) = .empty;
     errdefer ids.deinit(allocator);
     for (table) |entry| {

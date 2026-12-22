@@ -28,6 +28,6 @@ test "reporting into a realm no worker runs is a no-op" {
     var realm = try runtime.ContextData.init(testing.allocator, .{});
     defer realm.deinit();
     worker_host.installRealmHooks(&realm);
-    const info = runtime.ErrorInfo{ .message = "thrown", .filename = "w.js", .lineno = 1, .colno = 1, .error_value = null };
+    const info = runtime.ErrorInfo{ .message = "thrown", .filename = "w.js", .lineno = 1, .colno = 1, .error_value = null, .muted = false };
     realm.report_exception.?(&realm, &info);
 }

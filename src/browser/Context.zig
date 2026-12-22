@@ -14,6 +14,7 @@
 //! - HTML Standard: Creating a new realm https://html.spec.whatwg.org/multipage/webappapis.html#creating-a-new-javascript-realm
 
 const std = @import("std");
+const sorting = @import("sorting");
 const log = std.log.scoped(.browser_context);
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -185,7 +186,7 @@ test "a held timer stays in its window's map until cleared, and clearing it free
     // them for this window.
     const handles = try activeTimerHandles(&realm, allocator);
     defer allocator.free(handles);
-    std.mem.sort(TimerId, handles, {}, std.sort.asc(TimerId));
+    sorting.stable(TimerId, handles, {}, std.sort.asc(TimerId));
     try std.testing.expectEqualSlices(TimerId, &.{ id, interval }, handles);
 
     // clearTimeout frees a held timer at once - no native timer is armed to
@@ -453,27 +454,6 @@ test "a suspended timer keeps the wait it had left, and a resumed one is armed f
 // definitions of a spec constant is how the two paths diverged in the first place.
 const clampTimeout = runtime.timer.clampTimeout;
 
-/// Restore the timer nesting level at the start of the microtask checkpoint.
-///
-/// A plain `defer` around the callback restores too late. The engine drains the
-/// microtask queue when the JS call stack empties - which happens INSIDE the
-/// callback's invocation - so a microtask queued by a timer callback would still
-/// observe the task's nesting level and have its sub-4ms timeout clamped.
-///
-/// Microtasks run FIFO, so enqueueing this BEFORE invoking the callback puts it
-/// ahead of anything the callback enqueues. That lands the reset exactly on the
-/// spec boundary: a setTimeout called synchronously from the callback nests one
-/// deeper, while one scheduled from a microtask does not inherit the level at all.
-/// The checkpoint runs between tasks, so the level there is 0 by definition.
-///
-/// Kept against all three browsers, which clamp there (AGENTS.md golden rule 2, "Crane already
-/// follows the spec and the browsers just haven't implemented it"; queue 135): WebKit landed this
-/// behaviour and reverted it with bug 301008 still open - "not yet", not rejection.
-fn resetNestingMicrotask(data: ?*anyopaque) void {
-    const level: *u32 = @ptrCast(@alignCast(data orelse return));
-    level.* = 0;
-}
-
 /// HTML timer initialization step 3's "currently running task"'s timer nesting
 /// level, of the agent `realm` belongs to: the agent's, kept on its host
 /// (html AgentHost.timer_nesting_level), BORROWED for as long as the agent.
@@ -482,6 +462,15 @@ fn resetNestingMicrotask(data: ?*anyopaque) void {
 fn timerNestingLevel(realm: runtime.Context) ?*u32 {
     const host: *html_mod.agent_host.AgentHost = @import("dom").agent_hosts.ofOwnAgent(realm) orelse return null;
     return &host.timer_nesting_level;
+}
+
+/// Timer initialization step 3's nesting level for a timer being set in
+/// `realm` now: 0 for one that a microtask sets (AgentHost.
+/// currentTimerNestingLevel, shared with a worker's timers).
+fn currentTimerNestingLevel(realm: runtime.Context) u32 {
+    const agent = realm.agent orelse return 0;
+    const host: *html_mod.agent_host.AgentHost = @import("dom").agent_hosts.ofOwnAgent(realm) orelse return 0;
+    return host.currentTimerNestingLevel(engine, agent);
 }
 
 /// Give back a value the engine handed over (OWNED).
@@ -515,6 +504,7 @@ fn reportToWindow(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
         // The realm that threw (an isolated world's: its error event is that
         // world's only - report_exception).
         .realm = info.realm,
@@ -530,14 +520,29 @@ fn windowReporter(realm: runtime.Context) engine.Reporter {
 /// HTML timer initialization steps 8.4: "invoke handler given arguments and
 /// "report", and with callback this value set to thisArg" - the WindowProxy.
 /// The handler is TimerHandler's Function arm, so its generated invoker
-/// converts the arguments as its `any...`. Long Animation Frames names the
-/// script "TimerHandler:setTimeout" (or ":setInterval") through "record
-/// timing info for timer handler", which the timer's task ran before this
-/// (script_timing.recordTimingInfoForTimerHandler): the Function invoke's own
-/// "record timing info for user callback" is then a nested entry point and
-/// records nothing.
-pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arguments: []const runtime.JSValue) void {
-    invokeReportingAs(callbacks.call.Function, realm, callback, .global_this, .{ .arguments = arguments });
+/// converts the arguments as its `any...`; what it returns, an `any`, is not
+/// looked at.
+///
+/// The timer's realm goes with it as a hint: most handlers are functions of
+/// the window that set them, which the engine then calls in one call (GitHub
+/// #665). A bound function's, a proxy's or another window's function's realm
+/// is the engine's to find.
+///
+/// Long Animation Frames names the script "TimerHandler:setTimeout" (or
+/// ":setInterval") through "record timing info for timer handler", which the
+/// timer's task ran before this (script_timing.
+/// recordTimingInfoForTimerHandler): the Function invoke's own "record timing
+/// info for user callback" is then a nested entry point that records nothing,
+/// and is left out where the first opened one in this realm
+/// (`timing_recorded`).
+pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arguments: []const runtime.JSValue, timing_recorded: bool) void {
+    invokeReportingAs(callbacks.call.Function, realm, .{
+        .function = .{ .value = callback },
+        .context = null,
+        .realm = realm,
+        .timing_recorded = timing_recorded,
+        .return_unread = true,
+    }, .global_this, .{ .arguments = arguments });
 }
 
 /// HTML "run the animation frame callbacks" step 3.3: "Invoke callback with «
@@ -548,17 +553,16 @@ pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arg
 /// Gecko's nsRefreshDriver calls mCallback->Call(timeStamp)). This binding
 /// used to pass the WindowProxy, which a strict callback could see.
 pub fn invokeFrameRequestCallback(realm: runtime.Context, callback: runtime.JSValue, now: f64) void {
-    invokeReportingAs(callbacks.call.FrameRequestCallback, realm, callback, .undefined, .{ .time = now });
+    invokeReportingAs(callbacks.call.FrameRequestCallback, realm, .{ .function = .{ .value = callback }, .context = null }, .undefined, .{ .time = now });
 }
 
 /// Invoke a timer or animation frame callback through its generated invoker
 /// (`Callback`, a callbacks.call module), reporting what it throws: an
 /// exception is REPORTED for the global - an ErrorEvent at the Window,
-/// `window.onerror` - not printed and dropped.
-fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, callback: runtime.JSValue, this_arg: engine.CallbackThis, args: Callback.Args) void {
-    // BORROWED: the timer or frame entry keeps the function. No callback
-    // context was recorded when it was converted.
-    const function = engine.CallbackFunction{ .function = .{ .value = callback }, .context = null };
+/// `window.onerror` - not printed and dropped. `function` is BORROWED: the
+/// timer or frame entry keeps it. No callback context was recorded when it
+/// was converted.
+fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, function: engine.CallbackFunction, this_arg: engine.CallbackThis, args: Callback.Args) void {
     // WebIDL "invoke" step 5 and step 14.6.2: the exception is reported "for
     // realm's global object", where realm is F's ASSOCIATED realm - the
     // function's own, not the window whose setTimeout scheduled it
@@ -568,7 +572,7 @@ fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, callback: 
     // up only when there is something to report: the engine calls the
     // reporter synchronously, inside the invocation, so the borrowed callback
     // is still alive then.
-    var lazy: CallbackRealmReport = .{ .realm = realm, .callback = callback };
+    var lazy: CallbackRealmReport = .{ .realm = realm, .callback = function.function.value };
     const returned = Callback.invoke(realm, &function, this_arg, args, .{ .report = .{ .report = CallbackRealmReport.report, .host = &lazy } }, realm.allocator) catch |err| {
         log.debug("a timer or animation frame callback was not invoked: {}", .{err});
         return;
@@ -1351,22 +1355,15 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
     }
 
     // The "current timer nesting level" is this timer's level for the DURATION OF
-    // THE CALLBACK ONLY, so timers the callback creates nest one deeper. It is
-    // restored before the microtask checkpoint the caller performs: per HTML the
-    // checkpoint runs after the task's callback returns, so a timer scheduled from a
-    // microtask must NOT inherit the task's nesting level and must not be clamped to
-    // 4ms. (wpt: html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html)
+    // THE CALLBACK ONLY, so timers the callback creates nest one deeper. The
+    // microtasks that run before the callback's invocation is over are other tasks:
+    // a timer one of them sets does not nest (AgentHost.currentTimerNestingLevel).
     const level = timerNestingLevel(data.realm);
     const saved_nesting = if (level) |l| l.* else 0;
     if (level) |l| l.* = data.nesting_level;
     defer if (level) |l| {
         l.* = saved_nesting;
     };
-
-    // Runs ahead of any microtask the callback enqueues; see resetNestingMicrotask.
-    // [window_agent_microtask_queues] In the timer's realm's window agent's
-    // queue (engine.queueAgentMicrotask), ahead of the callback's own.
-    if (level) |l| if (data.realm.agent != null) engine.queueAgentMicrotask(data.realm, resetNestingMicrotask, l) catch {};
 
     // This handler owns the wrapper for the duration of the callback, so a
     // clearTimeout/clearInterval from inside it defers the free to us.
@@ -1389,7 +1386,7 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
         .function => |function| {
             const monitor = dom_mod.performance_monitor.active(data.realm);
             const started: ?i64 = if (monitor) |m| m.willCallback(true) else null;
-            invokeTimerHandler(data.realm, function, data.arguments);
+            invokeTimerHandler(data.realm, function, data.arguments, timing != null);
             if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(data.realm, if (data.is_interval) "setInterval" else "setTimeout", true, duration);
         },
         // Step 8.5: create a classic script from the string - with the
@@ -1737,7 +1734,7 @@ fn initializeTimer(realm: runtime.Context, converted: runtime.WindowTimerHandler
 
     // Step 3: this timer's nesting level is one deeper than the running
     // task's, if that task is a timer's; 0 otherwise.
-    const nesting: u32 = if (timerNestingLevel(realm)) |level| level.* else 0;
+    const nesting = currentTimerNestingLevel(realm);
     // Step 4: a negative timeout is 0.
     const timeout_ms: i64 = @max(timeout, 0);
 

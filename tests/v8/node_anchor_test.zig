@@ -217,9 +217,11 @@ const Watched = struct {
 
 /// A detached <div> of a Document script keeps (`globalThis.d`), wrapped
 /// once (`globalThis.x`), the creator's reference adopted by that wrapper:
-/// count 1. Whatever making it queued is drained.
+/// count 1. Whatever making it queued is drained. It has a text in it: a
+/// tree of more than one node is queued when its last reference goes, where
+/// a lone node is freed there and then (GitHub #650).
 fn detachedDiv(page: Page) !struct { div: Watched, node: *NodeBase } {
-    const div = try page.instance("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x");
+    const div = try page.instance("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x.textContent = 't'; x");
     const node = dom.instance_bridge.getNodeBase(div) orelse return error.NotANode;
     if (page.queue) |queue| queue.drainAll();
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
@@ -519,14 +521,15 @@ test "wrappers a collection of V8's own found dead are released at the next bind
         queue.drainAll();
         const collections = try counterOf(page, "full_gc_count") + try counterOf(page, "minor_gc_count");
         const queued = queue.queued_total;
-        try page.run("{ for (let i = 0; i < 20000; i++) d.createElement('div'); const junk = []; for (let i = 0; i < 20000; i++) junk.push({ i, s: 'x' + i }); }");
+        try page.run("{ for (let i = 0; i < 20000; i++) d.createElement('div').textContent = 't'; const junk = []; for (let i = 0; i < 20000; i++) junk.push({ i, s: 'x' + i }); }");
         if (try counterOf(page, "full_gc_count") + try counterOf(page, "minor_gc_count") != collections + 1) continue;
         // One more binding call returns into script: the agent's safe
         // point - of a member with a DOM algorithm, which nodeType and the
         // other direct members have not. No platform task has run since the
         // collection and no other collection has begun.
         try page.run("d.isEqualNode(null);");
-        // The released references made the dropped elements garbage: queued.
+        // The released references made the dropped elements garbage: queued,
+        // each with its text (a lone node would be freed there and then).
         try testing.expect(queue.queued_total > queued);
         proved = true;
     }

@@ -223,6 +223,13 @@ pub const ErrorInfo = struct {
     /// cannot tell leaves it false (docs/engine-protocol.md: JavaScriptCore
     /// and QuickJS, for now).
     parse_error: bool = false,
+    /// The script that threw is a classic script whose muted errors flag is
+    /// set: "report an exception" steps 3-4 (runtime.ErrorInfo.muted). The
+    /// fields above stay the exception's own; the host's "report an
+    /// exception" keeps them from the page. An engine that cannot tell which
+    /// script threw sets it for all that a muted script's own run throws
+    /// (ClassicScriptOptions.muted_errors): the safe answer.
+    muted: bool = false,
 };
 
 /// A script's position: where `runningScriptLocation` finds the running
@@ -273,6 +280,17 @@ pub const CallbackThis = runtime.CallbackThis;
 pub const CallbackFunction = struct {
     function: Owned,
     context: ?Context,
+    /// For one call (invokeCallbackFunctionAs), optional: the realm the
+    /// caller takes the function to be of - a timer's handler to be of its
+    /// timer's. A hint, as CallbackInterface.realm is: the engine confirms it
+    /// before anything runs, or finds the realm itself.
+    realm: ?Context = null,
+    /// For one call, with `realm`: CallbackInterface.timing_recorded.
+    timing_recorded: bool = false,
+    /// For one call of a callback whose return type is `any`: the caller does
+    /// not look at what the function returns, so the engine may keep nothing
+    /// of it and answer undefined.
+    return_unread: bool = false,
 
     pub fn release(self: CallbackFunction) void {
         self.function.release();
@@ -760,6 +778,18 @@ pub const HostHooks = struct {
     /// because no operation reads [[PromiseResult]] (JavaScriptCore has none);
     /// null on "handle".
     promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned) void = null,
+    /// HTML HostEnqueuePromiseJob step 2.4: a
+    /// promise job itself ended with an exception - a capability's reject
+    /// function threw, which only a species constructor's own can - and the
+    /// host reports it for `realm`'s global object. (What a job's HANDLER
+    /// throws never comes here: it rejects the derived promise.) `realm` is
+    /// the job's; a job with no realm of its own (whatwg/html #10526) runs
+    /// in the engine's choice of one, and is reported for that. `info` is
+    /// BORROWED for the call, inside the checkpoint that ran the job: a job
+    /// queued after it runs after the host returns. An engine that cannot
+    /// tell the place of a thrown value that is no Error gives none ("" and
+    /// 0). Not installed: such an exception is dropped.
+    reportPromiseJobException: ?*const fn (host: ?*anyopaque, realm: Context, info: *const ErrorInfo) void = null,
     /// HTML "perform a microtask checkpoint" step 5: notify about rejected
     /// promises. After each checkpoint of each of the agent's queues - its
     /// own and, [window_agent_microtask_queues], each window agent's.
@@ -2616,6 +2646,18 @@ pub inline fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
     return impl.performMicrotaskCheckpoint(agent);
 }
 
+/// HTML: `agent`'s event loop's "performing a microtask checkpoint" - true
+/// while a microtask of any of the agent's queues runs, from the first of a
+/// checkpoint to its last, so that the event loop's currently running task is
+/// that microtask and not the task the checkpoint follows ("perform a
+/// microtask checkpoint" steps 2 and 3.2). On the agent's thread, at any
+/// time. An engine that drains its queue itself and does not say when -
+/// JavaScriptCore, QuickJS - answers false, as does the test adapter.
+/// tests/v8/evt657_r5_performing_checkpoint_test.zig pins the contract.
+pub inline fn performingMicrotaskCheckpoint(agent: *Agent) bool {
+    return impl.performingMicrotaskCheckpoint(agent);
+}
+
 /// HTML "queue a microtask": `steps(data)` at `agent`'s next checkpoint -
 /// the surrounding agent's event loop's microtask queue: with
 /// [window_agent_microtask_queues], the window agent's of the realm current
@@ -4137,14 +4179,45 @@ pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const Pro
 ///   ends, or else at the realm's end - never during the checkpoint, never
 ///   after the realm's end.
 /// `dropped` never runs script. On error (an ended realm, no memory) neither
-/// step runs and `data` stays the caller's. V8 implements it as one native
-/// microtask (a CallbackTask) on the realm's queue, whose record is on the
-/// realm's finalizer list (protocol_agents.zig enqueueRealmMicrotask; GitHub
-/// #658) - Gecko's MicroTaskRunnable shape; a realm with no finalizer list
-/// takes a reaction to an already-fulfilled promise instead (protocol.zig).
+/// step runs and `data` stays the caller's. V8 implements it as a native
+/// microtask of the realm's queue - its own CallbackTask, or a part of the
+/// one the host microtask queued just before it has (protocol_agents.zig
+/// MicrotaskQueueState) - whose record is on the realm's finalizer list
+/// (enqueueRealmMicrotask; GitHub #658): Gecko's MicroTaskRunnable shape. A
+/// realm with no finalizer list takes a reaction to an already-fulfilled
+/// promise instead (protocol.zig).
 /// tests/v8/realm_microtask_test.zig pins the contract.
 pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.queueRealmMicrotask(realm, steps, data);
+}
+
+/// What the host knows of a function microtask when it is compiled
+/// (`queueFunctionMicrotask`).
+pub const FunctionMicrotask = struct {
+    /// The callback function type's identifier (ReturnOptions.identifier).
+    identifier: []const u8,
+    /// "Report an exception" for what the function throws: called with the
+    /// realm it was queued in, as `Reporter.report` with its `host`.
+    report: *const fn (host: ?*anyopaque, info: *const ErrorInfo) void,
+};
+
+/// HTML queueMicrotask(callback), whole: "queue a microtask to invoke
+/// callback with « » and "report"", where the engine can queue the function
+/// itself - no host record, no incumbent kept: `callback` is a script function
+/// of `realm`, which is its own incumbent settings object while it runs. True:
+/// queued, and the engine has taken what it needs of `callback` (BORROWED,
+/// as for `keep`). False: nothing was done - a bound function, a built-in's, a
+/// proxy, another realm's function, or a realm the engine has no lean path for
+/// - and the host queues it through `queueRealmMicrotask`. The two are one
+/// queue, and a function microtask ends as that operation's do: run, or
+/// dropped at the realm's end, at the end of the abort that discarded its
+/// queue, or at the agent's; nothing of the host's is dropped with it.
+/// WebKit's queueMicrotask() likewise hands its engine the function itself
+/// (JSDOMWindow::queueMicrotask: a JSC::QueuedTask InvokeFunctionJob). JSC,
+/// QuickJS and the test adapter answer false.
+/// tests/v8/evt657_r5_function_microtask_test.zig pins the contract.
+pub inline fn queueFunctionMicrotask(realm: Context, comptime host: FunctionMicrotask, callback: BorrowedCallbackFunction) Error!bool {
+    return impl.queueFunctionMicrotask(realm, host, callback);
 }
 
 /// WebIDL "mark as handled". A value that is not a promise is left alone.
@@ -4449,6 +4522,32 @@ pub inline fn hasWrapper(instance: *Instance) bool {
     return impl.hasWrapper(instance);
 }
 
+/// What `instance` keeps in storage of its own is not what it was when its
+/// wrapper was made, or when this was last called: the engine counts it again.
+///
+/// A wrapper is a few words of the engine's heap and keeps alive an object
+/// whose memory only the host sees, so an adapter tells its engine what that
+/// is, for the collector's schedule, when it makes the wrapper. Storage an
+/// object makes LATER is told here, by the code that has just made it: a live
+/// collection's array of the elements it found, filled when script reads the
+/// list of a page that grew (GitHub #321). Untold, a page that asks for lists
+/// and drops them keeps every array until something else makes the engine
+/// collect. WebKit tells its collector the same difference at the same place
+/// (reportExtraMemoryAllocatedForCollectionIndexCache, called by
+/// CollectionIndexCache::computeNodeCountUpdatingListCache,
+/// Source/WebCore/dom/CollectionIndexCacheInlines.h); in Blink the array is on
+/// the heap V8 counts.
+///
+/// Call it where the storage changed, not where it is read. An instance with
+/// no wrapper costs one read and nothing else: its wrap counts what it holds
+/// then. What the engine is told is the difference, so telling it the same
+/// storage twice adds nothing. It runs no script and collects nothing inside
+/// the call: the engine hears of it at the agent's next safe point. On the
+/// agent's thread, outside the collector.
+pub inline fn instanceStorageChanged(instance: *Instance) void {
+    impl.instanceStorageChanged(instance);
+}
+
 /// `instance` has pending activity: its wrapper is kept alive whatever script
 /// holds, until its realm ends or every keep is released. COUNTED: each call
 /// is one keep, ended by exactly one `releasePlatformObject` - so independent
@@ -4630,7 +4729,53 @@ pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
 /// the owner's `Trace` visits. A key, never a property: script cannot see or
 /// reach it. One child per (owner, slot); a name is unique within its owner's
 /// interface, not across interfaces.
-pub const TracedSlot = struct { name: []const u8 };
+pub const TracedSlot = struct {
+    name: []const u8,
+
+    /// Why this slot's edge keeps a NODE. An object that keeps a node for
+    /// script holds it by a counted hold its `traceHeldNodes` names to the
+    /// collector (dom.node_holds): an edge to it writes a private property at
+    /// each change, 4,500 instructions, and makes a wrapper for a node nobody
+    /// asked for (GitHub #785). So a slot keeps none unless it says why: in
+    /// Debug an edge to a node from any other panics (`expectAdmits`). The
+    /// slots that say it are counted, each with its reason
+    /// (`zig build lint-traced-edges`), and the count only goes down.
+    to_node: ToNode = .no,
+
+    /// Kept in Debug, where it is asked; no bits of a slot anywhere else.
+    pub const ToNode = if (@import("builtin").mode == .debug) enum {
+        /// The edge keeps no node.
+        no,
+        /// The node keeps the owner, natively or by an edge of its own, which
+        /// is a strong hold while the node has no wrapper: a counted hold back
+        /// would be a cycle.
+        kept_by_the_node,
+        /// The edge is drawn once for each node the owner is given, never at
+        /// a change.
+        written_once,
+    } else struct {
+        pub const no: @This() = .{};
+        pub const kept_by_the_node: @This() = .{};
+        pub const written_once: @This() = .{};
+    };
+
+    /// Whether this slot's edge may keep `child`: anything but a node, or a
+    /// node it says why of. Always, outside Debug.
+    pub fn admits(self: TracedSlot, child: *const Instance) bool {
+        if (comptime @import("builtin").mode != .debug) return true;
+        return self.to_node != .no or child.vtable.counted == null;
+    }
+
+    inline fn expectAdmits(self: TracedSlot, owner: *const Instance, child: *const Instance) void {
+        if (comptime @import("builtin").mode != .debug) return;
+        if (!self.admits(child)) std.debug.panic("an edge keeps a node: {s}'s \"{s}\", a {s}: hold it by a counted hold its owner's traceHeldNodes names (dom.node_holds), or say in the slot why not (engine.TracedSlot.to_node)", .{ owner.vtable.name, self.name, child.vtable.name });
+    }
+};
+
+// What a slot says of a node costs the shipped build nothing.
+comptime {
+    if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf([]const u8)) @compileError("a TracedSlot is its name alone outside Debug");
+}
 
 /// `owner` keeps `child` alive: `child`'s wrapper lives for exactly as long as
 /// `owner`'s wrapper does - an edge the collector traces, never a root, so an
@@ -4693,6 +4838,7 @@ pub const TracedSlot = struct { name: []const u8 };
 /// of it: the caller never keeps a pointer to a child whose edge failed. An
 /// owner whose realm has no engine realm left draws nothing and succeeds.
 pub inline fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) Error!void {
+    slot.expectAdmits(owner, child);
     return impl.traceChildChecked(owner, child, slot);
 }
 
@@ -4758,6 +4904,7 @@ pub const TracedFrom = enum {
 /// collector does. JavaScriptCore and QuickJS: `.none` (no edges, no
 /// worlds).
 pub inline fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) Error!TracedFrom {
+    slot.expectAdmits(owner, child);
     return impl.traceChildFromWrappers(owner, child, slot);
 }
 

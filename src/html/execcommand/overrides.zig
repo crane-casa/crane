@@ -20,6 +20,7 @@
 //! record the values) live in the command's scratch arena (Edit.scratch).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const html_core = @import("html_core");
@@ -206,7 +207,7 @@ pub fn recordCurrentOverrides(edit: *Edit) !Overrides {
             try states.append(arena, .{ .command = command, .state = state, .order = order });
         }
     }
-    std.mem.sort(Ordered, states.items, {}, struct {
+    sorting.stable(Ordered, states.items, {}, struct {
         fn earlierFirst(_: void, a: Ordered, b: Ordered) bool {
             return a.order < b.order;
         }
@@ -335,7 +336,7 @@ fn recordAt(edit: *Edit, start_node: *Instance, anchor: ?*Instance) !Overrides {
         const depth: u32 = if (active) try specifyingDepth(edit, node, command) else 0;
         try toggles.append(arena, .{ .command = command, .active = active, .depth = depth });
     }
-    std.mem.sort(Toggle, toggles.items, {}, struct {
+    sorting.stable(Toggle, toggles.items, {}, struct {
         fn outermostFirst(_: void, a: Toggle, b: Toggle) bool {
             const ka: u32 = if (a.active) a.depth else std.math.maxInt(u32);
             const kb: u32 = if (b.active) b.depth else std.math.maxInt(u32);

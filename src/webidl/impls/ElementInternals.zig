@@ -33,14 +33,14 @@ pub const InternalState = struct {
     /// `Member<HTMLElement> target_`); WebKit's names it weakly (WebKit
     /// c5a00e68aeab Source/WebCore/dom/ElementInternals.h:86
     /// `WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> m_element`). Crane takes
-    /// Blink's shape, as TreeWalker does: the traced edge keeps the element
-    /// for script, this hold keeps it natively, and `hold.get()` reads an
-    /// element freed under it whatever the counts say (the Browser's final
-    /// sweep) as gone - its slab generation AND its teardown-begun flag,
-    /// where the generation and cleanup-complete check this was passed a
-    /// node whose teardown had begun.
+    /// Blink's shape, as TreeWalker does: this hold keeps the element, the
+    /// trace below its wrapper, for the shadow root script can ask for
+    /// (GitHub #785), and `hold.get()` reads an element freed under it
+    /// whatever the counts say (the Browser's final sweep) as gone - its slab
+    /// generation AND its teardown-begun flag, where the generation and
+    /// cleanup-complete check this was passed a node whose teardown had
+    /// begun.
     target: @import("dom").node_holds.RefHold = .{},
-    target_traced: bool = false,
     states: ?*runtime.Instance = null,
     states_generation: u64 = 0,
     states_traced: bool = false,
@@ -49,7 +49,9 @@ pub const InternalState = struct {
     validity_generation: u64 = 0,
     validity_traced: bool = false,
     validation_message: []const u8 = "",
-    validation_anchor_traced: bool = false,
+    /// HTML 4.13.7.3 the validation anchor: script cannot read it back, so
+    /// the count alone keeps it.
+    validation_anchor: @import("dom").node_holds.RefHold = .{},
     submission: ControlValue = .none,
     form_state: ControlValue = .none,
     submission_traced: bool = false,
@@ -64,14 +66,15 @@ pub const InternalState = struct {
     aria_elements: [aria_array_members.len]AriaElements = @splat(.{}),
 
     /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
-    /// 4.4 "Holders"): the ariaActiveDescendantElement it holds, in the
-    /// collector's atomic pause (Blink's ElementInternals::Trace visits its
-    /// explicitly set attr-elements, core/html/custom/element_internals.cc,
-    /// Chromium 131.0.6778.0). The target and the aria arrays are kept by
-    /// their traced edges.
+    /// 4.4 "Holders"): the target and the ariaActiveDescendantElement it
+    /// holds, in the collector's atomic pause (Blink's ElementInternals::Trace
+    /// visits target_ and its explicitly set attr-elements, core/html/custom/
+    /// element_internals.cc, Chromium 131.0.6778.0). The aria arrays are kept
+    /// by their traced edges.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
         const state = instance.stateAs(State) orelse return;
         const self = state.own._internal orelse return;
+        self.target.trace(tracer);
         self.aria_active_descendant.trace(tracer);
     }
 };
@@ -194,11 +197,6 @@ fn flagsAreValid(flags: ce.ValidityFlags) bool {
 
 fn setTarget(instance: *runtime.Instance, target: *runtime.Instance) !void {
     const internal = try getInternal(instance);
-    // The edge first (lane traceerr1): a failed one changes nothing.
-    if (instance.ctx.hasEngine()) {
-        try engine.traceChildChecked(instance, target, .{ .name = "targetElement" });
-        internal.target_traced = true;
-    }
     internal.target.set(target);
 }
 
@@ -221,7 +219,6 @@ pub fn init(
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return;
-    if (internal.target_traced) engine.forgetTracedChild(instance, .{ .name = "targetElement" });
     // Forgotten, not released, when the element went first.
     internal.target.release();
     if (internal.states_traced) engine.forgetTracedChild(instance, .{ .name = "states" });
@@ -234,7 +231,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     // Its destructor now; its storage now when no wrapper reaches it, else at
     // its wrapper's end - a native read's list has a weak one.
     if (!internal.labels_traced) if (liveChild(internal.labels, internal.labels_generation)) |child| runtime.gc.releaseOwned(child);
-    if (internal.validation_anchor_traced) engine.forgetTracedChild(instance, .{ .name = "validationAnchor" });
+    internal.validation_anchor.release();
     internal.allocator.free(internal.validation_message);
     if (internal.submission_traced) engine.forgetTracedChild(instance, .{ .name = "submissionValue" });
     if (internal.form_state_traced) engine.forgetTracedChild(instance, .{ .name = "formState" });
@@ -605,10 +602,7 @@ pub fn call_setValidity(instance: *runtime.Instance, flags: webidl.Opt(dictionar
         ancestor = form_associated.parentOf(node);
         if (ancestor == null and node.stateAs(interfaces.ShadowRoot.State) != null) ancestor = try interfaces.ShadowRoot.get_host(node);
     } else return error.NotFoundError;
-    if (instance.ctx.hasEngine()) {
-        try engine.traceChildChecked(instance, selected_anchor, .{ .name = "validationAnchor" });
-        internal.validation_anchor_traced = true;
-    }
+    internal.validation_anchor.set(selected_anchor);
 }
 
 /// Operation: checkValidity

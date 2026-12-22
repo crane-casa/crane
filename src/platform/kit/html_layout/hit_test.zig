@@ -12,6 +12,7 @@
 //! at the LayoutView, which answers the document element).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
@@ -43,7 +44,7 @@ fn stackingContext(tree: *const Tree, arena: Allocator, root: Index, out: *std.A
     var layers: std.ArrayList(Layer) = .empty;
     var flow: std.ArrayList(Index) = .empty;
     try collect(tree, arena, root, true, &flow, &layers);
-    std.mem.sort(Layer, layers.items, {}, struct {
+    sorting.stable(Layer, layers.items, {}, struct {
         fn lessThan(_: void, a: Layer, b: Layer) bool {
             if (a.z != b.z) return a.z < b.z;
             return a.order < b.order;

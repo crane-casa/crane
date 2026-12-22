@@ -65,9 +65,9 @@ pub const Bridge = struct {
     /// (`entryCount`). One thread writes it, its Browser's window agent's,
     /// which makes and tears down every node: a load and a store, and no
     /// locked read-modify-write. A Debug build checks the thread at every
-    /// write: `nodesMade` and `nodesGone`, the only writers, count the nodes'
-    /// bytes in the same call, and ExternalMemory (`checkThread`) panics on
-    /// any other thread than its agent's.
+    /// write: `nodesMade`, `nodesGone` and `treesGone`, the only writers,
+    /// count the nodes' bytes in the same call, and ExternalMemory
+    /// (`checkThread`) panics on any other thread than its agent's.
     live: std.atomic.Value(usize) = .init(0),
     /// How many `getNodeBase` calls asked about a slot that was freed: a
     /// caller that still holds a pointer to an instance gone from the slab.
@@ -99,6 +99,12 @@ pub const Bridge = struct {
     /// `n` registered nodes that hold `bytes` were torn down.
     inline fn nodesGone(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
         scope.dom_memory.sub(bytes);
+        self.live.store(self.live.load(.monotonic) - n, .monotonic);
+    }
+
+    /// `nodesGone` for nodes that were whole trees, decided dead and freed at once.
+    inline fn treesGone(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+        scope.dom_memory.freeDead(bytes);
         self.live.store(self.live.load(.monotonic) - n, .monotonic);
     }
 };
@@ -273,6 +279,13 @@ pub fn unregister(instance: *anyopaque) void {
 pub fn nodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
     // Every node's registration made the bridge.
     scope.existingTable(.node_bases, Bridge).?.nodesGone(scope, n, bytes);
+}
+
+/// `nodesFreed` for nodes that were whole trees no queue ever had
+/// (dom.plain_teardown Slice.freeLone): their bytes are decided dead and freed
+/// here at once (ExternalMemory.freeDead).
+pub fn loneNodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+    scope.existingTable(.node_bases, Bridge).?.treesGone(scope, n, bytes);
 }
 
 /// Get the NodeBase for a runtime.Instance

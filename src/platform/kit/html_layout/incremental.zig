@@ -32,6 +32,7 @@
 //! again.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
@@ -1145,7 +1146,7 @@ const Pass = struct {
             while (at != none) : (at = tree.get(at).parent) depth += 1;
             try order.append(self.scratch, .{ .depth = depth, .box = root });
         }
-        std.mem.sort(Root, order.items, {}, struct {
+        sorting.stable(Root, order.items, {}, struct {
             fn deeperFirst(_: void, a: Root, b: Root) bool {
                 if (a.depth != b.depth) return a.depth > b.depth;
                 return a.box < b.box;

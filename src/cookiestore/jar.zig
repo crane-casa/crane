@@ -7,6 +7,7 @@
 //! with proper domain/path matching, expiration, and access control.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Cookie = @import("cookie.zig").Cookie;
 const SameSite = @import("cookie.zig").SameSite;
@@ -631,26 +632,10 @@ pub const CookieJar = struct {
         return a.creation_time < b.creation_time;
     }
 
-    /// The longest list sorted by insertion (`sortCookies`).
-    const insertion_sort_max: usize = 32;
-
-    /// Sort `cookies` into the retrieval order (`retrievalLessThan`), stably.
-    /// A short list - every document.cookie read of an ordinary page - is
-    /// sorted in place by insertion: std.mem.sort (std.sort.block) declares
-    /// a 512-element cache of `Cookie` as `undefined` before it looks at the
-    /// length, and ReleaseSafe fills it with 0xAA on every call - 512 x
-    /// @sizeOf(Cookie), about 100 KB, for a list of one cookie, half of a
-    /// document.cookie set-and-read (lane cookiecost1, GitHub #301: it grew
-    /// with every field Cookie gained). A longer list keeps the block sort,
-    /// whose fill is then small beside the list's copies. Both sorts are
-    /// stable with one comparator, so the order is the same at every length
+    /// Sort `cookies` into the retrieval order (`retrievalLessThan`), stably
     /// (tests/cookiestore/cookiecost1_retrieval_order_test.zig).
     fn sortCookies(cookies: []Cookie) void {
-        if (cookies.len <= insertion_sort_max) {
-            std.sort.insertion(Cookie, cookies, {}, retrievalLessThan);
-        } else {
-            std.mem.sort(Cookie, cookies, {}, retrievalLessThan);
-        }
+        sorting.stable(Cookie, cookies, {}, retrievalLessThan);
     }
 
     /// Layered cookies "Remove Excess Cookies for a Host": while the host
