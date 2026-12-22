@@ -86,7 +86,7 @@ pub const DictionaryReader = struct {
     pub fn release(self: *DictionaryReader) void {
         for (self.reads[self.handed..self.end], self.dictionary.members[self.handed..self.end]) |read, asked| {
             const has_handle = switch (read.state) {
-                .value => true,
+                .value, .string => true,
                 .null => asked.kind == .value or asked.kind == .callback,
                 else => false,
             };

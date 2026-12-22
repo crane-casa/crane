@@ -4122,6 +4122,7 @@ static constexpr uint8_t kDictionaryBoolean = 0;
 static constexpr uint8_t kDictionaryNumber = 1;
 static constexpr uint8_t kDictionaryValue = 2;
 static constexpr uint8_t kDictionaryCallback = 3;
+static constexpr uint8_t kDictionaryAny = 4;
 
 /// ffi.Dictionary, field for field: a dictionary type, by the address of the
 /// binding's constant for it.
@@ -13000,6 +13001,7 @@ enum MemberState : int32_t {
     kMemberValue = 5,
     kMemberRefused = 6,
     kMemberThrew = 7,
+    kMemberString = 8,
 };
 /// ffi.dictionary_is_*: the value is no object.
 static constexpr int kDictionaryIsUndefined = -1;
@@ -13078,6 +13080,23 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
             read.handle = trackHandle(new Global<Value>(isolate, got));
             read.state = is_null ? kMemberNull : kMemberValue;
             if (member.last || (is_callback && is_null)) return i + 1;
+            continue;
+        }
+        // An `any` is the value itself (3.2.1): nothing runs and nothing can
+        // fail, so the next member may be read. A primitive that is plain data
+        // needs no handle.
+        if (member.kind == kDictionaryAny) {
+            if (is_null) {
+                read.state = kMemberNull;
+            } else if (got->IsBoolean()) {
+                read.state = got->IsTrue() ? kMemberTrue : kMemberFalse;
+            } else if (got->IsNumber()) {
+                read.number = got.As<Number>()->Value();
+                read.state = kMemberNumber;
+            } else {
+                read.handle = trackHandle(new Global<Value>(isolate, got));
+                read.state = got->IsString() ? kMemberString : kMemberValue;
+            }
             continue;
         }
         if (is_null) {

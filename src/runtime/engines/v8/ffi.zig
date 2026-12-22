@@ -1906,6 +1906,10 @@ pub const DictionaryMember = extern struct {
         /// when it says no, at which the read stops. A null stops it too,
         /// `.null` with an OWNED handle: the member's type decides it.
         callback = 3,
+        /// An `any`: every value is its own conversion (3.2.1), so the read
+        /// goes on. `.null`, `.false`, `.true` or `.number` with no handle;
+        /// anything else `.string` or `.value` with an OWNED one.
+        any = 4,
     };
 };
 
@@ -1922,7 +1926,7 @@ pub const MemberRead = extern struct {
     value: extern union {
         /// `.number`: ToNumber of the value.
         number: f64,
-        /// `.value`, and a `.null` of a member of `Kind.value` or
+        /// `.value`, `.string`, and a `.null` of a member of `Kind.value` or
         /// `Kind.callback`: OWNED.
         handle: *Value,
     },
@@ -1941,6 +1945,8 @@ pub const MemberRead = extern struct {
         refused = 6,
         /// The Get or the ToNumber threw: the exception is pending.
         threw = 7,
+        /// A String, of a member of `Kind.any`: its handle, OWNED.
+        string = 8,
     };
 };
 
