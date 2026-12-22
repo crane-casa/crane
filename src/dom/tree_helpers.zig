@@ -644,6 +644,11 @@ pub const ShadowIncludingWalk = struct {
             }
         }
         if (node.firstChild()) |child| return child;
+        return self.afterChildren(node);
+    }
+
+    /// The node after `node` and everything under it.
+    inline fn afterChildren(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
         var at = node;
         while (at != self.root) {
             if (at.next_sibling) |sibling| return sibling;
@@ -659,6 +664,15 @@ pub const ShadowIncludingWalk = struct {
             at = host;
         }
         return null;
+    }
+
+    /// Leaves out what is under `node`, the node `next` last handed out: its
+    /// shadow tree and its children.
+    pub fn passOver(self: *ShadowIncludingWalk, node: *NodeBase) void {
+        // `next` has read the first node under it already: the shadow root,
+        // for a host.
+        if (node.is_shadow_host and shadowRootForHost(node) != null) self.shadows -= 1;
+        self.upcoming = self.afterChildren(node);
     }
 };
 

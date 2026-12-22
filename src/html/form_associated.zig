@@ -560,65 +560,71 @@ pub fn isAutoDirectionalityFormAssociated(element: *Instance) bool {
     return false;
 }
 
-/// "The directionality" of `element`.
+/// "The directionality" of `element`: one loop up its ancestors, whatever their number (the walk stopped at 8,192, GitHub
+/// #796). The auto directionality of an element with a slot under it is the directionality of that slot's host, so it goes
+/// on from there.
 pub fn directionality(element: *Instance) Direction {
-    // A bound on the parent walk: no real tree is anywhere near this deep.
     var current = element;
-    var depth: usize = 0;
-    while (depth < 8192) : (depth += 1) {
-        switch (dirState(current)) {
+    while (true) {
+        const auto = switch (dirState(current)) {
             .ltr => return .ltr,
             .rtl => return .rtl,
-            .auto => return autoDirectionality(current) orelse .ltr,
-            .undefined => {
-                // bdi: its auto directionality, or 'ltr'.
-                if (directionalityElement(current, "bdi")) return autoDirectionality(current) orelse .ltr;
-                // An input in the Telephone state: 'ltr'.
-                if (isInput(current)) {
-                    var buffer: [16]u8 = undefined;
-                    if (std.mem.eql(u8, inputType(current, &buffer), "tel")) return .ltr;
-                }
-                // Otherwise the parent directionality: a shadow root's host's,
-                // an element parent's, or 'ltr'.
-                const parent = parentOf(current) orelse return .ltr;
-                if (parent.stateAs(interfaces.ShadowRoot.State) != null) {
-                    current = (interfaces.ShadowRoot.get_host(parent) catch null) orelse return .ltr;
-                    continue;
-                }
-                if (!isElement(parent)) return .ltr;
-                current = parent;
-            },
+            .auto => true,
+            // bdi: its auto directionality, or 'ltr'.
+            .undefined => directionalityElement(current, "bdi"),
+        };
+        if (auto) switch (autoDirectionality(current)) {
+            .none => return .ltr,
+            .is => |direction| return direction,
+            .as => |host| current = host,
+        } else {
+            // An input in the Telephone state: 'ltr'.
+            if (isInput(current)) {
+                var buffer: [16]u8 = undefined;
+                if (std.mem.eql(u8, inputType(current, &buffer), "tel")) return .ltr;
+            }
+            // Otherwise the parent directionality: a shadow root's host's,
+            // an element parent's, or 'ltr'.
+            const parent = parentOf(current) orelse return .ltr;
+            if (parent.stateAs(interfaces.ShadowRoot.State) != null) {
+                current = (interfaces.ShadowRoot.get_host(parent) catch null) orelse return .ltr;
+                continue;
+            }
+            if (!isElement(parent)) return .ltr;
+            current = parent;
         }
     }
-    return .ltr;
 }
 
+/// An auto directionality: none, a direction, or the directionality of `as`.
+const Auto = union(enum) { none, is: Direction, as: *Instance };
+
 /// HTML 3.2.6.4: auto directionality of controls, assigned slots and text.
-fn autoDirectionality(element: *Instance) ?Direction {
+fn autoDirectionality(element: *Instance) Auto {
     // 1. An auto-directionality form-associated element: from its value.
     if (isAutoDirectionalityFormAssociated(element)) {
         const allocator = element.ctx.allocator;
         var value = (if (isTextArea(element))
             interfaces.HTMLTextAreaElement.get_value(element)
         else
-            interfaces.HTMLInputElement.get_value(element)) catch return null;
+            interfaces.HTMLInputElement.get_value(element)) catch return .none;
         defer value.deinit(allocator);
         // 1.1-1.2: the first strong character decides; a value with none
         // that is not empty is 'ltr'.
-        if (firstStrongDirection(value.asSlice())) |d| return d;
-        if (value.asSlice().len > 0) return .ltr;
-        return null;
+        if (firstStrongDirection(value.asSlice())) |d| return .{ .is = d };
+        if (value.asSlice().len > 0) return .{ .is = .ltr };
+        return .none;
     }
     // Step 2: a shadow slot with assigned nodes uses those nodes, not fallback.
     if (element.stateAs(interfaces.HTMLSlotElement.State) != null and shadowRootHost(element) != null) {
-        const assigned = @import("dom").shadow_dom_algorithms.assignedNodes(element.ctx.allocator, element, false, false) catch return null;
+        const assigned = @import("dom").shadow_dom_algorithms.assignedNodes(element.ctx.allocator, element, false, false) catch return .none;
         defer element.ctx.allocator.free(assigned);
         if (assigned.len != 0) {
             for (assigned) |child| {
-                const direction = if (isTextNode(child)) textDirectionality(child) else containedTextAutoDirectionality(child, true);
-                if (direction) |d| return d;
+                const found: Auto = if (isTextNode(child)) (if (textDirectionality(child)) |d| .{ .is = d } else .none) else containedTextAutoDirectionality(child, true);
+                if (found != .none) return found;
             }
-            return null;
+            return .none;
         }
     }
     // Step 3: contained text, canExcludeRoot false.
@@ -643,8 +649,8 @@ pub fn firstStrongDirection(text: []const u8) ?Direction {
 
 /// HTML's contained text auto directionality, steps 1–2. Skip entire
 /// excluded subtrees; CDATASection is a Text node too (DOM's Text interface).
-fn containedTextAutoDirectionality(element: *Instance, can_exclude_root: bool) ?Direction {
-    if (can_exclude_root and excludesDirectionality(element)) return null;
+fn containedTextAutoDirectionality(element: *Instance, can_exclude_root: bool) Auto {
+    if (can_exclude_root and excludesDirectionality(element)) return .none;
     var node = nextInTree(element, element, false);
     while (node) |n| {
         if (isElement(n)) {
@@ -654,14 +660,14 @@ fn containedTextAutoDirectionality(element: *Instance, can_exclude_root: bool) ?
             }
             // Step 1.2: a descendant shadow slot uses its host direction.
             if (n.stateAs(interfaces.HTMLSlotElement.State) != null) {
-                if (shadowRootHost(n)) |host| return directionality(host);
+                if (shadowRootHost(n)) |host| return .{ .as = host };
             }
         } else if (isTextNode(n)) {
-            if (textDirectionality(n)) |d| return d;
+            if (textDirectionality(n)) |d| return .{ .is = d };
         }
         node = nextInTree(n, element, false);
     }
-    return null;
+    return .none;
 }
 
 fn excludesDirectionality(element: *Instance) bool {

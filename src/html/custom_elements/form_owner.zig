@@ -159,18 +159,13 @@ pub fn observe(element: *Instance) void {
 }
 
 /// Reset every form-associated custom element among `root`'s
-/// shadow-including inclusive descendants, in shadow-including tree order.
+/// shadow-including inclusive descendants, in shadow-including tree order. One
+/// loop, no frame for a shadow tree in a shadow tree (GitHub #796).
 fn resetShadowIncludingSubtree(root: *NodeBase) void {
-    var current: ?*NodeBase = root;
-    while (current) |node| : (current = nextInSubtree(node, root)) {
+    var walk = dom.tree_helpers.ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
         if (node.node_type != ELEMENT_NODE) continue;
-        const element = instanceOf(node) orelse continue;
-        ce.refreshForm(element);
-        // The shadow root's tree before the host's children.
-        const shadow = ce.shadowRootOf(element) orelse continue;
-        const shadow_base = dom.instance_bridge.getNodeBase(shadow) orelse continue;
-        var child = shadow_base.firstChild();
-        while (child) |c| : (child = c.next_sibling) resetShadowIncludingSubtree(c);
+        ce.refreshForm(instanceOf(node) orelse continue);
     }
 }
 
