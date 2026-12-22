@@ -277,8 +277,29 @@ pub const ClassNames = extern struct {
     }
 };
 
-fn hashOf(bytes: []const u8) u64 {
-    return std.hash.Wyhash.hash(0, bytes);
+/// The hash the table finds a value by. A value of 16 bytes or fewer - an id, a class token, an enumerated state: most of
+/// them - is two words, the bytes at its start and the bytes at its end, which overlap when it is shorter than both, and one
+/// multiplication whose halves are mixed (Wyhash's own step, `mum`); the general function, which reads through a length's
+/// every case and mixes twice, was 140 instructions of each look-up (lane sel667 round 7). A longer value is Wyhash's.
+pub fn hashOf(bytes: []const u8) u64 {
+    const length = bytes.len;
+    if (length > 16) return std.hash.Wyhash.hash(0, bytes);
+    const at = bytes.ptr;
+    var first: u64 = 0;
+    var last: u64 = 0;
+    if (length >= 8) {
+        first = @bitCast(at[0..8].*);
+        last = @bitCast(at[length - 8 ..][0..8].*);
+    } else if (length >= 4) {
+        first = @as(u32, @bitCast(at[0..4].*));
+        last = @as(u32, @bitCast(at[length - 4 ..][0..4].*));
+    } else if (length > 0) {
+        first = @as(u64, at[0]) | @as(u64, at[length / 2]) << 8 | @as(u64, at[length - 1]) << 16;
+    }
+    // Wyhash's first two secrets. The length keeps "a" and "aa" apart, multiplied first so that it meets every byte of the
+    // last word: as it was, it met the lowest one alone, and "baaa" and "baaaaaa" were one hash.
+    const product = @as(u128, first ^ 0xa0761d6478bd642f) *% (last ^ 0xe7037ed1a0b428db ^ length *% 0x9E3779B97F4A7C15);
+    return @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
 }
 
 /// The map's keys are slots (u32, 4 bytes a key); a slot's hash is its
@@ -328,6 +349,7 @@ const KeyAdapter = struct {
 /// so no lock.
 pub const Table = struct {
     allocator: std.mem.Allocator,
+    // tombstones: guarded by the `tombstones` field, which counts every removal and checks after an insert, not before one: the walk that looks a value up places it (`Tombstones.afterInsert`)
     records: Map = .empty,
     ids: attribute_names.IdSlots(Value) = .{},
     /// When to drop the tombstones removals leave (infra.tombstones' rule).
@@ -408,9 +430,13 @@ pub const Table = struct {
     const Map = std.HashMapUnmanaged(u32, void, SlotContext, 80);
 
     /// infra.tombstones.TombstoneGuard's rule - removals counted since the
-    /// map last had no tombstones; past half its unused slots, the next
-    /// insert rehashes it in place - for a map whose context has state,
+    /// map last had no tombstones; once they could take half its unused slots, it
+    /// is rehashed in place - for a map whose context has state,
     /// which that guard cannot rehash (it makes a stateless context).
+    ///
+    /// Checked after an insert, not before it: a value is looked for and placed
+    /// in one walk (`Table.intern`), so before that walk nobody knows whether it
+    /// is an insert. The next insert finds half the unused slots free all the same.
     const Tombstones = struct {
         removals: usize = 0,
         /// The capacity the count belongs to: a map that grew since has no
@@ -422,7 +448,7 @@ pub const Table = struct {
             self.removals += 1;
         }
 
-        fn beforeInsert(self: *Tombstones, map: *Map, ctx: SlotContext) void {
+        fn afterInsert(self: *Tombstones, map: *Map, ctx: SlotContext) void {
             self.sync(map);
             if (self.removals == 0) return;
             if (self.removals * 2 < map.capacity() - map.count()) return;
@@ -461,7 +487,11 @@ pub const Table = struct {
     /// on the owning thread - and the table's end frees the rest. A record
     /// the ring holds is never counted: an intern that finds it takes it out.
     const Parking = struct {
+        /// The records' slots in a circle: the oldest at `start`, each younger
+        /// one after it. A full ring lets its oldest go at every release, and
+        /// moved the other 255 down for it (lane sel667 round 7).
         slots: [max_records]u32 = undefined,
+        start: Place = 0,
         len: usize = 0,
         /// The parked records' bytes, headers included.
         bytes: usize = 0,
@@ -473,29 +503,50 @@ pub const Table = struct {
         pub const max_bytes = 16 * 1024;
         pub const max_record_bytes = 256;
 
+        /// A place in `slots`: it wraps where the circle does.
+        const Place = u8;
+
+        comptime {
+            std.debug.assert(max_records == std.math.maxInt(Place) + 1);
+        }
+
+        /// The `index`th oldest record's slot.
+        inline fn slotAt(self: *const Parking, index: usize) *u32 {
+            return @constCast(&self.slots[self.start +% @as(Place, @truncate(index))]);
+        }
+
         fn indexOf(self: *const Parking, slot: u32) ?usize {
             var i = self.len;
             while (i > 0) {
                 i -= 1;
-                if (self.slots[i] == slot) return i;
+                if (self.slotAt(i).* == slot) return i;
             }
             return null;
         }
 
+        /// The youngest from here on.
+        fn append(self: *Parking, slot: u32) void {
+            if (self.len >= max_records) @panic("an attribute value ring has no room");
+            self.slotAt(self.len).* = slot;
+            self.len += 1;
+        }
+
         /// Take out the record at `index`; the younger ones move down one,
-        /// in order. One range check covers the shift (every index in it is
-        /// under `len`, so under `max_records`): the slice copy it replaces
-        /// paid a dozen bounds checks even when nothing moved - reviving the
-        /// newest record, an `el.id = 'x' / 'y'` toggle (the cost pair's
-        /// setter row, 2026-11-11).
+        /// in order. None does when it is the newest, which an
+        /// `el.id = 'x' / 'y'` toggle takes back (the cost pair's setter row,
+        /// 2026-11-11), nor when it is the oldest: the circle starts one on.
         fn removeAt(self: *Parking, index: usize) u32 {
             const len = self.len;
             if (index >= len or len > max_records) @panic("an attribute value ring index out of range");
-            const slot = self.slots[index];
-            var at = index + 1;
-            while (at < len) : (at += 1) self.slots[at - 1] = self.slots[at];
-            if (debug_checks) self.moves += len - 1 - index;
+            const slot = self.slotAt(index).*;
             self.len = len - 1;
+            if (index == 0) {
+                self.start +%= 1;
+                return slot;
+            }
+            var at = index + 1;
+            while (at < len) : (at += 1) self.slotAt(at - 1).* = self.slotAt(at).*;
+            if (debug_checks) self.moves += len - 1 - index;
             return slot;
         }
     };
@@ -640,7 +691,10 @@ pub const Table = struct {
         const key: BytesKey = .{ .bytes = bytes, .hash = hashOf(bytes) };
         var found: ?*Value = null;
         if (debug_checks) self.map_walks += 1;
-        if (self.records.getKeyAdapted(key, KeyAdapter{ .table = self, .found = &found })) |slot| {
+        // One walk: it ends at the value's slot of the map, or at the one a new value takes.
+        const place = try self.records.getOrPutContextAdapted(self.allocator, key, KeyAdapter{ .table = self, .found = &found }, self.context());
+        if (place.found_existing) {
+            const slot = place.key_ptr.*;
             // One read of the record - the compare's: its count and its id's
             // flags.
             const value: *Value = found.?;
@@ -650,20 +704,27 @@ pub const Table = struct {
             value.references += 1;
             return ValueId.of(slot, self.ids.generation(slot), value.flags());
         }
-        self.tombstones.beforeInsert(&self.records, self.context());
-        try self.records.ensureUnusedCapacityContext(self.allocator, 1, self.context());
-        const value = try create(self.allocator, bytes);
-        errdefer destroy(self.allocator, value);
-        const slot = try self.ids.take(self.allocator, value, ValueId.limit);
-        if (debug_checks) self.map_walks += 1;
-        // Placed by the hash already computed: one pass over the bytes.
-        const placed = self.records.getOrPutAssumeCapacityAdapted(key, KeyAdapter{ .table = self, .found = &found });
-        if (debug_checks and placed.found_existing) @panic("an attribute value record interned twice");
-        placed.key_ptr.* = slot;
+        // The map has a place that names no record yet: nothing below reads the map before it does, or before it is
+        // given back.
+        const slot = self.recordOf(bytes) catch |err| {
+            self.records.removeByPtr(place.key_ptr);
+            self.tombstones.noteRemoval(&self.records);
+            return err;
+        };
+        place.key_ptr.* = slot;
+        self.tombstones.afterInsert(&self.records, self.context());
+        const value = self.ids.get(slot);
         self.bytes_held += value.blockSize();
         self.noteMade(value.blockSize());
         self.records_made +%= 1;
         return ValueId.of(slot, self.ids.generation(slot), value.flags());
+    }
+
+    /// A new record of `bytes`, with one reference, in a slot of its own; in no map yet.
+    fn recordOf(self: *Table, bytes: []const u8) error{OutOfMemory}!u32 {
+        const value = try create(self.allocator, bytes);
+        errdefer destroy(self.allocator, value);
+        return self.ids.take(self.allocator, value, ValueId.limit);
     }
 
     /// One more reference to `id` (none for .empty), checked for overflow in
@@ -701,8 +762,7 @@ pub const Table = struct {
             self.parked.bytes -= self.parkedSize(oldest, evicted);
             self.free(oldest, evicted);
         }
-        self.parked.slots[self.parked.len] = slot;
-        self.parked.len += 1;
+        self.parked.append(slot);
         self.parked.bytes += size;
     }
 
@@ -1093,7 +1153,8 @@ pub const Hold = struct {
 /// (the ruling's condition: the ring never holds a counted record).
 fn expectParkingSound(table: *const Table) !void {
     var bytes: usize = 0;
-    for (table.parked.slots[0..table.parked.len]) |slot| {
+    for (0..table.parked.len) |index| {
+        const slot = table.parked.slotAt(index).*;
         const value = table.ids.get(slot);
         try std.testing.expectEqual(@as(u32, 0), value.references);
         bytes += table.parkedSize(slot, value);
@@ -1221,20 +1282,54 @@ test "a value that is its own classes and its own fold never looks for a token l
 }
 
 test "the ring takes a record out at its front, middle or end and keeps the rest in order" {
-    var ring: Table.Parking = .{};
-    for (0..5) |i| {
-        ring.slots[i] = @intCast(10 + i);
-        ring.len += 1;
+    // From every place the circle can start at: it goes round in the middle of some.
+    for (0..Table.Parking.max_records) |start| {
+        var ring: Table.Parking = .{ .start = @intCast(start) };
+        for (0..5) |i| ring.append(@intCast(10 + i));
+        try std.testing.expectEqual(@as(u32, 14), ring.removeAt(4)); // the newest
+        try std.testing.expectEqual(@as(u32, 10), ring.removeAt(0)); // the oldest
+        try std.testing.expectEqual(@as(u32, 12), ring.removeAt(1));
+        try std.testing.expectEqual(@as(usize, 2), ring.len);
+        try std.testing.expectEqual(@as(u32, 11), ring.slotAt(0).*);
+        try std.testing.expectEqual(@as(u32, 13), ring.slotAt(1).*);
+        try std.testing.expectEqual(@as(?usize, 1), ring.indexOf(13));
+        try std.testing.expectEqual(@as(?usize, null), ring.indexOf(12));
+        _ = ring.removeAt(0);
+        _ = ring.removeAt(0);
+        try std.testing.expectEqual(@as(usize, 0), ring.len);
     }
-    try std.testing.expectEqual(@as(u32, 14), ring.removeAt(4)); // the newest
-    try std.testing.expectEqual(@as(u32, 10), ring.removeAt(0)); // the oldest
-    try std.testing.expectEqual(@as(u32, 12), ring.removeAt(1));
-    try std.testing.expectEqualSlices(u32, &.{ 11, 13 }, ring.slots[0..ring.len]);
-    try std.testing.expectEqual(@as(?usize, 1), ring.indexOf(13));
-    try std.testing.expectEqual(@as(?usize, null), ring.indexOf(12));
-    _ = ring.removeAt(0);
-    _ = ring.removeAt(0);
-    try std.testing.expectEqual(@as(usize, 0), ring.len);
+}
+
+test "a short value's hash is of every byte and of its length" {
+    // Over every length the short form has, one more, and one changed byte at each place: all apart, in the low bits a map
+    // of 4,096 places reads as well as in the whole.
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer seen.deinit(std.testing.allocator);
+    var made: usize = 0;
+    var buffer: [17]u8 = @splat('a');
+    for (0..buffer.len + 1) |length| {
+        try seen.put(std.testing.allocator, hashOf(buffer[0..length]), {});
+        made += 1;
+        for (0..length) |at| {
+            defer buffer[at] = 'a';
+            for ("bz\x00\xff") |byte| {
+                buffer[at] = byte;
+                try seen.put(std.testing.allocator, hashOf(buffer[0..length]), {});
+                made += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(made, seen.count());
+    // The names a page counts: 4,096 of them take about 2,589 of 4,096 places (1 - 1/e) when they are spread as at random.
+    var taken: [4096]bool = @splat(false);
+    var places: usize = 0;
+    var text: [24]u8 = undefined;
+    for (0..taken.len) |i| {
+        const place = hashOf(try std.fmt.bufPrint(&text, "row-{d}", .{i})) % taken.len;
+        places += @intFromBool(!taken[@intCast(place)]);
+        taken[@intCast(place)] = true;
+    }
+    try std.testing.expect(places > 2450);
 }
 
 test "a new value is looked for and placed in one walk of the map" {
@@ -1286,6 +1381,33 @@ test "the oldest parked record leaves a full ring and no other moves" {
     try std.testing.expect(table.find(try std.fmt.bufPrint(&buffer, "row-{d}", .{3 * Table.Parking.max_records})) == null);
     try std.testing.expect(table.find(try std.fmt.bufPrint(&buffer, "row-{d}", .{3 * Table.Parking.max_records + 1})) != null);
     try expectParkingSound(table);
+}
+
+test "a value there is no memory for leaves no place in the map" {
+    // The place is taken before the record is made: with none it is given back, whichever allocation failed.
+    var failures: usize = 0;
+    for (0..64) |fail_index| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = fail_index });
+        var table = Table.init(failing.allocator());
+        defer table.deinit();
+        var buffer: [24]u8 = undefined;
+        var held: usize = 0;
+        for (0..40) |i| {
+            const text = try std.fmt.bufPrint(&buffer, "row-{d}", .{i});
+            _ = table.intern(text) catch {
+                failures += 1;
+                try std.testing.expectEqual(held, table.count());
+                try std.testing.expect(table.find(text) == null);
+                // Memory is back: the same value is made.
+                failing.fail_index = std.math.maxInt(usize);
+                _ = try table.intern(text);
+            };
+            held += 1;
+            try std.testing.expectEqual(held, table.count());
+            try std.testing.expectEqualStrings(text, table.bytesOf(table.find(text).?));
+        }
+    }
+    try std.testing.expect(failures >= 40);
 }
 
 test "a value id's slot ignores its flags and generation" {
