@@ -326,7 +326,9 @@ pub const Release = enum { safe, fast };
 ///   (no runtime safety in Crane's modules), and no C sanitizer at all, named
 ///   `.off` rather than left to Zig's default so the build says what it is.
 ///
-/// Both are optimized at link time (`RunnerModes.linkTimeOptimization`).
+/// Both are optimized at link time (`RunnerModes.linkTimeOptimization`), and
+/// both leave the C sanitizer's checks out of the engine's own header code,
+/// and of nothing else (`RunnerModes.engine_headers_checked`).
 pub fn releaseRunner(release: Release) RunnerModes {
     const mode: Mode = switch (release) {
         .safe => .ReleaseSafe,
@@ -343,6 +345,9 @@ pub fn releaseRunner(release: Release) RunnerModes {
         .allocator = .production,
         .kit_as_shipped = true,
         .link_time_optimized = true,
+        // The user's decision of 2026-12-21; no wider without a new one
+        // (`RunnerModes.engine_headers_checked`).
+        .engine_headers_checked = false,
     };
 }
 

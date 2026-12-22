@@ -46,7 +46,9 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
 - **Crane is timed in its release build**: its own binary, the browser that ships (`crane <url>`,
   GitHub #549), built with `zig build crane-release` - every part ReleaseSafe (Crane's modules,
   the C libraries, the root), the C code at ReleaseSafe's `.trap` sanitizer (zlib's excepted: none,
-  the user's ruling 2026-12-20, curl_build.zig `shipped_zlib_sanitize_c`), libc's malloc, V8
+  the user's ruling 2026-12-20, curl_build.zig `shipped_zlib_sanitize_c`; and V8's own header code
+  inside v8_wrapper.cpp: none, the user's ruling 2026-12-21, GitHub #748, build_mode.zig
+  `engine_headers_checked`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them), and Crane's own code optimized once more at link time as one program
   (GitHub #746, build_mode.zig `linkTimeOptimization`) - on Linux only: the pinned toolchain has no

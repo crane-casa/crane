@@ -841,6 +841,7 @@ pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options
 pub fn link(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, request: LinkRequest) void
 pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?CxxLibrary   // the C++ standard library the product holds
 pub fn addStartupData(b: *std.Build, options: Options, request: StartupRequest) ?*std.Build.Step   // what a program starts from, built into it
+pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const SanitizedBuild, programs: *std.Build.Step.Options) void   // what each build's C sanitizer checks, for the adapter's tests
 pub const facts: Facts = .{ ... };                        // what the neutral build asks about the adapter
 ```
 
@@ -876,11 +877,23 @@ null): whatever links it fails with the adapter's reason anyway.
 `link` puts the engine into one artifact's own root module: the adapter's
 sources with their flags and include paths, then the engine's archives, their
 C++ runtime and system libraries. The request is in the build's words -
-`LinkRequest { link, thread_sanitized, handle_accounting }`: a compile-only
-check that links nothing, an artifact with ThreadSanitizer-instrumented
-modules, the one binary that counts live handles - and what each means for
-an engine is its adapter's business (the V8 adapter compiles its wrapper
-apart, uninstrumented, for a thread-sanitized artifact). `facts` names the
+`LinkRequest { link, thread_sanitized, handle_accounting, one_of_many,
+engine_headers_checked }`: a compile-only check that links nothing, an
+artifact with ThreadSanitizer-instrumented modules, the one binary that counts
+live handles, one of the many test executables, a build of Crane as it ships -
+and what each means for an engine is its adapter's business (the V8 adapter
+compiles its wrapper apart, uninstrumented, for a thread-sanitized artifact).
+`engine_headers_checked` false is the user's decision of 2026-12-21 (GitHub
+#748) for the shipped build alone: the engine's OWN header code, compiled into
+the adapter's C++, carries none of the C sanitizer's checks, and the adapter's
+code keeps them all. The V8 adapter gives clang the list
+`build/unchecked_headers.txt`, which names V8's headers by path;
+`engine.linkRequest(module)` is what each artifact asked, which the root
+build.zig's `checkLinkedC` compares with the build's modes; and
+`addSanitizerTestPrograms` gives the adapter's tests one program per runner
+build (`facts.sanitizer_test_import`), compiled as that build compiles the
+adapter's C++, with the same undefined behaviour on each side of the line
+(tests/v8/header_checks_test.zig). `facts` names the
 adapter's Zig module - `module_root`, `module_name`, and `imports`, the
 modules it imports in the order they are added, which is part of every
 compile that takes the module - with `engineless` (the facade is compiled
