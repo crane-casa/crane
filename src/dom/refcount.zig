@@ -1813,13 +1813,20 @@ pub const CheckError = error{ ParentBitMismatch, SubtreeHoldsMismatch, FlagMisma
 /// A node's children are looked at only up to this many: the after-mutation
 /// check stays O(depth x fan-out) on a wide tree (verifyTree has no limit).
 const check_fanout = 256;
+/// Nor further up than this: a unit test makes a tree of 262,144 levels an
+/// insertion at a time, and each climb to its root is as long as the tree.
+/// What a mutation breaks shows where its own climb began.
+const check_height = 64;
 
-/// After a mutation at `node`: check `node` and every host-including
-/// ancestor (each against its children's words). A violation is logged as
+/// After a mutation at `node`: check `node` and its host-including
+/// ancestors (each against its children's words). A violation is logged as
 /// an error, which fails a unit test and is counted in a WPT run.
 pub fn checkAround(node: *NodeBase) void {
     var current: ?*NodeBase = node;
+    var height: usize = 0;
     while (current) |at| : (current = up(null, at)) {
+        if (height == check_height) return;
+        height += 1;
         checkNode(at, check_fanout) catch |err| {
             log.err("refcount: {s} at node {*} ({s}) after a mutation", .{ @errorName(err), at, at.nodeName() });
             return;
