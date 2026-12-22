@@ -113,14 +113,11 @@ test "R1: an eviction past the bug-finding cap recycles into the window cache to
     defer engine.endTask();
     // 2 KiB blocks past the 8 MiB cap: the quarantine evicts at random, and
     // each victim goes to the cache's stack (spilling half to its span when
-    // the stack is full), as production's does. They leave a pass at a time
-    // (`Engine.pass`), so the loop ends with the free that made one: later
-    // allocations would take the stack's blocks again.
+    // the stack is full), as production's does.
     const over = heap.Config.bug_finding_quarantine_cap / 2048 + 64;
     for (0..over) |_| {
         const blk = try allocator.alloc(usize, 256);
         allocator.free(blk);
-        if (engine.stats().quarantine_total_evicted > 0) break;
     }
     const stats = engine.stats();
     try testing.expect(stats.quarantine_bytes <= heap.Config.bug_finding_quarantine_cap);
