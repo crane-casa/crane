@@ -1139,6 +1139,8 @@ const FullRead = struct {
     bytes: std.ArrayListUnmanaged(u8) = .empty,
     /// What the read failed with, OWNED, from its error steps to their task.
     failure: ?js.Value = null,
+    /// It failed for want of memory: the task makes the error.
+    out_of_memory: bool = false,
     keep: same_object.Pin = .{},
     /// The read is over, and its task queued: the task owns this.
     settling: bool = false,
@@ -1175,7 +1177,8 @@ const FullRead = struct {
             in_place.pipe = pipe;
             if (pipe.state == .open) {
                 pipe.consumer = .{ .context = self, .notify = pipeNews };
-                return;
+                // Its producer may be held back already, and then has no news.
+                return self.makeRoom(pipe);
             }
         }
         self.queueSettling();
@@ -1189,8 +1192,18 @@ const FullRead = struct {
         const pipe = self.from.body.pipe orelse return;
         if (self.settling) return;
         if (pipe.state != .open) return self.queueSettling();
-        // Out of memory, the bytes stay in the pipe.
-        if (pipe.buffered.items.len >= fetch.internal.body_pipe.low_water_mark) self.takeFromPipe(pipe) catch {};
+        self.makeRoom(pipe);
+    }
+
+    /// Take what `pipe` holds once it may hold its producer back
+    /// (PipeSource.goOnIfCaughtUp).
+    fn makeRoom(self: *FullRead, pipe: *BodyPipe) void {
+        if (pipe.buffered.items.len < fetch.internal.body_pipe.low_water_mark) return;
+        self.takeFromPipe(pipe) catch {
+            // The producer stays held back: no news would end the read.
+            self.out_of_memory = true;
+            self.queueSettling();
+        };
     }
 
     fn takeFromPipe(self: *FullRead, pipe: *BodyPipe) error{OutOfMemory}!void {
@@ -1300,6 +1313,7 @@ const FullRead = struct {
     fn settle(self: *FullRead) void {
         defer self.destroy();
         if (self.failure) |failure| return self.deferred.reject(self.realm, failure);
+        if (self.out_of_memory) return self.rejectOutOfMemory();
         const bytes: []const u8 = switch (self.from) {
             .reader => self.bytes.items,
             .body => |in_place| bytes: {
@@ -1312,15 +1326,17 @@ const FullRead = struct {
                     return self.deferred.reject(self.realm, e);
                 }
                 if (self.bytes.items.len == 0) break :bytes pipe.buffered.items;
-                self.bytes.appendSlice(self.allocator, pipe.buffered.items) catch {
-                    const e = self.realm.typeError("out of memory") catch return;
-                    defer js.dispose(e);
-                    return self.deferred.reject(self.realm, e);
-                };
+                self.bytes.appendSlice(self.allocator, pipe.buffered.items) catch return self.rejectOutOfMemory();
                 break :bytes self.bytes.items;
             },
         };
         settleWithBytes(self.instance, self.kind, self.method, bytes, self.realm, self.deferred) catch {};
+    }
+
+    fn rejectOutOfMemory(self: *FullRead) void {
+        const e = self.realm.typeError("out of memory") catch return;
+        defer js.dispose(e);
+        self.deferred.reject(self.realm, e);
     }
 
     fn destroy(self: *FullRead) void {
