@@ -23960,6 +23960,60 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
     scriptFunctionCallIn(call, context, function);
 }
 
+/// v8_Callback_CallKnownFunction's call: a script function, `this` and the one
+/// argument, each a handle the caller keeps, and the function's realm. What a
+/// CraneCallbackCall says beside these says nothing there: twenty-two fields,
+/// written and read for every listener of a dispatch, where seven are enough
+/// (lane evt657 round 9, GitHub #657).
+struct CraneKnownCall {
+    Isolate* isolate;
+    Global<Value>* function;
+    Global<Context>* context;
+    Global<Value>* receiver;
+    Global<Value>* argument;
+    /// Out, written for status 1 alone: the exception, a new Global of the
+    /// caller's, and where it was thrown (v8_FreeErrorInfo; may be null).
+    Global<Value>* thrown;
+    V8ErrorInfo* site;
+    /// Out: 1 when `context` was the entered and the current one already.
+    int32_t context_was_entered;
+};
+
+/// v8_Callback_CallScriptFunction for the call most listeners get: made below
+/// other script, so with no clean up after it and no backup incumbent anyone
+/// could see (protocol_callbacks.callKnownFunction), for a callback that
+/// returns nothing. Its steps are that function's, in its order. The answer is
+/// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
+/// nothing ran (a handle a collection emptied).
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
+    Isolate* isolate = call->isolate;
+    if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    // Every handle read before anything runs.
+    Local<Function> function = call->function->Get(isolate).As<Function>();
+    Local<Value> receiver = call->receiver->Get(isolate);
+    Local<Value> argument = call->argument->Get(isolate);
+    Local<Context> context = call->context->Get(isolate);
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    TryCatch try_catch(isolate);
+    MaybeLocal<Value> result;
+    const IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
+        // As scriptFunctionCallIn: a scope is open further out on this stack.
+        result = function->Call(isolate, context, receiver, 1, &argument);
+    } else {
+        SuppressHostMicrotasks hold_call_depth(isolate);
+        result = function->Call(isolate, context, receiver, 1, &argument);
+    }
+    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
+    call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+    return 1;
+}
+
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable
 /// JavaScript exception; `*exception` (new Global, caller owns) and `*site`

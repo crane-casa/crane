@@ -4987,6 +4987,24 @@ pub extern fn v8_Callback_Call(call: *CallbackCall) void;
 /// runs when it is given.
 pub extern fn v8_Callback_CallScriptFunction(call: *CallbackCall) void;
 
+/// `v8_Callback_CallKnownFunction`'s call (v8_wrapper.cpp CraneKnownCall):
+/// each handle BORROWED, read before anything runs.
+pub const KnownCall = extern struct {
+    isolate: *Isolate,
+    function: *Value,
+    context: *Context,
+    receiver: *Value,
+    argument: *Value,
+    /// Written for status 1 alone: OWNED, and where it was thrown.
+    thrown: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+    context_was_entered: i32 = 0,
+};
+/// `v8_Callback_CallScriptFunction` below other script, with one argument and
+/// a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
+/// the host's abort, -1 nothing ran.
+pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
+
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
     context: *Context,

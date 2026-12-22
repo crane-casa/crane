@@ -1850,6 +1850,20 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
+        // A listener that script's own dispatch calls, first.
+        if (comptime R == void and onePlatformObject(@TypeOf(args))) if (callback.script_function and callback.this_rooted and callback.arguments_rooted) {
+            const this: ?*runtime.Instance = switch (this_arg) {
+                .value => |v| switch (v) {
+                    .instance => |instance| instance,
+                    else => null,
+                },
+                else => null,
+            };
+            if (this) |instance| {
+                const argument = @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
+                if (callKnownFunction(realm, handle, callback, instance, argument, behavior, deferred)) |answer| return answer;
+            }
+        };
         if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
     const entered = try support.enter(realm);
@@ -2483,6 +2497,83 @@ fn invokeDirectIn(
         2 => return terminated(),
         else => return error.OperationFailed,
     }
+}
+
+/// Whether `Args` is one platform object and nothing else: an EventListener's.
+fn onePlatformObject(comptime Args: type) bool {
+    return platformObjects(Args) and @typeInfo(Args).@"struct".field_types.len == 1;
+}
+
+/// `invokeDirect` for the call a dispatch makes most of: a listener that is a
+/// script function of a realm of the main world (`callback.realm`,
+/// `script_function`), called while script is running below - its own
+/// dispatchEvent() - with a target and an event whose wrappers the dispatch
+/// keeps (`this_rooted`, `arguments_rooted`). Then nothing is left of the
+/// steps but the questions whose answers script can have changed since the
+/// last listener, two reads of a wrapper and the call: no clean up after it
+/// (the stack is not empty), no backup incumbent (the function is its own),
+/// nothing converted, held or handed on. Every one of these a call of
+/// `invokeDirectIn` found and passed on in a struct of 22 fields: 550 of the
+/// 3,280 instructions a listener call took in the published dispatch row
+/// (lane evt657 round 9, GitHub #657).
+///
+/// Null - nothing ran, and `invokeDirect` decides - when any of it does not
+/// hold.
+fn callKnownFunction(
+    realm: Context,
+    callable: *ffi.Value,
+    callback: *const engine.CallbackInterface,
+    this: *runtime.Instance,
+    argument: *runtime.Instance,
+    behavior: engine.ExceptionBehavior,
+    deferred: *DeferredReport,
+) DirectAnswer(void) {
+    const callback_realm = callback.realm orelse return null;
+    if (callback_realm.world != engine.main_world) return null;
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    if (callback_realm != realm and realm_entry.agentOf(callback_realm) != isolate) return null;
+    // The agent's record as `fastRecordOf` finds it, and its queue beside it:
+    // a DOM algorithm is below this call (`nestedCallbackCall`).
+    if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const record: *protocol_agents.AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return null));
+    const queue = storage.deferred_teardown orelse return null;
+    if (queue.algorithm_depth <= 1) return null;
+    if (record.stale_document_caches != 0) return null;
+    if (!callback.timing_recorded and record.hooks.recordTimingInfoForUserCallback != null) return null;
+    const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    const context: *ffi.Context = @ptrCast(@alignCast(callback_realm.engine_ctx orelse return null));
+    if (refusalOf(record, callback_realm) != null) return null;
+    // Last, with nothing between here and the call's own locals that
+    // allocates on V8's heap (`support.lentWrapper`).
+    var call: ffi.KnownCall = .{
+        .isolate = isolate,
+        .function = callable,
+        .context = context,
+        .receiver = support.lentWrapper(this) orelse return null,
+        .argument = support.lentWrapper(argument) orelse return null,
+    };
+    if (comptime builtin.mode == .debug) {
+        checkLent(isolate, this, call.receiver);
+        checkLent(isolate, argument, call.argument);
+    }
+    const status = ffi.v8_Callback_CallKnownFunction(&call);
+    if (comptime builtin.mode == .debug) if (status >= 0) {
+        const counts = &record.read_path_counts;
+        counts.callback_one_call_invokes += 1;
+        counts.callback_script_functions += 1;
+        counts.callback_clean_ups_skipped += 1;
+        counts.callback_receivers_lent += 1;
+        counts.callback_arguments_lent += 1;
+        if (callback.timing_recorded) counts.callback_timing_skips += 1;
+        if (call.context_was_entered != 0) counts.callback_context_reentries_skipped += 1;
+    };
+    if (status == 0) return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
+    return switch (status) {
+        1 => finishTyped(void, .{ .thrown = .{ .value = call.thrown.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        2 => terminated(),
+        else => error.OperationFailed,
+    };
 }
 
 /// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`), the
