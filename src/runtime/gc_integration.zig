@@ -71,10 +71,6 @@ pub fn onObjectFreed(user_data: ?*anyopaque) callconv(.c) void {
 /// while its wrapper was still cached. The caller has established that the
 /// slot was not reissued.
 pub fn releaseStorage(inst: *Instance) void {
-    // Its Browser's: the scope whose slab issued it, read from its address -
-    // never its context, which its realm's end may already have freed.
-    const scope = BrowserScope.ofInstance(inst);
-
     // Step 2: Return the state block for reuse.
     //
     // The finalizer path, the counterpart to Instance.deinit - and the one that
@@ -85,8 +81,10 @@ pub fn releaseStorage(inst: *Instance) void {
     //
     // Step 3: Return Instance handle to slab allocator - with the state, in
     // one heap call (SlabAllocator.freeWithState: one lock, not two; a
-    // zero-sized state has no block).
-    scope.slab.freeWithState(inst, inst.vtable.state_size, inst.vtable.state_align);
+    // zero-sized state has no block). The heap is its Browser's, read from its
+    // address - never its context, which its realm's end may already have
+    // freed.
+    SlabAllocator.freeWithState(inst, inst.vtable.state_size, inst.vtable.state_align);
 }
 
 /// An owner tears down `child`, a platform object it made and keeps for

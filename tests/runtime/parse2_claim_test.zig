@@ -405,8 +405,8 @@ test "C11: an Instance and its State made in one call are zeroed, whatever the S
             }
             const first_state = first.state;
             const second_state: *State = @ptrCast(@alignCast(second.state));
-            scope.slab.freeWithState(first, @sizeOf(State), @alignOf(State));
-            scope.slab.freeWithState(second, @sizeOf(State), @alignOf(State));
+            runtime.SlabAllocator.freeWithState(first, @sizeOf(State), @alignOf(State));
+            runtime.SlabAllocator.freeWithState(second, @sizeOf(State), @alignOf(State));
             engine.returnClaims();
             // Written after its free: its last word, which each check must reach.
             second_state._embedded.words[words - 1] = 1;
@@ -420,7 +420,7 @@ test "C11: an Instance and its State made in one call are zeroed, whatever the S
             for ([_]*runtime.Instance{ again, last }) |instance| {
                 const state: *State = @ptrCast(@alignCast(instance.state));
                 try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), 0));
-                scope.slab.freeWithState(instance, @sizeOf(State), @alignOf(State));
+                runtime.SlabAllocator.freeWithState(instance, @sizeOf(State), @alignOf(State));
             }
             try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
         }

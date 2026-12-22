@@ -162,13 +162,13 @@ pub const SlabAllocator = struct {
 
     /// `free`, and the State block of `size`/`alignment` it points to, in
     /// one heap call (heap.Engine.freeInstanceWith): runtime.gc.releaseStorage.
-    pub fn freeWithState(self: *SlabAllocator, inst: *Instance, size: usize, alignment: usize) void {
-        if (size == 0) return self.free(inst);
+    /// Of whichever Browser's slab issued it (`ownerOf`).
+    pub fn freeWithState(inst: *Instance, size: usize, alignment: usize) void {
+        if (size == 0) return ownerOf(inst).free(inst);
         const state: [*]u8 = @ptrCast(inst.state);
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
-        const e = self.engine() catch @panic("SlabAllocator.freeWithState: an Instance of a scope that never had a heap");
-        e.freeInstanceWith(@ptrCast(slot), state, size, alignment);
+        heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), state, size, alignment);
     }
 
     /// Raise the generation counter to at least `seed` (never back).

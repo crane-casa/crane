@@ -201,6 +201,27 @@ pub noinline fn blockBytesByClass(size: usize, alignment: usize) ?usize {
     return Classes.bytes(classOf(size, alignment) orelse return null);
 }
 
+/// Which block of its span a byte offset is the start of, for the blocks of any
+/// class: one multiplication tells both the block's index and that the offset
+/// is no other block's inside. With c = 2^32 / block rounded up, the high half
+/// of offset * c is the quotient and the low half is below c exactly when
+/// there is no remainder (Lemire, Kaser and Kurz, "Faster remainder by direct
+/// computation", 2019, theorem 1 and section 3.2; 32 bits are enough for an
+/// offset under 2^14 and a block of up to 2^13 bytes).
+pub const BlockDiv = struct {
+    reciprocal: u32,
+
+    pub fn of(block_bytes: u32) BlockDiv {
+        return .{ .reciprocal = @intCast(((@as(u64, 1) << 32) + block_bytes - 1) / block_bytes) };
+    }
+
+    pub inline fn at(div: BlockDiv, offset: usize) ?usize {
+        const product = @as(u64, offset) *% div.reciprocal;
+        if (@as(u32, @truncate(product)) >= div.reciprocal) return null;
+        return @intCast(product >> 32);
+    }
+};
+
 /// The class of a request, or null when it is past the largest class (a
 /// large block: a run of whole spans).
 pub fn classOf(size: usize, alignment: usize) ?usize {
