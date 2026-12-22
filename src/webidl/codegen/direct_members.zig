@@ -40,6 +40,10 @@ pub const Entry = struct {
     /// The interface or mixin that declares the member.
     definer: []const u8,
     member: []const u8,
+    /// The impl declares `direct_<member>__rarely` too, an attribute's second function of the same type, for objects few pages
+    /// read and that take more than a few loads: the binding asks it where the first says AskGeneric, out of line, and the
+    /// generic callback only then. The first makes no call, so it needs no frame.
+    rarely: bool = false,
 };
 
 pub const entries = [_]Entry{
@@ -80,7 +84,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
     .{ .definer = "Document", .member = "getElementsByClassName" },
-    .{ .definer = "NodeList", .member = "length" },
+    .{ .definer = "NodeList", .member = "length", .rarely = true },
     .{ .definer = "NodeList", .member = "item" },
     .{ .definer = "HTMLCollection", .member = "length" },
     .{ .definer = "HTMLCollection", .member = "item" },
@@ -95,6 +99,9 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMStringMap", .member = "getter" },
     .{ .definer = "DOMTokenList", .member = "length" },
     .{ .definer = "DOMTokenList", .member = "contains" },
+    .{ .definer = "Storage", .member = "length" },
+    .{ .definer = "Storage", .member = "key" },
+    .{ .definer = "Storage", .member = "getItem" },
     .{ .definer = "AbortSignal", .member = "aborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
     .{ .definer = "EventTarget", .member = "removeEventListener" },
@@ -132,10 +139,15 @@ pub fn memberName(operations: []const types.Operation, at: usize, buffer: *[32]u
 }
 
 pub fn has(list: []const Entry, definer: []const u8, member: []const u8) bool {
+    return find(list, definer, member) != null;
+}
+
+/// `definer`'s entry for `member`.
+pub fn find(list: []const Entry, definer: []const u8, member: []const u8) ?Entry {
     for (list) |entry| {
-        if (std.mem.eql(u8, entry.definer, definer) and std.mem.eql(u8, entry.member, member)) return true;
+        if (std.mem.eql(u8, entry.definer, definer) and std.mem.eql(u8, entry.member, member)) return entry;
     }
-    return false;
+    return null;
 }
 
 /// The result types the direct path sets: a boolean, an integer a Smi or a heap number holds, a node, a string.

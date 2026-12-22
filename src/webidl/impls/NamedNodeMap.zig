@@ -122,10 +122,10 @@ pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
     return @intCast(dom.element_attributes.count(owner));
 }
 
-pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
     const internal = state.own._internal orelse return error.AskGeneric;
     const owner = internal.owner_element orelse return error.AskGeneric;
-    if (dom.element_attributes.existingNodeAt(owner, index)) |made| return made;
+    if (dom.element_attributes.existingNodeAt(owner, index)) |made| return dom.node_base.ofState(made.state);
     return if (index >= dom.element_attributes.count(owner)) null else error.AskGeneric;
 }
 
@@ -133,13 +133,13 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
 /// A name with an upper case letter is another question for each of the two - getNamedItem lowercases it for an HTML element
 /// of an HTML document (DOM 4.9 "get an attribute by name" step 1), which has no such property (`getSupportedPropertyNames`
 /// step 2) - and is the generic callbacks'.
-pub fn direct_getNamedItem(state: *const State, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+pub fn direct_getNamedItem(state: *const State, qualifiedName: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
     const internal = state.own._internal orelse return error.AskGeneric;
     const owner = internal.owner_element orelse return error.AskGeneric;
     const attributes = dom.element_data.of(owner) orelse return error.AskGeneric;
     const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
-    return dom.element_attributes.existingNodeAt(owner, index) orelse error.AskGeneric;
+    return dom.node_base.ofState((dom.element_attributes.existingNodeAt(owner, index) orelse return error.AskGeneric).state);
 }
 
 /// Operation: getNamedItem(qualifiedName) - "getting an attribute given

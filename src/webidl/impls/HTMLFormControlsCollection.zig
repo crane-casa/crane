@@ -62,7 +62,7 @@ pub fn call_namedItem(instance: *runtime.Instance, name: runtime.DOMString) anye
 /// `namedItem(name)` and `controls[name]`, a direct member (src/webidl/codegen/direct_members.zig; lane bind621, GitHub #621):
 /// the one control with the name. HTMLCollection keeps where it was found, and asks for the generic callback when more than
 /// one has it: the RadioNodeList of step 4 is made there.
-pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
     return interfaces.HTMLCollection.direct_namedItem(&state.base, name);
 }
 

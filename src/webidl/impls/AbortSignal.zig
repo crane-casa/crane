@@ -271,9 +271,10 @@ pub fn get_aborted(instance: *runtime.Instance) anyerror!bool {
     return internal.aborted;
 }
 
-/// `get_aborted`, a direct member (codegen direct_members.zig).
-pub fn direct_aborted(state: *const State) error{AskGeneric}!bool {
-    return (state.own._internal orelse return error.AskGeneric).aborted;
+/// `get_aborted`, a direct member (codegen direct_members.zig): of every signal - one that is torn down is not aborted - so that
+/// V8's optimized code can ask it with no callback behind (engines/v8 direct_members.fastOf).
+pub fn direct_aborted(state: *const State) bool {
+    return if (state.own._internal) |internal| internal.aborted else false;
 }
 
 /// Getter for reason

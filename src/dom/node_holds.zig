@@ -927,6 +927,13 @@ pub const Holder = struct {
         return self.holds[index].get();
     }
 
+    /// `get`'s node, by its tree node.
+    pub inline fn baseAt(self: *const Holder, index: usize) ?*NodeBase {
+        if (index >= self.holds.len) return null;
+        const held = &self.holds[index];
+        return if (held.get() != null) held.base else null;
+    }
+
     /// Let every node go: the holder is cleared or going. No engine call, so
     /// safe in any teardown.
     pub fn release(self: *Holder) void {

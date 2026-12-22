@@ -187,6 +187,7 @@ pub const NodeList = struct {
     /// Direct members (codegen direct_members.zig): each reads its object and
     /// nothing else, a function the binding answers with.
     pub const direct_length = NodeListImpl.direct_length;
+    pub const direct_length__rarely = NodeListImpl.direct_length__rarely;
     pub const direct_item = NodeListImpl.direct_item;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether

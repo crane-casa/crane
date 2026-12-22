@@ -27,6 +27,7 @@
 // with the archive's cppgc defines, so these headers agree with the library.
 #include <v8-cppgc.h>
 #include <v8-metrics.h>  // GCPhaseRecorder (lane wr1 batch 8)
+#include <v8-fast-api-calls.h>  // fastCallOf (lane bind621)
 #include <v8-external-memory-accounter.h>  // external_memory.zig: one accounter per agent
 // ICU's C API, for its default locale at V8's start (setIcuDefaultLocale). ICU is in V8's archive -
 // code and data (scripts/build-v8-15.7.sh, "ICU") - and its headers and consumer defines beside it
@@ -3908,7 +3909,7 @@ static void traceHolderNodes(IsolateData* record, void* instance, uint64_t gener
 
 /// The wrapper cache's record of one non-node platform object's wrapper
 /// (wrapper_cache.zig `Cell`, which this mirrors field for field; lane wrap1
-/// b3, tmp/plans/object-wrap-design.md 3.4): 32 bytes of the realm's cache,
+/// b3, tmp/plans/object-wrap-design.md 3.4): 40 bytes of the realm's cache,
 /// which Zig owns - made when the cache takes the wrapper, freed by the
 /// wrapper's finalizer at the agent's safe point or by the realm's end. It
 /// holds what the cache's entry, its weak v8::Global and that handle's
@@ -3926,14 +3927,40 @@ static void traceHolderNodes(IsolateData* record, void* instance, uint64_t gener
 /// frees the record at the agent's safe point - an anchor found dead by a
 /// full collection is swept at once, and its memory given to the next anchor.
 ///
-/// Only two things here are written from this file: `wrapper` (attached,
-/// traced, reset) and the marked bit of `bits`.
+/// Three things here are written from this file: `wrapper` (attached,
+/// traced, reset), the marked bit of `bits`, and `same_object_owner`.
 struct CraneWrapperCell {
     TracedReference<Object> wrapper;
     void* instance;
     uint64_t generation;
     uint32_t fresh;
     uint32_t bits;
+    /// The owner instance v8_Object_LinkSameObject last tied this wrapper to
+    /// as a [SameObject] child, or null (lane lean1, GitHub #621; [rulings
+    /// lean1-10, lean1-11]): the binding's read compares it with the getter's
+    /// own instance (direct_members.zig tryAnswerKept,
+    /// v8_Value_SameObjectLinkedTo) and, when it matches, has no edge to draw
+    /// or check. A raw pointer compared by address, and it can never match an
+    /// owner that is not the linked one:
+    /// - it is this wrapper's: a new wrapper of the same child gets a new
+    ///   record, which names no one, and a record that lets go of its wrapper
+    ///   forgets it (wrapper_cache.zig letGo);
+    /// - every edge is written through v8_Object_LinkSameObject, which sets it
+    ///   after drawing (or finding) both edges; per world an object has one
+    ///   wrapper, so a match names the owner whose wrapper holds the edge to
+    ///   this one;
+    /// - this wrapper's edge back, under the linked owner's key, keeps that
+    ///   owner's wrapper - and so the owner instance - alive as long as this
+    ///   wrapper: the address cannot be freed and reused by another owner
+    ///   while it is here. A link for another owner under the same key
+    ///   overwrites that edge and this field together.
+    /// A child with several owners (IDBIndex.objectStore) keeps the LAST one:
+    /// another owner's read misses and runs the full check, as before.
+    ///
+    /// Until lane bind621 it was the anchor's: a read that had the record had
+    /// to go by way of the wrapper, its map, the isolate's pointer table and
+    /// the anchor to ask, 22 to 36 instructions for this one compare.
+    void* same_object_owner;
 };
 /// `bits`: a full collection's marking reached the record's anchor
 /// (PlatformAnchor::Trace). The cache's weak processing, after the marking,
@@ -3958,8 +3985,9 @@ static constexpr uint32_t kWrapperCellStrong = 1u << 22;
 /// own - what the instance holds, for the collector's schedule
 /// (wrapper_cache.zig `Cell.stamp`).
 static constexpr uint64_t kWrapperCellGenerationMask = (uint64_t{1} << 56) - 1;
-static_assert(sizeof(CraneWrapperCell) == 32 && offsetof(CraneWrapperCell, instance) == 8 &&
-                  offsetof(CraneWrapperCell, generation) == 16 && offsetof(CraneWrapperCell, bits) == 28,
+static_assert(sizeof(CraneWrapperCell) == 40 && offsetof(CraneWrapperCell, instance) == 8 &&
+                  offsetof(CraneWrapperCell, generation) == 16 && offsetof(CraneWrapperCell, bits) == 28 &&
+                  offsetof(CraneWrapperCell, same_object_owner) == 32,
               "CraneWrapperCell mirrors wrapper_cache.zig's Cell");
 
 /// ffi.DictionaryMember, field for field: one member of a dictionary type and
@@ -4227,33 +4255,10 @@ class PlatformAnchor : public CraneWrappable {
     }
     void sever() { link_ = 0; }
 
-    /// The owner instance v8_Object_LinkSameObject last tied this wrapper to
-    /// as a [SameObject] child, or null (lane lean1, GitHub #621; [rulings
-    /// lean1-10, lean1-11]): the binding's read compares it with the getter's
-    /// own instance (v8_Value_SameObjectLinkedTo) and, when it matches, has no
-    /// edge to draw or check. A raw pointer compared by address, and it can
-    /// never match an owner that is not the linked one:
-    /// - it lives exactly as long as this anchor is this wrapper's: a new
-    ///   wrapper of the same child gets an anchor that names no one, new or
-    ///   spare (SpareAnchors writes it null);
-    /// - every edge is written through v8_Object_LinkSameObject, which sets it
-    ///   after drawing (or finding) both edges; per world an object has one
-    ///   wrapper, so a match names the owner whose wrapper holds the edge to
-    ///   this one;
-    /// - this wrapper's edge back, under the linked owner's key, keeps that
-    ///   owner's wrapper - and so the owner instance - alive as long as this
-    ///   anchor: the address cannot be freed and reused by another owner
-    ///   while it is here. A link for another owner under the same key
-    ///   overwrites that edge and this field together.
-    /// A child with several owners (IDBIndex.objectStore) keeps the LAST one:
-    /// another owner's read misses and runs the full check, as before.
-    ///
-    /// The word has a second use once the wrapper is dead: the next spare
-    /// anchor (SpareAnchors), which no binding read can reach.
-    union {
-        void* same_object_owner_ = nullptr;
-        PlatformAnchor* next_spare_;
-    };
+    /// While the anchor is spare (SpareAnchors), the next spare one, in the word of its link: it names no record there, having no
+    /// cell bit, so its Trace reads nothing.
+    PlatformAnchor* nextSpare() const { return reinterpret_cast<PlatformAnchor*>(link_); }
+    void setNextSpare(PlatformAnchor* next) { link_ = reinterpret_cast<uintptr_t>(next); }
 
     /// Whether this is a HolderAnchor: the spare anchors of each kind are
     /// apart, an anchor's Trace being its kind's.
@@ -4292,7 +4297,7 @@ class PlatformAnchor : public CraneWrappable {
     uintptr_t link_;
 };
 
-static_assert(sizeof(PlatformAnchor) == 3 * sizeof(void*), "a platform anchor is the vptr, its link and its [SameObject] owner: 24 bytes");
+static_assert(sizeof(PlatformAnchor) == 2 * sizeof(void*), "a platform anchor is the vptr and its link: 16 bytes");
 
 /// What a HOLDER's wrapper points at (the wrapper redesign's P6, design 4.4
 /// "Holders"): the platform anchor of an object that holds nodes for script
@@ -4346,8 +4351,8 @@ static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor a
 ///
 /// What an anchor on the list is: its wrapper is dead and nothing on either
 /// heap reaches it; its link to its node or its record is cut (slot_ null,
-/// link_ 0), so its Trace reads nothing if a stale word of the stack keeps
-/// it through a collection. The dead wrapper's CppHeapPointerTable entry
+/// link_ with no cell bit: the next one on the list), so its Trace reads
+/// nothing if a stale word of the stack keeps it through a collection. The dead wrapper's CppHeapPointerTable entry
 /// still holds its address, a number nothing reads: the table frees the
 /// unmarked entry at the next full collection without reading its payload
 /// (15.7.112.43 src/sandbox/cppheap-pointer-table.cc:16
@@ -4394,8 +4399,7 @@ struct SpareAnchors {
 
     void add(PlatformAnchor* anchor) {
         PlatformAnchor*& head = anchor->holdsNodes() ? holders : platforms;
-        anchor->sever();
-        anchor->next_spare_ = head;
+        anchor->setNextSpare(head);
         head = anchor;
         count += 1;
     }
@@ -4416,10 +4420,9 @@ struct SpareAnchors {
         PlatformAnchor*& head = holds_nodes ? holders : platforms;
         PlatformAnchor* anchor = head;
         if (!anchor) return nullptr;
-        head = anchor->next_spare_;
+        head = anchor->nextSpare();
         count -= 1;
         anchor->link_ = reinterpret_cast<uintptr_t>(instance);
-        anchor->same_object_owner_ = nullptr;
         return anchor;
     }
 
@@ -4451,19 +4454,17 @@ struct SpareAnchors {
 #error "v8_layout.zig reads a TracedReference as the address of its handle"
 #endif
 
-/// Where a NodeAnchor keeps its node's slot, and a PlatformAnchor its link and
-/// its [SameObject] owner. The classes are not standard-layout (they have a
-/// vptr), so the language only conditionally supports offsetof on them; clang
-/// does, for a class with no virtual base.
+/// Where a NodeAnchor keeps its node's slot, and a PlatformAnchor its link.
+/// The classes are not standard-layout (they have a vptr), so the language
+/// only conditionally supports offsetof on them; clang does, for a class with
+/// no virtual base.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
-static constexpr size_t kNodeAnchorRootsOffset = offsetof(NodeAnchor, roots_);
-static constexpr size_t kPlatformAnchorOwnerOffset = offsetof(PlatformAnchor, same_object_owner_);
 static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, link_);
 #pragma clang diagnostic pop
-static_assert(kPlatformAnchorLinkOffset == kNodeAnchorRootsOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::roots_),
-              "an anchor's last word says which kind it is (NodeWrapperRootsHandler::namesCell)");
+static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
+              "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
 /// FunctionCallbackInfo's frame indexes are a private enum. The names in an
 /// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
@@ -4588,15 +4589,10 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
     return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
 }
 
-/// Its link, and its [SameObject] owner; 0 for any other object. Debug
-/// comparisons only.
+/// Its link; 0 for any other object. Debug comparisons only.
 uintptr_t v8_Debug_PlatformLink(Isolate* isolate, uintptr_t address) {
     PlatformAnchor* anchor = platformAnchorAt(isolate, address);
     return anchor ? anchor->link_ : 0;
-}
-uintptr_t v8_Debug_PlatformOwner(Isolate* isolate, uintptr_t address) {
-    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
-    return anchor ? reinterpret_cast<uintptr_t>(anchor->same_object_owner_) : 0;
 }
 
 // string_caches.zig: the Strings an agent passes and is given back, kept for the next call.
@@ -5282,6 +5278,13 @@ struct IsolateData {
         void* global_entry = nullptr;
         uint32_t global_context = 0;
     } last_call;
+    /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
+    /// CFunction a template is made with, not its words (15.7.112.43
+    /// src/api/api.cc FunctionTemplate::SetCallHandler), and its compiler's
+    /// threads read it for as long as the template lives - with the isolate,
+    /// whose Dispose comes before this record's end. A deque: an element stays
+    /// where it was made. Two words for each of some twenty-five members.
+    std::deque<CFunction> fast_calls;
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -7346,12 +7349,11 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         noteNodeWrappersCollected(record);
     }
 
-    /// Which kind of anchor a droppable reference's wrapper points at, by its
-    /// last word: a platform anchor's names its cache's record, with one of
-    /// its bits set (PlatformAnchor::kCellBits - the record holds the reference, so
-    /// the anchor is attached); a node anchor's counts the keeps' roots on it,
-    /// and is 0 here, for a kept node's slot is not droppable
-    /// (v8_NodeWrapper_Root).
+    /// Which kind of anchor a droppable reference's wrapper points at, by the
+    /// first word it has of its own: a platform anchor's names its cache's
+    /// record, with one of its bits set (PlatformAnchor::kCellBits - the
+    /// record holds the reference, so the anchor is attached); a node anchor's
+    /// is the address of its node's slot, a pointer's, which has neither.
     static bool namesCell(const CraneWrappable* anchor) {
         uintptr_t word;
         memcpy(&word, reinterpret_cast<const char*>(anchor) + kPlatformAnchorLinkOffset, sizeof word);
@@ -7941,7 +7943,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
 // tmp/plans/object-wrap-design.md 3.4, "the cache entry is the anchor", in
 // the shape the node wrappers have (a TracedReference in memory Zig owns, an
 // anchor that names it): a non-node platform object's wrapper is held by its
-// realm's cache through a v8::TracedReference in the cache's 32-byte record
+// realm's cache through a v8::TracedReference in the cache's 40-byte record
 // (CraneWrapperCell), which the wrapper's anchor names. Until this batch the
 // cache held it by a weak v8::Global with a first-pass callback and a
 // finalizer: a 16-byte box, a 32-byte global-handle node, a 48-byte callback
@@ -13006,11 +13008,11 @@ static void drawOwnerEdge(Isolate* isolate, Local<Context> context, Local<Object
 /// weakly, which nothing reaches until this edge exists).
 ///
 /// `owner_instance` is the owner's platform object: once both edges are in
-/// place, a child whose wrapper has a platform anchor - every non-node
-/// platform object's - remembers it (PlatformAnchor::same_object_owner_, which
-/// says why a match can only name the linked owner), and the binding's next
-/// read by that owner skips this call (v8_Value_SameObjectLinkedTo; lane
-/// lean1, GitHub #621).
+/// place, the record of the child's wrapper - every non-node platform object's
+/// has one in its realm's cache - remembers it (CraneWrapperCell::
+/// same_object_owner, which says why a match can only name the linked owner),
+/// and the binding's next read by that owner skips this call
+/// (v8_Value_SameObjectLinkedTo; lane lean1, GitHub #621).
 void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, void* owner_instance, const char* prop,
                               size_t prop_len, Global<Value>* child_handle) {
     if (!owner_handle || !child_handle) return;
@@ -13026,14 +13028,15 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, vo
     drawOwnerEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
-    if (PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>())) anchor->same_object_owner_ = owner_instance;
+    PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
+    if (CraneWrapperCell* child_record = anchor ? anchor->cell() : nullptr) child_record->same_object_owner = owner_instance;
 }
 
 /// Whether `child_handle`'s wrapper - a [SameObject] attribute's value its
-/// getter just made - is tied to `owner_instance` already: its platform
-/// anchor names that owner (PlatformAnchor::same_object_owner_, set by
+/// getter just made - is tied to `owner_instance` already: its record names
+/// that owner (CraneWrapperCell::same_object_owner, set by
 /// v8_Object_LinkSameObject after both edges were in place). False for any
-/// other value: a node's wrapper (a node anchor keeps no owner), a
+/// other value: a node's wrapper (which has no record in the main world), a
 /// primitive, a wrapper no owner linked or another owner linked last. The
 /// binding's read of a [SameObject] attribute asks this before it makes a
 /// handle for `this` (lane lean1, GitHub #621: two GetPrivate lookups, the
@@ -13045,7 +13048,8 @@ bool v8_Value_SameObjectLinkedTo(Isolate* isolate, Global<Value>* child_handle, 
     Local<Value> child = child_handle->Get(isolate);
     if (child.IsEmpty() || !child->IsObject()) return false;
     PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
-    return anchor && anchor->same_object_owner_ == owner_instance;
+    CraneWrapperCell* child_record = anchor ? anchor->cell() : nullptr;
+    return child_record && child_record->same_object_owner == owner_instance;
 }
 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
@@ -14216,6 +14220,81 @@ Global<Value>* v8_Value_Persist(Isolate* isolate, void* local_ptr) {
 // FunctionTemplate & FunctionCallbackInfo (for namespace bindings)
 // ============================================================================
 
+/// The v8::Signature of a function whose `this` must have been made from
+/// `receiver` or from a template that inherits from it, or none for null. V8
+/// refuses any other `this` with a TypeError of the function's realm
+/// ("Illegal invocation") before it calls: in its builtins by walking the
+/// receiver's constructor's templates (15.7.112.43 src/builtins/
+/// builtins-api.cc IsCompatibleReceiver), in an inline cache and in optimized
+/// code once, by the receiver's map (src/ic/call-optimization.cc
+/// LookupHolderOfExpectedType). A Signature is its template and allocates
+/// nothing (Signature::New).
+static Local<Signature> signatureOf(Isolate* isolate, Global<FunctionTemplate>* receiver) {
+    return receiver ? Signature::New(isolate, receiver->Get(isolate)) : Local<Signature>();
+}
+
+/// ffi.TemplateFunction, field for field: one function of a member's - an
+/// attribute's getter or setter, an operation - as its template is made.
+struct TemplateFunction {
+    FunctionCallback callback;
+    /// False: V8 runs WebIDL's security check on a cross-origin `this` first
+    /// (FunctionTemplate::SetAcceptAnyReceiver).
+    bool accepts_any_receiver;
+    /// What `fast` answers with.
+    uint8_t fast_answer;
+    /// The function's v8::Signature (signatureOf), or null.
+    Global<FunctionTemplate>* receiver;
+    /// What optimized code calls in place of `callback` (fastCallOf), or null.
+    const void* fast;
+};
+static_assert(sizeof(TemplateFunction) == 32 && offsetof(TemplateFunction, fast_answer) == 9 && offsetof(TemplateFunction, receiver) == 16,
+              "ffi.TemplateFunction mirrors TemplateFunction");
+
+/// `function`'s fast call (v8-fast-api-calls.h), kept by the isolate's record
+/// (IsolateData::fast_calls); null for a function with none, and in an isolate
+/// with no record.
+///
+/// V8's optimizing compiler calls a member's callback through a builtin that
+/// builds the frame of a FunctionCallbackInfo and reads the result back out of
+/// it, 38 instructions around whatever the callback does. For a member that
+/// takes no argument and always has a number or a boolean it can call a C
+/// function in place of both: the receiver as a Local, FastApiCallbackOptions
+/// with the isolate, the answer in a register (15.7.112.43 src/compiler/
+/// turboshaft/fast-api-call-lowering-reducer.h; js-native-context-
+/// specialization.cc InlineApiCall for a getter, js-call-reducer.cc
+/// ReduceCallApiFunction for an operation). The interpreter, the baseline and
+/// the mid-tier compiler call the callback, which answers the same.
+///
+/// Blink gives such a function to the operations it marks [NoAllocDirectCall],
+/// and to no DOM getter (bind_gen/interface.py make_no_alloc_direct_call_
+/// callback_def); JSC's DOMJIT and SpiderMonkey's JSJitInfo call a DOM getter's
+/// native function directly from their compiled code, `nodeType` among them.
+///
+/// THE RULE for `function->fast`: it runs no script, allocates nothing in V8's
+/// heap and throws nothing. V8 has no way back into a call with a result that
+/// was deoptimized while it ran, and stops the process there (ReduceFastApiCall's
+/// Builtin::kAbort; crbug.com/418936518). Script or a collection is what could
+/// deoptimize it. A direct member promises exactly this (direct_members.zig).
+static const CFunction* fastCallOf(Isolate* isolate, const TemplateFunction* function) {
+    IsolateData* record = function->fast ? isolateData(isolate) : nullptr;
+    if (!record) return nullptr;
+    static const CTypeInfo arguments[] = {CTypeInfo(CTypeInfo::Type::kV8Value), CTypeInfo(CTypeInfo::kCallbackOptionsType)};
+    static const CFunctionInfo answers[] = {
+        CFunctionInfo(CTypeInfo(CTypeInfo::Type::kBool), 2, arguments),
+        CFunctionInfo(CTypeInfo(CTypeInfo::Type::kInt32), 2, arguments),
+        CFunctionInfo(CTypeInfo(CTypeInfo::Type::kUint32), 2, arguments),
+    };
+    return &record->fast_calls.emplace_back(function->fast, &answers[function->fast_answer]);
+}
+
+/// `function`'s template: no data, no name yet, no constructor.
+static Local<FunctionTemplate> templateOf(Isolate* isolate, const TemplateFunction* function) {
+    Local<FunctionTemplate> made = FunctionTemplate::New(isolate, function->callback, Local<Value>(), signatureOf(isolate, function->receiver), 0,
+                                                         ConstructorBehavior::kThrow, SideEffectType::kHasSideEffect, fastCallOf(isolate, function));
+    made->SetAcceptAnyReceiver(function->accepts_any_receiver);
+    return made;
+}
+
 // Callback wrapper: converts V8 callback to our Global-based API
 typedef void (*ZigCallback)(const FunctionCallbackInfo<Value>*);
 
@@ -14234,29 +14313,11 @@ Global<FunctionTemplate>* v8_FunctionTemplate_New(
     return trackHandle(new Global<FunctionTemplate>(isolate, tpl));
 }
 
-// Create FunctionTemplate with Signature (receiver type checking)
-// The signature ensures the callback is only called when 'this' is an instance
-// of the receiver template (or a subclass via inheritance).
-Global<FunctionTemplate>* v8_FunctionTemplate_NewWithSignature(
-    Isolate* isolate,
-    ZigCallback callback,
-    Global<Value>* data,
-    Global<FunctionTemplate>* receiver
-) {
+/// The template of a member's `function` (templateOf). OWNED.
+Global<FunctionTemplate>* v8_FunctionTemplate_NewMember(Isolate* isolate, const TemplateFunction* function) {
     HandleScope handle_scope(isolate);
-    
-    // Create signature from receiver template
-    Local<FunctionTemplate> receiver_local = receiver->Get(isolate);
-    Local<Signature> signature = Signature::New(isolate, receiver_local);
-    
-    // Create function template with signature
-    Local<FunctionTemplate> tpl = FunctionTemplate::New(
-        isolate,
-        reinterpret_cast<FunctionCallback>(callback),
-        data ? data->Get(isolate) : Local<Value>(),
-        signature  // V8 will enforce receiver type
-    );
-    return trackHandle(new Global<FunctionTemplate>(isolate, tpl));
+    if (IsolateData* record = isolateData(isolate)) record->function_templates_made++;
+    return trackHandle(new Global<FunctionTemplate>(isolate, templateOf(isolate, function)));
 }
 
 Global<Function>* v8_FunctionTemplate_GetFunction(Global<FunctionTemplate>* function_template, Global<Context>* context) {
@@ -15503,13 +15564,11 @@ void v8_ObjectTemplate_SetAccessor(
 // Getter: receives no arguments, returns value via info.GetReturnValue()
 // Setter: receives new value as info[0], sets it on the object
 // Per WebIDL spec, getter functions must have name "get <propname>" and setter "set <propname>"
-void v8_ObjectTemplate_SetAccessorPropertyChecked(
+void v8_ObjectTemplate_SetMemberAccessor(
     Global<ObjectTemplate>* tpl,
     Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter,
-    bool getter_accepts_any_receiver,
-    bool setter_accepts_any_receiver,
+    const TemplateFunction* getter,
+    const TemplateFunction* setter,
     int attributes
 );
 
@@ -15519,25 +15578,27 @@ void v8_ObjectTemplate_SetAccessorProperty(
     FunctionCallback getter,
     FunctionCallback setter
 ) {
-    v8_ObjectTemplate_SetAccessorPropertyChecked(tpl, name, getter, setter, true, true, PropertyAttribute::None);
+    const TemplateFunction get = {getter, true, 0, nullptr, nullptr};
+    const TemplateFunction set = {setter, true, 0, nullptr, nullptr};
+    v8_ObjectTemplate_SetMemberAccessor(tpl, name, &get, setter ? &set : nullptr, PropertyAttribute::None);
 }
 
-/// v8_ObjectTemplate_SetAccessorProperty, and for each of the two functions
-/// whether it accepts any receiver (FunctionTemplate::SetAcceptAnyReceiver).
+/// v8_ObjectTemplate_SetAccessorProperty, with what else each of the two
+/// functions is (TemplateFunction): its signature, its fast call, and whether
+/// it accepts any receiver (FunctionTemplate::SetAcceptAnyReceiver).
 /// One that does not runs WebIDL's "perform a security check" (HTML 7.2.1.1)
 /// before its callback: V8 asks the receiver's access check
 /// (IsPlatformObjectSameOrigin) for a WindowProxy or Location of another
 /// realm, and a failed check throws (the isolate's failed-access-check
 /// callback: a SecurityError) [cross_origin_objects]. `attributes` are the
 /// property's (PropertyAttribute): DontDelete for a [LegacyUnforgeable]
-/// attribute on an instance template.
-void v8_ObjectTemplate_SetAccessorPropertyChecked(
+/// attribute on an instance template. `setter` is null for an attribute with
+/// none.
+void v8_ObjectTemplate_SetMemberAccessor(
     Global<ObjectTemplate>* tpl,
     Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter,
-    bool getter_accepts_any_receiver,
-    bool setter_accepts_any_receiver,
+    const TemplateFunction* getter,
+    const TemplateFunction* setter,
     int attributes
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -15549,13 +15610,7 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
     String::Utf8Value prop_name_utf8(isolate, key);
     const char* prop_name = *prop_name_utf8;
     
-    // Create FunctionTemplate for getter using the callback directly
-    // No wrapping or casting needed - FunctionCallback is the native type
-    Local<FunctionTemplate> getter_tpl = FunctionTemplate::New(
-        isolate,
-        getter,
-        Local<Value>()  // No data needed
-    );
+    Local<FunctionTemplate> getter_tpl = templateOf(isolate, getter);
     
     // Per WebIDL spec, getter function name must be "get <attribute name>"
     // Build the getter name: "get " + property name
@@ -15567,7 +15622,6 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
 
     // Per WebIDL spec, getter.length should be 0
     getter_tpl->SetLength(0);
-    getter_tpl->SetAcceptAnyReceiver(getter_accepts_any_receiver);
     // A built-in function that is no constructor (WebIDL 3.7.6 "create an
     // attribute getter"): no `prototype`, and no object and map for one.
     getter_tpl->RemovePrototype();
@@ -15575,11 +15629,7 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
     // Create FunctionTemplate for setter (if provided)
     Local<FunctionTemplate> setter_tpl;
     if (setter != nullptr) {
-        setter_tpl = FunctionTemplate::New(
-            isolate,
-            setter,
-            Local<Value>()  // No data needed
-        );
+        setter_tpl = templateOf(isolate, setter);
 
         // Per WebIDL spec, setter function name must be "set <attribute name>"
         std::string setter_name = std::string("set ") + prop_name;
@@ -15590,7 +15640,6 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
 
         // Per WebIDL spec, setter.length should be 1
         setter_tpl->SetLength(1);
-        setter_tpl->SetAcceptAnyReceiver(setter_accepts_any_receiver);
         setter_tpl->RemovePrototype();
     }
     
@@ -15645,7 +15694,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
         getter_tpl->SetLength(0);
-        getter_tpl->RemovePrototype();  // no constructor (v8_ObjectTemplate_SetAccessorPropertyChecked)
+        getter_tpl->RemovePrototype();  // no constructor (v8_ObjectTemplate_SetMemberAccessor)
         Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setter, data);
         std::string setter_name = std::string("set ") + name;
         setter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(setter_name.data()), NewStringType::kNormal, static_cast<int>(setter_name.size())).ToLocalChecked());

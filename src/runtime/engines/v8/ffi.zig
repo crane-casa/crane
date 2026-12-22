@@ -141,7 +141,6 @@ pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackI
 pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
 pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
 pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
-pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
 
 /// string_caches.zig: the Strings an agent passes to DOM members and is given
 /// back (v8_wrapper.cpp, "string_caches.zig").
@@ -2960,10 +2959,25 @@ pub extern fn v8_Integer_New(isolate: *Isolate, value: i32) *Number;
 
 // FunctionTemplate (for namespace and interface bindings)
 pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value) ?*FunctionTemplate;
-/// Create FunctionTemplate with Signature (receiver type checking)
-/// The signature ensures the callback is only called when 'this' is an instance
-/// of the receiver template (or a subclass via inheritance).
-pub extern fn v8_FunctionTemplate_NewWithSignature(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value, receiver: *FunctionTemplate) ?*FunctionTemplate;
+/// What a member's fast call answers with (v8_wrapper.cpp fastCallOf).
+pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2 };
+
+/// One function of a member's - an attribute's getter or setter, an operation - as its template is made (v8_wrapper.cpp
+/// TemplateFunction).
+pub const TemplateFunction = extern struct {
+    callback: FunctionCallback,
+    /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
+    accepts_any_receiver: bool = true,
+    fast_answer: FastAnswer = .boolean,
+    /// The template V8 checks `this` against before it calls, the function's v8::Signature (signatureOf): it refuses an object
+    /// made from neither it nor a template that inherits from it with a TypeError. Null for none.
+    receiver: ?*FunctionTemplate = null,
+    /// What V8's optimized code calls in place of `callback` (fastCallOf): `fn (receiver: usize, options: usize) callconv(.c)`
+    /// the answer. Null for none.
+    fast: ?*const anyopaque = null,
+};
+/// The template of a member's `function`. OWNED (v8_FunctionTemplate_Dispose).
+pub extern fn v8_FunctionTemplate_NewMember(isolate: *Isolate, function: *const TemplateFunction) ?*FunctionTemplate;
 pub extern fn v8_FunctionTemplate_GetFunction(function_template: *FunctionTemplate, context: *Context) ?*Function;
 pub extern fn v8_FunctionTemplate_Dispose(tpl: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetClassName(tpl: *FunctionTemplate, name: *String) void;
@@ -5319,16 +5333,8 @@ pub extern fn v8_FunctionCallbackInfo_ReceiverIsAccessible(info: *const Function
 pub extern fn v8_Isolate_SetCrossOriginFailedAccessCheck(isolate: *Isolate) void;
 /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
 pub extern fn v8_FunctionTemplate_SetAcceptAnyReceiver(tpl: *FunctionTemplate, value: bool) void;
-/// v8_ObjectTemplate_SetAccessorProperty with each function's receiver check.
-pub extern fn v8_ObjectTemplate_SetAccessorPropertyChecked(
-    self: *ObjectTemplate,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-) void;
+/// v8_ObjectTemplate_SetAccessorProperty with what else each function is; null for an attribute with no setter.
+pub extern fn v8_ObjectTemplate_SetMemberAccessor(self: *ObjectTemplate, name: *String, getter: *const TemplateFunction, setter: ?*const TemplateFunction, attributes: c_int) void;
 /// HTML "Location object setup" steps 3-4: own valueOf (%Object.prototype.valueOf%)
 /// and %Symbol.toPrimitive% (undefined), read-only, non-enumerable, non-configurable.
 /// Borrow target, return the owned HTML Location exotic object identity.

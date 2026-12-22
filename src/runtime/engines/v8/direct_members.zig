@@ -31,15 +31,21 @@
 //! generated getter has no bracket to leave out: `ToImpl(receiver)->nodeType()` and a Smi stored. Gecko's shape is the
 //! one taken here: a list, and a type that makes the promise.
 //!
-//! A receiver, an argument or a result the direct path does not know - a receiver that is no node's own wrapper, one
-//! that does not implement the interface, an isolated world's, an argument that needs a conversion, an object that is no
-//! node and has no wrapper yet, `error.AskGeneric` - has it answer false with nothing done, and the caller runs today's
-//! callback from its first step. So every TypeError, realm and wrap is made by the same code as before.
+//! A receiver that is not the interface's never gets here: V8 refuses it before it calls, by the member's v8::Signature
+//! (`Receiver.signed`; interface.zig `signs_receivers`), as it does for every member of Blink's - the binding's own check
+//! of the receiver's type, eight instructions of each read, is V8's to make once, for a map, where it compiles the call.
+//!
+//! A receiver, an argument or a result the direct path does not know - an isolated world's wrapper, a severed one, an
+//! argument that needs a conversion, an object that is no node and has no wrapper yet, `error.AskGeneric` - has it answer
+//! false with nothing done, and the caller runs today's callback from its first step. So every other TypeError, realm and
+//! wrap is made by the same code as before.
 //!
 //! A node with no wrapper yet is given one by the generic callback's own conversion (binding_plumbing.returnNewWrapper;
 //! lane sel667 round 6, GitHub #689): `document.querySelector('.menu')` is most often asked once, of an element script has
 //! not seen, and a query run again to answer the same is the dearest read there is. Like a string's, that step is the last
-//! thing the call does.
+//! thing the call does - and the callback leaves with a jump to it (`Left`, `returnNewNode`), as it does for the generic
+//! callback: a call it came back from would cost every read, of a node that has its wrapper too, the frame to come back to,
+//! thirteen instructions of `node.nextSibling` (lane node650).
 //!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
@@ -60,8 +66,8 @@
 //! Worlds: the wrapper a call returns is the main world's, so its receiver must be. A node's anchor says so: only the
 //! main world's wrapper of a node has a NodeAnchor (platform_anchor.bindInWorld). Any other object's main-world wrapper
 //! is the one whose record the object itself names (wrapper_cache.mainRecordOf). Blink answers so where the receiver is
-//! the main world's (V8SetReturnValue with the receiver, DOMDataStore::SetReturnValueFast). A boolean, a number or a
-//! string is every world's.
+//! the main world's (V8SetReturnValue with the receiver, DOMDataStore::SetReturnValueFast). An isolated world's call, whose
+//! receiver is a wrapper of its own, leaves with a jump to world_members.zig (`error.Elsewhere`).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -75,42 +81,156 @@ const wrapper_cache = @import("wrapper_cache.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
+const world_members = @import("world_members.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
 
+/// How a page's own call reaches the member's function: in line. A function that has more callers than one - the same call from an
+/// isolated world (world_members.zig), V8's fast one, the indexed getter that is `item` too - is a call of its own to the compiler,
+/// and its answer comes back through memory: 25 instructions of an `el.getAttribute(name)`, 50 of a `list.item(i)`.
+pub const page_call: std.builtin.CallModifier = .always_inline;
+
 /// What a direct member answers when the state it met is the generic callback's to handle.
 pub const AskGeneric = error{AskGeneric};
+
+/// Why a call has no answer here: that, or its receiver is no wrapper of the main world's (world_members.zig).
+const Unanswered = AskGeneric || error{Elsewhere};
 
 /// The name of the function an interface declares for its direct member `member`.
 pub fn declarationName(comptime member: []const u8) []const u8 {
     return "direct_" ++ member;
 }
 
-/// Answer the call `info` is with `read`, `Interface`'s direct member. False with nothing done when it cannot.
-pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) bool {
-    tryAnswer(Interface, read, info) catch return false;
-    return true;
+/// Who tells a direct member that its receiver is an object of its interface.
+pub const Receiver = enum {
+    /// V8, before it calls: the member's template has the interface's as its v8::Signature (interface.zig `signs_receivers`).
+    /// What is left to ask is what no template says: that the object is there still.
+    signed,
+    /// The member itself: `this` can be any object.
+    any,
+};
+
+/// What is left of a call its direct member answered, in one word: nothing, or - any other value - the wrapper of the node at
+/// that address, which has none yet.
+pub const Left = enum(usize) {
+    nothing = 0,
+    _,
+
+    inline fn wrapperOf(node: *runtime.Instance) Left {
+        return @fromBackingInt(@intCast(@intFromPtr(node)));
+    }
+};
+
+/// The rest of a member's callback: its generic steps, from the first.
+pub const Rest = fn (info: *const ffi.FunctionCallbackInfo) callconv(.c) void;
+
+/// Answer the call `info` is with `read`, `Interface`'s direct member, and end it: with nothing more, or with a jump to what is
+/// left (the module's comment). `rest` has had nothing done of it.
+pub inline fn answer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
+    const left = tryAnswer(Interface, checked, read, info) catch |why| switch (why) {
+        error.AskGeneric => return rest(info),
+        error.Elsewhere => return if (comptime checked == .signed) world_members.Member(Interface, read, rest).call(info) else rest(info),
+    };
+    if (left == .nothing) return;
+    return returnNewNode(info, @ptrFromInt(@backingInt(left)), &rest);
 }
 
-inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+/// The end of a call that answered with `node`, which has no wrapper yet: the wrapper, or - with no memory for it - the generic
+/// callback, which throws what it throws.
+noinline fn returnNewNode(info: *const ffi.FunctionCallbackInfo, node: *runtime.Instance, rest: *const Rest) callconv(.c) void {
+    if (!binding_plumbing.returnNewWrapper(info, node)) return rest(info);
+    if (comptime checks) protocol_agents.countReadPath(layout.isolateOf(info), "direct_member_calls");
+}
+
+inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!Left {
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
     const receiver = if (comptime function.param_types[0].? == *const NodeBase)
-        try nodeReceiver(Interface, isolate, info)
+        try nodeReceiver(Interface, checked, isolate, info)
     else
-        try objectReceiver(Interface, isolate, info, returnsWrapper(function.return_type.?));
-    const result = if (comptime function.param_types.len == 1)
-        read(receiver)
-    else if (comptime function.param_types[1].? == *dom.CallText)
-        read(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
-    else if (comptime function.param_types[1].? == u32)
-        // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.
-        read(receiver, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
+        try objectReceiver(Interface, checked, isolate, info, returnsWrapper(function.return_type.?));
+    const result: Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
+        @call(page_call, read, .{ receiver, try nodeArgument(isolate, info) })
     else
-        read(receiver, try nodeArgument(isolate, info));
-    try setResult(isolate, info, if (comptime @typeInfo(@TypeOf(result)) == .error_union) try result else result);
-    protocol_agents.countReadPath(isolate, "direct_member_calls");
+        ask(page_call, read, receiver, isolate, info);
+    const left = try setResult(isolate, info, try result);
+    if (comptime checks) if (left == .nothing) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return left;
+}
+
+/// What a direct member comes to: its answer, or AskGeneric whether or not it can say so itself.
+pub fn Answered(comptime read: anytype) type {
+    const Result = @typeInfo(@TypeOf(read)).@"fn".return_type.?;
+    return switch (@typeInfo(Result)) {
+        .error_union => |failable| AskGeneric!failable.payload,
+        else => AskGeneric!Result,
+    };
+}
+
+/// What `read` says of `receiver` with the call's argument, for a member whose argument, if it has one, is no object: a text or
+/// a number is every world's.
+pub inline fn ask(comptime how: std.builtin.CallModifier, comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) Answered(read) {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    if (comptime parameters.len == 1) return @call(how, read, .{receiver});
+    if (comptime parameters[1].? == *dom.CallText) return @call(how, read, .{ receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric });
+    // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.
+    comptime std.debug.assert(parameters[1].? == u32);
+    return @call(how, read, .{ receiver, @as(u32, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric)) });
+}
+
+/// What V8's optimized code calls for a member in place of the binding's callback, and what it answers with.
+pub const FastCall = struct { function: *const anyopaque, answer: ffi.FastAnswer };
+
+/// The fast call of `read`, `Interface`'s direct member (v8_wrapper.cpp fastCallOf says what one is, and the rule for it), or
+/// null for a member that can have none: one with an argument, one that can ask for the generic callback - which a fast call
+/// has not - and one that answers with anything but a number or a boolean.
+pub fn fastOf(comptime Interface: type, comptime read: anytype) ?FastCall {
+    const function = @typeInfo(@TypeOf(read)).@"fn";
+    if (function.param_types.len != 1) return null;
+    const answers: ffi.FastAnswer = switch (function.return_type.?) {
+        bool => .boolean,
+        u8, u16, i16, i32 => .int32,
+        u32 => .uint32,
+        else => return null,
+    };
+    return .{ .function = @ptrCast(&Fast(Interface, read).call), .answer = answers };
+}
+
+fn Fast(comptime Interface: type, comptime read: anytype) type {
+    const function = @typeInfo(@TypeOf(read)).@"fn";
+    const Answer = switch (function.return_type.?) {
+        bool => bool,
+        u32 => u32,
+        else => i32,
+    };
+    return struct {
+        /// `receiver` is a Local, `options` FastApiCallbackOptions: each by its address, a word of V8's. The receiver is one the
+        /// member's v8::Signature takes: V8 compiled the call for its map.
+        ///
+        /// Of an object that is gone - its wrapper severed at its realm's end - the callback throws a TypeError, and this says 0
+        /// or false: a fast call throws nothing. No browser throws there, as its objects outlive their realm.
+        fn call(receiver: usize, options: usize) callconv(.c) Answer {
+            const isolate = layout.isolateOfFast(options);
+            const object = layout.objectOfLocal(receiver);
+            const of = if (comptime function.param_types[0].? == *const NodeBase) node: {
+                const slot = layout.signedNodeSlot(isolate, object);
+                const node = (if (slot) |main| nodeOfSlot(main) catch null else elsewhere(layout.signedPlatformLink(isolate, object))) orelse return gone;
+                if (comptime checks) invariant.assert(node.instance().implements(Interface.State), @src());
+                break :node node;
+            } else (stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return gone).state;
+            protocol_agents.countReadPath(isolate, "direct_member_calls");
+            protocol_agents.countReadPath(isolate, "fast_member_calls");
+            return @call(page_call, read, .{of});
+        }
+
+        const gone: Answer = if (Answer == bool) false else 0;
+    };
+}
+
+/// The node an isolated world's wrapper names, for a fast call, which has no callback to leave with a jump to. Out of line.
+noinline fn elsewhere(link: layout.PlatformLink) ?*const NodeBase {
+    return world_members.nodeOf(link);
 }
 
 /// Answer the call `info` is, of addEventListener or removeEventListener, with `change`, the direct member that changes a
@@ -149,33 +269,38 @@ pub fn changesListeners(comptime direct: anytype) bool {
 }
 
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's
-/// `kept_<attribute>` of the node or of the State. False with nothing done when there is none yet, or when the child's
-/// main-world wrapper is not tied to this owner: the generic getter makes the one, and draws the other's edges
+/// `kept_<attribute>` of the node or of the State - and end it. `rest` is what there is to do when there is none yet, or when
+/// the child's main-world wrapper is not tied to this owner: the generic getter makes the one, and draws the other's edges
 /// (binding_plumbing.linkSameObject).
-pub inline fn answerKept(comptime Interface: type, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo) bool {
-    tryAnswerKept(Interface, node_interface, kept, info) catch return false;
-    return true;
+pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
+    tryAnswerKept(Interface, checked, node_interface, kept, info) catch |why| switch (why) {
+        error.AskGeneric => return rest(info),
+        error.Elsewhere => return if (comptime checked == .signed) world_members.Kept(Interface, node_interface, kept, rest).call(info) else rest(info),
+    };
 }
 
-inline fn tryAnswerKept(comptime Interface: type, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     const Reads = @typeInfo(@TypeOf(kept)).@"fn".param_types[0].?;
     var owner: *const runtime.Instance = undefined;
     const child = child: {
         if (comptime node_interface) {
-            const node = try nodeReceiver(Interface, isolate, info);
+            const node = try nodeReceiver(Interface, checked, isolate, info);
             owner = node.instance();
             break :child if (comptime Reads == *const NodeBase) kept(node) else kept(owner.stateAs(Interface.State) orelse return error.AskGeneric);
         }
-        protocol_agents.countReadPath(isolate, "receiver_type_checks");
-        const link = layout.receiverPlatformLink(isolate, info);
+        const link = platformLinkOfReceiver(checked, isolate, info);
         const object = try stateOfLink(Interface, link);
         owner = object.instance;
-        if (!isMainWorlds(link, owner)) return error.AskGeneric;
+        if (!isMainWorlds(link, owner)) return error.Elsewhere;
         break :child kept(object.state);
     } orelse return error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;
-    if (record.bits.boxed or !layout.returnLinkedChild(isolate, info, @ptrCast(&record.wrapper), owner)) return error.AskGeneric;
+    // Both edges between the two wrappers are in place (Cell.same_object_owner; only a wrapper the cache holds by its anchor is
+    // ever tied, so the record is not a boxed one).
+    if (record.same_object_owner != owner) return error.AskGeneric;
+    if (comptime checks) invariant.assert(!record.bits.boxed and ffi.v8_Value_SameObjectLinkedTo(isolate, @ptrCast(record.handle()), owner), @src());
+    if (!layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
@@ -210,40 +335,41 @@ pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) *const Defi
 /// index. `list[i]` is the read `list.item(i)` is but for its null, so the one function answers both.
 pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
     const isolate = layout.isolateOfProperty(info);
-    const list = holderState(Interface, isolate, info, true) catch return .ask_generic;
-    const item = (read(stateOfDefiner(Definer, list), index) catch return .ask_generic) orelse return .no_such_index;
+    const list = holderState(Interface, isolate, info, true) catch |why| switch (why) {
+        error.AskGeneric => return .ask_generic,
+        error.Elsewhere => return world_members.indexed(Interface, Definer, read, index, info),
+    };
+    const item = (@call(page_call, read, .{ stateOfDefiner(Definer, list), index }) catch return .ask_generic) orelse return .no_such_index;
     // A node, by its own slot; no other list's getter is a direct member's.
-    comptime std.debug.assert(@TypeOf(item) == *const runtime.Instance);
-    if (item.vtable.counted == null) return .ask_generic;
-    const slot = node_wrappers.slotOfInstance(@constCast(item)) orelse return .ask_generic;
-    if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) return .ask_generic;
+    comptime std.debug.assert(@TypeOf(item) == *const NodeBase);
+    if (!layout.returnPropertyWrapper(info, &item.wrapper)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
 }
 
 /// `Interface`'s State of the object an interceptor's holder - a list, a form; for `heir[i]` too - is the own wrapper of; with
 /// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment).
-pub inline fn holderState(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) AskGeneric!*const Interface.State {
-    switch (layout.holderWrapped(isolate, info)) {
-        .none => return error.AskGeneric,
-        .node => |slot| {
-            if (comptime Interface.vtable.counted == null) return error.AskGeneric;
-            const instance = (try nodeOfSlot(slot orelse return error.AskGeneric)).instance();
-            // The interceptor is the interface's own template's, and it has no heirs that are nodes.
-            if (instance.vtable != &Interface.vtable) return error.AskGeneric;
-            return @ptrCast(@alignCast(instance.state));
-        },
-        .object => |link| {
-            if (comptime Interface.vtable.counted != null) return error.AskGeneric;
-            const object = try stateOfLink(Interface, link);
-            if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.AskGeneric;
-            return object.state;
-        },
+pub inline fn holderState(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) Unanswered!*const Interface.State {
+    if (comptime Interface.vtable.counted != null) {
+        const instance = (try nodeOfSlot(layout.holderNodeSlot(isolate, info) orelse return error.Elsewhere)).instance();
+        // The interceptor is the interface's own template's, and it has no heirs that are nodes.
+        if (instance.vtable != &Interface.vtable) return error.AskGeneric;
+        return @ptrCast(@alignCast(instance.state));
     }
+    const link = layout.holderPlatformLink(isolate, info);
+    const object = try stateOfLink(Interface, link);
+    if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.Elsewhere;
+    return object.state;
 }
 
-/// The node `this` is, when it is a node's own wrapper and the node implements `Interface`.
-inline fn nodeReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*const NodeBase {
+/// The node `this` is, when it is a node's main-world wrapper and the node implements `Interface`.
+inline fn nodeReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) Unanswered!*const NodeBase {
+    if (comptime checked == .signed) {
+        // A wrapper is made from the template of its node's own interface: an heir of `Interface`, V8 says.
+        const signed = try nodeOfSlot(layout.signedReceiverNodeSlot(isolate, info) orelse return error.Elsewhere);
+        if (comptime checks) invariant.assert(signed.instance().implements(Interface.State), @src());
+        return signed;
+    }
     protocol_agents.countReadPath(isolate, "receiver_type_checks");
     const node = try nodeOfSlot(layout.receiverNodeSlot(isolate, info) orelse return error.AskGeneric);
     const implements = if (comptime NodeBase.typesImplementing(Interface.Meta.name)) |types|
@@ -256,12 +382,17 @@ inline fn nodeReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *c
 
 /// `Interface`'s State of the object `this` is, when it is a non-node platform object's own wrapper and the object
 /// implements `Interface`; with `main_world`, only when the wrapper is the main world's.
-inline fn objectReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) AskGeneric!*const Interface.State {
-    protocol_agents.countReadPath(isolate, "receiver_type_checks");
-    const link = layout.receiverPlatformLink(isolate, info);
+inline fn objectReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) Unanswered!*const Interface.State {
+    const link = platformLinkOfReceiver(checked, isolate, info);
     const object = try stateOfLink(Interface, link);
-    if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.AskGeneric;
+    if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.Elsewhere;
     return object.state;
+}
+
+inline fn platformLinkOfReceiver(comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) layout.PlatformLink {
+    if (comptime checked == .signed) return layout.signedReceiverPlatformLink(isolate, info);
+    protocol_agents.countReadPath(isolate, "receiver_type_checks");
+    return layout.receiverPlatformLink(isolate, info);
 }
 
 /// The object `link` reaches, and its `Interface` State.
@@ -270,7 +401,7 @@ inline fn objectReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: 
 /// `Interface.vtable` - which nothing freed and nothing of another type has, so the net and the brand check are this one
 /// comparison - and their State starts with `Interface.State`. An heir's object (a RadioNodeList, for NodeList) is found
 /// in its ancestry (runtime.Instance.stateAs).
-inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGeneric!struct { instance: *const runtime.Instance, state: *const Interface.State } {
+pub inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGeneric!struct { instance: *const runtime.Instance, state: *const Interface.State } {
     const linked: *const runtime.Instance = @ptrCast(link.instance() orelse return error.AskGeneric);
     if (linked.vtable == &Interface.vtable) {
         // The field read as what it is: a cast of its value would test its alignment at every read.
@@ -278,8 +409,8 @@ inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGe
         if (comptime checks) invariant.assert(state == linked.stateAs(Interface.State), @src());
         return .{ .instance = linked, .state = state };
     }
-    const instance = try instanceOfLink(link);
-    return .{ .instance = instance, .state = instance.stateAs(Interface.State) orelse return error.AskGeneric };
+    if (!hasVtable(linked)) return error.AskGeneric;
+    return .{ .instance = linked, .state = linked.stateAs(Interface.State) orelse return error.AskGeneric };
 }
 
 /// Whether `link` is what the object's main-world wrapper names.
@@ -293,10 +424,14 @@ inline fn isMainWorlds(link: layout.PlatformLink, instance: *const runtime.Insta
 ///
 /// The one word a use after free would show in is read and tested first, as a node's is (`nodeOfSlot`): the instance's
 /// vtable, which the slab zeroes when it frees the slot, and which no poison is.
-inline fn instanceOfLink(link: layout.PlatformLink) AskGeneric!*const runtime.Instance {
+pub inline fn instanceOfLink(link: layout.PlatformLink) AskGeneric!*const runtime.Instance {
     const instance: *const runtime.Instance = @ptrCast(link.instance() orelse return error.AskGeneric);
-    if (@intFromPtr(instance.vtable) -% 1 >= (1 << 48) - 1) return error.AskGeneric;
-    return instance;
+    return if (hasVtable(instance)) instance else error.AskGeneric;
+}
+
+/// The net of `instanceOfLink`: the word is an address, as a freed slot's is not.
+inline fn hasVtable(instance: *const runtime.Instance) bool {
+    return @intFromPtr(instance.vtable) -% 1 < (1 << 48) - 1;
 }
 
 /// The node whose wrapper slot `slot` is; not one that is not registered.
@@ -304,7 +439,7 @@ inline fn instanceOfLink(link: layout.PlatformLink) AskGeneric!*const runtime.In
 /// [ruling lean1-5], [ruling bind621-2]: in every build, the one word a use after free would show in - the node's owner
 /// - is read and tested before anything else of the node is (NodeBase.ownerIsAddress). An anchor is severed before its
 /// node is freed, so it never fails; it is the net for the day that stops being the rule. Six instructions.
-inline fn nodeOfSlot(slot: *layout.NodeSlot) AskGeneric!*const NodeBase {
+pub inline fn nodeOfSlot(slot: *layout.NodeSlot) AskGeneric!*const NodeBase {
     const node: *const NodeBase = dom.refcount.nodeOfWrapperSlot(@ptrCast(slot));
     return if (node.ownerIsAddress()) node else error.AskGeneric;
 }
@@ -327,33 +462,31 @@ fn returnsWrapper(comptime Result: type) bool {
     };
 }
 
-/// The result as the call's return value. Nothing is set for an object with no wrapper yet that is no node.
-inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!void {
+/// The result as the call's return value, and what is left to do: nothing, or the wrapper of a node that has none. Nothing is
+/// set for an object with no wrapper yet that is no node.
+pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!Left {
     switch (@TypeOf(value)) {
         // V8 starts the return slot at undefined (builtins, Generate_CallApiCallbackImpl).
         void => {},
         bool => layout.returnBool(isolate, info, value),
         u8, u16, i16, i32, u32 => layout.returnInteger(info, value),
-        ?*const NodeBase, ?*NodeBase => {
-            const node = value orelse return layout.returnNull(isolate, info);
-            if (layout.returnNodeWrapper(info, &node.wrapper)) return;
-            if (!binding_plumbing.returnNewWrapper(info, node.registeredInstance() orelse return error.AskGeneric)) return error.AskGeneric;
-        },
+        ?*const NodeBase, ?*NodeBase => if (value) |node| {
+            if (!layout.returnNodeWrapper(info, &node.wrapper)) return .wrapperOf(node.registeredInstance() orelse return error.AskGeneric);
+        } else layout.returnNull(isolate, info),
         // An object of any kind: a node by its own slot, another by its main-world record - but a realm's global, whose
         // record is a box, or one no main-world cache holds, by the generic conversion.
-        ?*const runtime.Instance, ?*runtime.Instance => {
-            const instance = value orelse return layout.returnNull(isolate, info);
+        ?*const runtime.Instance, ?*runtime.Instance => if (value) |instance| {
             if (instance.vtable.counted != null) {
                 const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
-                if (layout.returnNodeWrapper(info, @ptrCast(slot))) return;
-                if (!binding_plumbing.returnNewWrapper(info, @constCast(instance))) return error.AskGeneric;
-                return;
+                if (!layout.returnNodeWrapper(info, @ptrCast(slot))) return .wrapperOf(@constCast(instance));
+            } else {
+                const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
+                if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
             }
-            const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
-            if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
-        },
+        } else layout.returnNull(isolate, info),
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         else => |T| @compileError("a direct member cannot return " ++ @typeName(T)),
     }
+    return .nothing;
 }

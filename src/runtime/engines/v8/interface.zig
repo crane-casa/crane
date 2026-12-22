@@ -2577,6 +2577,28 @@ pub fn V8Interface(comptime Interface: type) type {
     // receiver may be a node, a Window or an XMLHttpRequest.
     const node_interface = comptime runtime.lifetime.countedOf(Interface.State) != null;
 
+    // Whether V8 checks the receiver of this interface's direct members
+    // (direct_members.zig) before it calls one: their templates have a
+    // v8::Signature, this interface's own template, so V8 refuses an object
+    // made from neither it nor an heir's with the TypeError of WebIDL 3.7.6
+    // and 3.7.7 ("If O is not a platform object that implements the
+    // interface"), in the function's realm - in a builtin by walking the
+    // object's templates, in an inline cache and in optimized code once, by
+    // the object's map, where it compiles the call. An interface has one
+    // template an isolate, whichever realm or world an object is made in
+    // (isolate_templates.zig, GitHub #650), and every wrapper is made from its
+    // object's.
+    //
+    // Blink's members have the same signature (bindings/core/v8/
+    // idl_member_installer.cc, kCheck), but for the ones that must answer a
+    // wrong receiver themselves - promise-typed, [LegacyLenientThis] - which
+    // no direct member is. JSC's DOMAttributeGetterSetter names the class its
+    // JIT checks, SpiderMonkey's JSJitInfo the prototype and its depth.
+    //
+    // Not a [Global] interface's: `this` can be undefined there. Not
+    // EventTarget's: a global of any kind is one.
+    const signs_receivers = !comptime isGlobalInterface(Interface.Meta) and !std.mem.eql(u8, Interface.Meta.name, "EventTarget");
+
     // WebIDL 2.5.6: the special operations, from codegen's table
     // (specialBinding). The indexed getter is `call_item` for `getter T?
     // item(unsigned long index)`, `call_getItem` for SVGNumberList's, and an
@@ -3904,7 +3926,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime std.mem.eql(u8, interface_name, "Location")) v8.v8_ObjectTemplate_SetLocationValueOfAndToPrimitive(instance_tmpl);
 
             registerInheritedUnforgeables(isolate, template, instance_tmpl);
-            registerEagerProperties(isolate, instance_tmpl, proto_tmpl, false);
+            registerEagerProperties(isolate, template, instance_tmpl, proto_tmpl, false);
             // CSSOM 6.6.2: the CSS property attributes, on the prototype.
             if (comptime has_css_property_attributes) registerCssPropertyAttributes(proto_tmpl);
 
@@ -4101,7 +4123,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 if (should_register) {
                     // Pass zig_name as comptime parameter to generate proper callback
-                    // Also pass template for signature-based receiver type checking
+                    // Also pass template, a direct member's v8::Signature
                     // [LegacyUnforgeable] operations: { [[Writable]]: false,
                     // [[Configurable]]: false }, on the instance.
                     const unforgeable = comptime isUnforgeableMember(method_name);
@@ -4141,7 +4163,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (@hasDecl(Meta, "ParentInterface")) {
                 const ParentBinding = V8Interface(Meta.ParentInterface);
                 ParentBinding.registerInheritedUnforgeables(isolate, template, instance_tmpl);
-                ParentBinding.registerEagerProperties(isolate, instance_tmpl, instance_tmpl, true);
+                ParentBinding.registerEagerProperties(isolate, null, instance_tmpl, instance_tmpl, true);
                 ParentBinding.registerOwnUnforgeableMethods(isolate, template, instance_tmpl);
             }
         }
@@ -4154,7 +4176,9 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        fn registerEagerProperties(isolate: *v8.Isolate, instance_tmpl: *v8.ObjectTemplate, proto_tmpl: *v8.ObjectTemplate, comptime only_unforgeable: bool) void {
+        /// `template` is this interface's, for its signed getters; null where
+        /// only the unforgeable ones are made, which have no signature.
+        fn registerEagerProperties(isolate: *v8.Isolate, template: ?*v8.FunctionTemplate, instance_tmpl: *v8.ObjectTemplate, proto_tmpl: *v8.ObjectTemplate, comptime only_unforgeable: bool) void {
             // Register EAGER properties as accessors on prototype (defined upfront)
             // eager_properties is tuple array: .{ "propName", "get_propName", "set_propName" or null }
             // IMPORTANT: Use callbacks from EagerCallbackStore - SAME callbacks registered in registerExternalReferences()
@@ -4203,13 +4227,23 @@ pub fn V8Interface(comptime Interface: type) type {
                 // This makes the getter/setter appear in Object.getOwnPropertyDescriptor.
                 // Each function runs WebIDL's security check for a
                 // cross-origin `this` unless HTML lists it (cross_origin.zig).
-                v8.v8_ObjectTemplate_SetAccessorPropertyChecked(
+                const Getter = PropertyGetterCallback(interface_name, prop[1]);
+                const getter: v8.TemplateFunction = .{
+                    .callback = getter_cb,
+                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .getter),
+                    .receiver = if (comptime Getter.signed) template.? else null,
+                    .fast = comptime if (Getter.fast) |fast| fast.function else null,
+                    .fast_answer = comptime if (Getter.fast) |fast| fast.answer else .boolean,
+                };
+                const setter: ?v8.TemplateFunction = if (setter_cb) |callback| .{
+                    .callback = callback,
+                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .setter),
+                } else null;
+                v8.v8_ObjectTemplate_SetMemberAccessor(
                     if (unforgeable) instance_tmpl else proto_tmpl,
                     prop_name_str,
-                    getter_cb,
-                    setter_cb,
-                    comptime acceptsAnyReceiver(prop_name, .getter),
-                    comptime acceptsAnyReceiver(prop_name, .setter),
+                    &getter,
+                    if (setter) |*with| with else null,
                     // [LegacyUnforgeable]: { [[Configurable]]: false }.
                     if (unforgeable) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None,
                 );
@@ -4335,8 +4369,19 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane bind621: a member that only reads its node is
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
-                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
-                    if (comptime keeps_child) if (direct_members.answerKept(Interface, node_interface, @field(Interface, "kept_" ++ prop_name), info)) return;
+                    if (comptime direct) return direct_members.answer(Interface, receiver, @field(Interface, direct_members.declarationName(prop_name)), info, indirect);
+                    if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
+                    return indirect(info);
+                }
+
+                /// The attribute's steps when no direct member answered.
+                fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    // Its second function first, if it has one (codegen direct_members.zig `rarely`).
+                    if (comptime direct and @hasDecl(Interface, direct_members.declarationName(prop_name) ++ "__rarely")) return direct_members.answer(Interface, receiver, @field(Interface, direct_members.declarationName(prop_name) ++ "__rarely"), info, generic);
+                    return generic(info);
+                }
+
+                fn generic(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
@@ -4354,6 +4399,16 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// (codegen's `kept_<attribute>`): a read that finds it kept,
                 /// and its wrapper tied to the owner, has nothing more to do.
                 const keeps_child = plain and same_object and @hasDecl(Interface, "kept_" ++ prop_name);
+
+                /// Whether this getter's template has the interface's as its
+                /// v8::Signature (`signs_receivers`; registerEagerProperties).
+                /// Not an unforgeable attribute's: it is made anew for each
+                /// heir, and for some realm by realm.
+                pub const signed = signs_receivers and (direct or keeps_child) and !isUnforgeableMember(prop_name);
+                const receiver: direct_members.Receiver = if (signed) .signed else .any;
+
+                /// The getter's fast call (direct_members.fastOf), if it has one.
+                pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(prop_name))) else null;
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
@@ -4691,8 +4746,14 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the node it was passed, first (direct_members.zig).
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
-                        if (if (comptime direct_members.changesListeners(member)) direct_members.answerListener(member, info) else direct_members.answer(Interface, member, info)) return;
+                        if (comptime !direct_members.changesListeners(member)) return direct_members.answer(Interface, if (signed) .signed else .any, member, info, indirect);
+                        if (direct_members.answerListener(member, info)) return;
                     }
+                    return indirect(info);
+                }
+
+                /// The operation's steps when no direct member answered.
+                fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
                 }
@@ -4705,6 +4766,22 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (!plain) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
+
+                /// Whether this operation's template has the interface's as
+                /// its v8::Signature (`signs_receivers`; registerMethod).
+                /// Not where the interface has named properties: V8's
+                /// optimizing compiler infers no map for an object with a
+                /// named interceptor (compiler/access-info.cc
+                /// CanInlinePropertyAccess), so where such an object is asked
+                /// it has a builtin look through the object's templates at
+                /// each call (JSCallReducer::ReduceCallApiFunction,
+                /// CallFunctionTemplate_CheckCompatibleReceiver). That is 71
+                /// instructions of `collection.item(0)`; the member's own
+                /// question is 33.
+                pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and !has_named_getter;
+
+                /// The operation's fast call (direct_members.fastOf), if it has one.
+                pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(operation_name))) else null;
 
                 /// Whether the operation takes the lean member path (lane
                 /// lean1): an instance operation of a node interface, none of
@@ -5338,11 +5415,10 @@ pub fn V8Interface(comptime Interface: type) type {
             return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name));
         }
 
-        /// Register a method on the prototype template using generated callback
-        ///
-        /// CROSS-REALM SUPPORT: Does NOT use V8 Signature for receiver type checking.
-        /// V8's signature checking is too strict for WebIDL cross-realm semantics.
-        /// Our MethodCallback validates `this` via internal field inspection instead.
+        /// Register a method on the prototype template using generated callback:
+        /// with `receiver_template`, this interface's, as its v8::Signature when
+        /// it is a direct member (`signs_receivers`); any other validates `this`
+        /// in its callback.
         fn registerMethod(
             comptime zig_name: []const u8,
             comptime method_name: []const u8,
@@ -5352,8 +5428,14 @@ pub fn V8Interface(comptime Interface: type) type {
             arity: c_int,
             attributes: c_int,
         ) void {
-            _ = receiver_template; // Unused - cross-realm support requires no V8 signature
-            binding_plumbing.registerMethod(isolate, proto_tmpl, MethodCallback(zig_name).callback, method_name, arity, attributes, comptime engineChecksReceiver(method_name, zig_name));
+            const Callback = MethodCallback(zig_name);
+            binding_plumbing.registerMethod(isolate, proto_tmpl, &.{
+                .callback = Callback.callback,
+                .accepts_any_receiver = comptime !engineChecksReceiver(method_name, zig_name),
+                .receiver = if (comptime Callback.signed) receiver_template else null,
+                .fast = comptime if (Callback.fast) |fast| fast.function else null,
+                .fast_answer = comptime if (Callback.fast) |fast| fast.answer else .boolean,
+            }, method_name, arity, attributes);
         }
 
         /// Constructor callback for V8
@@ -5836,7 +5918,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 // No indexed getter - just return to let V8 handle lookup
                 return .kNo;
             }
-            const indexed_getter = @field(Interface, indexed_getter_name.?);
             // The getter's own direct member answers for a list and an item
             // whose main-world wrappers stand (direct_members.answerIndexed).
             if (comptime direct_item_of) |Definer| switch (direct_members.answerIndexed(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), index, info)) {
@@ -5844,7 +5925,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 .no_such_index => return .kNo,
                 .ask_generic => {},
             };
+            return indexedPropertyGetterSteps(index, info);
+        }
 
+        /// `indexedPropertyGetter`'s own steps: apart, so that the read that
+        /// needs none of them sets up no frame for them.
+        noinline fn indexedPropertyGetterSteps(index: u32, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
+            const indexed_getter = @field(Interface, indexed_getter_name.?);
             const isolate = info.getIsolate();
             // The current context, taken where a path uses it - wrapping or
             // converting an item, or the realm of an error - and not for an
@@ -7219,7 +7306,6 @@ pub fn V8Interface(comptime Interface: type) type {
         const direct_named_of: ?type = definer: {
             // `style.backgroundColor` is no name its getter knows.
             if (special.crane_css_properties) break :definer null;
-            if (direct_named_whole == .never) break :definer null;
             break :definer direct_members.definerOf(Interface, special.named_getter orelse break :definer null);
         };
         const direct_named_whole = named_members.answers(named_properties_mask, masking_named_interceptor, has_named_setter);

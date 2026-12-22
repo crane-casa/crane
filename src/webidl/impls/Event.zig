@@ -267,7 +267,9 @@ pub fn get_timeStamp(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTi
     return state.own.timeStamp;
 }
 
-// The getters above that a handler reads, as direct members (codegen direct_members.zig): of the event's State alone.
+// The getters above that a handler reads, as direct members (codegen direct_members.zig): of the event's State alone. Those
+// that give a number or a boolean have one for every event, a torn down one too, as the getters have: V8's optimized code calls
+// them with no callback behind (engines/v8 direct_members.fastOf).
 
 pub fn direct_type(state: *const State) []const u8 {
     return state.own.type.asSlice();
@@ -285,12 +287,12 @@ pub fn direct_currentTarget(state: *const State) error{AskGeneric}!?*const runti
     return (try directState(state)).currentTargetForScript();
 }
 
-pub fn direct_eventPhase(state: *const State) error{AskGeneric}!u16 {
-    return (try directState(state)).phase;
+pub fn direct_eventPhase(state: *const State) u16 {
+    return if (Registry.ofState(state)) |internal| internal.phase else Event.get_NONE();
 }
 
-pub fn direct_cancelBubble(state: *const State) error{AskGeneric}!bool {
-    return (try directState(state)).stop_propagation_flag;
+pub fn direct_cancelBubble(state: *const State) bool {
+    return if (Registry.ofState(state)) |internal| internal.stop_propagation_flag else false;
 }
 
 pub fn direct_bubbles(state: *const State) bool {
@@ -301,12 +303,12 @@ pub fn direct_cancelable(state: *const State) bool {
     return state.own.cancelable;
 }
 
-pub fn direct_returnValue(state: *const State) error{AskGeneric}!bool {
-    return !(try directState(state)).canceled_flag;
+pub fn direct_returnValue(state: *const State) bool {
+    return !direct_defaultPrevented(state);
 }
 
-pub fn direct_defaultPrevented(state: *const State) error{AskGeneric}!bool {
-    return (try directState(state)).canceled_flag;
+pub fn direct_defaultPrevented(state: *const State) bool {
+    return if (Registry.ofState(state)) |internal| internal.canceled_flag else false;
 }
 
 pub fn direct_composed(state: *const State) bool {

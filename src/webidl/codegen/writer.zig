@@ -5653,26 +5653,28 @@ pub fn writeDirectMembers(
     try direct_members.check(definer, own_attributes, overload_ops, list, ReturnTypes{ .registry = type_registry });
     var any = false;
     for (own_attributes) |attr| {
-        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, attr.name, &any);
+        const entry = direct_members.find(list, attr.mixin orelse definer, attr.name) orelse continue;
+        try writeDirectMember(writer, impl_name, attr.mixin, attr.name, "", &any);
+        if (entry.rarely) try writeDirectMember(writer, impl_name, attr.mixin, attr.name, "__rarely", &any);
     }
     var buffer: [32]u8 = undefined;
     for (own_operations, 0..) |op, at| {
         const name = direct_members.memberName(own_operations, at, &buffer) orelse continue;
-        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, name, &any);
+        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, name, "", &any);
     }
     if (any) try writer.writeAll("\n");
 }
 
-fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, member: []const u8, any: *bool) !void {
+fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, member: []const u8, which: []const u8, any: *bool) !void {
     if (!any.*) {
         any.* = true;
         try writer.writeAll("    /// Direct members (codegen direct_members.zig): each reads its object and\n");
         try writer.writeAll("    /// nothing else, a function the binding answers with.\n");
     }
     if (mixin) |name| {
-        try writer.print("    pub const direct_{s} = mixins.{s}.direct_{s};\n", .{ member, name, member });
+        try writer.print("    pub const direct_{s}{s} = mixins.{s}.direct_{s}{s};\n", .{ member, which, name, member, which });
     } else {
-        try writer.print("    pub const direct_{s} = {s}.direct_{s};\n", .{ member, impl_name, member });
+        try writer.print("    pub const direct_{s}{s} = {s}.direct_{s}{s};\n", .{ member, which, impl_name, member, which });
     }
 }
 
@@ -7201,7 +7203,7 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
         .{ .idlType = .{ .type = "Element" }, .special = .getter, .arguments = &index },
     };
     const list = [_]direct_members.Entry{
-        .{ .definer = "Box", .member = "nodeType" },
+        .{ .definer = "Box", .member = "nodeType", .rarely = true },
         .{ .definer = "Box", .member = "contains" },
         .{ .definer = "Box", .member = "getter" },
         .{ .definer = "Box", .member = "getter__1" },
@@ -7212,6 +7214,9 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try writeDirectMembers(&buffer.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &list);
     const output = buffer.written();
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_nodeType = BoxImpl.direct_nodeType;") != null);
+    // Its second function, for what the first leaves.
+    try testing.expect(std.mem.indexOf(u8, output, "pub const direct_nodeType__rarely = BoxImpl.direct_nodeType__rarely;") != null);
+    try testing.expectEqual(1, std.mem.count(u8, output, "__rarely ="));
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_contains = BoxImpl.direct_contains;") != null);
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;") != null);
     // `getter DOMString (DOMString name)`, by its delegate's name.

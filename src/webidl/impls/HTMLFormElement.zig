@@ -412,7 +412,7 @@ pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
 }
 
 /// `form[index]`.
-pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?*const NodeBase {
     return interfaces.HTMLCollection.direct_item(try elementsState(state), index);
 }
 
@@ -422,7 +422,7 @@ pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?
 ///
 /// What is kept is the place of the name's entry in the past names map, where step 5 wrote the element: the entry is made, or
 /// found, by the search, and stands for as long as the answer does.
-pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
     const internal = state.own._internal orelse return error.AskGeneric;
     const form = dom.node_base.ofState(state);
     if (internal.named.arena == null or !internal.named.key.freshForms(form)) return error.AskGeneric;
@@ -430,7 +430,7 @@ pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{A
     const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(form, internal, name);
     const entries = internal.past_names.entries.items;
     if (comptime debug_checks) checkPlace(internal, name, place);
-    if (place < entries.len) return entries[place].element.getWeak() orelse return error.AskGeneric;
+    if (place < entries.len) return dom.node_base.ofState((entries[place].element.getWeak() orelse return error.AskGeneric).state);
     if (place == name_answers.several) return error.AskGeneric;
     return null;
 }
