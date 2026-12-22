@@ -55,7 +55,8 @@ const elsewhere = [_][]const u8{
     // In a tree that is in no document: every form asked for anything is in one, and so is what a form attribute names.
     "document.createElement('div').append(document.createElement('input'))",
     "document.createElement('div').append(Object.assign(document.createElement('b'), { id: 'f' }))",
-    "const loose = document.createElement('div'); loose.innerHTML = '<form id=f><input name=user></form>'; loose.firstChild.firstChild.remove(); loose.firstChild.remove()",
+    // The form there is asked for nothing: `form.firstChild` asks it for a control of that name first.
+    "const loose = document.createElement('div'); loose.innerHTML = '<form id=f><input name=user></form>'; loose.querySelector('input').remove(); loose.textContent = ''",
 };
 
 /// Changes that can give a form another control, or a control another name - whether or not they do.

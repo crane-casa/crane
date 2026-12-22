@@ -26,11 +26,9 @@ const objects =
     \\globalThis.listed = [...list];
     \\globalThis.heir = Object.create(kids);
     \\globalThis.classes = el.classList;
-    \\// A collection's first read fills it.
     \\globalThis.bold = el.lastChild;
     \\globalThis.coll = el.children;
     \\globalThis.tags = el.getElementsByTagName('b');
-    \\globalThis.made = coll.length + tags.length;
     \\globalThis.attrs = el.attributes;
     \\globalThis.attr = attrs[1];
     \\globalThis.event = new CustomEvent('hello', { bubbles: true });
@@ -45,6 +43,8 @@ const objects =
     \\  observer.disconnect();
     \\  el.removeAttribute('data-seen');
     \\}
+    \\// A collection's first read after a change of its document fills it.
+    \\globalThis.made = coll.length + tags.length;
     \\// The text an event's or a record's type is given back as is kept the second time it is asked for.
     \\event.type + event.type + record.type + record.type;
     \\'ok'
