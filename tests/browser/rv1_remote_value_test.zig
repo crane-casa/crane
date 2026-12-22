@@ -187,6 +187,8 @@ test "a node carries its properties, attributes, shadow root and, to maxDomDepth
     try expectRemote(browser, tab, "document.getElementById('x').attributes", .{}, "{\"type\":\"object\"}");
     // Any other platform object: an object, with no value.
     try expectRemote(browser, tab, "document.getElementById('x').classList", .{}, "{\"type\":\"object\"}");
+    // One the engine keeps with no instance, too (GitHub #598).
+    try expectRemote(browser, tab, "getComputedStyle(document.getElementById('x'))", .{}, "{\"type\":\"object\"}");
 }
 
 test "a window carries its navigable's id" {

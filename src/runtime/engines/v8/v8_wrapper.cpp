@@ -4800,9 +4800,13 @@ class NodeWrapperRegistry final : public cppgc::GarbageCollected<NodeWrapperRegi
 //
 // The references are the default kind, not droppable: a root in a
 // young-generation collection, so a scavenge never takes a held value, and
-// nothing of EmbedderRootsHandler ever sees one (a droppable hold of an
-// unmodified API object would reach NodeWrapperRootsHandler::ResetRoot, which
-// reads its argument as a wrapper's reference).
+// nothing of EmbedderRootsHandler ever sees one. ONE kind of value is held
+// droppable, a KEPT HELD OBJECT (held_objects.zig: `element.style`, which its
+// element keeps - v8_FunctionCallbackInfo_ReturnKept): one that script cannot
+// tell from a new one and nothing reaches goes in a scavenge, as a node's
+// wrapper does, and its cell reads empty. No anchor says which cell held it,
+// so the object does: its second field is its cell's number
+// (HoldSlab::numberOf; NodeWrapperRootsHandler::resetKeptObject).
 //
 // Lifetime (the teardown order, v8_Isolate_Dispose): the slab is the
 // agent's, made with its first hold. At the agent's end, while the isolate
@@ -4855,6 +4859,9 @@ struct HoldChunk {
     uint32_t live;
     uint32_t first_free;
     uint32_t in_usable;
+    /// The chunk's for its life (HoldSlab::numbered), as `index` is not: what
+    /// a cell's own number is made of (HoldSlab::numberOf).
+    uint32_t number;
 
     HoldCell* cells() { return reinterpret_cast<HoldCell*>(reinterpret_cast<char*>(this) + kHeaderBytes); }
     static HoldChunk* of(const HoldCell* cell) {
@@ -4871,6 +4878,9 @@ struct HoldSlab {
     /// running (v8_Tracer_TraceHeld); null once orphaned.
     const cppgc::HeapHandle* heap;
     std::vector<HoldChunk*> chunks;
+    /// The chunks by their numbers, and the numbers no chunk has.
+    std::vector<HoldChunk*> numbered;
+    std::vector<uint32_t> free_numbers;
     HoldChunk* usable = nullptr;
     /// The number of the full collection that is marking, or of the next
     /// one: every stamp made in a pause carries it, and the sweep that ends
@@ -4912,6 +4922,14 @@ struct HoldSlab {
         HoldChunk* chunk = new (memory) HoldChunk();
         chunk->slab = this;
         chunk->index = static_cast<uint32_t>(chunks.size());
+        if (free_numbers.empty()) {
+            chunk->number = static_cast<uint32_t>(numbered.size());
+            numbered.push_back(chunk);
+        } else {
+            chunk->number = free_numbers.back();
+            free_numbers.pop_back();
+            numbered[chunk->number] = chunk;
+        }
         chunk->live = 0;
         HoldCell* cells = chunk->cells();
         for (uint32_t i = 0; i < HoldChunk::kCells; i++) {
@@ -4935,6 +4953,8 @@ struct HoldSlab {
         chunks[chunk->index] = last;
         last->index = chunk->index;
         chunks.pop_back();
+        numbered[chunk->number] = nullptr;
+        free_numbers.push_back(chunk->number);
         std::free(chunk);
     }
 
@@ -4945,6 +4965,13 @@ struct HoldSlab {
     /// marking barrier when a collection is marking: the cell is no cppgc
     /// object (TracedReferenceStoreMode::kAssigningStore).
     HoldCell* make(Isolate* owner, Local<Value> value) {
+        HoldCell* cell = take();
+        if (cell) cell->ref.Reset(owner, value);
+        return cell;
+    }
+
+    /// A cell in use that holds nothing yet.
+    HoldCell* take() {
         HoldChunk* chunk = usable ? usable : grow();
         if (!chunk) return nullptr;
         HoldCell* cell = chunk->cells() + chunk->first_free;
@@ -4953,8 +4980,23 @@ struct HoldSlab {
         ++live;
         cell->stamp = 0;
         cell->state = HoldCell::kInUse;
-        cell->ref.Reset(owner, value);
         return cell;
+    }
+
+    /// A cell's number: its chunk's, and its place in it. Fits a Smi for as
+    /// many cells as 16 GiB hold.
+    static constexpr uint32_t kPlaceBits = 12;
+    static_assert(HoldChunk::kCells <= 1u << kPlaceBits);
+    static uint32_t numberOf(HoldCell* cell) {
+        HoldChunk* chunk = HoldChunk::of(cell);
+        return chunk->number << kPlaceBits | static_cast<uint32_t>(cell - chunk->cells());
+    }
+    /// The cell in use whose number is `number`, or null.
+    HoldCell* numberedCell(uint32_t number) const {
+        const uint32_t chunk = number >> kPlaceBits, place = number & ((1u << kPlaceBits) - 1);
+        if (chunk >= numbered.size() || !numbered[chunk] || place >= HoldChunk::kCells) return nullptr;
+        HoldCell* cell = numbered[chunk]->cells() + place;
+        return cell->state == HoldCell::kInUse ? cell : nullptr;
     }
 
     /// `cell` goes back to its chunk; its reference is empty already.
@@ -7161,6 +7203,22 @@ static bool isCraneProxyHandler(Local<Value> handler) {
     return value->IsInt32() && value.As<Int32>()->Value() == kCraneProxyHandlerTag;
 }
 
+/// What a held object (held_objects.zig) keeps in its first field: the wrapper
+/// of the platform object it is of. Its only field, or - for a KEPT one, which
+/// that object keeps - the first of two. Empty for any other object: a realm's
+/// global, whose field holds a pointer; the Location proxy's handler, whose
+/// field holds a Smi; and one an anchor wraps, whose fields are its traced
+/// edges (engine.TracedSlot.field).
+static Local<Object> heldNodeWrapper(Isolate* isolate, Local<Object> object) {
+    if (!object->IsApiWrapper()) return Local<Object>();
+    const int fields = object->InternalFieldCount();
+    if (fields != 1 && fields != 2) return Local<Object>();
+    if (Object::Unwrap<CraneWrappable>(isolate, object, crane_tags::kCraneWrappableRange)) return Local<Object>();
+    Local<Data> field = object->GetInternalField(0);
+    if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsObject()) return Local<Object>();
+    return field.As<Value>().As<Object>();
+}
+
 /// The object behind `object` that holds a platform object's fields: itself,
 /// or - for one of Crane's own proxies - its target. Empty for a proxy a
 /// script made, or a revoked one: no platform object is behind it.
@@ -7421,6 +7479,21 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
               "the young-generation EmbedderRootsHandler contract was read from V8 15.7.112.43: re-read "
               "TracedHandles::ProcessWeakYoungObjects / TryResetRoot before upgrading");
 
+/// The number of the hold cell a kept held object carries in its second field
+/// (v8_FunctionCallbackInfo_ReturnKept), read from the object where it is: the
+/// one caller is inside a collection, which is no time to make a handle.
+static uint32_t keptCellNumber(const TracedReference<Object>& kept) {
+    using I = v8::internal::Internals;
+    const v8::internal::Address object = **reinterpret_cast<const v8::internal::Address* const*>(&kept);
+    const int field = I::kJSAPIObjectWithEmbedderSlotsHeaderSize + I::kEmbedderDataSlotSize;
+#ifdef V8_COMPRESS_POINTERS
+    const v8::internal::Address smi = I::ReadRawField<uint32_t>(object, field);
+#else
+    const v8::internal::Address smi = I::ReadRawField<v8::internal::Address>(object, field);
+#endif
+    return static_cast<uint32_t>(I::SmiValue(smi));
+}
+
 class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
  public:
     /// Made on the isolate's own thread, right after Isolate::Initialize
@@ -7443,7 +7516,11 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // of either (Blink's ToAnyScriptWrappable, the same read; the dying
         // wrapper's CppHeap pointer still reads it), and the anchor says which.
         CraneWrappable* found = Object::Unwrap<CraneWrappable>(isolate_, traced, crane_tags::kDroppableAnchorRange);
-        if (found && namesCell(found)) {
+        if (!found) {
+            resetKeptObject(traced);
+            return;
+        }
+        if (namesCell(found)) {
             resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
             return;
         }
@@ -7503,6 +7580,23 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         uintptr_t word;
         memcpy(&word, reinterpret_cast<const char*>(anchor) + kPlatformAnchorLinkOffset, sizeof word);
         return word & PlatformAnchor::kCellBits;
+    }
+
+    /// ResetRoot for a kept held object (held_objects.zig, `element.style`):
+    /// the one droppable reference to an object with no anchor. The cell of the
+    /// hold slab that holds it - its number is the object's second field - is
+    /// emptied, which frees the TracedNode, and stays its element's, for the
+    /// next one. Nothing else is touched: the object's first field, its
+    /// element's wrapper, may have been moved by this very collection, and is
+    /// not read.
+    void resetKeptObject(const TracedReference<Object>& traced) {
+        IsolateData* record = isolateData(isolate_);
+        HoldCell* cell = record && record->holds ? record->holds->numberedCell(keptCellNumber(traced)) : nullptr;
+        if (!cell || !(cell->ref == traced)) {
+            fprintf(stderr, "v8_wrapper: ResetRoot for an object with no anchor that no hold cell names\n");
+            abort();
+        }
+        cell->ref.Reset();
     }
 
     /// ResetRoot for a non-node platform object's wrapper (lane wrap1 b3):
@@ -14846,6 +14940,97 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
     NODE_ANCHOR_IN_FRAME(info->GetIsolate());
     NodeAnchor* anchor = nodeAnchorOf(info->GetIsolate(), receiver.As<Object>());
     return anchor ? anchor->slot_ : nullptr;
+}
+
+/// The slot of the node that the held object `object` is of, or null
+/// (heldNodeWrapper).
+static void* heldNodeSlot(Isolate* isolate, Local<Object> object) {
+    Local<Object> wrapper = heldNodeWrapper(isolate, object);
+    if (wrapper.IsEmpty()) return nullptr;
+    NODE_ANCHOR_IN_FRAME(isolate);
+    NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper);
+    return anchor ? anchor->slot_ : nullptr;
+}
+
+/// `heldNodeSlot` of the object at `address`, and whether it is a kept one:
+/// v8_layout.zig's comparison (heldOf). Debug builds only.
+void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, bool* kept) {
+    uintptr_t* slot = &address;
+    Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
+    void* of = heldNodeSlot(isolate, object);
+    *kept = of && object->InternalFieldCount() == 2;
+    return of;
+}
+
+/// The instance of the node that `object`, a held object, is of, for a caller
+/// that has a handle; null for any other object.
+static void* heldInstanceOf(Isolate* isolate, Local<Object> object) {
+    void* slot = heldNodeSlot(isolate, object);
+    IsolateData* record = slot ? isolateData(isolate) : nullptr;
+    return record && record->node_wrapper_instance ? record->node_wrapper_instance(slot) : nullptr;
+}
+void* v8_Object_HeldInstance(Isolate* isolate, Global<Object>* object) {
+    HandleScope scope(isolate);
+    return heldInstanceOf(isolate, object->Get(isolate));
+}
+/// `v8_Object_HeldInstance` of an interceptor's holder, in V8's callback
+/// scope.
+void* v8_PropertyCallbackInfo_HolderHeldInstance(const PropertyCallbackInfo<Value>* info) {
+    return heldInstanceOf(info->GetIsolate(), info->Holder());
+}
+
+/// A new held object (held_objects.zig), which the call returns: a copy of its
+/// realm's prepared one (preparedObject), whose one field keeps the call's
+/// argument `argument` - the wrapper of the platform object it is of. V8's
+/// callback scope holds the two Locals; nothing else is made.
+void v8_FunctionCallbackInfo_ReturnHeld(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, int argument) {
+    Isolate* isolate = info->GetIsolate();
+    Local<Object> made = prepared->Get(isolate)->Clone(isolate);
+    made->SetInternalField(0, (*info)[argument]);
+    info->GetReturnValue().Set(made);
+}
+
+/// The call returns the held object its `this` - a node's wrapper - keeps from
+/// here (held_objects.zig "Kept objects"): a new one of `prepared`'s kind, held
+/// by `cell`, the hold the node has for it, empty now, or by a new one. The
+/// hold is droppable: V8 may take the object in a young collection when nothing
+/// reaches it and script cannot tell it from the next one (THE HOLD SLAB,
+/// above IsolateData). Returns the cell, the node's to trace (v8_Tracer_
+/// TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing returned,
+/// without memory for one.
+void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell) {
+    Isolate* isolate = info->GetIsolate();
+    HoldCell* hold = static_cast<HoldCell*>(cell);
+    if (!hold) hold = holdSlabOf(isolate)->take();
+    if (!hold) return nullptr;
+    Local<Object> made = prepared->Get(isolate)->Clone(isolate);
+    made->SetInternalField(0, info->This());
+    made->SetInternalField(1, Integer::NewFromUnsigned(isolate, HoldSlab::numberOf(hold)));
+    hold->ref.Reset(isolate, made.As<Value>(), TracedReference<Value>::IsDroppable{});
+    info->GetReturnValue().Set(made);
+    return hold;
+}
+
+/// `v8_FunctionCallbackInfo_ReturnHeld` when the call runs in the context
+/// `realm` and its `this` is that context's global
+/// (v8_FunctionCallbackInfo_CurrentGlobalEntry's rule, for a realm the caller
+/// has: the entry itself is not read). False, and nothing returned, for any
+/// other call.
+bool v8_FunctionCallbackInfo_ReturnHeldInRealm(const FunctionCallbackInfo<Value>* info, Global<Context>* realm, Global<Object>* prepared, int argument) {
+    Isolate* isolate = info->GetIsolate();
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty() || context != realm->Get(isolate) || info->This() != context->Global()) return false;
+    v8_FunctionCallbackInfo_ReturnHeld(info, prepared, argument);
+    return true;
+}
+
+/// `v8_FunctionCallbackInfo_ReturnHeld`'s object, by a handle, of the platform
+/// object whose wrapper `wrapper` is. OWNED.
+Global<Object>* v8_Object_NewHeld(Isolate* isolate, Global<Object>* prepared, Global<Object>* wrapper) {
+    HandleScope scope(isolate);
+    Local<Object> made = prepared->Get(isolate)->Clone(isolate);
+    made->SetInternalField(0, wrapper->Get(isolate));
+    return trackHandle(new Global<Object>(isolate, made));
 }
 
 /// The wrapper slot of the node whose own wrapper `address` is - an object's
@@ -28147,6 +28332,9 @@ public:
         // Any anchor: a node's, another platform object's, a realm's global's.
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
+        // A held object (held_objects.zig) has none; the prepared one's field
+        // is empty.
+        if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;
         IsolateData* record = isolateData(isolate_);
         if (!record) return true;
         // HasInstance, not IsLeafTemplateForApiObject: V8 answers that one
