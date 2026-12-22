@@ -89,6 +89,9 @@ pub const Steps = struct {
     insertion: ?Insertion = null,
     removing: ?Removing = null,
     children_changed: ?ChildrenChanged = null,
+    /// How often `children_changed` runs for a parent "clone a node" gives its children: said by
+    /// every level that declares those steps, or it does not compile.
+    children_changed_in_clone: ?InClone = null,
     post_connection: ?PostConnection = null,
     moving: ?Moving = null,
     cloning: ?Cloning = null,
@@ -105,7 +108,15 @@ pub const Steps = struct {
     pub fn compose(comptime levels: []const Steps) Steps {
         comptime {
             var out: Steps = .{};
+            for (levels) |level| {
+                if ((level.children_changed == null) != (level.children_changed_in_clone == null))
+                    @compileError("node_steps: a kind that declares children_changed says how often a clone runs it (children_changed_in_clone), and only such a kind does");
+                if (level.children_changed_in_clone) |often| {
+                    if (out.children_changed_in_clone != .each_insertion) out.children_changed_in_clone = often;
+                }
+            }
             for (@typeInfo(Steps).@"struct".field_names) |name| {
+                if (std.mem.eql(u8, name, "children_changed_in_clone")) continue;
                 var list: []const @typeInfo(@FieldType(Steps, name)).optional.child = &.{};
                 for (levels) |level| {
                     if (@field(level, name)) |f| list = list ++ .{f};
@@ -118,6 +129,51 @@ pub const Steps = struct {
             }
             return out;
         }
+    }
+};
+
+/// How often a kind's children changed steps run for a parent whose children "clone a node" copies
+/// ([ruling ins653-35], item 3). DOM "clone a node" step 5 appends each child's copy, and each
+/// append runs them (DOM "insert" step 9). Every kind there is runs them on a copy no document
+/// holds and no script has seen, which is to say: they find nothing to do, or the last run finds
+/// what all of them together would have left.
+pub const InClone = enum {
+    /// Once, after the last child: the result is what one run per child leaves. WebKit does this
+    /// for every parent (ContainerNode::cloneChildNodesImpl: one childrenChanged with
+    /// makeChildChangeForCloneInsertion, after all the children are linked). It is no departure
+    /// from the DOM Standard, since nothing can tell: the kind's own test holds it to that
+    /// (tests/dom/ins653_clone_core_test.zig).
+    once,
+    /// After each child, as the standard has it: a kind whose result would differ.
+    each_insertion,
+};
+
+/// What "clone a node" asks of a copy's kind and of its parent's (dom.node_copy, dom.mutation
+/// DetachedCopies): which of its declared steps can have something to do for a copy no document
+/// holds. Known at compile time for a copy made from its source (`InterfaceKind.traits`).
+pub const CopyTraits = packed struct(u8) {
+    /// The kind has cloning steps: "create an element" makes its copies.
+    cloning: bool = false,
+    /// It has insertion steps: its copies are appended with them.
+    insertion: bool = false,
+    /// It has steps for a child's insertion, or children changed steps for each one: its
+    /// children's copies are appended with them.
+    child_insertion: bool = false,
+    /// It has children changed steps that a clone runs once (`InClone.once`).
+    children_changed: bool = false,
+    /// It has attribute change steps.
+    attribute_changed: bool = false,
+    _: u3 = 0,
+
+    pub fn of(steps: ?*const Steps) CopyTraits {
+        const own = steps orelse return .{};
+        return .{
+            .cloning = own.cloning != null,
+            .insertion = own.insertion != null,
+            .child_insertion = own.child_insertion != null or own.children_changed_in_clone == .each_insertion,
+            .children_changed = own.children_changed_in_clone == .once,
+            .attribute_changed = own.attribute_changed != null,
+        };
     }
 };
 
@@ -917,6 +973,22 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     };
     try runPhaseTry(&lists.after, generic.after, .{ node, copy, subtree });
     if (auditingNow()) try auditCloning(node, copy, subtree, base, lists, facts);
+}
+
+/// Whether a generic children changed step may be for some element or fragment that no document
+/// holds, in the document `node` is in: what a clone asks once, to run step 9 of its copies'
+/// insertions for the kinds that declare such steps alone (dom.mutation DetachedCopies).
+pub fn childrenChangedMayActDetached(node: *const NodeBase) bool {
+    const most = ofDocument(node) | Facts.element | Facts.nonce | Facts.attributes | Facts.named;
+    return !generic_children_changed.read().steps(most).none();
+}
+
+/// Whether a generic cloning step may be for some element or Text with no rare data in the document
+/// `node` is, or is in: what a clone asks once, to run step 3 for its other sources alone
+/// (dom.node_copy).
+pub fn cloningMayActOnPlain(node: *const NodeBase) bool {
+    const most = ofDocument(node) | Facts.element | Facts.connected | Facts.attributes | Facts.named;
+    return !generic_cloning.read().steps(most).none();
 }
 
 // ============================================================================
