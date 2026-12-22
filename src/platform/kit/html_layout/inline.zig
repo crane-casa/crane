@@ -244,6 +244,10 @@ const Line = struct {
     height: f64 = 0,
     baseline: f64 = 0,
     visible: bool = false,
+    /// Where the next line starts at the earliest, below the container's
+    /// content box's top: the bottom of the floats the <br> ending this line
+    /// clears (`Breaker.cleared`); 0 for any other line.
+    clear_to: f64 = 0,
 };
 
 /// Lay out block container `index`'s inline content in `width`: its line
@@ -332,6 +336,10 @@ pub fn layout(ctx: *block.Context, index: Index, width: f64, available: block.Av
             if (result.first_baseline == null) result.first_baseline = line.top + line.baseline;
         }
         _ = line_index;
+        // A <br clear> ends the line's extent below the floats it names: the
+        // next line starts there, and a last one makes the container contain
+        // them.
+        y = @max(y, line.clear_to);
         try place(ctx, scratch, index, pieces, line, &open);
     }
     result.height = y;
@@ -445,6 +453,26 @@ const Breaker = struct {
         return .{ l - x0, @max(l - x0, r - x0) };
     }
 
+    /// Where the line after `piece`, which ends a line, starts at the
+    /// earliest, below the container's content box's top: HTML 15.3.4 maps
+    /// <br clear> to `clear`, and CSS 2 9.5.2's note has an implementation
+    /// that takes `clear` on an inline element move the next line box below
+    /// the floats it names (those placed so far). 0 for any other piece.
+    /// All three browsers do it after the <br>'s line, and a last <br> makes
+    /// its block contain the floats: Blink's InlineLayoutAlgorithm::
+    /// AddAnyClearanceAfterLine, Gecko's nsBlockFrame::PlaceLine
+    /// (nsLineBox::FloatClearTypeAfter), WebKit's InlineFormattingUtils::
+    /// logicalTopForNextLine. Blink reads the line's last item only, so a
+    /// <br clear> that ends an inline box (`<b>x<br clear=all></b>`) clears
+    /// nothing in Chrome; it does in Firefox and Safari, and here.
+    fn cleared(self: *const Breaker, piece: *const Piece) f64 {
+        if (piece.kind != .forced_break) return 0;
+        const box = self.ctx.tree.get(piece.box);
+        if (box.kind != .line_break or box.style.clear == .none) return 0;
+        const floats = self.available.floats orelse return 0;
+        return (floats.clearance(box.style.clear) orelse return 0) - self.available.bfc_y;
+    }
+
     fn breakLines(self: *Breaker, pieces: []Piece, lines: *std.ArrayList(Line), indent: f64) Allocator.Error!void {
         var start: usize = 0;
         var first = true;
@@ -533,10 +561,11 @@ const Breaker = struct {
                 p.x = w;
                 if (!p.skipped and p.kind != .forced_break) w += p.width;
             }
-            try lines.append(self.allocator, .{ .start = start, .end = end, .width = w, .left = band_left, .room = band_right - band_left });
+            const clear_to = @max(0, self.cleared(&pieces[end - 1]));
+            try lines.append(self.allocator, .{ .start = start, .end = end, .width = w, .left = band_left, .room = band_right - band_left, .clear_to = clear_to });
             start = end;
             first = false;
-            y += self.line_estimate;
+            y = @max(y + self.line_estimate, clear_to);
         }
     }
 };
