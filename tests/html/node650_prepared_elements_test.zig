@@ -40,12 +40,12 @@ test "node650: the names a document prepares elements of are those whose State a
         if (comptime plainInterface(name) != null) prepared += 1 else std.debug.print("made by the steps each time: {s}\n", .{name});
     }
     // Every element with nothing of its own, and those with a [SameObject] child not made yet (an anchor's relList) or a
-    // state made on first use (a table's rows).
-    inline for (.{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "h6", "section", "article", "nav", "main", "header", "footer", "label", "pre", "code", "br", "hr", "table", "thead", "tbody", "tr", "td", "th", "dl", "dt", "dd", "time" }) |name| {
+    // state made on first use, in the State (a table's rows) or a block of its own (a button's validity).
+    inline for (.{ "button", "select", "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "h6", "section", "article", "nav", "main", "header", "footer", "label", "pre", "code", "br", "hr", "table", "thead", "tbody", "tr", "td", "th", "dl", "dt", "dd", "time" }) |name| {
         try testing.expect(comptime plainInterface(name) != null);
     }
     // And none with a value, contents, a load or a tree of its own.
-    inline for (.{ "input", "textarea", "select", "form", "img", "iframe", "script", "style", "link", "template", "canvas", "video", "dialog", "object" }) |name| {
+    inline for (.{ "input", "textarea", "option", "form", "img", "iframe", "script", "style", "link", "template", "canvas", "video", "dialog", "object" }) |name| {
         try testing.expect(comptime plainInterface(name) == null);
     }
     try testing.expect(prepared >= 80);
@@ -177,6 +177,16 @@ fn onlyAsMade() !void {
         errdefer std.debug.print("taken after: {s}\n", .{change});
         try testing.expect(!dom.plain_teardown.isAsMade(node));
     }
+    // Nor one whose own state is made: a button as it is made is a pattern, and asked for its validity it is none.
+    const button = comptime plainInterface("button").?;
+    const control = try creation.createKnownHtml(document, button, "button");
+    defer dom.node_creation.destroyUninserted(control);
+    try testing.expect(dom.plain_teardown.isAsMade(dom.node_base.ofState(control.state)));
+    for ([_][]const u8{ "validity", "labels" }) |attribute| for ([_][]const u8{ "button", "select" }) |name| {
+        try page.run(try std.fmt.bufPrint(&source, "globalThis.node = document.createElement('{s}'); node.{s};", .{ name, attribute }));
+        errdefer std.debug.print("a {s} taken after its {s}\n", .{ name, attribute });
+        try testing.expect(!dom.plain_teardown.isAsMade(try page.node("node")));
+    };
     // Neither a text nor a type with more than its State.
     try testing.expect(!dom.plain_teardown.isAsMade(try page.node("globalThis.node = document.createTextNode('x'); node")));
     try testing.expect(!dom.plain_teardown.isAsMade(try page.node("globalThis.node = document.createElement('template'); node")));
