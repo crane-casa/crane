@@ -859,6 +859,10 @@ pub const StateReads = struct {
     any_hover: bool = false,
     any_active: bool = false,
     any_target: bool = false,
+    /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-4): the
+    /// complex selectors whose combinators the match walked in the easy loop
+    /// (`Matcher.matchCombinatorsEasy`); void in every other build.
+    easy_chains: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 };
 
 /// The :has() results of one extent in which no element's tree, attributes
@@ -1498,7 +1502,7 @@ pub const StyleMatcher = struct {
     /// [ruling sel667-1] B2c).
     pub inline fn matchesAfterSubject(self: *StyleMatcher, node: *NodeBase, complex: *const ComplexSelector) bool {
         if (debug_checks) invariant.assert(node.node_type == ELEMENT_NODE and !complex.is_relative, @src());
-        return self.matcher.matchCombinators(complex, 0, .{ .node = node }) == .matched;
+        return self.matcher.matchesFromSubject(complex, .{ .node = node });
     }
 
     /// Whether `complex` matches `element` - or, with `pseudo`, that
@@ -1896,6 +1900,13 @@ fn featurelessAllowsList(list: *const SelectorList) bool {
     return false;
 }
 
+/// `node`'s parent when it is an element; null at a tree's top (the easy
+/// combinator loop, `Matcher.matchCombinatorsEasy`).
+inline fn elementParent(node: *NodeBase) ?*NodeBase {
+    const parent = node.parent_node orelse return null;
+    return if (parent.node_type == ELEMENT_NODE) parent else null;
+}
+
 fn isShadowRoot(node: *NodeBase) bool {
     if (node.node_type != DOCUMENT_FRAGMENT_NODE) return false;
     const instance = instanceOf(node) orelse return false;
@@ -2267,7 +2278,7 @@ const Matcher = struct {
         const subject: Subject = .{ .node = node };
         if (!self.matchesCompoundData(subject, &complex.compound, data)) return false;
         if (complex.combinators.len == 0 and !complex.is_relative) return true;
-        return self.matchCombinators(complex, 0, subject) == .matched;
+        return self.matchesFromSubject(complex, subject);
     }
 
     /// "Match a selector against an element": any complex selector of the
@@ -2284,7 +2295,104 @@ const Matcher = struct {
         // combinator is walked.
         if (!self.matchesCompound(subject, &complex.compound)) return false;
         if (complex.combinators.len == 0 and !complex.is_relative) return true;
+        return self.matchesFromSubject(complex, subject);
+    }
+
+    /// The combinators of `complex` (and its anchor, for a relative one)
+    /// from `subject`, whose compound matched: the easy loop for easy
+    /// combinators (parser.BacktrackingInfo.easy_combinators), the general
+    /// walk otherwise.
+    inline fn matchesFromSubject(self: *const Matcher, complex: *const ComplexSelector, subject: Subject) bool {
+        if (complex.backtracking.easy_combinators and !subject.featureless) return self.matchCombinatorsEasy(complex, subject.node);
         return self.matchCombinators(complex, 0, subject) == .matched;
+    }
+
+    /// Selectors 4 17.3 for easy combinators (lane sel667, GitHub #667,
+    /// #689, [ruling sel667-9] R3-4): `matchCombinators`' walk in one loop,
+    /// with no recursion, result codes, featureless steps or state records -
+    /// Blink's EasySelectorChecker (core/css/easy_selector_checker.cc)
+    /// matches descendant and child combinators over simple compounds the
+    /// same way, beside its general SelectorChecker; WebKit compiles such
+    /// selectors (its CSS JIT), Stylo walks them in its general matcher.
+    ///
+    /// With descendant and child combinators only, a child step that fails
+    /// restarts at the closest descendant combinator before it, above the
+    /// element that combinator's compound matched (Stylo's
+    /// not_matched_restart_from_closest_descendant, `matchCombinators`);
+    /// running out of ancestors fails the selector (not_matched_globally).
+    /// A parent that is not an element - a document, a fragment, a shadow
+    /// root - ends the walk: the general walk's step there is a featureless
+    /// host or scoping document, which no easy compound matches
+    /// (`featurelessAllows`), and nothing is above it; a restart below it
+    /// climbs back to it with as many child steps or more. No easy compound
+    /// reads an element's state, so nothing is recorded. Debug builds walk
+    /// the general way too and fail on a difference.
+    fn matchCombinatorsEasy(self: *const Matcher, complex: *const ComplexSelector, subject: *NodeBase) bool {
+        const answer = self.easyWalk(complex, subject);
+        if (debug_checks) {
+            if (self.state_reads) |reads| reads.easy_chains += 1;
+            if (answer != (self.matchCombinators(complex, 0, .{ .node = subject }) == .matched))
+                invariant.fail(@src(), "the easy combinator loop answered otherwise than the general matcher");
+        }
+        return answer;
+    }
+
+    fn easyWalk(self: *const Matcher, complex: *const ComplexSelector, subject: *NodeBase) bool {
+        const pairs = complex.combinators;
+        var index: usize = 0;
+        var element = subject;
+        // The closest descendant combinator walked so far, and the element
+        // its compound matched: where a failed child step restarts.
+        var restart_index: usize = 0;
+        var restart_element: ?*NodeBase = null;
+        while (index < pairs.len) {
+            const pair = &pairs[index];
+            switch (pair.combinator) {
+                .Descendant => {
+                    var ancestor = element;
+                    while (true) {
+                        ancestor = elementParent(ancestor) orelse return false;
+                        if (self.matchesEasyCompound(ancestor, &pair.compound)) break;
+                    }
+                    restart_index = index;
+                    restart_element = ancestor;
+                    element = ancestor;
+                },
+                .Child => {
+                    const parent = elementParent(element) orelse return false;
+                    if (!self.matchesEasyCompound(parent, &pair.compound)) {
+                        element = restart_element orelse return false;
+                        index = restart_index;
+                        continue;
+                    }
+                    element = parent;
+                },
+                .NextSibling, .SubsequentSibling => invariant.fail(@src(), "easy combinators are descendant and child ones"),
+            }
+            index += 1;
+        }
+        return true;
+    }
+
+    /// An easy compound (parser's `easyCompound`: type, `*`, class and ID
+    /// selectors) against the element `node`.
+    inline fn matchesEasyCompound(self: *const Matcher, node: *NodeBase, compound: *const CompoundSelector) bool {
+        const simples = compound.simple_selectors;
+        // `*` alone matches every element, with no element data to read.
+        if (simples.len == 1 and simples[0] == .Universal) return true;
+        // The call's reader: the view straight from scalars (matchesCompound).
+        const data = if (self.reader) |reader| reader.viewOf(node) else (dataOf(node) orelse return false);
+        for (simples) |*simple| {
+            const ok = switch (simple.*) {
+                .Universal => true,
+                .Type => |*type_selector| self.matchesType(data, type_selector.tag_name, type_selector.lower_name, type_selector.namespace),
+                .Class => |*class| self.hasClass(data, class),
+                .Id => |*id| self.idIs(data, id.id),
+                else => invariant.fail(@src(), "an easy compound holds type, *, class and ID selectors"),
+            };
+            if (!ok) return false;
+        }
+        return true;
     }
 
     /// Selectors 4 17.3 "match a complex selector against an element", from
