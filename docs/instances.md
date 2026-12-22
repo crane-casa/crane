@@ -58,26 +58,12 @@ arena are views of it; an object's Browser is read from its address (`browser_he
 A Browser reserves its heap at start (`BrowserConfig.general_memory = .crane`, following the
 platform's `GeneralMemoryPolicy`; embedders may opt into `.host`); unit tests and the standalone
 scope reserve at first object. The window agent's event loop drives the task-scoped quarantine
-(512 KiB production, 8 MiB bug-finding; next paragraph) and idle span decommit (1 s for node/state spans, 200 ms
+(512 KiB production, 8 MiB bug-finding) and idle span decommit (1 s for node/state spans, 200 ms
 for general and satellite spans). Observability (batch C): `--memory-map` in `gc_bench`
 (`src/browser/memory_map.zig`), 4-partition columns in `gc_bench`, `standalone_heap_*` counters in
 the test runner, tooling `AllocObserver` / Darwin `malloc_logger` callouts (`-Dheap-alloc-log`, no
 `malloc_zone_t`), and lint ratchets (`lint-direct-allocator`, `lint-pointer-align`,
 `lint-page-allocator`).
-What the quarantine promises (`heap.Quarantine`, `heap.Engine.pass`; 2026-12-21, lane parse2, GitHub #679) of a
-pointer-bearing block - a State block, an `Instance` slot, a general objects block - freed on the window agent's
-thread inside a task:
-- It is held, issued to nobody, until the task ends if the task frees less than three quarters of the cap.
-- In a task that frees more, it is held for at least an eighth of the cap's later frees. A page that frees a block
-  and allocates at once to get it back never does.
-- After that it leaves at random, on its own draw (1 in 8 a pass), when what is held would pass seven eighths of the
-  cap. What is held never passes the cap.
-- Early: a block larger than seven eighths of the cap is not held; and with no memory left for the quarantine's own
-  list or marks, the cap wins over the wait.
-- A double free is caught at the call, held or let go, inside the task or after it. A write after free is caught when
-  the block is issued again.
-A held State block or `Instance` slot has no record of its own: its span's slot map says `quarantined`, and the
-quarantine lists the span once.
 B3's rest (2026-10-12, lane inst5): each Browser's browsing contexts are its own
 (`html.window.Navigables`, a BrowserScope side table; every context carries its list, lookups go
 through the realm - `dom.browser_state.navigablesOf` / `browsingContextOf` - and a Browser's end
