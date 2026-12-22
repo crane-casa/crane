@@ -427,6 +427,18 @@ pub const VTable = struct {
     /// anchor, and the walk for a node that holds nodes.
     trace_held_nodes: ?*const fn (*Instance, *@import("engine").Tracer) void = null,
 
+    /// This type's DOM steps - insertion, removing, children changed,
+    /// post-connection, moving and cloning (dom.node_steps.Steps) - composed
+    /// at comptime, base first, from every level of its State chain whose
+    /// impl's InternalState declares `pub const node_steps` (`nodeStepsOf`,
+    /// as `trace_held_nodes` is found); null - the default - for a type that
+    /// declares none: a div, a span, a Text. The DOM's insert and remove
+    /// algorithms read it once per node, the dispatch of Blink's virtual
+    /// Node::InsertedInto and WebKit's Node::insertionSteps (GitHub #653,
+    /// #676; lane ins653). Opaque here: runtime names no DOM type, and
+    /// dom.node_steps casts it.
+    node_steps: ?*const anyopaque = null,
+
     /// Cleanup function (called by GC finalizer)
     /// Points directly to the interface's deinit function
     /// Signature: fn(instance: *Instance) void

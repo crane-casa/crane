@@ -37,6 +37,10 @@ pub const ImplError = error{
 /// final sweep releases the navigable then (`deinit`), as the iframe's swept
 /// state does - a block of the arena once stayed behind (GH #411).
 pub const InternalState = struct {
+    /// The frame element's post-connection and removing steps, dispatched by
+    /// kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps };
+
     allocator: std.mem.Allocator,
     /// An html_core IFrameIntegration from the runtime arena, as every
     /// container's content navigable is (dom.navigables.releaseContentNavigable
@@ -73,9 +77,6 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // The frame HTML element post-connection steps and removing steps.
-    dom.mutation.registerPostConnectionStepsCallback(&postConnectionSteps) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
     // "Whenever a frame element with a non-null content navigable has its
     // src attribute set, changed, or removed".
     dom.attribute_change_steps.install("frame", &attributeChangeSteps);
@@ -136,29 +137,31 @@ fn frameOf(node: *dom.NodeBase) ?*runtime.Instance {
 }
 
 /// The frame HTML element post-connection steps, given `node`.
-fn postConnectionSteps(node: *dom.NodeBase) void {
-    const element = frameOf(node) orelse return;
-    if (!(interfaces.Node.get_isConnected(element) catch false)) return;
+fn postConnectionSteps(node: *dom.NodeBase) bool {
+    const element = frameOf(node) orelse return false;
+    if (!(interfaces.Node.get_isConnected(element) catch false)) return false;
     // Step 1: "If insertedNode's node document's browsing context is null,
     // then return."
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    if ((interfaces.Document.get_defaultView(document) catch null) == null) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    if ((interfaces.Document.get_defaultView(document) catch null) == null) return false;
     // Step 2: "Create a new child navigable for insertedNode."
-    const integration = createChildNavigable(element) orelse return;
+    const integration = createChildNavigable(element) orelse return true;
     // Step 3: "Process the frame attributes for insertedNode, with
     // initialInsertion set to true."
     dom.navigables.processFrameAttributes(element, integration, true);
+    return true;
 }
 
 /// The frame HTML element removing steps: "destroy a child navigable given
 /// removedNode".
-fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     _ = old_parent;
-    const element = frameOf(node) orelse return;
-    const internal = getInternal(element) orelse return;
-    const integration = internal.integration orelse return;
-    if (integration.state == .discarded or integration.browsing_context == null) return;
+    const element = frameOf(node) orelse return false;
+    const internal = getInternal(element) orelse return false;
+    const integration = internal.integration orelse return false;
+    if (integration.state == .discarded or integration.browsing_context == null) return false;
     dom.navigables.destroyChildNavigable(element, integration);
+    return true;
 }
 
 /// "Whenever a frame element with a non-null content navigable has its src

@@ -35,7 +35,15 @@ pub fn install(steps: Steps) void {
 }
 
 /// "Clone a node" step 3.
+/// "Clone a node" step 3: the steps installed without a kind, then the node's kind's and the
+/// generic ones (dom.node_steps; lane ins653).
 pub fn run(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) !void {
+    try runInstalled(node, copy, subtree);
+    try @import("node_steps.zig").runCloning(node, copy, subtree);
+}
+
+/// The steps installed here, in installation order.
+fn runInstalled(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) !void {
     for (installed.read().slice()) |steps| try steps(node, copy, subtree);
 }
 
@@ -62,10 +70,11 @@ test "every installed set runs once per clone, in installation order" {
     install(&Record.first);
     try std.testing.expectEqual(@as(usize, 2), installed.get().len);
 
-    // Never dereferenced: the recorded steps ignore both instances.
+    // Never dereferenced: the recorded steps ignore both instances (the kinds' steps, which
+    // read them, are dom.node_steps', tested with real nodes in tests/dom/ins653_node_steps_test.zig).
     var node: runtime.Instance = undefined;
     var copy: runtime.Instance = undefined;
-    try run(&node, &copy, true);
+    try runInstalled(&node, &copy, true);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, Record.calls[0..Record.len]);
     try std.testing.expect(Record.last_subtree);
 }

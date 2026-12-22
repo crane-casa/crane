@@ -24,6 +24,10 @@ pub const ImplError = error{ NotImplemented, InvalidStateError, OutOfMemory };
 
 /// Lazy state with both exits: generated destruction and the orphan sweep.
 pub const InternalState = struct {
+    /// The dialog's insertion and removing steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps };
+
     allocator: std.mem.Allocator,
     owner: KeptInstance,
     return_value: runtime.DOMString = .empty,
@@ -105,12 +109,6 @@ fn internalState(instance: *Instance) !*InternalState {
 /// Install the dialog's non-IDL algorithms once at process startup.
 pub fn installHooks() void {
     dom.dialog.install(.{ .show_modal = &showModal, .close = &closeDialog, .request_close = &requestCloseDialog, .inert = &modalInertness, .release_saved_nodes = &releaseSavedNodes });
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch |err| {
-        log.warn("dialog removing steps not registered: {}", .{err});
-    };
-    dom.mutation.registerInsertionStepsCallback(&insertionSteps) catch |err| {
-        log.warn("dialog insertion steps not registered: {}", .{err});
-    };
     dom.attribute_change_steps.install("dialog", &attributeChangeSteps);
     States.installSweep();
 }
@@ -311,15 +309,17 @@ fn attributeChangeSteps(element: *Instance, local_name: []const u8, old_value: ?
 }
 
 /// The dialog's HTML element insertion steps.
-fn insertionSteps(node: *dom.NodeBase) void {
-    if (node.node_type != 1) return;
-    const subject: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    if (subject.stateAs(State) == null) return;
+fn insertionSteps(node: *dom.NodeBase) bool {
+    if (node.node_type != 1) return false;
+    const subject: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    if (subject.stateAs(State) == null) return false;
     // 1. If insertedNode's node document is not fully active, then return.
-    if (!fullyActiveDocument(subject)) return;
+    if (!fullyActiveDocument(subject)) return false;
     // 2. If insertedNode has an open attribute and is connected, then run
     // the dialog setup steps given insertedNode.
-    if (hasOpen(subject) and (interfaces.Node.get_isConnected(subject) catch false)) setupSteps(subject);
+    if (!hasOpen(subject) or !(interfaces.Node.get_isConnected(subject) catch false)) return false;
+    setupSteps(subject);
+    return true;
 }
 
 /// DOM "fire an event" named `event_type` at `dialog`: whether it was not
@@ -609,20 +609,22 @@ fn dialogFocusingSteps(subject: *Instance) void {
 }
 
 /// HTML removing steps: modal state is cleared even without an open attr.
-fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    if (node.node_type != 1) return;
-    const subject: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    if (subject.stateAs(State) == null) return;
+fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    if (node.node_type != 1) return false;
+    const subject: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    if (subject.stateAs(State) == null) return false;
     // Step 1: if removedNode has an open attribute, run the dialog cleanup
     // steps given it.
-    if (hasOpen(subject)) cleanupSteps(subject);
+    const cleaned = hasOpen(subject);
+    if (cleaned) cleanupSteps(subject);
     // Steps 2–3 remove modal membership without closing or restoring focus.
-    const layer = (dom.top_layer.ofElement(subject, false) catch null) orelse return;
+    const layer = (dom.top_layer.ofElement(subject, false) catch null) orelse return cleaned;
     // Q47 addendum: release the pending node even after an earlier close,
     // but preserve the gesture mismatch with a non-owning removed marker.
     layer.removeDialogPointerdownTarget(subject);
     if (layer.findModal(subject)) |entry| layer.remove(entry.id);
     layer.removePendingRemovalsFor(subject, true);
+    return true;
 }
 
 /// HTML 6.3.1: only the topmost modal's flat-tree subtree escapes blocking.

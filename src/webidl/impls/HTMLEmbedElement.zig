@@ -31,6 +31,10 @@ pub const ImplError = error{
 /// record then (`deinit`). A block of the arena, and the record, once
 /// stayed behind for such an orphan (GH #411).
 pub const InternalState = struct {
+    /// The embed element's post-connection and removing steps, dispatched by
+    /// kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps };
+
     content: *embedded_content.Content,
 
     pub const embedded_in_state = true;
@@ -59,10 +63,6 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // Becoming potentially active - inserted into a document - and leaving
-    // it.
-    dom.mutation.registerPostConnectionStepsCallback(&postConnectionSteps) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
     // "Has its src attribute set, changed, or removed or its type attribute
     // set, changed, or removed".
     dom.attribute_change_steps.install("embed", &attributeChangeSteps);
@@ -121,16 +121,18 @@ fn embedOf(node: *dom.NodeBase) ?*InternalState {
     return getInternal(@ptrCast(@alignCast(ptr)));
 }
 
-fn postConnectionSteps(node: *dom.NodeBase) void {
-    const internal = embedOf(node) orelse return;
-    if (!(interfaces.Node.get_isConnected(internal.content.element) catch false)) return;
+fn postConnectionSteps(node: *dom.NodeBase) bool {
+    const internal = embedOf(node) orelse return false;
+    if (!(interfaces.Node.get_isConnected(internal.content.element) catch false)) return false;
     embedded_content.inserted(internal.content);
+    return true;
 }
 
-fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     _ = old_parent;
-    const internal = embedOf(node) orelse return;
+    const internal = embedOf(node) orelse return false;
     embedded_content.removed(internal.content);
+    return true;
 }
 
 fn attributeChangeSteps(

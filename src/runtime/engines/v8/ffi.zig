@@ -1072,6 +1072,39 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): the tests'
+/// engaged count. 0 for a null
+/// isolate or one the adapter did not make.
+pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one the adapter did not make.
+pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+
+/// One member's value for v8_Object_NewDictionary (v8_wrapper.cpp
+/// CraneDictionaryValue): `kind` 0 undefined, 1 null, 2 boolean, 3 number, 4
+/// `handle` (BORROWED).
+pub const DictionaryValue = extern struct {
+    kind: u32,
+    boolean: u32 = 0,
+    number: f64 = 0,
+    handle: ?*Value = null,
+};
+
+/// One member's name, UTF-8 (v8_wrapper.cpp CraneDictionaryName).
+pub const DictionaryName = extern struct {
+    ptr: [*]const u8,
+    len: usize,
+};
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`, from the isolate's DictionaryTemplate for that
+/// name list (lane str652): a new Global the caller owns, or null when the
+/// list is not one it takes (more than 8 names, a repeated, empty, long or
+/// index-like name) or the isolate keeps templates for 64 lists already -
+/// the caller's generic path then makes it.
+pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
@@ -1617,6 +1650,12 @@ pub extern fn v8_Value_Uint32Value(value: *Value, context: *Context) u32;
 pub extern fn v8_Value_IntegerValue(value: *Value, context: *Context) i64;
 pub extern fn v8_Value_ToString(value: *Value, context: *Context) ?*String;
 pub extern fn v8_Value_StrictEquals(value1: *Value, value2: *Value) bool;
+/// Lane evt657 (GitHub #657): whether two handles - a Global or a traced
+/// hold's cell, read alike - hold the same object: 1 the same, 0 two
+/// different objects, -1 not two objects (or an empty handle), which the
+/// caller answers another way. A HandleScope of its own on `isolate`, which
+/// must be current; no context needed, no handle made for the caller.
+pub extern fn v8_Value_SameObject(isolate: *Isolate, a: *Value, b: *Value) c_int;
 pub extern fn v8_Value_Dispose(value: *Value) void;
 
 // Name Functions
@@ -2299,12 +2338,12 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 
 /// WebIDL "react to" `promise`: `callback(data, value, rejected)` runs exactly
 /// once, when the promise settles - unless the reaction was disarmed first
-/// (`v8_Array_ClearElement(holder, reaction_data_slot)`). False (and no call,
-/// ever) if `promise` is not a promise. The derived promise is marked
-/// handled. `holder_out` receives the reaction's holder - the array both
-/// reaction functions share as their [[data]], `data` in slot
-/// `reaction_data_slot` - as a new STRONG Global the caller owns (weaken or
-/// dispose it: strong, it keeps the realm alive).
+/// (`v8_Reaction_Disarm(holder)`). False (and no call, ever) if `promise` is
+/// not a promise. The derived promise is marked handled. `holder_out`
+/// receives the reaction's holder - the [[data]] of its one function, both
+/// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
+/// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
+/// realm alive). The steps run in `context`'s realm.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
@@ -2313,9 +2352,11 @@ pub extern fn v8_Promise_React(
     holder_out: *?*Value,
 ) bool;
 
-/// The slot of a reaction's holder that carries its `data` (v8_wrapper.cpp
-/// `kReactionData`).
-pub const reaction_data_slot: u32 = 0;
+/// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
+/// function - another realm's promise settling after the reaction's realm
+/// ended - does nothing. An empty handle is left alone. No script, no
+/// checkpoint.
+pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 
 /// `array[index] = undefined` in the array's own creation context: how a
 /// reaction's holder or an asynchronous iterator's state is disarmed. `array`
@@ -3106,6 +3147,38 @@ pub extern fn v8_Isolate_SetAllowAtomicsWait(isolate: *Isolate, allow: bool) voi
 /// Write a heap snapshot of `isolate` to `path` as DevTools JSON. Diagnosis
 /// only: it walks the whole heap.
 pub extern fn v8_Debug_WriteHeapSnapshot(isolate: *Isolate, path: [*:0]const u8) bool;
+
+/// How many private symbols `isolate`'s API registry holds (the table
+/// Private::ForApi registers each name in, which V8 never prunes), read from
+/// a heap snapshot; -1 when the snapshot names no such root. Diagnosis and
+/// tests only: it walks the whole heap, collecting first (GitHub #693).
+pub extern fn v8_Debug_ApiPrivateSymbolCount(isolate: *Isolate) i64;
+
+// ============================================================================
+// Isolated worlds' per-realm entries (lane wld693, GitHub #693)
+// ============================================================================
+
+/// The kinds of edge a realm hangs on another realm's object, each under one
+/// fixed private key whose name lives in v8_wrapper.cpp (CraneRealmEntryKind)
+/// - no name crosses the FFI - with one entry per realm in its value, found
+/// by the entry's creation context (protocol_worlds.zig).
+pub const RealmEntryKind = enum(c_int) {
+    /// On an object's wrapper in its relevant realm: its wrapper in each
+    /// other realm of its page ("crane:world:wrappers").
+    world_wrappers = 0,
+    /// On a promise or a FrozenArray's array: the promise or frozen array
+    /// each world realm reads for it ("crane:world-mirrors").
+    world_mirrors = 1,
+};
+/// `holder`'s entry of `kind` made in `realm`, OWNED; null when none.
+pub extern fn v8_Object_RealmEntryGet(holder: *Value, kind: RealmEntryKind, realm: *Context) ?*Value;
+/// `value` (an object) becomes `holder`'s entry of `kind` for the realm it
+/// was made in: added, or in place of that realm's entry. An edge, never a
+/// root; the list is made in `holder`'s creation context.
+pub extern fn v8_Object_RealmEntrySet(holder: *Value, kind: RealmEntryKind, value: *Value) void;
+/// `holder`'s entries of `kind` made in `realm` are taken off; the private
+/// property goes with the last of them.
+pub extern fn v8_Object_RealmEntryDelete(holder: *Value, kind: RealmEntryKind, realm: *Context) void;
 
 /// Set the microtasks policy for the isolate
 pub extern fn v8_Isolate_SetMicrotasksPolicy(isolate: *Isolate, policy: c_int) void;
@@ -4458,6 +4531,38 @@ pub extern fn v8_Value_ToObject(context: *Context, value: *Value) ?*Value;
 /// value that is not an Error carries no position of its own.
 pub extern fn v8_Function_CallCatchingWithSite(context: *Context, function: *Value, recv: ?*Value, argc: c_int, argv: ?[*]const *Value, threw: *bool, site: *?*V8ErrorInfo) ?*Value;
 
+// ---- lane evt657 (GitHub #665, #657): a callback invoked by one call into V8 ----
+/// The Crane id of the context `value` (a callback's object) was created in,
+/// with no handle made; 0 for an empty handle, no object, or no creation
+/// context. `is_function`: whether it is callable. `isolate` must be current.
+pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function: *bool) usize;
+/// The Crane id of `value`'s function realm (GetFunctionRealm through bound
+/// functions and proxies), with no handle made; 0 for none, `revoked_proxy`
+/// for a revoked proxy on the way. `isolate` must be current.
+pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
+/// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
+pub const CallbackCall = extern struct {
+    isolate: *Isolate,
+    callable: *Value,
+    incumbent: ?*Context = null,
+    receiver: ?*Value = null,
+    argv: [*]const *Value,
+    argc: i32 = 0,
+    op_len: i32 = 0,
+    op: [*]const u8 = "",
+    data: ?*anyopaque = null,
+    record_function: ?*const fn (?*anyopaque, *Value) callconv(.c) void = null,
+    clean_up: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    want_result: i32 = 0,
+    status: i32 = -1,
+    value: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+};
+/// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
+/// realm entered, `incumbent` the backup incumbent, Get of `op` for an object
+/// that is not callable, Call - `clean_up` after the Get and after the call.
+pub extern fn v8_Callback_Call(call: *CallbackCall) void;
+
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
     context: *Context,
@@ -4496,6 +4601,20 @@ pub extern fn v8_Object_DeletePrivateRef(holder: *Object, key: [*]const u8, key_
 /// owned Global), or null when there is none (the engine protocol's
 /// tracedValue). Needs an entered context.
 pub extern fn v8_Object_GetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int) ?*Value;
+/// Lane evt657 (GitHub #657): a private key kept for an agent's life - one per
+/// traced slot kind (protocol_tracing.TracedKeys) - a Global<Private> of
+/// Private::ForApi(`name`); null when it could not be made. Released by
+/// `v8_PrivateKey_Dispose`, on the agent's thread, before its isolate goes.
+pub const PrivateKey = opaque {};
+pub extern fn v8_PrivateKey_New(isolate: *Isolate, name: [*]const u8, name_len: c_int) ?*PrivateKey;
+pub extern fn v8_PrivateKey_Dispose(key: ?*PrivateKey) void;
+/// The value `v8_Object_SetPrivateRef` keeps on `holder` under `key` - the
+/// owner's wrapper, a Global or the wrapper cache's handle, BORROWED and read
+/// first - as an owned Global, read in `holder`'s own realm (its creation
+/// context, as tracedValue entered it): `status` 1 with the value, 0 none
+/// there (or a holder that is no object), -1 not read (no creation context:
+/// the caller reads the old way). `isolate` must be current.
+pub extern fn v8_Object_GetPrivateByKey(isolate: *Isolate, holder: *Value, key: *PrivateKey, status: *c_int) ?*Value;
 /// Keep `value` alive exactly as long as `holder` (an object - a detached
 /// realm's retained store, which its global's GlobalAnchor traces): appended
 /// to an array in a private property (`key`) of it - an edge, never a root.

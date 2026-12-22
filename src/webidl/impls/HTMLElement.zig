@@ -415,8 +415,9 @@ pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.width);
+    // Its size alone: no position or offsetParent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return rounded(size.offset.width);
 }
 
 /// Getter for offsetHeight (CSSOM View 7): as offsetWidth.
@@ -424,8 +425,9 @@ pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.height);
+    // Its size alone: no position or offsetParent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return rounded(size.offset.height);
 }
 
 /// A CSS px value as a long: rounded to the nearest, as Blink's
@@ -699,7 +701,7 @@ fn ensureInternals(instance: *runtime.Instance) !*runtime.Instance {
 
 pub fn installHooks() void {
     dom.attribute_change_steps.installForAttribute("http://www.w3.org/1999/xhtml", "popover", .{ .change = &@import("html").popover.attributeChanged });
-    dom.mutation.registerRemovingStepsCallback(&@import("html").popover.removingSteps) catch @panic("out of memory installing popover removal steps");
+    dom.node_steps.registerRemoving(.{ .run = &@import("html").popover.removingSteps, .filter = .{ .elements = true, .connected = true }, .phase = .after_kind });
     // Its states left at its Browser's end (Browser.deinit).
     @import("dom").teardown_sweeps.install(.html_elements, &sweepRemaining);
     @import("dom").html_pseudo_classes.install(.{ .matches = &@import("html").pseudo_classes.matches, .popover_showing = &popoverShowing });

@@ -369,6 +369,12 @@ pub const DocumentParser = struct {
         self.input_stream.attach(&self.tokenizer);
         self.tree_builder = try TreeBuilder.initWithStreamManager(allocator, &self.tokenizer, &self.input_stream);
         errdefer self.tree_builder.deinit();
+        // The tree nodes from the builder's node arena (lane parse2 B2), as the fragment
+        // parser's and DOMParser's: they live until the builder's deinit either way - each
+        // made with the general allocator and freed at the end cost about 13 M of the 150 M
+        // a document.write of 400 posts costs. The builder stays where it is (this parser is
+        // allocated), as the arena's allocator needs.
+        self.tree_builder.useNodeArena();
         self.tree_builder.scripting_enabled = options.scripting_enabled;
         self.input_stream.script_nesting_level = &self.tree_builder.script_nesting_level;
         self.adapter = DomTreeAdapter.init(allocator, ctx, document);

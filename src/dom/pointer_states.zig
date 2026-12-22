@@ -79,18 +79,18 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
 /// removed subtree leaves a document, each state designating an element in
 /// that subtree passes to the parent it was removed from - its host, when
 /// that parent is a shadow root; nothing, when it is the document.
-pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     // The removal's root alone: its descendants still have their parents,
     // and a node removed from a tree no document holds changes nothing.
-    if (node.parent_node != null or node.node_type != NodeBase.ELEMENT_NODE) return;
-    const parent = old_parent orelse return;
-    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return;
-    const impl = implementation.get() orelse return;
-    const parent_instance = parent.registeredInstance() orelse return;
+    if (node.parent_node != null or node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const impl = implementation.get() orelse return false;
+    const parent_instance = parent.registeredInstance() orelse return false;
     const document = if (parent.node_type == NodeBase.DOCUMENT_NODE)
         parent_instance
     else
-        (interfaces.Node.get_ownerDocument(parent_instance) catch return) orelse return;
+        (interfaces.Node.get_ownerDocument(parent_instance) catch return false) orelse return false;
     // One read of the three states: removal is a hot path, and nearly
     // always nothing is designated.
     const designations = impl.get_all(document);
@@ -101,6 +101,7 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
         impl.set(document, state, successor(parent));
     }
     @import("pointer_capture.zig").removingSteps(document, node);
+    return true;
 }
 
 /// DOM moving steps (Document registers them), for the moved subtree's root:
@@ -116,21 +117,22 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
 /// (dom/nodes/moveBefore/hover-style-update.html, Chrome 157 and Firefox 159
 /// 2/2). Crane designates :hover by element (the pointer's last target), so
 /// the removal's answer - the old parent - stands in for that hit test.
-pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     // The move's root alone (its descendants get no old parent).
-    const parent = old_parent orelse return;
-    if (node.node_type != NodeBase.ELEMENT_NODE) return;
-    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return;
-    const impl = implementation.get() orelse return;
-    const parent_instance = parent.registeredInstance() orelse return;
+    const parent = old_parent orelse return false;
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const impl = implementation.get() orelse return false;
+    const parent_instance = parent.registeredInstance() orelse return false;
     const document = if (parent.node_type == NodeBase.DOCUMENT_NODE)
         parent_instance
     else
-        (interfaces.Node.get_ownerDocument(parent_instance) catch return) orelse return;
-    const element = impl.get(document, .hovered) orelse return;
-    const designated = instance_bridge.getNodeBase(element) orelse return;
-    if (!isShadowIncludingInclusiveDescendant(designated, node)) return;
+        (interfaces.Node.get_ownerDocument(parent_instance) catch return false) orelse return false;
+    const element = impl.get(document, .hovered) orelse return false;
+    const designated = instance_bridge.getNodeBase(element) orelse return false;
+    if (!isShadowIncludingInclusiveDescendant(designated, node)) return false;
     impl.set(document, .hovered, successor(parent));
+    return true;
 }
 
 /// The element a designation passes to when its element is removed from
