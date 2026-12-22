@@ -112,7 +112,7 @@ fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 const alike_but =
     \\globalThis.odd = [
     \\  (d) => { d.id = 'x'; }, (d) => { d.append('text'); }, (d) => { kept.push(d); }, (d) => { d.onclick = () => {}; }, (d) => { d.style.color = 'red'; },
-    \\  (d) => { d.classList.add('a'); }, (d) => { d.attachShadow({ mode: 'open' }); }, (d) => { document.createElement('section').append(d); },
+    \\  (d) => { d.classList.add('a'); }, (d) => { if (d.localName !== 'a') d.attachShadow({ mode: 'open' }); }, (d) => { document.createElement('section').append(d); },
     \\  () => { document.createElement('section'); }, () => { document.createElement('article'); }, () => { inert.createElement('div'); }, () => { document.createElement('button').validity; },
     \\  () => { document.createElement('button'); }, () => { document.createTextNode('t'); }, () => { document.createElement('notatag'); }, () => { document.createDocumentFragment().append(document.createElement('div')); },
     \\];

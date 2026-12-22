@@ -135,10 +135,10 @@ const Click = struct {
 fn whileItsActivationRuns() !void {
     const page = try h.Page.open();
     defer page.close();
-    // Nothing in script holds the button. Its form drops it while the button's activation behaviour resets the form.
+    // No script ever has the button. Its form drops it while the button's activation behaviour resets the form.
     try page.run(
         \\globalThis.form = document.createElement('form');
-        \\form.appendChild(document.createElement('button')).type = 'reset';
+        \\form.innerHTML = '<button type="reset"></button>';
         \\form.addEventListener('reset', () => { form.textContent = ''; TestUtils.gc(); probe(); });
     );
     try settle(page);
@@ -169,7 +169,8 @@ fn ownersAndLabelsAreInTheTree() !void {
     defer page.close();
     try page.run(
         \\document.body.innerHTML = '<form id="f"><button id="b" name="n"></button></form><label id="l" for="b"></label><label id="around"><button id="c"></button></label>';
-        \\if (f.elements.length !== 1 || f.elements.n !== b || l.control !== b || around.control !== c || b.form !== f) throw new Error('before');
+        \\// Script has neither button: in a tree it reaches, the wrapper of one it had stays (dom.wrapper_tracing).
+        \\if (f.elements.length !== 1) throw new Error('before');
     );
     try settle(page);
     for ([_][]const u8{ "f", "around" }) |parent| {
@@ -205,8 +206,8 @@ fn theParsersOwnFormGoes() !void {
         \\document.open();
         \\document.write('<table><form id="f"><tr><td id="cell"><button></button></td></tr></form></table>');
         \\document.close();
-        \\if (cell.firstChild.form !== f || f.contains(cell)) throw new Error('not the form of the parser');
-        \\if (f.elements.length !== 1) throw new Error('not listed');
+        \\// It is listed by the form it was given, which it is not in; script never has it.
+        \\if (f.elements.length !== 1 || f.contains(cell)) throw new Error('not the form of the parser');
     );
     try settle(page);
     const button = (try page.node("cell")).firstChild() orelse return error.NoButton;

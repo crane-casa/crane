@@ -27,8 +27,8 @@ const names = core.tag_name_intern.html_tag_names;
 
 /// Names whose elements are their State alone, and names whose elements are more from the start: a value, contents, a load.
 /// (tests/html/node650_prepared_elements_test.zig says of every name which it is.)
-const plain_names = [_][]const u8{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "section", "article", "header", "label", "code", "br", "table", "tbody", "tr", "td" };
-const other_names = [_][]const u8{ "input", "textarea", "select", "form", "img", "script", "template", "canvas", "blink", "svg" };
+const plain_names = [_][]const u8{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "section", "article", "header", "label", "code", "br", "table", "tbody", "tr", "td", "button", "select" };
+const other_names = [_][]const u8{ "input", "textarea", "form", "img", "script", "template", "canvas", "blink", "svg" };
 
 const Calls = struct {
     direct: i64,
