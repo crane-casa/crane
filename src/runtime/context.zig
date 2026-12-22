@@ -194,9 +194,15 @@ pub const ActivityMemo = struct {
 
 /// `ContextData.relative_clock`: the time since `origin`, coarsened, in ms.
 pub const RelativeClock = struct {
-    /// The Performance's, which it is `now`'s to read.
+    /// The Performance's, which it is the functions' to read.
     origin: *const anyopaque,
     now: *const fn (origin: *const anyopaque) f64,
+    /// The time since `origin` in nanoseconds, not coarsened: for who keeps
+    /// a moment and tells it later (dom.performance_timeline.momentNow).
+    since_origin: *const fn (origin: *const anyopaque) i64,
+    /// Whether the global is cross-origin isolated: which grid a moment is
+    /// coarsened to.
+    isolated: bool,
 };
 
 /// Runtime context data structure

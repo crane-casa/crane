@@ -128,7 +128,21 @@ pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm:
     state.own.type = runtime.DOMString.initInterned(kept);
     // !canceled_flag
     state.own.returnValue = true;
-    state.own.timeStamp = performance_timeline.now(realm) orelse 0;
+    takeTimeStamp(state, internal, realm);
+}
+
+/// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time
+/// given time and event's relevant global object". `state` is the event's Event level, `internal` its EventState, `realm` its
+/// own. The nanoseconds since that global's time origin are kept, and coarsened and told in milliseconds when the attribute
+/// is read (Event.get_timeStamp): a third of what the step cost was arithmetic whose answer nobody asked for.
+pub inline fn takeTimeStamp(state: anytype, internal: *event_dispatch.EventState, realm: runtime.Context) void {
+    if (performance_timeline.momentNow(realm)) |moment| {
+        state.own.timeStamp = @bitCast(moment.since_origin);
+        internal.time_kept = if (moment.isolated) .nanoseconds_isolated else .nanoseconds;
+    } else {
+        state.own.timeStamp = 0;
+        internal.time_kept = .milliseconds;
+    }
 }
 
 /// What the Event impl supplies.

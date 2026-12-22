@@ -171,13 +171,18 @@ fn nowOfRealm(realm: runtime.Context) ?f64 {
     // Every event's timeStamp is this: the realm names what says it, until
     // this Performance ends (`deinitOwn`). A realm has one global, and the
     // global one Performance.
-    realm.relative_clock = .{ .origin = &internal.time_origin, .now = &relativeNow };
+    realm.relative_clock = .{ .origin = &internal.time_origin, .now = &relativeNow, .since_origin = &sinceOrigin, .isolated = internal.time_origin.cross_origin_isolated };
     return relativeNow(&internal.time_origin);
 }
 
 /// runtime.RelativeClock's `now`, of a Performance's time origin.
 fn relativeNow(origin: *const anyopaque) f64 {
     return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).currentRelativeTimestampMs();
+}
+
+/// runtime.RelativeClock's `since_origin`.
+fn sinceOrigin(origin: *const anyopaque) i64 {
+    return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).sinceOrigin();
 }
 
 /// The time origin of `realm`'s global becomes the navigation's start time,
