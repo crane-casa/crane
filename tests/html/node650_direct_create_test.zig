@@ -295,19 +295,16 @@ test "a customized built-in of the name is made for its is value alone, and an e
     );
 }
 
-test "a DevTools session that is told of every node made is told of these" {
+test "a DevTools client with the DOM domain open, in this Browser or another, turns nothing off" {
     if (!counts) return error.SkipZigTest;
     const probes = @import("dom").inspector_probes;
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk("doc.createElement('div'); doc.createElement('div'); 'ok'");
-    {
-        probes.agentEnabled();
-        defer probes.agentDisabled();
-        const before = try fixture.counter("direct_member_calls");
-        try fixture.expectOk(comptime loopOf("if (doc.createElement('div')) k++;"));
-        try testing.expectEqual(before, try fixture.counter("direct_member_calls"));
-    }
+    // Every page a client drives has one for as long as the client is attached; none of its agents records each new node
+    // (tests/devtools/node650_create_under_agent_test.zig: one that does).
+    probes.agentEnabled();
+    defer probes.agentDisabled();
     const before = try fixture.counter("direct_member_calls");
     try fixture.expectOk(comptime loopOf("if (doc.createElement('div')) k++;"));
     try testing.expect(try fixture.counter("direct_member_calls") - before >= nearly_all);
