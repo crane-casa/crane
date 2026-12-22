@@ -282,15 +282,18 @@ test "a worker global scope's wrapped Performance freed before the scope's own t
     try testing.expect(protocol.hasWrapper(performance));
     const cache: *v8.wrapper_cache_mod.WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage().?));
     try testing.expect(cache.remove(performance));
+    const scope_heap = try runtime.BrowserScope.ofInstance(performance).heapEngine();
     runtime.Instance.deinit(performance);
+    // The slots the bucket had claimed go back: the next it issues is its
+    // lowest free one, the Performance's.
+    scope_heap.returnClaims();
 
     Reissued.freed = 0;
     Reissued.vtable = interfaces.TextEncoder.vtable;
     Reissued.vtable.deinit = &Reissued.countingDeinit;
     const reissued = try interfaces.TextEncoder.init(std.heap.c_allocator, page.realm);
     reissued.vtable = &Reissued.vtable;
-    // The case: the slab hands the freed slot out again (last freed, first
-    // out).
+    // The case: the slab hands the freed slot out again.
     try testing.expectEqual(@intFromPtr(performance), @intFromPtr(reissued));
 
     runtime.Instance.deinit(scope);

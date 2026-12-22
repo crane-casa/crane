@@ -189,12 +189,14 @@ test "OwnState: a freed slot answers null, and its reissue starts with no state"
     const leaf_state: *LeafState = @ptrCast(@alignCast(leaf.state));
     scope.slab.free(leaf);
     defer scope.arena.destroy(LeafState, leaf_state);
-    // The free list's pointer now sits where the vtable was: get must not read it.
+    // The slot is all fill now, its vtable's place too: get must not read it.
     try testing.expect(MidOwn.get(leaf) == null);
     try testing.expect(!MidOwn.contains(leaf));
 
-    // The slab hands the address out again (LIFO) to an object with a fresh,
-    // zeroed state block: nothing of the dead one is found there.
+    // The slab hands the address out again - the lowest free slot, once the
+    // claimed ones are back - to an object with a fresh, zeroed state block:
+    // nothing of the dead one is found there.
+    (try scope.heapEngine()).returnClaims();
     const again = try make(&scope, LeafState, &leaf_vtable);
     defer unmake(&scope, LeafState, again);
     try testing.expectEqual(leaf, again);

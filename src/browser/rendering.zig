@@ -1992,6 +1992,8 @@ test "frame document identities reject replacement and slab reuse of the same ad
             navigable.active_document = original;
             slab.free(original);
             original_alive = false;
+            // The claimed slots go back first, so that the freed one is next.
+            (try scope.heapEngine()).returnClaims();
             const reused = try slab.alloc(&vtable);
             defer slab.free(reused);
             reused.ctx = &realm;

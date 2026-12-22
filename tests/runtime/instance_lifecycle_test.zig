@@ -56,7 +56,8 @@ test "a reissued slot starts fresh" {
     lifecycle.markAttachedToDOM(instance);
     slab.free(instance);
 
-    // The slab clears the flags of the slot it hands out.
+    // The slab clears the flags of the slot it hands out: the lowest free one.
+    (try slab_scope.heapEngine()).returnClaims();
     const again = try slab.alloc(&vtable);
     defer slab.free(again);
     try testing.expectEqual(instance, again);
@@ -110,6 +111,8 @@ test "a wrap mark is sticky until the slab issues the slot again" {
     slab.free(instance);
     try testing.expect(lifecycle.wasWrapped(instance));
 
+    // The slots claimed with it would be issued first.
+    (try slab_scope.heapEngine()).returnClaims();
     const again = try slab.alloc(&vtable);
     defer slab.free(again);
     try testing.expectEqual(instance, again);
@@ -196,6 +199,7 @@ test "a new bind undoes a released wrap, and a reissued slot starts with neither
     try testing.expectEqual(generation, runtime.SlabAllocator.generationOf(instance));
 
     slab.free(instance);
+    (try slab_scope.heapEngine()).returnClaims();
     const again = try slab.alloc(&vtable);
     defer slab.free(again);
     try testing.expectEqual(instance, again);

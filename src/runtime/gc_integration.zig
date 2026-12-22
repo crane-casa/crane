@@ -71,10 +71,6 @@ pub fn onObjectFreed(user_data: ?*anyopaque) callconv(.c) void {
 /// while its wrapper was still cached. The caller has established that the
 /// slot was not reissued.
 pub fn releaseStorage(inst: *Instance) void {
-    // Its Browser's: the scope whose slab issued it, read from its address -
-    // never its context, which its realm's end may already have freed.
-    const scope = BrowserScope.ofInstance(inst);
-
     // Step 2: Return the state block for reuse.
     //
     // The finalizer path, the counterpart to Instance.deinit - and the one that
@@ -85,8 +81,10 @@ pub fn releaseStorage(inst: *Instance) void {
     //
     // Step 3: Return Instance handle to slab allocator - with the state, in
     // one heap call (SlabAllocator.freeWithState: one lock, not two; a
-    // zero-sized state has no block).
-    scope.slab.freeWithState(inst, inst.vtable.state_size, inst.vtable.state_align);
+    // zero-sized state has no block). The heap is its Browser's, read from its
+    // address - never its context, which its realm's end may already have
+    // freed.
+    SlabAllocator.freeWithState(inst, inst.vtable.state_size, inst.vtable.state_align);
 }
 
 /// An owner tears down `child`, a platform object it made and keeps for
@@ -261,6 +259,10 @@ pub const DeferredTeardown = struct {
     allocator: std.mem.Allocator,
     head: ?*Item = null,
     tail: ?*Item = null,
+    /// Finished items, linked by `next`, which the next dead trees take
+    /// (`push`), and how many: `keep`.
+    kept: ?*Item = null,
+    kept_count: usize = 0,
     /// Items queued (not counting the one a slice has in hand).
     count: usize = 0,
     /// The nodes the queued items stood for when queued, less those freed
@@ -748,6 +750,7 @@ pub const DeferredTeardown = struct {
         // Whatever a release build still holds goes without its teardown:
         // its instances go with the runtime's pools.
         while (self.popFront()) |item| self.allocator.destroy(item);
+        self.freeKept();
     }
 
     pub fn isEmpty(self: *const DeferredTeardown) bool {
@@ -766,7 +769,7 @@ pub const DeferredTeardown = struct {
     /// caller then tears the object down itself, as before there was a queue.
     pub fn push(self: *DeferredTeardown, request: Request) bool {
         if (self.closed) return false;
-        const item = self.allocator.create(Item) catch return false;
+        const item = self.takeKept() orelse self.allocator.create(Item) catch return false;
         item.* = .{
             .instance = request.instance,
             .generation = request.generation,
@@ -1206,6 +1209,7 @@ pub const DeferredTeardown = struct {
     /// item, in full, now.
     pub fn drainAll(self: *DeferredTeardown) void {
         self.drainMatching(null, true);
+        self.freeKept();
         self.owed.relief = false;
         self.owed.drain = false;
     }
@@ -1294,7 +1298,46 @@ pub const DeferredTeardown = struct {
     fn finish(self: *DeferredTeardown, item: *Item) void {
         self.pending -|= item.weight - item.accounted;
         if (item.dying != 0) if (self.memory) |memory| memory.rescue(item.dying);
-        self.allocator.destroy(item);
+        self.keep(item);
+    }
+
+    /// `item` is out of the queue, and out of every hand: it waits for the next
+    /// dead tree, all zero but its link - or goes back to the allocator, with
+    /// `slice_budget` waiting already.
+    ///
+    /// Every tree that dies queues an item, so a script that replaces a text
+    /// in a loop made and freed one a write, and the heap's quarantine held
+    /// each (lane parse2, GitHub #735: about 700 of a textContent write's
+    /// 13,700 instructions). The quarantine is for a block some stale pointer
+    /// may name; an item is named by the queue alone.
+    ///
+    /// The bound is what one slice finishes (48 KB): a task past the byte
+    /// bound frees a slice of one-node trees at a safe point, and its next
+    /// writes queue as many. The host short of memory gets them back
+    /// (`drainAll`).
+    fn keep(self: *DeferredTeardown, item: *Item) void {
+        if (self.kept_count == slice_budget) return self.allocator.destroy(item);
+        @memset(std.mem.asBytes(item), 0);
+        item.next = self.kept;
+        self.kept = item;
+        self.kept_count += 1;
+    }
+
+    /// The finished items that wait: `gc_bench` prints them, so that none is
+    /// read as a leak, nor a leaked item as one of them.
+    pub fn keptItems(self: *const DeferredTeardown) usize {
+        return self.kept_count;
+    }
+
+    fn takeKept(self: *DeferredTeardown) ?*Item {
+        const item = self.kept orelse return null;
+        self.kept = item.next;
+        self.kept_count -= 1;
+        return item;
+    }
+
+    fn freeKept(self: *DeferredTeardown) void {
+        while (self.takeKept()) |item| self.allocator.destroy(item);
     }
 
     /// One run of `item`'s steps. While they run, what they free of the

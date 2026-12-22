@@ -131,14 +131,14 @@ const joins_total = 3000;
 /// premise that a slot is taken only by a live object, so capacity after the
 /// run is the most objects ever alive at once. Delayed reuse ended that:
 /// the heap's quarantine holds freed slots to the task's end (up to its cap:
-/// then 2 MiB, 512 KiB since the user's ruling 2026-11-24), and a bucket's
-/// magazine caches up to `heap.magazine_depth` freed slots, so capacity is
-/// live + quarantined + cached. One timer callback is
+/// then 2 MiB, 512 KiB since the user's ruling 2026-11-24), and a bucket
+/// claims up to `heap.claim_slots` slots for its next blocks, so capacity is
+/// live + quarantined + claimed. One timer callback is
 /// one task: on macOS its capacity read 35,840 (70 spans) against 13,312
 /// spread - 2.69x, over the bound - at every hard1 tree, and passed with
 /// the quarantine's cap at 0. The heap now counts the live high-water mark
 /// itself, and the run also checks that what capacity keeps beyond it stays
-/// within what the quarantine and the magazine may hold.
+/// within what the quarantine and the claim may hold.
 const JoinShape = enum {
     /// ONE timer callback runs them all: the way a page runs a long loop.
     one_callback,
@@ -154,7 +154,7 @@ const JoinRun = struct {
     /// The slab's capacity: slots taken, live or not.
     capacity: usize = 0,
     /// The slots that can be taken with no live Instance in them: the
-    /// Instance slots the quarantine's cap holds, a magazine's depth, and
+    /// Instance slots the quarantine's cap holds, a claim's, and
     /// the span the last allocation opened. The quarantine evicts an entry
     /// at random, whatever its size, so what it holds is the run's frees in
     /// their proportions: its cap divided by the heap bytes the run made per
@@ -212,7 +212,7 @@ fn joinPeak(shape: JoinShape) !JoinRun {
             .freed_in_callbacks = browser.agent_host.deferred_teardown.freed_in_callbacks,
             .capacity = slab_stats.total_capacity,
             .retained_bound = heap_engine.config.quarantine_cap / bytes_per_instance +
-                runtime.heap.magazine_depth + runtime.SlabAllocator.slots_per_span,
+                runtime.heap.claim_slots + runtime.SlabAllocator.slots_per_span,
         };
     }
     try churn.deinit();
@@ -251,7 +251,7 @@ fn oneCallbackStaysNearTheSpreadPeak() !void {
     std.debug.print("slots taken: one callback {d} (at most {d} with no live object in them), callbacks of 100 {d} (at most {d})\n", .{ one.capacity, one.retained_bound, spread.capacity, spread.retained_bound });
     if (2 * one.peak > 5 * spread.peak) return error.OneCallbackPeakUnbounded;
     // What delayed reuse keeps taken is bounded by the quarantine and the
-    // magazine, in either shape.
+    // claim, in either shape.
     for ([_]JoinRun{ one, spread }) |run| {
         if (run.capacity -| run.peak > run.retained_bound) return error.RetentionUnbounded;
     }
