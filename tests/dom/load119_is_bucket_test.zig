@@ -129,16 +129,16 @@ test "an element meets an :is()-keyed rule only when it carries the key, and eve
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(testing.allocator);
     const without: ElementKeys = .{ .id = "", .class_name = "y", .local_name_lower = "div", .attribute_names = &.{} };
-    try contents.collectCandidates(without, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&without, null, false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{1}, out.items);
     out.clearRetainingCapacity();
     const with: ElementKeys = .{ .id = "", .class_name = "y x", .local_name_lower = "div", .attribute_names = &.{} };
-    try contents.collectCandidates(with, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&with, null, false, &out, testing.allocator);
     try testing.expect(std.mem.indexOfScalar(u32, out.items, 0) != null);
     // Quirks mode: class names match ASCII case-insensitively, so every
     // class rule is a candidate.
     out.clearRetainingCapacity();
     const quirky: ElementKeys = .{ .id = "", .class_name = "X", .local_name_lower = "div", .attribute_names = &.{} };
-    try contents.collectCandidates(quirky, null, true, &out, testing.allocator);
+    try contents.collectCandidates(&quirky, null, true, &out, testing.allocator);
     try testing.expect(std.mem.indexOfScalar(u32, out.items, 0) != null);
 }
