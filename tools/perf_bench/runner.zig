@@ -128,6 +128,10 @@ pub const Config = struct {
     /// live launch. The journal is the one a single worker writes, record
     /// for record in the same order (`mergeJournals`).
     at_once: u32 = 1,
+    /// `--instructions`: a default pass whose instruction counts alone are
+    /// read (an instruction verdict's window), so its pages may run side by
+    /// side as well (GitHub #756).
+    instructions_only: bool = false,
 };
 
 /// The most pages a run takes at once.
@@ -2450,6 +2454,10 @@ test "at once: only a pass that reads memory alone, of Crane consoles, takes sev
     c.at_once = 8;
     // Time and instructions are read one page at a time.
     try testing.expect(std.mem.indexOf(u8, atOnceProblem(c) orelse "", "--collected") != null);
+    // Instruction counts alone are a process's own, as its memory is (GitHub #756).
+    c.instructions_only = true;
+    try testing.expectEqual(@as(?[]const u8, null), atOnceProblem(c));
+    c.instructions_only = false;
     c.collected = true;
     try testing.expectEqual(@as(?[]const u8, null), atOnceProblem(c));
     c.pressure = true;

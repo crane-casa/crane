@@ -131,6 +131,9 @@ pub const Options = struct {
     /// side by side (GitHub #752; runner.Config.at_once). The default pass
     /// always runs one: it reads time.
     memory_at_once: u32 = 1,
+    /// `--instructions-at-once`: the same for the default pass of an
+    /// instruction verdict, whose time nobody judges (GitHub #756).
+    instructions_at_once: u32 = 1,
     round: u32 = 10,
     suite_path: []const u8 = "tests/perf/suite.json",
     root: []const u8 = "tests/perf",
@@ -1925,6 +1928,13 @@ pub fn tipArgsLine(arena: Allocator, args: ?[]const u8) Allocator.Error![]const 
     return std.fmt.allocPrint(arena, "tip_args={s}\nconfiguration=the tip run with tip_args: its rows are that configuration's cost against the base, not a change of the tip\n", .{flags});
 }
 
+/// `perf_bench run`'s words for the pages a pass takes side by side: none
+/// for one page at a time.
+pub fn atOnceArgs(arena: Allocator, opts: Options, kind: PassKind) Allocator.Error![]const []const u8 {
+    _ = .{ arena, opts, kind };
+    return &.{};
+}
+
 /// The WINDOW lines lane costfast1 added, which merge_gate reads: how the
 /// launches were counted, the workloads the window measured, and the OS
 /// that timed it, and that a verdict over a near-bar row is read a second time
@@ -2800,6 +2810,42 @@ test "a member's command: a window's options, every one known; a pair window's c
     for ([_][]const u8{ "--memory-at-once=0", "--memory-at-once=17", "--memory-at-once=x" }) |wrong| {
         try testing.expect(std.mem.indexOf(u8, (try parseOptions(a, &(words ++ [_][]const u8{wrong}), true)).problem, "--memory-at-once") != null);
     }
+}
+
+test "an instruction verdict's default pass takes several pages at once, and no other does (GitHub #756)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = [_][]const u8{ "--tip=/w/t", "--tip-commit=aa3c9ffd5", "--base=/w/b", "--base-commit=0d3ce3b39", "--out=/w/o", "--steps=D,C" };
+    const counts = words ++ [_][]const u8{ "--verdict=instructions", "--instructions-at-once=8" };
+    switch (try parseOptions(a, &counts, true)) {
+        .ok => |o| {
+            try testing.expectEqual(@as(u32, 8), o.instructions_at_once);
+            // Its WINDOW says so.
+            try testing.expect(std.mem.indexOf(u8, try windowTail(a, o, &.{}, .linux), "\ninstructions_at_once=8\n") != null);
+            // One shared window: every member's passes are the head's.
+            var other = o;
+            other.instructions_at_once = 1;
+            try testing.expect(std.mem.indexOf(u8, (try optionsProblem(a, o, other)) orelse "", "--instructions-at-once (1)") != null);
+        },
+        .problem => |p| {
+            std.debug.print("refused: {s}\n", .{p});
+            return error.TestUnexpectedResult;
+        },
+    }
+    // Where time or cycles are judged, a page runs alone.
+    for ([_][]const u8{ "--verdict=full", "--verdict=confirm" }) |v| {
+        const o = try parseOptions(a, &(words ++ [_][]const u8{ v, "--instructions-at-once=8" }), true);
+        try testing.expect(o == .problem and std.mem.indexOf(u8, o.problem, "--verdict=instructions") != null);
+    }
+    const wrong = try parseOptions(a, &(words ++ [_][]const u8{ "--verdict=instructions", "--instructions-at-once=17" }), true);
+    try testing.expect(wrong == .problem and std.mem.indexOf(u8, wrong.problem, "--instructions-at-once=17") != null);
+    // The option of each pass, and of no other.
+    const o: Options = .{ .tip = "/w/t", .tip_commit = "a", .out = "/w/o", .memory_at_once = 6, .instructions_at_once = 8, .verdict = .instructions };
+    try testing.expectEqualStrings("--at-once=8 --instructions", try std.mem.join(a, " ", try atOnceArgs(a, o, .default)));
+    try testing.expectEqualStrings("--at-once=6", try std.mem.join(a, " ", try atOnceArgs(a, o, .memory)));
+    try testing.expectEqualStrings("--at-once=6", try std.mem.join(a, " ", try atOnceArgs(a, o, .pressure)));
+    try testing.expectEqual(@as(usize, 0), (try atOnceArgs(a, .{ .tip = "/w/t", .tip_commit = "a", .out = "/w/o" }, .default)).len);
 }
 
 test "a member joins only with the head's base commit and the head's passes over the head's pages (v1: one --only)" {
