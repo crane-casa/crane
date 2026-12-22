@@ -127,20 +127,20 @@ fn loopOf(comptime body: []const u8) []const u8 {
     return "(() => {\nlet k = 0;\nfor (let i = 0; i < 100; i++) { " ++ body ++ " }\nreturn k >= 0 ? 'ok' : 'k=' + k;\n})()";
 }
 
-/// The members the lean path answers: each read or call is one count.
+/// The members the lean path answers: each read or call is one count. One that
+/// only reads its node - `nodeType`, `firstChild`, `body` - is a direct member
+/// since lane bind621 (bind621_direct_members_test.zig): no bracket, and no
+/// lean count.
 const lean_members = [_][]const u8{
-    "k += el.nodeType;",
-    "if (el.isConnected) k++;",
     "k += el.id.length;",
     "k += el.localName.length;",
-    "if (el.firstChild !== null) k++;",
-    "if (el.parentNode !== null) k++;",
+    "k += el.nodeName.length;",
+    "if (el.namespaceURI !== null) k++;",
     "if (el.children !== null) k++;",
     "if (el.hasAttribute('id')) k++;",
     "if (el.matches('div')) k++;",
     "if (el.closest('div') === el) k++;",
     "if (doc.getElementById('a') === el) k++;",
-    "if (doc.body !== null) k++;",
 };
 
 test "each read or call of a simple node member is answered on the lean path, once" {

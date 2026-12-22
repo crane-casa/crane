@@ -223,6 +223,9 @@ pub const ReadPathCounts = struct {
     /// listener's, a microtask's, an observer's - where the generic path
     /// entered three realms and made a Global for each.
     callback_one_call_invokes: u64 = 0,
+    /// GitHub #621: the members answered from the node alone, with no
+    /// DOM-algorithm bracket (direct_members.zig).
+    direct_member_calls: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug

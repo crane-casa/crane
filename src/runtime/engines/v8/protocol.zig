@@ -1722,6 +1722,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // Lane lean1 (GitHub #621): the member calls the binding's lean path
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
+        .{ .name = "direct_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
