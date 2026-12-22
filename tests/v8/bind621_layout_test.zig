@@ -215,8 +215,10 @@ test "a constant a word out of place is noticed by the comparison with the C++ A
     const page = try Page.open();
     defer page.close();
     noticed = @splat(false);
+    // Of every kind of node: a type read from the wrong word of a map is part of a pointer, and is an API object's by
+    // chance once in some sixty maps. Each kind of node has a map of its own.
     try page.expectOk(objects ++
-        \\movedReads.call(div, {}, 1);
+        \\for (const k in nodes) movedReads.call(nodes[k], {}, 1);
         \\"ok"
     );
     for (noticed, moved_constants) |was, name| {
