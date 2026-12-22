@@ -1073,11 +1073,7 @@ pub fn get_doctype(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 /// the parser's remembered pointer can name a detached element.
 /// Spec: https://dom.spec.whatwg.org/#document-element
 fn documentElementOf(instance: *runtime.Instance) ?*runtime.Instance {
-    var child = interfaces.Node.get_firstChild(instance) catch return null;
-    while (child) |node| : (child = interfaces.Node.get_nextSibling(node) catch return null) {
-        if ((interfaces.Node.get_nodeType(node) catch 0) == interfaces.Node.get_ELEMENT_NODE()) return node;
-    }
-    return null;
+    return instanceOf(direct_documentElement(nodeOf(instance) orelse return null));
 }
 
 pub fn get_documentElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -1578,7 +1574,7 @@ fn htmlElementOf(document: *runtime.Instance) ?*runtime.Instance {
 /// HTML "the head element": the first head element that is a child of the
 /// html element, if there is one, or null otherwise.
 fn headElementOf(document: *runtime.Instance) ?*runtime.Instance {
-    return firstChildNamed(htmlElementOf(document) orelse return null, html_namespace, "head");
+    return instanceOf(direct_head(nodeOf(document) orelse return null));
 }
 
 /// HTML "the title element": the first title element in the document, in
@@ -1662,13 +1658,65 @@ pub fn get_dir(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Spec: https://html.spec.whatwg.org/multipage/dom.html#dom-document-body
 pub fn get_body(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
-    // HTML 3.1.7: the first body or frameset CHILD of the html element.
-    // Both the root and candidate must be HTML elements, with exact names.
-    const root = htmlElementOf(instance) orelse return null;
-    var child = try interfaces.Node.get_firstChild(root);
-    while (child) |element| : (child = try interfaces.Node.get_nextSibling(element)) {
-        if (isElementNamed(element, html_namespace, "body") or
-            isElementNamed(element, html_namespace, "frameset")) return element;
+    return instanceOf(direct_body(nodeOf(instance) orelse return null));
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): the document's own elements, read off its tree as functions of the
+// node alone. The binding answers script with them; the get_ functions read
+// through them too.
+// ----------------------------------------------------------------------------
+
+const NodeBase = @import("dom").NodeBase;
+
+fn nodeOf(instance: *runtime.Instance) ?*const NodeBase {
+    return @import("dom").instance_bridge.getNodeBase(instance);
+}
+
+fn instanceOf(node: ?*const NodeBase) ?*runtime.Instance {
+    return (node orelse return null).registeredInstance();
+}
+
+/// Whether `node` is an HTML element named `local_name`, a name of
+/// html_core's tag table: a table name with no prefix has ONE record, so the
+/// record's address answers for nearly every element there is. Only an
+/// element with a prefix has another record of the same name.
+inline fn isHtmlElement(node: *const NodeBase, comptime local_name: []const u8) bool {
+    const element = @import("dom").element_data.ofNode(node) orelse return false;
+    const record = comptime @import("html_core").tag_name_intern.internElementName(html_namespace, null, local_name).?;
+    return element.name == record or (!element.name.is_static and element.name.is(.html, local_name));
+}
+
+/// DOM 4.5 documentElement: "the element whose parent is this document".
+pub fn direct_documentElement(document: *const NodeBase) ?*const NodeBase {
+    return document.firstElementChild();
+}
+
+/// HTML 3.1.3 "the html element of a document is its document element, if
+/// it's an html element, and null otherwise".
+inline fn htmlElement(document: *const NodeBase) ?*const NodeBase {
+    const root = document.firstElementChild() orelse return null;
+    return if (isHtmlElement(root, "html")) root else null;
+}
+
+/// HTML 3.1.3 "the head element of a document is the first head element that
+/// is a child of the html element, if there is one, or null otherwise".
+pub fn direct_head(document: *const NodeBase) ?*const NodeBase {
+    const root = htmlElement(document) orelse return null;
+    var child = root.firstChild();
+    while (child) |node| : (child = node.next_sibling) if (isHtmlElement(node, "head")) return node;
+    return null;
+}
+
+/// HTML 3.1.3 "the body element of a document is the first of the html
+/// element's children that is either a body element or a frameset element, or
+/// null if there is no such element".
+pub fn direct_body(document: *const NodeBase) ?*const NodeBase {
+    const root = htmlElement(document) orelse return null;
+    var child = root.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (isHtmlElement(node, "body") or isHtmlElement(node, "frameset")) return node;
     }
     return null;
 }

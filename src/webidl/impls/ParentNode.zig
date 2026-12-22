@@ -83,48 +83,44 @@ pub const InternalState = struct {};
 /// Get the first child that is an element
 /// Spec: https://dom.spec.whatwg.org/#dom-parentnode-firstelementchild
 pub fn get_firstElementChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    var child = firstChild(instance);
-    while (child) |c| {
-        const node_type = nodeType(c) orelse 0;
-        if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            return c;
-        }
-        child = nextSibling(c);
-    }
-    return null;
+    return instanceOf(direct_firstElementChild(nodeOf(instance) orelse return null));
 }
 
 /// Get the last child that is an element
 /// Spec: https://dom.spec.whatwg.org/#dom-parentnode-lastelementchild
 pub fn get_lastElementChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    var last_element: ?*runtime.Instance = null;
-
-    var child = firstChild(instance);
-    while (child) |c| {
-        const node_type = nodeType(c) orelse 0;
-        if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            last_element = c;
-        }
-        child = nextSibling(c);
-    }
-
-    return last_element;
+    return instanceOf(direct_lastElementChild(nodeOf(instance) orelse return null));
 }
 
 /// Get the number of child elements
 /// Spec: https://dom.spec.whatwg.org/#dom-parentnode-childelementcount
 pub fn get_childElementCount(instance: *runtime.Instance) anyerror!u32 {
+    return direct_childElementCount(nodeOf(instance) orelse return 0);
+}
+
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): functions of the node alone, which the binding answers script with.
+
+fn nodeOf(instance: *runtime.Instance) ?*const NodeBase {
+    return dom.instance_bridge.getNodeBase(instance);
+}
+
+fn instanceOf(node: ?*const NodeBase) ?*runtime.Instance {
+    return (node orelse return null).registeredInstance();
+}
+
+pub fn direct_firstElementChild(node: *const NodeBase) ?*const NodeBase {
+    return node.firstElementChild();
+}
+
+pub fn direct_lastElementChild(node: *const NodeBase) ?*const NodeBase {
+    return node.lastElementChild();
+}
+
+pub fn direct_childElementCount(node: *const NodeBase) u32 {
     var count: u32 = 0;
-
-    var child = firstChild(instance);
-    while (child) |c| {
-        const node_type = nodeType(c) orelse 0;
-        if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            count += 1;
-        }
-        child = nextSibling(c);
-    }
-
+    var child = node.firstChild();
+    while (child) |c| : (child = c.next_sibling) count += @intFromBool(c.node_type == NodeBase.ELEMENT_NODE);
     return count;
 }
 

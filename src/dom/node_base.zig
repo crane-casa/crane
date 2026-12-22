@@ -590,6 +590,18 @@ pub const NodeBase = extern struct {
         return @ptrFromInt(self.owner);
     }
 
+    /// Whether the owner word can be an Instance's address: not 0 - a node
+    /// not registered, or released by its teardown - and none of the upper
+    /// sixteen bits set, which no user-space address has and every poison an
+    /// allocator writes over freed memory does (0xaaaa..., 0xdead...). For
+    /// the binding's direct members (engines/v8 direct_members.zig, lane
+    /// bind621), which read a node with no Instance: the one test they make
+    /// of it before they read it, in every build ([ruling lean1-5]).
+    pub inline fn ownerIsAddress(self: *const NodeBase) bool {
+        self.checkBlockNotFreed();
+        return self.owner -% 1 < (1 << 48) - 1;
+    }
+
     // ========================================================================
     // A read of a FREED node block (lane uaf1)
     // ========================================================================
@@ -1019,6 +1031,66 @@ pub const NodeBase = extern struct {
     pub const DOCUMENT_POSITION_CONTAINS: u16 = 0x08;
     pub const DOCUMENT_POSITION_CONTAINED_BY: u16 = 0x10;
     pub const DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: u16 = 0x20;
+
+    /// The node types whose nodes implement the interface named `interface`,
+    /// a bit per type (`1 << node_type`), where the type says so: DOM 4.4's
+    /// nodeType getter gives each interface, or family of them, a value of
+    /// its own. `every_type` for Node itself. Null
+    /// for an interface the type does not decide - HTMLElement, ShadowRoot -
+    /// whose answer is the instance's ancestry (runtime.Instance.implements).
+    pub fn typesImplementing(comptime interface: []const u8) ?u16 {
+        const bit = struct {
+            fn of(node_type: u16) u16 {
+                return @as(u16, 1) << @intCast(node_type);
+            }
+        }.of;
+        const character_data = bit(TEXT_NODE) | bit(CDATA_SECTION_NODE) | bit(PROCESSING_INSTRUCTION_NODE) | bit(COMMENT_NODE);
+        const table = .{
+            .{ "Node", every_type },
+            .{ "Element", bit(ELEMENT_NODE) },
+            .{ "Attr", bit(ATTRIBUTE_NODE) },
+            .{ "CharacterData", character_data },
+            .{ "Text", bit(TEXT_NODE) | bit(CDATA_SECTION_NODE) },
+            .{ "CDATASection", bit(CDATA_SECTION_NODE) },
+            .{ "ProcessingInstruction", bit(PROCESSING_INSTRUCTION_NODE) },
+            .{ "Comment", bit(COMMENT_NODE) },
+            .{ "Document", bit(DOCUMENT_NODE) },
+            .{ "DocumentType", bit(DOCUMENT_TYPE_NODE) },
+            .{ "DocumentFragment", bit(DOCUMENT_FRAGMENT_NODE) },
+        };
+        inline for (table) |row| {
+            if (std.mem.eql(u8, interface, row[0])) return row[1];
+        }
+        return null;
+    }
+
+    pub const every_type: u16 = std.math.maxInt(u16);
+
+    /// The first of this node's children, and the last, that is an element;
+    /// the nearest element before and after it among its siblings; or null.
+    pub fn firstElementChild(self: *const NodeBase) ?*NodeBase {
+        return elementFrom(self.firstChild(), .next);
+    }
+
+    pub fn lastElementChild(self: *const NodeBase) ?*NodeBase {
+        return elementFrom(self.lastChild(), .previous);
+    }
+
+    pub fn nextElementSibling(self: *const NodeBase) ?*NodeBase {
+        return elementFrom(self.next_sibling, .next);
+    }
+
+    pub fn previousElementSibling(self: *const NodeBase) ?*NodeBase {
+        return elementFrom(self.previousSibling(), .previous);
+    }
+
+    inline fn elementFrom(start: ?*NodeBase, comptime direction: enum { next, previous }) ?*NodeBase {
+        var at = start;
+        while (at) |node| : (at = if (direction == .next) node.next_sibling else node.previousSibling()) {
+            if (node.node_type == ELEMENT_NODE) return node;
+        }
+        return null;
+    }
 
     // ========================================================================
     // Common Node Operations
