@@ -1180,6 +1180,7 @@ pub const EventLoop = struct {
         // Work waiting for the next turn: not idle.
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return self.memory_idle.worked();
         if (!self.memory_idle.idleTurn(if (self.browser_clock.isReal()) turn_now else realMonotonicNs())) return;
+        if (!self.memory_gate.idleReleaseMayStart()) return;
         self.letGoOfCaches();
         if (self.memory_gate.release(.idle)) self.memory_idle.released();
     }
