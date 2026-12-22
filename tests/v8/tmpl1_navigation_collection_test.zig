@@ -103,10 +103,11 @@ const Tab = struct {
     }
 
     /// A script that calls a binding and returns into script: the outermost
-    /// binding exit, where the agent reports its figure.
+    /// binding exit, where the agent reports its figure. A member with a DOM
+    /// algorithm: nodeType and the other direct members end none.
     fn callBinding(self: Tab) !void {
         var reports: Reports = .{};
-        const held = try protocol.evaluateClassicScript(self.realm, .{ .utf8 = "void (globalThis.doc ??= new Document()).nodeType;" }, "", null, reports.reporter());
+        const held = try protocol.evaluateClassicScript(self.realm, .{ .utf8 = "void (globalThis.doc ??= new Document()).isEqualNode(null);" }, "", null, reports.reporter());
         held.release();
         try testing.expectEqual(@as(usize, 0), reports.count);
     }

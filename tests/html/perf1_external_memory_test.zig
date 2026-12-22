@@ -16,6 +16,11 @@ const browser_mod = @import("browser");
 const engine = @import("engine");
 const dom = @import("dom");
 
+/// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
+/// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
+/// algorithm and tell nothing.
+const a_binding_exit = "void document.hasFocus();";
+
 fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
     const Run = struct {
         fn run(failure: *?anyerror) void {
@@ -170,7 +175,7 @@ fn theEngineCountFollowsTheDom() !void {
     try page.run("keep = null;");
     try collect(page.browser);
     // A binding exit after the free reports it.
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     const now = try page.external();
     const step = @import("runtime").gc.ExternalMemory.report_step;
     if (now > start + step) std.debug.print("after the free: {d} bytes over the start\n", .{now - start});

@@ -123,6 +123,25 @@ pub const ArgumentRead = extern struct {
 /// against it (tests/v8/v8up_a0_wrapper_field_test.zig).
 pub extern fn v8_ArgumentRead_Size() usize;
 
+// ---- lane bind621 (GitHub #621): a binding call's words read in place ----
+
+pub const v8_layout = @import("v8_layout.zig");
+
+/// The C++ API's own answers, which v8_layout.zig compares its reads with in
+/// a build with Debug modules (v8_wrapper.cpp, "v8_layout.h"). Tagged values,
+/// no handles.
+pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
+pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
+pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;
+pub extern fn v8_FunctionCallbackInfo_DebugReturnIs(info: *const FunctionCallbackInfo, kind: v8_layout.ReturnKind, integer: i64) bool;
+
+/// Record `entry` (context_manager.ContextEntry) as the context's realm, for
+/// v8_FunctionCallbackInfo_CurrentGlobalEntry. The registry keeps it alive for
+/// as long as the context can run script.
+pub extern fn v8_Context_SetRealmEntry(context: *Context, entry: *anyopaque) void;
+
+// ---- end of lane bind621's block ----
+
 /// FunctionCallbackInfo - Encapsulates information about a function call from JavaScript
 /// What v8_FunctionCallbackInfo_LeanNodeReceiver reads besides the receiver
 /// (v8_wrapper.cpp CraneLeanReceiver): the callback's isolate and the
@@ -176,11 +195,11 @@ pub const FunctionCallbackInfo = opaque {
     /// handle: Locals in the callback's own HandleScope.
     pub extern fn v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(self: *const FunctionCallbackInfo) usize;
 
-    /// When `this` is the current context's global, the context's Crane id
-    /// (context_manager.getByKey's key); 0 for any other receiver. An id, NOT
-    /// an allocation - nothing to free. No handle: Locals in the callback's
-    /// own HandleScope.
-    pub extern fn v8_FunctionCallbackInfo_ContextIdIfThisIsCurrentGlobal(self: *const FunctionCallbackInfo) usize;
+    /// When `this` is the current context's global, that context's realm in
+    /// Crane's registry (v8_Context_SetRealmEntry); null for any other
+    /// receiver. BORROWED - the registry's own pointer, not an allocation. No
+    /// handle: Locals in the callback's own HandleScope.
+    pub extern fn v8_FunctionCallbackInfo_CurrentGlobalEntry(self: *const FunctionCallbackInfo) ?*anyopaque;
 
     /// A primitive return value, written into the return slot: no handle.
     pub extern fn v8_FunctionCallbackInfo_SetReturnValueDouble(self: *const FunctionCallbackInfo, value: f64) void;
@@ -224,12 +243,14 @@ pub const FunctionCallbackInfo = opaque {
     /// where 'method' was instantiated (the iframe's context).
     pub extern fn v8_FunctionCallbackInfo_GetFunctionCreationContext(self: *const FunctionCallbackInfo) ?*Context;
 
+    /// The call's isolate and argument count, read from the call's own frame
+    /// (v8_layout.zig, lane bind621): no call across the FFI.
     pub inline fn getIsolate(self: *const FunctionCallbackInfo) *Isolate {
-        return v8_FunctionCallbackInfo_GetIsolate(self);
+        return v8_layout.isolateOf(self);
     }
 
     pub inline fn length(self: *const FunctionCallbackInfo) c_int {
-        return v8_FunctionCallbackInfo_Length(self);
+        return v8_layout.argumentCount(self);
     }
 
     pub inline fn get(self: *const FunctionCallbackInfo, index: c_int) *Value {
@@ -257,6 +278,11 @@ pub const FunctionCallbackInfo = opaque {
         // NOT a Local pointer (from v8_Global_Get). If you're getting crashes here,
         // check that all code paths returning to setReturnValue go through proper
         // Global handle creation.
+        //
+        // The handle's object is set into the call's return slot here
+        // (v8_layout.zig, lane bind621); null, an address no handle has, and an
+        // empty handle are the C++ function's, which answers undefined.
+        if (v8_layout.returnHandle(self, value)) return;
         v8_FunctionCallbackInfo_SetReturnValueGlobal(self, @ptrCast(value));
     }
 
