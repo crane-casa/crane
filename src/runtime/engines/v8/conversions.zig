@@ -2487,6 +2487,15 @@ fn scalarMemberFrom(comptime T: type, comptime field: Zig017Field, read: v8.Memb
     }
 }
 
+/// Whether dictionary member `field`'s type is a callback function type,
+/// nullable or not: IsCallable is all its conversion asks of a value that is
+/// not null (WebIDL 3.2.19 step 1), and the adapter asks it where it reads
+/// the member.
+fn isCallbackFunctionMember(comptime field: Zig017Field) bool {
+    const info = @typeInfo(field.type);
+    return (if (info == .optional) info.optional.child else field.type) == runtime.BorrowedCallbackFunction;
+}
+
 /// A required dictionary member, as codegen emits one: a field with no
 /// default value (generator.generateDictionary writes every other member as
 /// `?T = null`). `base` - the inherited dictionary - is converted from the
@@ -2533,19 +2542,27 @@ fn dictionaryMembers(comptime T: type) [dictionaryMemberCount(T)]v8.DictionaryMe
             }
             const required = isRequiredMember(field);
             const scalar = scalarMemberRead(T, field);
+            const callback = isCallbackFunctionMember(field);
             members[at] = .{
                 .name = field.name.ptr,
                 .length = field.name.len,
                 .kind = switch (scalar) {
                     .boolean => .boolean,
                     .integer, .float => .number,
-                    .none => .value,
+                    .none => if (callback) .callback else .value,
                 },
-                // The next member is read only once this one has converted,
-                // and a number's own conversion can still refuse it: out of
-                // [EnforceRange]'s range, or not finite.
-                .last = (scalar == .integer and memberIntegerConversion(T, field.name) == .enforce_range) or
-                    (scalar == .float and isRestrictedMember(T, field.name)),
+                // The next member is read only once this one has converted.
+                // A number's own conversion can still refuse it: out of
+                // [EnforceRange]'s range, or not finite. A value converts
+                // here, which can run script (ToString) or fail - all but an
+                // `any`'s, which asks nothing of it (WebIDL 3.2.1), and a
+                // callback function's, which the read has asked already.
+                .last = switch (scalar) {
+                    .boolean => false,
+                    .integer => memberIntegerConversion(T, field.name) == .enforce_range,
+                    .float => isRestrictedMember(T, field.name),
+                    .none => !callback and !isAnyMember(T, field.name),
+                },
                 .required = required,
             };
         }
@@ -2593,6 +2610,7 @@ pub fn dictionaryArgument(
         .source = .{ .argument = .{ .info = info, .index = index, .frame = frame } },
     };
     const given = try reader.open();
+    errdefer reader.release();
     if (comptime isOptValue(T)) {
         if (given == .undefined) return T.notPassed();
         return T.passed(try dictionaryFrom(D, Interface, allocator, &reader, 0));
@@ -2682,6 +2700,14 @@ fn memberFrom(
     read: v8.MemberRead,
     out: *field.type,
 ) ConversionError!void {
+    if (comptime isCallbackFunctionMember(field)) {
+        // WebIDL 3.2.19 step 2: the function read is the value, its handle
+        // the dictionary's.
+        if (read.state == .value) {
+            out.* = borrowedCallbackFunction(read.value.handle);
+            return;
+        }
+    }
     const isolate = reader.isolate;
     const field_v8 = switch (read.state) {
         .value, .null => read.value.handle,
@@ -3223,6 +3249,7 @@ fn convertValueAs(
             .source = .{ .value = .{ .value = value, .context = context } },
         };
         _ = try reader.open();
+        errdefer reader.release();
         return dictionaryFrom(T, Interface, allocator, &reader, 0);
     }
 

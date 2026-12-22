@@ -45,7 +45,6 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSink: webidl.Opt(runtime
     // Step 1: If underlyingSink is missing, set it to null. It is typed
     // `object`, so undefined is "missing" and every other non-object throws.
     var sink_object: ?js.Value = null;
-    defer js.disposeOptional(&sink_object);
     if (underlyingSink.was_passed) switch (underlyingSink.value) {
         .undefined => {},
         .handle => {

@@ -2862,7 +2862,7 @@ pub const ReturnOptions = struct {
     identifier: []const u8 = "",
 };
 
-/// A converted IDL value from a callback invocation or prose conversion, kept
+/// A converted IDL value from a callback invocation or construction, kept
 /// together with the owned JavaScript value that roots any borrowed references
 /// inside `value` (an `*Instance` wrapper, a dictionary's `any` handles, etc.)
 /// until the caller releases it with `release(allocator)` / `releaseReturned`.
@@ -2877,7 +2877,7 @@ pub fn Held(comptime R: type) type {
     };
 }
 
-/// Outcome of a typed callback invocation, construction, or prose conversion:
+/// Outcome of a typed callback invocation or construction:
 /// either a normal converted value (`Held(R)`, OWNED) or a thrown exception
 /// (`Owned`, OWNED).
 pub fn Returned(comptime R: type) type {
@@ -3015,21 +3015,36 @@ pub inline fn callUserObjectOperationAs(
     return impl.callUserObjectOperationAs(R, return_options, realm, callback, operation, this_arg, args, behavior, allocator);
 }
 
-/// Convert a JavaScript `value` to an IDL value of Zig type `T` in `realm`
-/// using the binding's WebIDL conversions (e.g. a dictionary conversion called
-/// from spec prose such as Web Animations' `BasePropertyIndexedKeyframe` /
-/// `BaseKeyframe`). Any exception thrown by getters or conversion rules is
-/// caught and returned as `.throw`; otherwise `.normal` holds the converted
-/// value and its owning JS handle.
-pub inline fn convertFromJS(
-    comptime T: type,
-    comptime options: ReturnOptions,
-    realm: Context,
-    value: JSValue,
-    allocator: std.mem.Allocator,
-) Error!Returned(T) {
+/// An IDL value `convertFromJS` made. OWNED, with every handle and allocation
+/// in it: `release` gives them back. A caller that keeps one of a dictionary's
+/// members takes it out of `value` and sets the member null.
+pub fn Converted(comptime T: type) type {
+    return struct {
+        value: T,
+
+        /// `allocator` is the one the value was converted with.
+        pub fn release(self: @This(), allocator: std.mem.Allocator) void {
+            impl.releaseReturned(T, allocator, .{ .value = self.value, .js = .{ .value = JSValue.jsUndefined } });
+        }
+    };
+}
+
+/// WebIDL 3.2, `value` converted to the IDL type `T` in `realm`, for an
+/// algorithm that converts one in its prose ("the result of converting
+/// underlyingSource to an IDL value of type UnderlyingSource") - the
+/// conversion the binding makes of an argument of that type. A dictionary's
+/// members are read each once, in the dictionary's order, and the first Get or
+/// conversion that fails ends it (3.2.18). What script threw, from the place
+/// it was thrown at, and the TypeError a conversion ends with are pending when
+/// it returns ExceptionPending: a binding lets them propagate, and
+/// `completionOf` catches them.
+///
+/// `T` is a type whose value keeps nothing of `value`'s own handle: a
+/// dictionary, a string, a sequence, a union of those. A callback function
+/// member's callback context is recorded by its `keep`, as an argument's is.
+pub inline fn convertFromJS(comptime T: type, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!Converted(T) {
     runtime.native_holds.assertNone(realm.agent, "convertFromJS");
-    return impl.convertFromJS(T, options, realm, value, allocator);
+    return .{ .value = try impl.convertFromJS(T, realm, value, allocator) };
 }
 
 /// Release what a `Held(R)` owns: the converted value's allocations/handles

@@ -772,11 +772,11 @@ pub fn callUserObjectOperationAs(comptime R: type, comptime return_options: engi
     return protocol_callbacks.callUserObjectOperationAs(R, return_options, realm, callback, operation, this_arg, args, behavior, allocator, &deferred);
 }
 
-pub fn convertFromJS(comptime T: type, comptime options: engine.ReturnOptions, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!engine.Returned(T) {
+pub fn convertFromJS(comptime T: type, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!T {
     forbidScriptInHold(realm);
     const algorithm = dom_algorithm.enterCallback(realm);
     defer dom_algorithm.leaveCallback(algorithm);
-    return protocol_callbacks.convertFromJS(T, options, realm, value, allocator);
+    return protocol_values.convertFromJS(T, realm, value, allocator);
 }
 
 pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: engine.Held(R)) void {

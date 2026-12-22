@@ -1156,10 +1156,9 @@ fn finishTyped(
 }
 
 /// Convert an OWNED `raw_value` to IDL type `R` inside `context` (F's
-/// associated realm for callbacks, or the entered realm for `convertFromJS`),
-/// catching any JS exception with its original throw site. Always consumes
-/// `raw_value`: either moves it into `Held(R).js` or disposes it on throw,
-/// error, or `void`.
+/// associated realm), catching any JS exception with its original throw site.
+/// Always consumes `raw_value`: either moves it into `Held(R).js` or disposes
+/// it on throw, error, or `void`.
 fn convertRawAs(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
@@ -1789,24 +1788,6 @@ pub fn callUserObjectOperationAs(
     // 15.3-15.4. Return value or handle abrupt completion under `behavior`
     // (15.4.2's report the caller's, after the invocation: `deferred`).
     return finishTyped(R, try body.result, entered.context(), callback_realm.realm, behavior, deferred);
-}
-
-/// Convert a JavaScript value to WebIDL type `T` in `realm` (for spec prose
-/// dictionary / value conversions), catching any thrown exception.
-pub fn convertFromJS(
-    comptime T: type,
-    comptime options: engine.ReturnOptions,
-    realm: Context,
-    value: JSValue,
-    allocator: std.mem.Allocator,
-) Error!engine.Returned(T) {
-    const entered = try support.enter(realm);
-    defer entered.leave();
-
-    const raw = try support.ownGlobal(entered, value);
-    const converted = try convertRawAs(T, options, allocator, entered.isolate, entered.context(), raw);
-    var no_report: DeferredReport = .{};
-    return finishTyped(T, converted, entered.context(), realm, .rethrow, &no_report);
 }
 
 /// Release what a `Held(R)` owns: the converted value's allocations/handles

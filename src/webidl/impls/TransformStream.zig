@@ -46,7 +46,6 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // Step 1: If transformer is missing, set it to null. It is typed
     // `object`: undefined is "missing", any other non-object throws.
     var transformer_object: ?js.Value = null;
-    defer js.disposeOptional(&transformer_object);
     if (transformer.was_passed) switch (transformer.value) {
         .undefined => {},
         .handle => {
@@ -73,8 +72,8 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // "start" on the transformer object, CallOrNoop1(script_state,
     // transformer, "start", ...) (core/streams/transform_stream.cc,
     // InitInternal).
-    const start_callback = dict.takeStart();
-    defer if (start_callback) |f| js.dispose(f);
+    const start_callback = try dict.takeStart();
+    defer if (start_callback) |start| start.dispose();
 
     // Steps 5-8: the two strategies. ExtractSizeAlgorithm keeps its
     // callback, and releases it itself if it fails.
@@ -115,8 +114,8 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // « this.[[controller]] » and callback this value transformer - the
     // constructor's own values; the dictionary is the controller's now.
     // Step 13: Otherwise, resolve startPromise with undefined.
-    if (start_callback) |start_fn| {
-        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start_fn, transformer_object, .{ .controller = controller })) {
+    if (start_callback) |start| {
+        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start.function, start.this, .{ .controller = controller })) {
             .normal => |v| {
                 defer js.dispose(v);
                 try st.resolveStartPromise(realm, instance, v);

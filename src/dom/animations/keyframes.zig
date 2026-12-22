@@ -437,18 +437,9 @@ const Builder = struct {
         merged = .empty;
     }
 
-    /// Convert `input` to WebIDL type `T` via `engine.convertFromJS`, rethrowing
-    /// any caught JS exception as `error.ExceptionPending`.
-    fn convert(self: *Builder, comptime T: type, input: JSValue) engine.Error!engine.Held(T) {
-        const result = try engine.convertFromJS(T, .{}, self.realm, input, self.allocator);
-        return switch (result) {
-            .normal => |held| held,
-            .throw => |exception| {
-                defer exception.release();
-                try engine.throwValue(self.realm, exception.value);
-                return error.ExceptionPending;
-            },
-        };
+    /// `input` converted to the IDL type `T`: what it throws is left pending.
+    fn convert(self: *Builder, comptime T: type, input: JSValue) engine.Error!engine.Converted(T) {
+        return engine.convertFromJS(T, self.realm, input, self.allocator);
     }
 
     /// 6.6.3 "process a keyframe-like object" steps 3-8, allow lists false:

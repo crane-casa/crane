@@ -1762,7 +1762,9 @@ pub const DictionaryMember = extern struct {
     length: i32,
     kind: Kind,
     /// The read stops after this member when it is present: its conversion
-    /// can still fail, and the next member's Get must then never run.
+    /// can run script or still fail, and the next member's Get must not run
+    /// before it, or then never. Any other member present is certain to
+    /// convert, so the read goes on past it.
     last: bool,
     /// A required member: the read stops at it when it is undefined.
     required: bool,
@@ -1772,9 +1774,13 @@ pub const DictionaryMember = extern struct {
         boolean = 0,
         /// ToNumber of the value: `.number`, `.null` or `.refused`.
         number = 1,
-        /// The value itself: `.value` or `.null` with an OWNED handle, at
-        /// which the read stops - its conversion may run script.
+        /// The value itself: `.value` or `.null` with an OWNED handle.
         value = 2,
+        /// A callback function type's (WebIDL 3.2.19 step 1): the value
+        /// itself when IsCallable says yes - `.value`, OWNED - and `.refused`
+        /// when it says no, at which the read stops. A null stops it too,
+        /// `.null` with an OWNED handle: the member's type decides it.
+        callback = 3,
     };
 };
 
@@ -1791,7 +1797,8 @@ pub const MemberRead = extern struct {
     value: extern union {
         /// `.number`: ToNumber of the value.
         number: f64,
-        /// `.value`, and a `.null` of a member of `Kind.value`: OWNED.
+        /// `.value`, and a `.null` of a member of `Kind.value` or
+        /// `Kind.callback`: OWNED.
         handle: *Value,
     },
     state: State,
@@ -1803,8 +1810,9 @@ pub const MemberRead = extern struct {
         true = 3,
         number = 4,
         value = 5,
-        /// A Symbol or a BigInt where a number is read: nothing ran, nothing
-        /// is pending (the caller's TypeError, as `conversions.toNumber`'s).
+        /// A Symbol or a BigInt where a number is read, a value that is not
+        /// callable where a function is: nothing ran, nothing is pending (the
+        /// caller's TypeError, as `conversions.toNumber`'s).
         refused = 6,
         /// The Get or the ToNumber threw: the exception is pending.
         threw = 7,
@@ -1822,10 +1830,10 @@ pub extern fn v8_Dictionary_Layout(out: *[8]usize) void;
 
 /// WebIDL 3.2.18 step 4 for `value`: members `first` on of `dictionary`, in
 /// order, each with one Get, into `reads` - up to the first member the
-/// caller has to convert before the next may be read (a value, a number
-/// marked `last`), or that ends the conversion (a Get that threw, a refused
-/// number, a required member that is undefined). Returns the index after the
-/// last member read, or one of the answers above, having read nothing.
+/// caller has to convert before the next may be read (one marked `last`), or
+/// that ends the conversion (a Get that threw, a refused number or function,
+/// a required member that is undefined). Returns the index after the last
+/// member read, or one of the answers above, having read nothing.
 pub extern fn v8_Dictionary_Read(isolate: *Isolate, value: *Value, context: *Context, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
 /// `v8_Dictionary_Read` of argument `index` of the call `info`, in the
 /// current context: no handle of the argument is made.

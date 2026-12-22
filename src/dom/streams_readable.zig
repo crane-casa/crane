@@ -607,44 +607,31 @@ pub const UnderlyingSource = struct {
     };
 };
 
-/// Convert `underlyingSource` to the UnderlyingSource dictionary (WebIDL
-/// § 3.2.18: members in lexicographic order - autoAllocateChunkSize, cancel,
-/// pull, start, type - each read with Get, undefined meaning absent).
+/// § 4.2.4 constructor step 2: `underlyingSource` converted to an IDL value of
+/// type UnderlyingSource. TAKES `object`, which is the algorithms' callback
+/// this value; null converts as an object with no member.
 pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*UnderlyingSource {
-    const dict = try allocator.create(UnderlyingSource);
-    dict.* = .{};
+    const source = allocator.create(UnderlyingSource) catch |err| {
+        if (object) |given| js.dispose(given);
+        return err;
+    };
+    source.* = .{};
+    source.values.set(.this, object);
     errdefer {
-        dict.values.release();
-        allocator.destroy(dict);
+        source.values.release();
+        allocator.destroy(source);
     }
-    const obj = object orelse return dict;
-    dict.values.set(.this, try js.clone(obj));
-    if (!js.isObject(obj)) return dict;
-
-    // [EnforceRange] unsigned long long autoAllocateChunkSize
-    if (try js.getMember(realm, obj, "autoAllocateChunkSize")) |v| {
-        defer js.dispose(v);
-        // ToNumber: a throwing valueOf is the conversion's abrupt completion,
-        // pending for the binding.
-        const n = engine.convertToUnrestrictedDouble(realm.ctx, js.toReturn(v)) catch |err| return js.fromEngineError(err);
-        // [EnforceRange]: NaN and ±∞ throw; then truncate; out of range throws.
-        if (std.math.isNan(n) or std.math.isInf(n)) return throwTypeError(realm, "autoAllocateChunkSize is not a finite number");
-        const t = @trunc(n);
-        if (t < 0 or t > 9007199254740991) return throwTypeError(realm, "autoAllocateChunkSize is out of range");
-        dict.auto_allocate_chunk_size = @intFromFloat(t);
-    }
-    dict.values.set(.cancel, try js.getCallbackMember(realm, obj, "cancel"));
-    dict.values.set(.pull, try js.getCallbackMember(realm, obj, "pull"));
-    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
-    // ReadableStreamType type: an enum value, so ToString then match.
-    if (try js.getMember(realm, obj, "type")) |v| {
-        defer js.dispose(v);
-        const text = engine.convertToDOMString(realm.ctx, js.toReturn(v), allocator) catch |err| return js.fromEngineError(err);
-        defer allocator.free(text);
-        if (!std.mem.eql(u8, text, "bytes")) return throwTypeError(realm, "The type of an underlying source must be \"bytes\"");
-        dict.bytes = true;
-    }
-    return dict;
+    const given = object orelse return source;
+    var converted = engine.convertFromJS(dictionaries.UnderlyingSource, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
+    defer converted.release(allocator);
+    const dict = &converted.value;
+    source.values.set(.start, js.takeCallbackMember(realm, &dict.start));
+    source.values.set(.pull, js.takeCallbackMember(realm, &dict.pull));
+    source.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
+    // ReadableStreamType's one value is "bytes".
+    source.bytes = dict.type != null;
+    source.auto_allocate_chunk_size = dict.autoAllocateChunkSize;
+    return source;
 }
 
 fn throwTypeError(realm: Realm, message: []const u8) js.Error {

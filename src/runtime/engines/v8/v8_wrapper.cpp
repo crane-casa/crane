@@ -4033,6 +4033,7 @@ struct DictionaryMember {
 static constexpr uint8_t kDictionaryBoolean = 0;
 static constexpr uint8_t kDictionaryNumber = 1;
 static constexpr uint8_t kDictionaryValue = 2;
+static constexpr uint8_t kDictionaryCallback = 3;
 
 /// ffi.Dictionary, field for field: a dictionary type, by the address of the
 /// binding's constant for it.
@@ -12094,7 +12095,8 @@ void v8_Dictionary_Layout(size_t* out) {
 /// a Symbol or a BigInt is refused before anything runs (the caller's
 /// TypeError); any other primitive's ToNumber runs no script; an object's runs
 /// its @@toPrimitive / valueOf / toString, and what they throw is left pending
-/// with its own throw site (no TryCatch here).
+/// with its own throw site (no TryCatch here) - or, for a callback function,
+/// IsCallable (3.2.19 step 1), which runs nothing.
 ///
 /// The next member's Get must not run before this one has converted, so the
 /// read goes on only past a member whose conversion is already certain, and
@@ -12136,10 +12138,16 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
             read.state = is_null ? kMemberNull : got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
             continue;
         }
-        if (member.kind == kDictionaryValue) {
+        if (member.kind == kDictionaryValue || member.kind == kDictionaryCallback) {
+            const bool is_callback = member.kind == kDictionaryCallback;
+            if (is_callback && !is_null && !got->IsFunction()) {
+                read.state = kMemberRefused;
+                return i + 1;
+            }
             read.handle = trackHandle(new Global<Value>(isolate, got));
             read.state = is_null ? kMemberNull : kMemberValue;
-            return i + 1;
+            if (member.last || (is_callback && is_null)) return i + 1;
+            continue;
         }
         if (is_null) {
             read.state = kMemberNull;

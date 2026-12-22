@@ -426,36 +426,39 @@ pub const UnderlyingSink = struct {
     };
 };
 
-/// Convert `underlyingSink` (§ 5.2.4 constructor steps 1-3) to the
-/// UnderlyingSink dictionary - WebIDL § 3.2.18: members in lexicographic
-/// order (abort, close, start, type, write), each read with Get, undefined
-/// meaning absent, callback members required to be callable.
-/// On error.ExceptionPending the exception is already thrown.
+/// § 5.2.4 constructor steps 2-3: `underlyingSink` converted to an IDL value
+/// of type UnderlyingSink. TAKES `object`, which is the algorithms' callback
+/// this value; null (step 1) converts as an object with no member.
 pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*UnderlyingSink {
-    const dict = try allocator.create(UnderlyingSink);
-    dict.* = .{};
+    const sink = allocator.create(UnderlyingSink) catch |err| {
+        if (object) |given| js.dispose(given);
+        return err;
+    };
+    sink.* = .{};
+    sink.values.set(.this, object);
     errdefer {
-        dict.values.release();
-        allocator.destroy(dict);
+        sink.values.release();
+        allocator.destroy(sink);
     }
-    // Step 1: a missing underlyingSink is null, and null converts to the
-    // default dictionary.
-    const obj = object orelse return dict;
-    dict.values.set(.this, try js.clone(obj));
-    if (!js.isObject(obj)) return dict;
+    const given = object orelse return sink;
+    // Step 2.
+    var converted = engine.convertFromJS(dictionaries.UnderlyingSink, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
+    defer converted.release(allocator);
+    const dict = &converted.value;
+    // Step 3: "If underlyingSinkDict["type"] exists, throw a RangeError" -
+    // once every member has been read and converted (GitHub #777).
+    if (dict.type != null) return throwRangeError(realm, "WritableStream type must be undefined");
+    sink.values.set(.start, js.takeCallbackMember(realm, &dict.start));
+    sink.values.set(.write, js.takeCallbackMember(realm, &dict.write));
+    sink.values.set(.close, js.takeCallbackMember(realm, &dict.close));
+    sink.values.set(.abort, js.takeCallbackMember(realm, &dict.abort));
+    return sink;
+}
 
-    dict.values.set(.abort, try js.getCallbackMember(realm, obj, "abort"));
-    dict.values.set(.close, try js.getCallbackMember(realm, obj, "close"));
-    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
-    // Step 3: if underlyingSinkDict["type"] exists, throw a RangeError.
-    if (try js.getMember(realm, obj, "type")) |type_value| {
-        js.dispose(type_value);
-        const err = try realm.rangeError("WritableStream type must be undefined");
-        defer js.dispose(err);
-        return realm.throwValue(err);
-    }
-    dict.values.set(.write, try js.getCallbackMember(realm, obj, "write"));
-    return dict;
+pub fn throwRangeError(realm: Realm, message: []const u8) js.Error {
+    const err = realm.rangeError(message) catch |e| return e;
+    defer js.dispose(err);
+    return realm.throwValue(err);
 }
 
 pub fn sinkFromUnderlyingSink(dict: *UnderlyingSink) Sink {

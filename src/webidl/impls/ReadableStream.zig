@@ -47,7 +47,6 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
     // Step 1: If underlyingSource is missing, set it to null. It is typed
     // `object`: undefined is "missing", any other non-object throws.
     var source_object: ?js.Value = null;
-    defer js.disposeOptional(&source_object);
     if (underlyingSource.was_passed) switch (underlyingSource.value) {
         .undefined => {},
         .handle => {

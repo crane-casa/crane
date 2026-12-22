@@ -10,6 +10,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const js = @import("streams_js.zig");
 const sw = @import("streams_writable.zig");
@@ -200,6 +201,18 @@ pub const JsTransformer = struct {
         allocator.destroy(self);
     }
 
+    /// What the constructor invokes start() with: the function, and a hold of
+    /// the transformer of the call's own. OWNED (`dispose`).
+    pub const Start = struct {
+        function: Value,
+        this: Value,
+
+        pub fn dispose(self: Start) void {
+            js.dispose(self.function);
+            js.dispose(self.this);
+        }
+    };
+
     /// transformerDict["start"], owned by the caller from here (dispose it):
     /// the constructor's, for steps 12-13. Taken before the controller takes
     /// the algorithms over (SetUpTransformStreamDefaultControllerFromTransformer,
@@ -211,8 +224,11 @@ pub const JsTransformer = struct {
     /// "start", ...) (core/streams/transform_stream.cc,
     /// TransformStream::InitInternal) - neither through the controller's
     /// algorithms.
-    pub fn takeStart(self: *JsTransformer) ?Value {
-        return self.values.take(.start);
+    pub fn takeStart(self: *JsTransformer) js.Error!?Start {
+        const this = self.values.get(.this) orelse return null;
+        if (!self.values.has(.start)) return null;
+        const own_this = try js.clone(this);
+        return .{ .function = self.values.take(.start).?, .this = own_this };
     }
 
     fn transformErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
@@ -258,37 +274,35 @@ fn defaultTransform(realm: Realm, controller: *runtime.Instance, chunk: Value) j
     return .resolved;
 }
 
-/// Convert `transformer` to the Transformer dictionary (members in
-/// lexicographic order: cancel, flush, readableType, start, transform,
-/// writableType). Steps 3-4 of the constructor: a present readableType or
-/// writableType is a RangeError.
+/// § 6.2.4 constructor steps 2-4: `transformer` converted to an IDL value of
+/// type Transformer. TAKES `object`, which is the algorithms' callback this
+/// value; null (step 1) converts as an object with no member.
 pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*JsTransformer {
-    const dict = try allocator.create(JsTransformer);
-    dict.* = .{};
+    const transformer = allocator.create(JsTransformer) catch |err| {
+        if (object) |given| js.dispose(given);
+        return err;
+    };
+    transformer.* = .{};
+    transformer.values.set(.this, object);
     errdefer {
-        dict.values.release();
-        allocator.destroy(dict);
+        transformer.values.release();
+        allocator.destroy(transformer);
     }
-    const obj = object orelse return dict;
-    dict.values.set(.this, try js.clone(obj));
-    if (!js.isObject(obj)) return dict;
-    dict.values.set(.cancel, try js.getCallbackMember(realm, obj, "cancel"));
-    dict.values.set(.flush, try js.getCallbackMember(realm, obj, "flush"));
-    if (try js.getMember(realm, obj, "readableType")) |v| {
-        js.dispose(v);
-        const e = try realm.rangeError("Invalid readableType specified");
-        defer js.dispose(e);
-        return realm.throwValue(e);
-    }
-    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
-    dict.values.set(.transform, try js.getCallbackMember(realm, obj, "transform"));
-    if (try js.getMember(realm, obj, "writableType")) |v| {
-        js.dispose(v);
-        const e = try realm.rangeError("Invalid writableType specified");
-        defer js.dispose(e);
-        return realm.throwValue(e);
-    }
-    return dict;
+    const given = object orelse return transformer;
+    // Step 2.
+    var converted = engine.convertFromJS(dictionaries.Transformer, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
+    defer converted.release(allocator);
+    const dict = &converted.value;
+    // Steps 3-4: "If transformerDict["readableType"] exists, throw a
+    // RangeError", and writableType - once every member has been read and
+    // converted (GitHub #777).
+    if (dict.readableType != null) return sw.throwRangeError(realm, "Invalid readableType specified");
+    if (dict.writableType != null) return sw.throwRangeError(realm, "Invalid writableType specified");
+    transformer.values.set(.start, js.takeCallbackMember(realm, &dict.start));
+    transformer.values.set(.transform, js.takeCallbackMember(realm, &dict.transform));
+    transformer.values.set(.flush, js.takeCallbackMember(realm, &dict.flush));
+    transformer.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
+    return transformer;
 }
 
 // ============================================================================

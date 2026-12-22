@@ -475,7 +475,7 @@ pub fn constructCallbackFunctionAs(comptime R: type, comptime _: engine.ReturnOp
 pub fn callUserObjectOperationAs(comptime R: type, comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackInterface, _: []const u8, _: engine.CallbackThis, _: anytype, _: engine.ExceptionBehavior, _: std.mem.Allocator) Error!engine.Returned(R) {
     return error.NotSupported;
 }
-pub fn convertFromJS(comptime T: type, comptime _: engine.ReturnOptions, _: Context, _: JSValue, _: std.mem.Allocator) Error!engine.Returned(T) {
+pub fn convertFromJS(comptime T: type, _: Context, _: JSValue, _: std.mem.Allocator) Error!T {
     return error.NotSupported;
 }
 pub fn releaseReturned(comptime R: type, _: std.mem.Allocator, held: engine.Held(R)) void {

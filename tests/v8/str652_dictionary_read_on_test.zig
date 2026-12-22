@@ -214,3 +214,73 @@ test "a member that fails is the last one read, and what was read before it is l
         try rounds_lib.expectEval(env.page.realm, "reads.length = 0; 'ok'", "ok");
     }
 }
+
+/// engine.convertFromJS inside a completion: how `value` converts to Between
+/// for an algorithm that converts it in its prose.
+const Prose = struct {
+    realm: runtime.Context,
+    value: runtime.JSValue,
+    converted: ?engine.Converted(Between) = null,
+
+    fn run(data: ?*anyopaque) engine.Error!void {
+        const self: *Prose = @ptrCast(@alignCast(data.?));
+        self.converted = try engine.convertFromJS(Between, self.realm, self.value, testing.allocator);
+    }
+};
+
+test "engine.convertFromJS: a dictionary for an algorithm's prose, and its TypeError pending" {
+    var env: Env = undefined;
+    try env.start();
+    defer env.end();
+    const realm = env.page.realm;
+    // Undefined and null are a dictionary with no member.
+    for ([_]runtime.JSValue{ .jsUndefined, .jsNull }) |value| {
+        const converted = try engine.convertFromJS(Between, realm, value, testing.allocator);
+        defer converted.release(testing.allocator);
+        inline for (comptime std.meta.fieldNames(Between)) |name| try testing.expect(@field(converted.value, name) == null);
+    }
+    // A primitive is no dictionary, and neither is a member that is no function.
+    const is_type_error = try env.eval("(e) => e instanceof TypeError && e.constructor === TypeError");
+    defer is_type_error.release();
+    for ([_][]const u8{ "5", "'text'", "Symbol()", "({ callback: 1 })" }) |source| {
+        const value = try env.eval(source);
+        defer value.release();
+        var prose: Prose = .{ .realm = realm, .value = value.borrow() };
+        const thrown = (try engine.completionOf(realm, Prose.run, &prose)) orelse {
+            prose.converted.?.release(testing.allocator);
+            return error.ExpectedThrow;
+        };
+        defer thrown.release();
+        const answer = try engine.invokeCallbackFunction(realm, "", &.{ .function = is_type_error, .context = null }, .undefined, &.{thrown.borrow()}, .rethrow);
+        switch (answer) {
+            .normal => |said| {
+                defer said.release();
+                try testing.expect(engine.toBoolean(realm, said.borrow()));
+            },
+            .throw => |t| {
+                t.release();
+                return error.UnexpectedThrow;
+            },
+        }
+    }
+}
+
+test "engine.convertFromJS: a member taken out of the dictionary outlives it" {
+    var env: Env = undefined;
+    try env.start();
+    defer env.end();
+    const realm = env.page.realm;
+    const isolate = env.page.isolate();
+    const object = try env.eval("({ callback() {}, detail: {}, text: 'x' })");
+    defer object.release();
+    const before = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
+    for (0..8) |_| {
+        var converted = try engine.convertFromJS(Between, realm, object.borrow(), testing.allocator);
+        const taken: engine.Owned = .{ .value = converted.value.callback.?.function };
+        converted.value.callback = null;
+        converted.release(testing.allocator);
+        defer taken.release();
+        try testing.expect(engine.isCallable(realm, taken.borrow()));
+    }
+    try testing.expectEqual(before, ffi.v8_Isolate_GetGlobalHandleBytes(isolate));
+}

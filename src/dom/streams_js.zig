@@ -1669,29 +1669,11 @@ pub fn isObject(value: Value) bool {
     };
 }
 
-/// Read one member of a dictionary being converted from `object` (WebIDL
-/// §3.2.18 step "Let jsMemberValue be ? Get(jsDict, key)"). Owned, and null
-/// when the member is undefined - i.e. not present. A throwing getter leaves
-/// its exception pending and returns error.ExceptionPending.
-pub fn getMember(realm: Realm, object: Value, key: []const u8) Error!?Value {
-    const member = engine.getProperty(realm.ctx, object.value, key) catch |err| return fromEngineError(err);
-    const value = adopt(realm.ctx, member);
-    if (isUndefined(value)) {
-        dispose(value);
-        return null;
-    }
-    return value;
-}
-
-/// A dictionary member whose type is a callback function: undefined means
-/// absent, anything not callable is a TypeError (WebIDL §3.2.20). Owned.
-pub fn getCallbackMember(realm: Realm, object: Value, key: []const u8) Error!?Value {
-    const value = (try getMember(realm, object, key)) orelse return null;
-    if (!isFunction(value)) {
-        dispose(value);
-        const err = try realm.typeError("dictionary member is not a function");
-        defer dispose(err);
-        return realm.throwValue(err);
-    }
-    return value;
+/// Callback function member `member` of a dictionary engine.convertFromJS
+/// made, taken out of it: the function, OWNED, or null when it was not
+/// present.
+pub fn takeCallbackMember(realm: Realm, member: *?runtime.BorrowedCallbackFunction) ?Value {
+    const callback = member.* orelse return null;
+    member.* = null;
+    return .{ .value = callback.function, .realm = realm.ctx };
 }
