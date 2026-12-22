@@ -796,7 +796,9 @@ pub fn abortWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: ?J
 
 // 4.12 Platform objects
 /// Nothing is wrapped: there is no receiver to bind.
-pub fn bindConstructed(_: *Instance) Error!void {}
+pub fn bindConstructed(_: *Instance) Error!bool {
+    return false;
+}
 pub fn hasWrapper(_: *Instance) bool {
     return false;
 }

@@ -22,37 +22,11 @@ const protocol = @import("engine");
 const ffi = @import("v8").ffi;
 const rounds_lib = @import("handle_rounds.zig");
 const collect_now = @import("collect_now.zig");
+const Counting = @import("counting_allocator.zig").Counting;
 
 fn turns(page: *rounds_lib.Page) !void {
     for (0..6) |_| try protocol.performMicrotaskCheckpoint(page.agent);
 }
-
-/// The C allocator, counting the blocks asked of it.
-const Counting = struct {
-    blocks: usize = 0,
-
-    fn allocator(self: *Counting) std.mem.Allocator {
-        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
-    }
-
-    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-        const self: *Counting = @ptrCast(@alignCast(ctx));
-        self.blocks += 1;
-        return std.heap.c_allocator.rawAlloc(len, alignment, ret_addr);
-    }
-
-    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
-        return std.heap.c_allocator.rawResize(memory, alignment, new_len, ret_addr);
-    }
-
-    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
-        return std.heap.c_allocator.rawRemap(memory, alignment, new_len, ret_addr);
-    }
-
-    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-        std.heap.c_allocator.rawFree(memory, alignment, ret_addr);
-    }
-};
 
 test "a read allocates no block of its own, answered in the call or waiting" {
     var counting: Counting = .{};

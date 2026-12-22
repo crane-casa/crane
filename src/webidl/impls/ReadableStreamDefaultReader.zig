@@ -39,7 +39,7 @@ pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runti
     const reader = try srd.newReader(ctx, .default);
     const generation = runtime.SlabAllocator.generationOf(reader);
     errdefer reader.releaseIfUnwrapped(generation);
-    try engine.bindConstructed(reader);
+    _ = try engine.bindConstructed(reader);
     try srd.setUpDefaultReader(reader, stream);
     return reader;
 }

@@ -37,52 +37,24 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JSValue), writableStrategy: webidl.Opt(dictionaries.QueuingStrategy), readableStrategy: webidl.Opt(dictionaries.QueuingStrategy)) !*runtime.Instance {
     const writable_strategy = if (writableStrategy.was_passed) writableStrategy.value else dictionaries.QueuingStrategy{};
     const readable_strategy = if (readableStrategy.was_passed) readableStrategy.value else dictionaries.QueuingStrategy{};
-    // Each strategy's `size` callback is BORROWED for the call, as every
-    // converted value is: the binding releases it when the constructor
-    // returns, and only ExtractSizeAlgorithm keeps it - step 6 the
-    // readable's, step 8 the writable's.
     const realm = try js.Realm.ofContext(ctx);
 
-    // Step 1: If transformer is missing, set it to null. It is typed
-    // `object`: undefined is "missing", any other non-object throws.
-    var transformer_object: ?js.Value = null;
-    if (transformer.was_passed) switch (transformer.value) {
-        .undefined => {},
-        .handle => {
-            const value = try realm.fromRuntime(transformer.value);
-            if (!js.isObject(value)) {
-                js.dispose(value);
-                return error.TypeError;
-            }
-            transformer_object = value;
-        },
-        else => return error.TypeError,
-    };
+    // Step 1: If transformer is missing, set it to null.
+    const transformer_object = try js.objectArgument(realm, transformer);
 
-    // Steps 2-4: convert; readableType or writableType is a RangeError.
-    const dict = try st.convertTransformer(realm, ctx.allocator, transformer_object);
-    var owned_dict: ?*st.JsTransformer = dict;
-    errdefer if (owned_dict) |d| st.JsTransformer.vtable.deinit(d, ctx.allocator);
-    // transformerDict["start"] stays the constructor's, for steps 12-13: the
-    // controller takes the other members over at step 11, and start() itself
-    // may clear them (controller.terminate(), controller.error()), freeing
-    // the dictionary under a call that still used it (lane crashes9). Gecko's
-    // constructor invokes its local transformerDict.mStart with
-    // transformerObj (dom/streams/TransformStream.cpp, step 12); Blink calls
-    // "start" on the transformer object, CallOrNoop1(script_state,
-    // transformer, "start", ...) (core/streams/transform_stream.cc,
-    // InitInternal).
-    const start_callback = try dict.takeStart();
-    defer if (start_callback) |start| start.dispose();
+    // Steps 2-4: convert; readableType or writableType is a RangeError. The
+    // object and the strategies' `size` are BORROWED for the call, as every
+    // converted value is; the controllers keep them from their setup on.
+    var dict = try st.convertTransformer(realm, ctx.allocator, transformer_object);
+    // `start` stays this call's, for steps 12-13; the algorithms are gone from
+    // it once the controller has them.
+    defer dict.release();
 
-    // Steps 5-8: the two strategies. ExtractSizeAlgorithm keeps its
-    // callback, and releases it itself if it fails.
+    // Steps 5-8: the two strategies.
     const readable_hwm = try sw.extractHighWaterMark(readable_strategy, 0);
-    var readable_size = try sw.extractSizeAlgorithm(readable_strategy);
-    errdefer if (readable_size == .callback) js.dispose(readable_size.callback);
+    const readable_size = sw.extractSizeAlgorithm(readable_strategy);
     const writable_hwm = try sw.extractHighWaterMark(writable_strategy, 1);
-    var writable_size = try sw.extractSizeAlgorithm(writable_strategy);
-    errdefer if (writable_size == .callback) js.dispose(writable_size.callback);
+    const writable_size = sw.extractSizeAlgorithm(writable_strategy);
 
     // Step 9: Let startPromise be a new promise: the stream's own, which
     // script never reaches (st.Stream.start_promise).
@@ -95,15 +67,11 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // still works on it meanwhile (Instance.releaseIfUnwrapped).
     const instance_generation = runtime.SlabAllocator.generationOf(instance);
     errdefer instance.releaseIfUnwrapped(instance_generation);
-    try engine.bindConstructed(instance);
-    const sizes_taken = .{ writable_size, readable_size };
-    writable_size = .one;
-    readable_size = .one;
-    try st.initialize(realm, instance, writable_hwm, sizes_taken[0], readable_hwm, sizes_taken[1]);
+    _ = try engine.bindConstructed(instance);
+    try st.initialize(realm, instance, writable_hwm, writable_size, readable_hwm, readable_size);
 
     // Step 11: Perform ? SetUpTransformStreamDefaultControllerFromTransformer(this, transformer, transformerDict).
-    const controller = try st.newController(ctx, instance, .{ .ctx = dict, .vtable = &st.JsTransformer.vtable });
-    owned_dict = null;
+    const controller = try st.newController(ctx, instance, dict.transformer.algorithms());
     // The same for the controller: whole when its setup did not wrap it.
     const controller_generation = runtime.SlabAllocator.generationOf(controller);
     errdefer controller.releaseIfUnwrapped(controller_generation);
@@ -112,10 +80,10 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // Step 12: If transformerDict["start"] exists, then resolve startPromise
     // with the result of invoking transformerDict["start"] with argument list
     // « this.[[controller]] » and callback this value transformer - the
-    // constructor's own values; the dictionary is the controller's now.
+    // constructor's own values; the algorithms are the controller's now.
     // Step 13: Otherwise, resolve startPromise with undefined.
-    if (start_callback) |start| {
-        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start.function, start.this, .{ .controller = controller })) {
+    if (dict.start.get(realm)) |start| {
+        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start, transformer_object, .{ .controller = controller })) {
             .normal => |v| {
                 defer js.dispose(v);
                 try st.resolveStartPromise(realm, instance, v);

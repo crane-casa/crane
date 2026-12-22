@@ -4653,7 +4653,10 @@ pub inline fn abortWebAssemblyResponse(compilation: *WebAssemblyResponseCompilat
 /// which leaves a wrapped one to the collector. An error leaves it the
 /// caller's, unwrapped. Outside a construct call of the instance's interface
 /// - an algorithm that makes a stream of its own - nothing happens.
-pub inline fn bindConstructed(instance: *Instance) Error!void {
+///
+/// True when O is `instance`'s wrapper now, which the call keeps until it has
+/// returned: the steps need no hold of their own on what O reaches.
+pub inline fn bindConstructed(instance: *Instance) Error!bool {
     return impl.bindConstructed(instance);
 }
 

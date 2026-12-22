@@ -1442,10 +1442,11 @@ pub fn invokeCallbackFunctionAs(
     if (support.handleOf(callback.function.value)) |handle| {
         const hint: DirectHint = .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded };
         const direct_args = directTuple(args);
-        if (comptime R != JSValue) {
+        // An `any` nobody reads: as a callback that returns nothing.
+        const unread = if (comptime R == JSValue) callback.return_unread else false;
+        if (!unread) {
             if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
-        } else if (callback.return_unread) {
-            // An `any` nobody reads: as a callback that returns nothing.
+        } else if (comptime R == JSValue) {
             if (invokeDirect(void, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return switch (try answer) {
                 .normal => .{ .normal = .{ .value = JSValue.jsUndefined, .js = .{ .value = JSValue.jsUndefined } } },
                 .throw => |thrown| .{ .throw = thrown },
@@ -2048,10 +2049,11 @@ fn DirectAnswer(comptime R: type) type {
     return ?(Error!DirectOutcome(R));
 }
 
-/// Whether `invokeDirectIn` has the return type `R`: nothing to convert, or a
-/// promise the call itself makes in the callback's realm.
+/// Whether `invokeDirectIn` has the return type `R`: nothing to convert -
+/// `undefined`, or `any`, which is the value as it is - or a promise the call
+/// itself makes in the callback's realm.
 fn directResult(comptime R: type) bool {
-    return R == void or R == PromiseResult;
+    return R == void or R == JSValue or R == PromiseResult;
 }
 
 /// Whether a typed argument tuple converts with no realm entered: platform
@@ -2135,7 +2137,8 @@ const DirectHint = struct {
 };
 
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
-/// a callback function" (3.12, `op` null) with an `undefined` return, by one
+/// a callback function" (3.12, `op` null) whose return takes no conversion
+/// (`directResult`), by one
 /// call into V8 (v8_Callback_Call): steps 7-12 on locals of one C++ frame,
 /// where the generic path entered the caller's realm, entered the callback's
 /// twice over (its creation context, once to enter it and once to name its
@@ -2352,7 +2355,7 @@ fn invokeDirectIn(
         .data = &recording.clean_up,
         .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
         .clean_up = if (nested) null else &DirectCleanUp.run,
-        .want_result = if (R == PromiseResult) 2 else 0,
+        .want_result = if (R == PromiseResult) 2 else @intFromBool(R == JSValue),
         .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
         .receiver_is_global = @intFromBool(this.global),
@@ -2386,6 +2389,11 @@ fn invokeDirectIn(
         0 => {
             // The promise, made in the callback's realm by the call, or none.
             if (R == PromiseResult) return @as(DirectOutcome(R), if (call.value) |promise| support.owned(promise) else null);
+            // The value returned, or none for undefined.
+            if (R == JSValue) {
+                const returned: engine.Owned = if (call.value) |value| support.owned(value) else .{ .value = JSValue.jsUndefined };
+                return .{ .normal = .{ .value = returned.borrow(), .js = returned } };
+            }
             if (call.value) |value| ffi.v8_Global_Dispose(value);
             return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
         },

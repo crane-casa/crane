@@ -37,37 +37,21 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `new WritableStream(underlyingSink, strategy)` - § 5.2.4.
 pub fn call_constructor(ctx: runtime.Context, underlyingSink: webidl.Opt(runtime.JSValue), strategy: webidl.Opt(dictionaries.QueuingStrategy)) !*runtime.Instance {
     const strat = if (strategy.was_passed) strategy.value else dictionaries.QueuingStrategy{};
-    // The strategy's `size` callback is BORROWED for the call, as every
-    // converted value is: the binding releases it when the constructor
-    // returns, and only step 5's ExtractSizeAlgorithm keeps it.
     const realm = try js.Realm.ofContext(ctx);
 
-    // Step 1: If underlyingSink is missing, set it to null. It is typed
-    // `object`, so undefined is "missing" and every other non-object throws.
-    var sink_object: ?js.Value = null;
-    if (underlyingSink.was_passed) switch (underlyingSink.value) {
-        .undefined => {},
-        .handle => {
-            const value = try realm.fromRuntime(underlyingSink.value);
-            if (!js.isObject(value)) {
-                js.dispose(value);
-                return error.TypeError;
-            }
-            sink_object = value;
-        },
-        else => return error.TypeError,
-    };
+    // Step 1: If underlyingSink is missing, set it to null.
+    const sink_object = try js.objectArgument(realm, underlyingSink);
 
     // Steps 2-3: convert to the UnderlyingSink dictionary; a present `type`
-    // is a RangeError.
-    const dict = try sw.convertUnderlyingSink(realm, ctx.allocator, sink_object);
-    var sink: ?sw.Sink = sw.sinkFromUnderlyingSink(dict);
-    errdefer if (sink) |s| s.vtable.deinit(s.ctx, ctx.allocator);
+    // is a RangeError. The object and the strategy's `size` are BORROWED for
+    // the call, as every converted value is; the controller keeps them from its
+    // setup on.
+    var sink = try sw.convertUnderlyingSink(realm, ctx.allocator, sink_object);
+    // Empty once the controller has the algorithms.
+    errdefer sink.values.release();
 
-    // Step 5: Let sizeAlgorithm be ! ExtractSizeAlgorithm(strategy). It
-    // keeps the callback, and releases it itself if it fails.
-    var size = try sw.extractSizeAlgorithm(strat);
-    errdefer if (size == .callback) js.dispose(size.callback);
+    // Step 5: Let sizeAlgorithm be ! ExtractSizeAlgorithm(strategy).
+    const size = sw.extractSizeAlgorithm(strat);
 
     // Step 6: Let highWaterMark be ? ExtractHighWaterMark(strategy, 1).
     const high_water_mark = try sw.extractHighWaterMark(strat, 1);
@@ -76,21 +60,18 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSink: webidl.Opt(runtime
     const instance = try sw.newStream(ctx);
     const generation = runtime.SlabAllocator.generationOf(instance);
     errdefer instance.releaseIfUnwrapped(generation);
-    try engine.bindConstructed(instance);
+    const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
 
     // Step 7: Perform ? SetUpWritableStreamDefaultControllerFromUnderlyingSink(
     // this, underlyingSink, underlyingSinkDict, highWaterMark, sizeAlgorithm).
-    const controller = try sw.newController(ctx, instance, sink.?, high_water_mark, size);
-    // The controller owns the algorithms from here.
-    sink = null;
-    size = .one;
+    const controller = try sw.newController(ctx, instance, sink.algorithms(), high_water_mark, size);
     // start() may throw after the controller was handed to script: both are
     // the wrapper cache's then - the setup traced the controller from its
     // stream (which made the controller's wrapper) before start ran. One the
     // engine could not wrap is nobody's, and freed here.
     const controller_generation = runtime.SlabAllocator.generationOf(controller);
     errdefer controller.releaseIfUnwrapped(controller_generation);
-    try sw.setUpController(realm, instance, controller);
+    try sw.setUpController(realm, instance, controller, maker);
     return instance;
 }
 

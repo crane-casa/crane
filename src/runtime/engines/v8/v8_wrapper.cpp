@@ -12757,6 +12757,26 @@ Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* o
     return trackHandle(new Global<Value>(isolate, value));
 }
 
+/// `wrapper` kept by a local of its own scope, in the caller's `storage`
+/// (ffi.WrapperKeep), until the matching v8_WrapperKeep_Leave: for a caller that
+/// makes another object's wrapper meanwhile, and has the first one from a handle
+/// the collector may empty. Scopes nest, so whatever is entered in between is
+/// left before it.
+struct WrapperKeep {
+    WrapperKeep(Isolate* isolate, Global<Object>* wrapper) : scope(isolate), kept(wrapper->Get(isolate)) {}
+    HandleScope scope;
+    Local<Object> kept;
+};
+
+void v8_WrapperKeep_Enter(Isolate* isolate, void* storage, Global<Object>* wrapper) {
+    static_assert(sizeof(WrapperKeep) <= 48 && alignof(WrapperKeep) <= 8, "ffi.WrapperKeep's storage");
+    ::new (storage) WrapperKeep(isolate, wrapper);
+}
+
+void v8_WrapperKeep_Leave(void* storage) {
+    static_cast<WrapperKeep*>(storage)->~WrapperKeep();
+}
+
 bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
     HandleScope scope(isolate);
     Local<Object> first = a->Get(isolate);
@@ -23600,7 +23620,8 @@ struct CraneCallbackCall {
     /// HTML "clean up after running script", step 3's checkpoint.
     void (*clean_up)(void* data);
     /// What a normal return leaves in `value`: 0 nothing, 1 the result's
-    /// Global. 2, for a callback whose return type is a promise (a function,
+    /// Global, or null for undefined. 2, for a callback whose return type is a
+    /// promise (a function,
     /// never an operation): `value` is a promise of the callback's realm,
     /// resolved with an object the call returned or rejected with what it
     /// threw, and null for a result that is no object (promiseOfCompletion);
@@ -23815,7 +23836,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         } else {
             call->status = 0;
             completion = result.ToLocalChecked();
-            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 1 && !completion->IsUndefined()) call->value = trackHandle(new Global<Value>(isolate, completion));
         }
     }
     // HTML "clean up after running script", in the callback's realm with the
@@ -23896,7 +23917,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
             call->status = 0;
             completion = result.ToLocalChecked();
-            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 1 && !completion->IsUndefined()) call->value = trackHandle(new Global<Value>(isolate, completion));
         } else if (try_catch.HasCaught() && try_catch.CanContinue() && call->want_result == 2) {
             call->status = 0;
             completion = try_catch.Exception();

@@ -27,20 +27,25 @@ fn collectNow(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
 
 /// `page`'s script has collectNow(). The caller ends it: `watched = null`.
 pub fn install(page: *rounds_lib.Page) !void {
+    try installFunction(page, "collectNow", collectNow);
+    watched = page;
+}
+
+/// `page`'s script has the native `callback` as `name`().
+pub fn installFunction(page: *rounds_lib.Page, name: []const u8, callback: *const fn (*const ffi.FunctionCallbackInfo) callconv(.c) void) !void {
     const isolate = page.isolate();
     const context: *ffi.Context = @ptrCast(@alignCast(page.realm.engine_ctx orelse return error.NoContext));
     ffi.v8_Isolate_Enter(isolate);
     defer ffi.v8_Isolate_Exit(isolate);
     const scope = ffi.v8_HandleScope_New(isolate) orelse return error.NoScope;
     defer ffi.v8_HandleScope_Dispose(scope);
-    const function = ffi.v8_Function_NewWithData(context, collectNow, null, 0) orelse return error.NoFunction;
+    const function = ffi.v8_Function_NewWithData(context, callback, null, 0) orelse return error.NoFunction;
     defer ffi.v8_Value_Dispose(function);
     const global = ffi.v8_Context_Global(context) orelse return error.NoGlobal;
     defer ffi.v8_Object_Dispose(global);
-    const key = ffi.v8_String_NewFromUtf8(isolate, "collectNow", 10) orelse return error.NoString;
+    const key = ffi.v8_String_NewFromUtf8(isolate, name.ptr, @intCast(name.len)) orelse return error.NoString;
     defer ffi.v8_String_Dispose(key);
     try testing.expect(ffi.v8_Object_Set(global, context, @ptrCast(key), function));
-    watched = page;
 }
 
 /// Runs `source`, which makes at least `made` instances, ends its streams and

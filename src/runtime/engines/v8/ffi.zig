@@ -4672,9 +4672,6 @@ pub extern fn v8_Proxy_IsRevoked(proxy: *Object) bool;
 /// (WebDriver BiDi "serialize as a remote value" step 6's order); 0 for none.
 pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 
-/// A strong edge, invisible to script, from `holder` to `value` (a private
-/// property keyed `key`): `value` lives as long as `holder`. Neither handle is
-/// taken over.
 /// `owner`'s internal field `field` - a place its interface's template gives
 /// for a traced edge (engine.TracedSlot.field) - holds `child`'s object from
 /// here, or nothing (undefined) for null. No context, no allocation, and the
@@ -4686,6 +4683,26 @@ pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field:
 pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
+/// A wrapper kept on the caller's frame while the caller makes another, which
+/// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
+/// local). Entered and left like a scope: what is entered inside is left first.
+pub const WrapperKeep = struct {
+    storage: [48]u8 align(8) = undefined,
+
+    pub fn enter(self: *WrapperKeep, isolate: *Isolate, wrapper: *Object) void {
+        v8_WrapperKeep_Enter(isolate, &self.storage, wrapper);
+    }
+
+    pub fn leave(self: *WrapperKeep) void {
+        v8_WrapperKeep_Leave(&self.storage);
+    }
+
+    extern fn v8_WrapperKeep_Enter(isolate: *Isolate, storage: *anyopaque, wrapper: *Object) void;
+    extern fn v8_WrapperKeep_Leave(storage: *anyopaque) void;
+};
+/// A strong edge, invisible to script, from `holder` to `value` (a private
+/// property keyed `key`): `value` lives as long as `holder`. Neither handle is
+/// taken over.
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
 /// Tie a [SameObject] child to its owner, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to

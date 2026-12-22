@@ -742,8 +742,7 @@ pub fn forgetTraced(owner: *runtime.Instance, at: engine.TracedSlot) void {
 }
 
 /// A value a streams object keeps in its own memory - a chunk in a
-/// controller's [[queue]], a function its algorithms call
-/// (`AlgorithmValues`) - traced from that object, never held strongly:
+/// controller's [[queue]] - traced from that object, never held strongly:
 /// the object's InternalState declares `traceHeldNodes`
 /// (runtime.lifetime.heldNodesOf), which calls `trace` for each, from its
 /// wrapper's anchor. Blink: QueueWithSizes::ValueSizePair holds a
@@ -801,100 +800,158 @@ pub const TracedValue = struct {
     }
 };
 
-/// The JavaScript values an underlying source's, an underlying sink's or a
-/// transformer's algorithms run with: the functions script gave (`Member`'s
-/// names) and the object they came from, their callback this value.
+/// An object of script's that a stream's algorithms use: a function an
+/// underlying source's, an underlying sink's or a transformer's dictionary had,
+/// the object that dictionary was read from, a strategy's size function. One
+/// handle of the engine's: its realm is its controller's.
 ///
-/// OWNED until a controller takes the algorithms over (`keepTraced`, in its
-/// setup), and then traced from it, by its `traceHeldNodes`: a function whose
-/// closure keeps the controller - `start(c) { this.c = c }` is the usual shape
-/// - goes with it, where a strong handle kept the closure, and through it the
-/// stream, for the realm's life. Blink's controllers trace the same members
-/// (core/streams: a StreamAlgorithm's Trace; the V8 callback function objects
-/// of underlying_source_wrapper.cc are Members).
+/// LENT by the constructor's call or OWNED until a controller takes it over
+/// (`keepTraced`, in its setup), and then traced from it, by its
+/// `traceHeldNodes`: a function whose closure keeps the controller - `start(c)
+/// { this.c = c }` is the usual shape - goes with it, where a strong handle
+/// kept the closure, and through it the stream, for the realm's life. Blink's
+/// controllers trace the same members (core/streams: a StreamAlgorithm's Trace;
+/// the V8 callback function objects of underlying_source_wrapper.cc are
+/// Members).
+pub const Given = union(enum) {
+    absent,
+    /// Its caller's, an argument of the constructor's call: that lasts longer
+    /// than the setup.
+    lent: Handle,
+    owned: Handle,
+    traced: engine.TracedHold,
+
+    const Handle = runtime.JSValue.EngineHandle;
+
+    /// `value`, an object the caller keeps until a controller has taken it over.
+    pub fn lend(value: runtime.JSValue) Given {
+        return .{ .lent = value.handle };
+    }
+
+    /// Callback function member `member` of a dictionary engine.convertFromJS
+    /// made, taken out of it; absent when the dictionary had none.
+    pub fn take(member: *?runtime.BorrowedCallbackFunction) Given {
+        const callback = member.* orelse return .absent;
+        member.* = null;
+        return .{ .owned = callback.function.handle };
+    }
+
+    /// The object, BORROWED; null when absent. Enough for a call: the engine
+    /// reads the function and its this before any script runs, so the function
+    /// may end its own algorithms.
+    pub fn get(self: Given, realm: Realm) ?Value {
+        return switch (self) {
+            .absent => null,
+            .lent, .owned => |handle| .{ .value = .{ .handle = handle }, .realm = realm.ctx },
+            .traced => |hold| .{ .value = hold.value(), .realm = realm.ctx },
+        };
+    }
+
+    /// Traced from `controller` from here on. One that could not be kept stays
+    /// as it is: the setup fails, and `drop` ends it.
+    pub fn keepTraced(self: *Given, controller: *runtime.Instance) error{OutOfMemory}!void {
+        switch (self.*) {
+            .absent, .traced => {},
+            .lent, .owned => |handle| {
+                const kept = engine.keepValueTraced(controller.ctx, .{ .handle = handle }) catch return error.OutOfMemory;
+                self.drop();
+                self.* = .{ .traced = kept.traced };
+            },
+        }
+    }
+
+    /// From the controller's `traceHeldNodes`, in the collection's atomic
+    /// pause.
+    pub fn trace(self: Given, tracer: *engine.Tracer) void {
+        if (self == .traced) engine.traceHeld(tracer, self.traced);
+    }
+
+    pub fn drop(self: *Given) void {
+        const given = self.*;
+        self.* = .absent;
+        switch (given) {
+            .absent, .lent => {},
+            .owned => |handle| engine.releaseValue(.{ .value = .{ .handle = handle } }),
+            .traced => |hold| hold.release(),
+        }
+    }
+};
+
+/// What an underlying source's, an underlying sink's or a transformer's
+/// algorithms run with: the functions script gave (`Member`'s names) and the
+/// object they came from, their callback this value (`Given`).
 ///
+/// Made on the constructor's frame and moved into its controller's own State.
 /// They were private properties of the controller's wrapper. Each call read
 /// two of them back - a property lookup, a handle made and ended - and a pull
-/// or a write is a call a chunk (lane str652, GitHub #652); a hold is read
-/// where it is.
+/// or a write is a call a chunk; then a block of their own, made and freed with
+/// every stream (lane str652, GitHub #652).
 pub fn AlgorithmValues(comptime Member: type) type {
     return struct {
         const Self = @This();
 
-        values: std.EnumArray(Member, Kept) = .initFill(.absent),
-
-        const Kept = union(enum) { absent, owned: Value, traced: TracedValue };
-
-        /// `value` (OWNED) as `member`; null for a member script did not give.
-        pub fn set(self: *Self, member: Member, value: ?Value) void {
-            self.drop(member);
-            self.values.set(member, if (value) |v| .{ .owned = v } else .absent);
-        }
+        given: std.EnumArray(Member, Given) = .initFill(.absent),
 
         pub fn has(self: *const Self, member: Member) bool {
-            return self.values.get(member) != .absent;
+            return self.given.getPtrConst(member).* != .absent;
         }
 
-        /// `member`, BORROWED; null when absent. Enough for a call: the engine
-        /// reads the function and its this before any script runs, so the
-        /// function may end its own algorithms.
-        pub fn get(self: *const Self, member: Member) ?Value {
-            return switch (self.values.get(member)) {
-                .absent => null,
-                .owned => |value| value,
-                .traced => |value| value.get(),
-            };
-        }
-
-        /// `member` still OWNED, the caller's from here; null when absent.
-        pub fn take(self: *Self, member: Member) ?Value {
-            const value = switch (self.values.get(member)) {
-                .absent => return null,
-                .owned => |value| value,
-                .traced => invariant.fail(@src(), "an algorithm's value is taken before the controller keeps it"),
-            };
-            self.values.set(member, .absent);
-            return value;
+        /// `member`, BORROWED; null when absent (`Given.get`).
+        pub fn get(self: *const Self, realm: Realm, member: Member) ?Value {
+            return self.given.getPtrConst(member).get(realm);
         }
 
         pub fn drop(self: *Self, member: Member) void {
-            switch (self.values.get(member)) {
-                .absent => return,
-                .owned => |value| dispose(value),
-                .traced => |value| value.release(),
-            }
-            self.values.set(member, .absent);
+            self.given.getPtr(member).drop();
         }
 
         /// Every value traced from `controller`, which has the algorithms from
-        /// here. One that could not be kept stays owned: the setup fails, and
-        /// `release` ends it.
+        /// here.
         pub fn keepTraced(self: *Self, controller: *runtime.Instance) error{OutOfMemory}!void {
-            for (std.enums.values(Member)) |member| switch (self.values.get(member)) {
-                .absent, .traced => {},
-                .owned => |value| {
-                    const kept = TracedValue.keep(controller, value) catch return error.OutOfMemory;
-                    dispose(value);
-                    self.values.set(member, .{ .traced = kept });
-                },
-            };
+            for (&self.given.values) |*given| try given.keepTraced(controller);
         }
 
         /// From the controller's `traceHeldNodes`, in the collection's atomic
         /// pause.
         pub fn trace(self: *const Self, tracer: *engine.Tracer) void {
-            for (self.values.values) |kept| switch (kept) {
-                .absent, .owned => {},
-                .traced => |value| value.trace(tracer),
-            };
+            for (&self.given.values) |*given| given.trace(tracer);
         }
 
         /// ClearAlgorithms.
         pub fn release(self: *Self) void {
-            for (std.enums.values(Member)) |member| self.drop(member);
+            for (&self.given.values) |*given| given.drop();
         }
     };
 }
+
+/// The `optional object` a stream's constructor was given, BORROWED from its
+/// call; null when it is missing, as undefined is. Any other value that is no
+/// object throws.
+pub fn objectArgument(realm: Realm, argument: anytype) error{TypeError}!?Value {
+    if (!argument.was_passed) return null;
+    switch (argument.value) {
+        .undefined => return null,
+        .handle => {
+            const value: Value = .{ .value = argument.value, .realm = realm.ctx };
+            return if (isObject(value)) value else error.TypeError;
+        },
+        else => return error.TypeError,
+    }
+}
+
+/// Who keeps a new stream while its controller is set up.
+pub const Maker = enum {
+    /// The constructor's call, whose object the stream's wrapper is
+    /// (engine.bindConstructed).
+    constructor,
+    /// Nobody yet: the setup has to.
+    algorithm,
+
+    /// Taken by the setup of `controller`, whose edge keeps its stream.
+    pub fn hold(self: Maker, controller: *runtime.Instance) Error!?Hold {
+        return if (self == .algorithm) try Hold.take(controller) else null;
+    }
+};
 
 /// What a stream answers a method with, `{ value, done }`: a new ordinary
 /// object of the promise's realm - the reader's, whichever realm the chunk came
@@ -1136,6 +1193,13 @@ pub const Started = union(enum) {
             .normal => |value| .{ .normal = value },
             .thrown => |value| .{ .thrown = value },
         };
+    }
+
+    pub fn deinit(self: Started) void {
+        switch (self) {
+            .normal, .thrown => |value| dispose(value),
+            .internal => {},
+        }
     }
 };
 
@@ -1689,13 +1753,4 @@ pub fn isObject(value: Value) bool {
         .handle => engine.typeOf(value.realm, value.value) == .object,
         else => false,
     };
-}
-
-/// Callback function member `member` of a dictionary engine.convertFromJS
-/// made, taken out of it: the function, OWNED, or null when it was not
-/// present.
-pub fn takeCallbackMember(realm: Realm, member: *?runtime.BorrowedCallbackFunction) ?Value {
-    const callback = member.* orelse return null;
-    member.* = null;
-    return .{ .value = callback.function, .realm = realm.ctx };
 }

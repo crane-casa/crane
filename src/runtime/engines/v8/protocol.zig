@@ -1587,8 +1587,8 @@ pub const abortWebAssemblyResponse = protocol_webassembly.abortWebAssemblyRespon
 
 /// engine.bindConstructed: the trampoline's receiver becomes `instance`'s
 /// wrapper (binding_plumbing.Construction).
-pub fn bindConstructed(instance: *Instance) Error!void {
-    @import("binding_plumbing.zig").Construction.bindOf(instance) catch |err| return switch (err) {
+pub fn bindConstructed(instance: *Instance) Error!bool {
+    return @import("binding_plumbing.zig").Construction.bindOf(instance) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.OperationFailed,
     };

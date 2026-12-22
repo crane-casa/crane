@@ -370,6 +370,20 @@ pub const Source = struct {
         /// pause. Null for algorithms that keep nothing so.
         trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
+
+    /// Script's own underlying source, when that is what this is.
+    fn scripts(self: Source) ?*UnderlyingSource {
+        return if (self.vtable == &UnderlyingSource.vtable) @ptrCast(@alignCast(self.ctx.?)) else null;
+    }
+
+    /// The source as its controller has it, script's own moved into `script`,
+    /// a part of the controller.
+    fn keptIn(self: Source, script: *UnderlyingSource) Source {
+        const given = self.scripts() orelse return self;
+        script.* = given.*;
+        given.* = .{};
+        return script.algorithms();
+    }
 };
 
 /// § 8.1 value-with-size: a chunk in a default controller's [[queue]],
@@ -391,6 +405,8 @@ pub const DefaultController = struct {
     stream: *runtime.Instance,
     /// [[pullAlgorithm]] and [[cancelAlgorithm]]; null once cleared.
     source: ?Source,
+    /// What `source` runs with when it is script's own.
+    script: UnderlyingSource = .{},
     size_algorithm: sw.SizeAlgorithm = .one,
     strategy_hwm: f64,
     /// The hold of the pending pull reaction (js.ReactionHold): given back
@@ -564,7 +580,9 @@ pub const ByteController = struct {
     instance: *runtime.Instance,
     /// Kept by a traced edge (js.slot.stream), as the stream keeps this.
     stream: *runtime.Instance,
+    /// As DefaultController's.
     source: ?Source,
+    script: UnderlyingSource = .{},
     strategy_hwm: f64,
     /// As DefaultController's.
     pull_reaction: ?*js.ReactionHold = null,
@@ -695,20 +713,22 @@ fn readerSlots(instance: *runtime.Instance) *Reader {
 //  § 4.9.5 SetUpReadableByteStreamControllerFromUnderlyingSource steps 2-8)
 // ============================================================================
 
-/// The UnderlyingSource dictionary (§ 4.2.3), converted, plus the object
+/// The algorithms of the UnderlyingSource dictionary (§ 4.2.3), and the object
 /// itself as the callbacks' "callback this value".
 ///
-/// Owned values until a controller takes the algorithms over (`attach`, in
-/// SetUp*Controller once start has run); from then on traced from it
-/// (js.AlgorithmValues) until ClearAlgorithms. `start` runs once, before the
-/// controller takes the rest, with the values as they are: it is never traced.
+/// Made by the constructor (`convertUnderlyingSource`) and moved into the
+/// controller's own State when that is made (`Source.keptIn`). The controller
+/// traces them from the end of its start step on (`attach`), until
+/// ClearAlgorithms; `start` runs once, before that, and is never traced.
 pub const UnderlyingSource = struct {
     values: js.AlgorithmValues(Member) = .{},
-    /// type is "bytes".
-    bytes: bool = false,
-    auto_allocate_chunk_size: ?u64 = null,
 
     pub const Member = enum { this, start, pull, cancel };
+
+    /// Its algorithms, for the controller that is made with them.
+    pub fn algorithms(self: *UnderlyingSource) Source {
+        return .{ .ctx = self, .vtable = &vtable };
+    }
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
@@ -724,10 +744,9 @@ pub const UnderlyingSource = struct {
         self.values.trace(tracer);
     }
 
-    fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
+    fn deinitErased(ctx: ?*anyopaque, _: std.mem.Allocator) void {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         self.values.release();
-        allocator.destroy(self);
     }
 
     /// The controller as the callbacks' argument.
@@ -743,22 +762,22 @@ pub const UnderlyingSource = struct {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         // An algorithm that returns undefined, unless start exists: invoke it
         // with « controller » and callback this value underlyingSource.
-        const start_fn = self.values.get(.start) orelse return .{ .normal = try realm.undefinedValue() };
-        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.values.get(.this), .{ .controller = controllerArgument(controller) }));
+        const start_fn = self.values.get(realm, .start) orelse return .{ .normal = try realm.undefinedValue() };
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.values.get(realm, .this), .{ .controller = controllerArgument(controller) }));
     }
 
     fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const pull_fn = self.values.get(.pull) orelse return .resolved;
-        return realm.invokeAlgorithm(callbacks.call.UnderlyingSourcePullCallback, pull_fn, self.values.get(.this), .{ .controller = controllerArgument(controller) });
+        const pull_fn = self.values.get(realm, .pull) orelse return .resolved;
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSourcePullCallback, pull_fn, self.values.get(realm, .this), .{ .controller = controllerArgument(controller) });
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
         _ = controller;
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const cancel_fn = self.values.get(.cancel) orelse return realm.promiseResolvedWithUndefined();
+        const cancel_fn = self.values.get(realm, .cancel) orelse return realm.promiseResolvedWithUndefined();
         const cb = realm.callbackOf(cancel_fn);
-        const promise = callbacks.call.UnderlyingSourceCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = .passed(reason.value) }) catch |err|
+        const promise = callbacks.call.UnderlyingSourceCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(realm, .this)), .{ .reason = .passed(reason.value) }) catch |err|
             return js.fromEngineError(err);
         return realm.adoptOwned(promise);
     }
@@ -773,41 +792,41 @@ pub const UnderlyingSource = struct {
     };
 };
 
+/// What § 4.2.4's constructor uses of the UnderlyingSource dictionary.
+pub const UnderlyingSourceDict = struct {
+    source: UnderlyingSource = .{},
+    /// type is "bytes".
+    bytes: bool = false,
+    auto_allocate_chunk_size: ?u64 = null,
+};
+
 /// § 4.2.4 constructor step 2: `underlyingSource` converted to an IDL value of
-/// type UnderlyingSource. TAKES `object`, which is the algorithms' callback
-/// this value; null converts as an object with no member.
-pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*UnderlyingSource {
-    const source = allocator.create(UnderlyingSource) catch |err| {
-        if (object) |given| js.dispose(given);
-        return err;
-    };
-    source.* = .{};
-    source.values.set(.this, object);
-    errdefer {
-        source.values.release();
-        allocator.destroy(source);
-    }
-    const given = object orelse return source;
+/// type UnderlyingSource. `object`, which is the algorithms' callback this
+/// value, is BORROWED until the controller has taken them over; null converts
+/// as an object with no member. The caller releases `source`'s values if it
+/// makes no controller with them.
+pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!UnderlyingSourceDict {
+    const given = object orelse return .{};
     var converted = engine.convertFromJS(dictionaries.UnderlyingSource, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
     defer converted.release(allocator);
     const dict = &converted.value;
-    source.values.set(.start, js.takeCallbackMember(realm, &dict.start));
-    source.values.set(.pull, js.takeCallbackMember(realm, &dict.pull));
-    source.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
-    // ReadableStreamType's one value is "bytes".
-    source.bytes = dict.type != null;
-    source.auto_allocate_chunk_size = dict.autoAllocateChunkSize;
-    return source;
+    return .{
+        .source = .{ .values = .{ .given = .init(.{
+            .this = .lend(given.value),
+            .start = .take(&dict.start),
+            .pull = .take(&dict.pull),
+            .cancel = .take(&dict.cancel),
+        }) } },
+        // ReadableStreamType's one value is "bytes".
+        .bytes = dict.type != null,
+        .auto_allocate_chunk_size = dict.autoAllocateChunkSize,
+    };
 }
 
 fn throwTypeError(realm: Realm, message: []const u8) js.Error {
     const err = realm.typeError(message) catch |e| return e;
     defer js.dispose(err);
     return realm.throwValue(err);
-}
-
-pub fn sourceFromUnderlyingSource(dict: *UnderlyingSource) Source {
-    return .{ .ctx = dict, .vtable = &UnderlyingSource.vtable };
 }
 
 // ============================================================================
@@ -894,17 +913,16 @@ pub fn newReader(ctx: runtime.Context, kind: ReaderKind) !*runtime.Instance {
 /// highWaterMark, sizeAlgorithm). Wrapped before it is returned, so the
 /// wrapper cache owns it like one script made.
 ///
-/// `source` and `size` are this call's, failure included - every caller
-/// leaves them to it: the controller owns them once it exists (ClearAlgorithms
-/// or its teardown releases them), and they are released here if it never
-/// does. What is not wrapped when a step fails - a wrap that failed
-/// (template_registry.wrapInstanceAsV8Object) - is freed here, since nothing
-/// else will; what is wrapped is the wrapper cache's.
+/// `source` is this call's, failure included - every caller leaves it to it:
+/// the controller owns it once it exists (ClearAlgorithms or its teardown
+/// releases it), and it is released here if it never does. What is not wrapped
+/// when a step fails - a wrap that failed (template_registry.
+/// wrapInstanceAsV8Object) - is freed here, since nothing else will; what is
+/// wrapped is the wrapper cache's.
 pub fn createReadableStream(realm: Realm, ctx: runtime.Context, source: Source, hwm: f64, size: sw.SizeAlgorithm) !*runtime.Instance {
     var owns_algorithms = true;
     errdefer if (owns_algorithms) {
         source.vtable.deinit(source.ctx, ctx.allocator);
-        if (size == .callback) js.dispose(size.callback);
     };
     // Steps 4-5: a new, initialized ReadableStream.
     const stream_instance = try newStream(ctx);
@@ -916,7 +934,7 @@ pub fn createReadableStream(realm: Realm, ctx: runtime.Context, source: Source, 
     owns_algorithms = false;
     const controller_generation = runtime.SlabAllocator.generationOf(controller);
     errdefer controller.releaseIfUnwrapped(controller_generation);
-    try setUpDefaultController(realm, stream_instance, controller);
+    try setUpDefaultController(realm, stream_instance, controller, .algorithm);
     return stream_instance;
 }
 
@@ -952,7 +970,7 @@ pub fn createReadableByteStream(realm: Realm, ctx: runtime.Context, source: Sour
     // keep the source; an unwrapped one is released just after, its
     // algorithms already cleared.
     errdefer byteClearAlgorithms(byteControllerOf(controller).?);
-    try setUpByteController(realm, stream_instance, controller);
+    try setUpByteController(realm, stream_instance, controller, .algorithm);
     return stream_instance;
 }
 
@@ -1368,7 +1386,8 @@ pub fn newDefaultController(ctx: runtime.Context, stream_instance: *runtime.Inst
     const instance = try interfaces.ReadableStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
     const slots = try default_controller_slots.create(instance);
-    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .source = source, .size_algorithm = size, .strategy_hwm = hwm };
+    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .source = null, .size_algorithm = size, .strategy_hwm = hwm };
+    slots.source = source.keptIn(&slots.script);
     return instance;
 }
 
@@ -1483,7 +1502,7 @@ pub fn defaultControllerEnqueueCompletion(realm: Realm, controller_instance: *ru
         fulfillReadRequest(realm, stream, chunk, false);
     } else {
         // 4.1 Let result be the size algorithm's completion for chunk.
-        const chunk_size: f64 = if (c.size_algorithm.function()) |f| blk: {
+        const chunk_size: f64 = if (c.size_algorithm.function(realm)) |f| blk: {
             const cb = realm.callbackOf(f);
             const returned = callbacks.call.QueuingStrategySize.invoke(realm.ctx, &cb, .undefined, .{ .chunk = chunk.value }, .rethrow, realm.ctx.allocator) catch |err|
                 return js.fromEngineError(err);
@@ -1556,7 +1575,7 @@ pub fn defaultCanCloseOrEnqueue(c: *const DefaultController) bool {
 
 /// SetUpReadableStreamDefaultController(stream, controller, ...). The
 /// algorithms and strategy are already in the controller's slots.
-pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance) js.Error!void {
+pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance, maker: js.Maker) js.Error!void {
     const stream = streamSlots(stream_instance);
     const c = defaultControllerOf(controller_instance).?;
     // Steps 2-7: queue empty, flags false; strategy and algorithms in place.
@@ -1571,31 +1590,26 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
         return err;
     };
     // Unwrapped until here, so nothing could collect them; from here the
-    // setup holds the controller (and through its edge the stream), and the
-    // start step holds it from the setup's end until start's promise settles -
-    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
-    // existed would need an insert, which can fail.
-    const setup_hold = try js.Hold.take(controller_instance);
-    defer setup_hold.give();
+    // setup holds the controller (and through its edge the stream), or the
+    // constructor's call does, and the start step holds it from the setup's
+    // end until start's promise settles - a microtask at the soonest, so the
+    // new stream's maker has it by then. Taken on the wrapper's own entry: a
+    // keep before the wrapper existed would need an insert, which can fail.
+    const setup_hold = try maker.hold(controller_instance);
+    defer if (setup_hold) |hold| hold.give();
     try c.size_algorithm.keepTraced(controller_instance);
     // Step 9: Let startResult be the result of performing startAlgorithm.
     const s = c.source.?;
-    const start_value = switch (try s.vtable.start(s.ctx, realm, controller_instance)) {
+    const start_value = switch (try startWith(s, realm, controller_instance, &c.source)) {
         .normal => |v| v,
         .thrown => |e| {
             defer js.dispose(e);
             return realm.throwValue(e);
         },
         // A transform stream's startPromise: steps 10-12 as below.
-        .internal => |promise| {
-            try takeAlgorithms(c.source, controller_instance);
-            return realm.reactToInternalResult(promise, controller_instance, onDefaultStartFulfilled, onDefaultStartRejected);
-        },
+        .internal => |promise| return realm.reactToInternalResult(promise, controller_instance, onDefaultStartFulfilled, onDefaultStartRejected),
     };
     defer js.dispose(start_value);
-    // The controller takes the other algorithms over once start has run
-    // (start may have cleared them: c.source is null then).
-    try takeAlgorithms(c.source, controller_instance);
     // Steps 10-12 left out where nothing can see them.
     if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 10: Let startPromise be a promise resolved with startResult.
@@ -1610,7 +1624,7 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
 /// hold is what keeps a native maker's new stream for it, and one that closes
 /// it at once (fetch_body's empty stream) still counts on it.
 fn startKeeper(source: Source, pending: *?*js.ReactionHold) ?*?*js.ReactionHold {
-    return if (source.vtable == &UnderlyingSource.vtable) pending else null;
+    return if (source.scripts() != null) pending else null;
 }
 
 /// Whether a setup may end after start, leaving out SetUpReadableStream-
@@ -1636,13 +1650,22 @@ fn startKeeper(source: Source, pending: *?*js.ReactionHold) ?*?*js.ReactionHold 
 /// may count on that hold to keep the new stream until it has it.
 fn startNeedsNoReaction(source: Source, start_value: Value, stream: *const Stream, close_requested: bool) bool {
     if (stream.state == .readable and !close_requested) return false;
-    return source.vtable == &UnderlyingSource.vtable and !js.isObject(start_value);
+    return source.scripts() != null and !js.isObject(start_value);
 }
 
-/// The controller takes `source`'s algorithms over (Source.attach).
-fn takeAlgorithms(source: ?Source, controller_instance: *runtime.Instance) error{OutOfMemory}!void {
-    const s = source orelse return;
-    if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
+/// `source`'s start algorithm performed. `controller_instance` then takes the
+/// other algorithms over (Source.attach), however it ended - a controller that
+/// script kept from a start() that threw still has them - unless start cleared
+/// them (`at`, where the controller keeps its source, is null).
+fn startWith(source: Source, realm: Realm, controller_instance: *runtime.Instance, at: *const ?Source) js.Error!js.Started {
+    const started = source.vtable.start(source.ctx, realm, controller_instance);
+    const s = at.* orelse return started;
+    const attach = s.vtable.attach orelse return started;
+    attach(s.ctx, controller_instance) catch |err| {
+        if (started) |result| result.deinit() else |_| {}
+        return err;
+    };
+    return started;
 }
 
 fn onDefaultStartFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1672,16 +1695,17 @@ pub fn newByteController(ctx: runtime.Context, stream_instance: *runtime.Instanc
         .allocator = ctx.allocator,
         .instance = instance,
         .stream = stream_instance,
-        .source = source,
+        .source = null,
         .strategy_hwm = hwm,
         .auto_allocate_chunk_size = auto_allocate_chunk_size,
     };
+    slots.source = source.keptIn(&slots.script);
     return instance;
 }
 
 /// SetUpReadableByteStreamController(stream, controller, ...). The
 /// algorithms, strategy and autoAllocateChunkSize are already in place.
-pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance) js.Error!void {
+pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance, maker: js.Maker) js.Error!void {
     const stream = streamSlots(stream_instance);
     const c = byteControllerOf(controller_instance).?;
     // Steps 3-12: flags false, no BYOB request, empty queue and pull-intos.
@@ -1694,29 +1718,25 @@ pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, con
         return err;
     };
     // Unwrapped until here, so nothing could collect them; from here the
-    // setup holds the controller (and through its edge the stream), and the
-    // start step holds it from the setup's end until start's promise settles -
-    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
-    // existed would need an insert, which can fail.
-    const setup_hold = try js.Hold.take(controller_instance);
-    defer setup_hold.give();
+    // setup holds the controller (and through its edge the stream), or the
+    // constructor's call does, and the start step holds it from the setup's
+    // end until start's promise settles - a microtask at the soonest, so the
+    // new stream's maker has it by then. Taken on the wrapper's own entry: a
+    // keep before the wrapper existed would need an insert, which can fail.
+    const setup_hold = try maker.hold(controller_instance);
+    defer if (setup_hold) |hold| hold.give();
     // Step 14: Let startResult be the result of performing startAlgorithm.
     const s = c.source.?;
-    const start_value = switch (try s.vtable.start(s.ctx, realm, controller_instance)) {
+    const start_value = switch (try startWith(s, realm, controller_instance, &c.source)) {
         .normal => |v| v,
         .thrown => |e| {
             defer js.dispose(e);
             return realm.throwValue(e);
         },
         // A transform stream's startPromise: steps 15-17 as below.
-        .internal => |promise| {
-            try takeAlgorithms(c.source, controller_instance);
-            return realm.reactToInternalResult(promise, controller_instance, onByteStartFulfilled, onByteStartRejected);
-        },
+        .internal => |promise| return realm.reactToInternalResult(promise, controller_instance, onByteStartFulfilled, onByteStartRejected),
     };
     defer js.dispose(start_value);
-    // The controller takes the other algorithms over once start has run.
-    try takeAlgorithms(c.source, controller_instance);
     // Steps 15-17 left out where nothing can see them.
     if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 15: Let startPromise be a promise resolved with startResult.

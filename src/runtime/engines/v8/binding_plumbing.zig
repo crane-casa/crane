@@ -330,15 +330,17 @@ pub const Construction = struct {
     /// becomes the instance's wrapper now, not once the steps have returned
     /// (engine.bindConstructed). Nothing when `instance` is not that call's:
     /// an algorithm made it with no construct call, or with another
-    /// interface's (a TransformStream's steps make its two streams).
-    pub fn bindOf(instance: *runtime.Instance) anyerror!void {
-        const isolate = v8.v8_Isolate_GetCurrent() orelse return;
-        const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
-        const self = storage.construction orelse return;
-        if (self.bound != null or self.frame != storage.call_roots.frames) return;
-        if (instance.ctx != self.instance_realm) return;
-        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return;
+    /// interface's (a TransformStream's steps make its two streams). Whether
+    /// the receiver is its wrapper now.
+    pub fn bindOf(instance: *runtime.Instance) anyerror!bool {
+        const isolate = v8.v8_Isolate_GetCurrent() orelse return false;
+        const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+        const self = storage.construction orelse return false;
+        if (self.bound != null or self.frame != storage.call_roots.frames) return false;
+        if (instance.ctx != self.instance_realm) return false;
+        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return false;
         try self.bind(instance);
+        return true;
     }
 
     /// The receiver as `instance`'s wrapper, from which the wrapper cache owns
