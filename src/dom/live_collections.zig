@@ -12,6 +12,7 @@
 //! lint-impls: hook for HTMLCollection
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
+const tree_ordered_map = @import("tree_ordered_map.zig");
 
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -315,7 +316,7 @@ pub const Implementation = struct {
 };
 
 /// Which named-property collection (dom.tree_ordered_map.NamedKind).
-pub const NamedKind = @import("tree_ordered_map.zig").NamedKind;
+pub const NamedKind = tree_ordered_map.NamedKind;
 
 /// Process-wide, written once at start-up (process_start.zig).
 var implementation: Hook(?Implementation) = .init(null);
@@ -428,9 +429,21 @@ pub const Query = union(enum) {
 /// hold the same object. A native step that reads a list and lets it go
 /// makes its own with `newCollection`.
 pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
-    const tree_ordered_map = @import("tree_ordered_map.zig");
     const document = nodeDocument(root) orelse return newCollection(root, query);
-    const key: tree_ordered_map.ListKey = switch (query) {
+    const key = keyOf(root, query);
+    if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
+    const collection = try newCollection(root, query);
+    tree_ordered_map.rememberList(document, key, collection);
+    return collection;
+}
+
+/// The collection `collectionFor` made for `root` and `query` before, while it lives: read, and nothing written.
+pub fn knownCollection(root: *runtime.Instance, query: Query) ?*runtime.Instance {
+    return tree_ordered_map.knownList(nodeDocument(root) orelse return null, keyOf(root, query));
+}
+
+inline fn keyOf(root: *runtime.Instance, query: Query) tree_ordered_map.ListKey {
+    return switch (query) {
         .class_names => |names| .{ .kind = .class_names, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .name = names },
         .qualified_name => |name| .{ .kind = .qualified_name, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .name = name },
         .namespace_local_name => |q| blk: {
@@ -441,10 +454,6 @@ pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
             break :blk .{ .kind = .namespace_local_name, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .has_namespace = namespace != null, .namespace = namespace orelse "", .name = q.local_name };
         },
     };
-    if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
-    const collection = try newCollection(root, query);
-    tree_ordered_map.rememberList(document, key, collection);
-    return collection;
 }
 
 /// A NEW live collection for `query` over `root`, the caller's own: no one

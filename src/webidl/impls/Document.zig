@@ -3814,6 +3814,17 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
     return live_collections.collectionFor(instance, .{ .qualified_name = qualifiedName.asSlice() });
 }
 
+/// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
+/// while it lives. A new one is call_getElementsByTagName's to make.
+pub fn direct_getElementsByTagName(document: *const NodeBase, qualifiedName: @import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
+    return live_collections.knownCollection(document.instance(), .{ .qualified_name = qualifiedName.bytes }) orelse error.AskGeneric;
+}
+
+/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+pub fn direct_getElementsByClassName(document: *const NodeBase, classNames: @import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
+    return live_collections.knownCollection(document.instance(), .{ .class_names = classNames.bytes }) orelse error.AskGeneric;
+}
+
 /// Operation: hasStorageAccess
 pub fn call_hasStorageAccess(instance: *runtime.Instance) anyerror!runtime.JSValue {
     _ = instance;

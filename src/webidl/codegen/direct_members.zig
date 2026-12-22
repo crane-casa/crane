@@ -64,10 +64,14 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "removeAttribute" },
     .{ .definer = "Element", .member = "matches" },
     .{ .definer = "Element", .member = "closest" },
+    .{ .definer = "Element", .member = "getElementsByTagName" },
+    .{ .definer = "Element", .member = "getElementsByClassName" },
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
     .{ .definer = "Document", .member = "getElementsByName" },
+    .{ .definer = "Document", .member = "getElementsByTagName" },
+    .{ .definer = "Document", .member = "getElementsByClassName" },
     .{ .definer = "NodeList", .member = "length" },
     .{ .definer = "NodeList", .member = "item" },
     .{ .definer = "DOMTokenList", .member = "length" },
@@ -100,7 +104,7 @@ const result_types = [_][]const u8{ "bool", "u8", "u16", "i16", "i32", "u32", "*
 
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "NodeList", "undefined" };
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "NodeList", "HTMLCollection", "undefined" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -140,7 +144,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (argument.optional or argument.variadic or !(node or string or index)) return "its argument is not a required `Node?`, `DOMString` or `unsigned long`";
     }
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string, a node, a list of nodes or nothing";
+    return "its result is not a boolean, a string, a node, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Every entry of `definer`, checked against its own members: each that names one names one `refusal` or
