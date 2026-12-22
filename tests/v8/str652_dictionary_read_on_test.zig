@@ -200,17 +200,20 @@ test "a member that fails is the last one read, and what was read before it is l
             try testing.expectEqual(case.err == error.ExceptionPending, outcome.thrown != null);
             try env.expectReads(case.reads);
         }
-        // The handles it made are gone with it.
+        // The handles it made are gone with it: 32 conversions that each kept
+        // one would keep 32 more of them. V8 makes a handle of its own now and
+        // then - the page's getter ran often enough to be compiled.
         const isolate = env.page.isolate();
         const before = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
         for (0..32) |_| {
             var outcome = convert(&env, object.borrow());
             outcome.free();
         }
-        testing.expectEqual(before, ffi.v8_Isolate_GetGlobalHandleBytes(isolate)) catch |err| {
-            std.debug.print("{s}\n", .{case.source});
-            return err;
-        };
+        const after = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
+        if (after >= before + 32 * @sizeOf(usize)) {
+            std.debug.print("{s}: {d} bytes of handles, {d} after 32 conversions\n", .{ case.source, before, after });
+            return error.HandlesKept;
+        }
         try rounds_lib.expectEval(env.page.realm, "reads.length = 0; 'ok'", "ok");
     }
 }

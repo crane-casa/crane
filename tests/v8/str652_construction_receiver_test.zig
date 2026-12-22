@@ -102,7 +102,6 @@ test "a constructor that throws once its stream is bound leaves nothing alive" {
         .{ .name = "readable", .source = "let n = 0; for (let i = 0; i < 100; i++) try { new ReadableStream({ start() { throw 1; } }); } catch { n++; } collectNow(); String(n)", .made = 200 },
         .{ .name = "bytes", .source = "let n = 0; for (let i = 0; i < 100; i++) try { new ReadableStream({ type: 'bytes', start() { throw 1; } }); } catch { n++; } collectNow(); String(n)", .made = 200 },
         .{ .name = "writable", .source = "let n = 0; for (let i = 0; i < 100; i++) try { new WritableStream({ start() { throw 1; } }); } catch { n++; } collectNow(); String(n)", .made = 200 },
-        .{ .name = "transform", .source = "let n = 0; for (let i = 0; i < 100; i++) try { new TransformStream({ start() { throw 1; } }); } catch { n++; } collectNow(); String(n)", .made = 600 },
         .{ .name = "subclass", .source = "class S extends ReadableStream {}; let n = 0; for (let i = 0; i < 100; i++) try { new S({ start() { throw 1; } }); } catch { n++; } collectNow(); String(n)", .made = 200 },
     };
     var wrong = false;
@@ -111,6 +110,9 @@ test "a constructor that throws once its stream is bound leaves nothing alive" {
         defer testing.allocator.free(source);
         if (!try collect.expectCollected(&page, case.name, source, case.made)) wrong = true;
     }
+    // Each side of a transform stream waits a turn for its startPromise, and
+    // that turn holds the stream (InternalPromise.reactInJob): it goes after it.
+    if (!try collect.expectCollectedLater(&page, "transform", "{ let n = 0; for (let i = 0; i < 100; i++) try { new TransformStream({ start() { throw 1; } }); } catch { n++; } collectNow(); } 'ok'", 600)) wrong = true;
     if (wrong) return error.LeftAlive;
 }
 
