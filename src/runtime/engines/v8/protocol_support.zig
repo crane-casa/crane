@@ -93,8 +93,19 @@ pub fn relevantWrapper(isolate: *ffi.Isolate, instance: *engine.Instance) Error!
     // (WrapperCache.set refuses, and its sweep would not meet the entry):
     // the object stays its maker's to free.
     if (relevant.getV8WrapperCacheStorage()) |storage| {
-        const cache: *const @import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
+        const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
         if (cache.is_tearing_down) return error.OperationFailed;
+        // A wrapper the object has already is handed over as it is: found on
+        // the node or in its realm's cache (lane evt657 round 4, GitHub #657
+        // - entering the realm and leaving it again, to look the wrapper up
+        // there, was 400 instructions of every listener's first call). The
+        // same answer as below: conversions.instanceToV8InWorld reads the
+        // same cache the same way (template_registry.directCacheStorage)
+        // when the realm is this agent's and still in its realm map. A
+        // realm's Window is answered below, by the global it is bound to.
+        if (world == 0 and relevant.engine_ctx != null and cache.in_realm_map and realm_entry.agentOf(relevant) == isolate and !@import("protocol_realms.zig").isRealmWindow(instance)) {
+            if (cache.get(instance)) |wrapper| return ffi.v8_Global_Clone(@ptrCast(wrapper)) orelse error.OperationFailed;
+        }
     }
     const home: ?Entered = if (relevant.engine_ctx != null) blk: {
         if (realm_entry.agentOf(relevant) != isolate) return error.OperationFailed;
