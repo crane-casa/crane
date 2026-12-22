@@ -262,9 +262,13 @@ pub const SVGForeignObjectElement = struct {
         Meta.MixinTypes,
         struct {
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_width: ?*runtime.Instance = null,
+            cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
+            cached_height_generation: u64 = 0,
             _internal: ?*SVGForeignObjectElementImpl.InternalState = null,
         },
     );
@@ -368,7 +372,8 @@ pub const SVGForeignObjectElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_x(state: *const State) ?*runtime.Instance {
-        return state.own.cached_x;
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -379,12 +384,14 @@ pub const SVGForeignObjectElement = struct {
         const value = try SVGForeignObjectElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_y(state: *const State) ?*runtime.Instance {
-        return state.own.cached_y;
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -395,12 +402,14 @@ pub const SVGForeignObjectElement = struct {
         const value = try SVGForeignObjectElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_width(state: *const State) ?*runtime.Instance {
-        return state.own.cached_width;
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -411,12 +420,14 @@ pub const SVGForeignObjectElement = struct {
         const value = try SVGForeignObjectElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
+        state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_height(state: *const State) ?*runtime.Instance {
-        return state.own.cached_height;
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -427,6 +438,7 @@ pub const SVGForeignObjectElement = struct {
         const value = try SVGForeignObjectElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
+        state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

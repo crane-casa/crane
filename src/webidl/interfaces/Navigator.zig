@@ -439,39 +439,73 @@ pub const Navigator = struct {
         Meta.MixinTypes,
         struct {
             cached_attribution: ?*runtime.Instance = null,
+            cached_attribution_generation: u64 = 0,
             cached_bluetooth: ?*runtime.Instance = null,
+            cached_bluetooth_generation: u64 = 0,
             cached_clipboard: ?*runtime.Instance = null,
+            cached_clipboard_generation: u64 = 0,
             cached_contacts: ?*runtime.Instance = null,
+            cached_contacts_generation: u64 = 0,
             cached_credentials: ?*runtime.Instance = null,
+            cached_credentials_generation: u64 = 0,
             cached_devicePosture: ?*runtime.Instance = null,
+            cached_devicePosture_generation: u64 = 0,
             cached_epubReadingSystem: ?*runtime.Instance = null,
+            cached_epubReadingSystem_generation: u64 = 0,
             cached_geolocation: ?*runtime.Instance = null,
+            cached_geolocation_generation: u64 = 0,
             cached_hid: ?*runtime.Instance = null,
+            cached_hid_generation: u64 = 0,
             cached_userActivation: ?*runtime.Instance = null,
+            cached_userActivation_generation: u64 = 0,
             cached_ink: ?*runtime.Instance = null,
+            cached_ink_generation: u64 = 0,
             cached_keyboard: ?*runtime.Instance = null,
+            cached_keyboard_generation: u64 = 0,
             cached_managed: ?*runtime.Instance = null,
+            cached_managed_generation: u64 = 0,
             cached_mediaCapabilities: ?*runtime.Instance = null,
+            cached_mediaCapabilities_generation: u64 = 0,
             cached_mediaDevices: ?*runtime.Instance = null,
+            cached_mediaDevices_generation: u64 = 0,
             cached_preferences: ?*runtime.Instance = null,
+            cached_preferences_generation: u64 = 0,
             cached_mediaSession: ?*runtime.Instance = null,
+            cached_mediaSession_generation: u64 = 0,
             cached_permissions: ?*runtime.Instance = null,
+            cached_permissions_generation: u64 = 0,
             cached_presentation: ?*runtime.Instance = null,
+            cached_presentation_generation: u64 = 0,
             cached_wakeLock: ?*runtime.Instance = null,
+            cached_wakeLock_generation: u64 = 0,
             cached_serial: ?*runtime.Instance = null,
+            cached_serial_generation: u64 = 0,
             cached_serviceWorker: ?*runtime.Instance = null,
+            cached_serviceWorker_generation: u64 = 0,
             cached_usb: ?*runtime.Instance = null,
+            cached_usb_generation: u64 = 0,
             cached_virtualKeyboard: ?*runtime.Instance = null,
+            cached_virtualKeyboard_generation: u64 = 0,
             cached_xr: ?*runtime.Instance = null,
+            cached_xr_generation: u64 = 0,
             cached_windowControlsOverlay: ?*runtime.Instance = null,
+            cached_windowControlsOverlay_generation: u64 = 0,
             cached_crossOriginStorage: ?*runtime.Instance = null,
+            cached_crossOriginStorage_generation: u64 = 0,
             cached_plugins: ?*runtime.Instance = null,
+            cached_plugins_generation: u64 = 0,
             cached_mimeTypes: ?*runtime.Instance = null,
+            cached_mimeTypes_generation: u64 = 0,
             cached_connection: ?*runtime.Instance = null,
+            cached_connection_generation: u64 = 0,
             cached_storageBuckets: ?*runtime.Instance = null,
+            cached_storageBuckets_generation: u64 = 0,
             cached_storage: ?*runtime.Instance = null,
+            cached_storage_generation: u64 = 0,
             cached_gpu: ?*runtime.Instance = null,
+            cached_gpu_generation: u64 = 0,
             cached_ml: ?*runtime.Instance = null,
+            cached_ml_generation: u64 = 0,
             _internal: ?*NavigatorImpl.InternalState = null,
         },
     );
@@ -652,7 +686,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_attribution(state: *const State) ?*runtime.Instance {
-        return state.own.cached_attribution;
+        const cached = state.own.cached_attribution orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_attribution_generation)) cached else null;
     }
 
     pub fn get_attribution(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -663,6 +698,7 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_attribution(instance);
         try @import("dom").same_object_cache.made(instance, value, "attribution", .impl_keeps);
         state.own.cached_attribution = value;
+        state.own.cached_attribution_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -674,7 +710,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_bluetooth(state: *const State) ?*runtime.Instance {
-        return state.own.cached_bluetooth;
+        const cached = state.own.cached_bluetooth orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_bluetooth_generation)) cached else null;
     }
 
     pub fn get_bluetooth(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -685,12 +722,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_bluetooth(instance);
         try @import("dom").same_object_cache.made(instance, value, "bluetooth", .impl_keeps);
         state.own.cached_bluetooth = value;
+        state.own.cached_bluetooth_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_clipboard(state: *const State) ?*runtime.Instance {
-        return state.own.cached_clipboard;
+        const cached = state.own.cached_clipboard orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_clipboard_generation)) cached else null;
     }
 
     pub fn get_clipboard(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -701,12 +740,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_clipboard(instance);
         try @import("dom").same_object_cache.made(instance, value, "clipboard", .impl_keeps);
         state.own.cached_clipboard = value;
+        state.own.cached_clipboard_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject], [Exposed=Window]
     pub inline fn kept_contacts(state: *const State) ?*runtime.Instance {
-        return state.own.cached_contacts;
+        const cached = state.own.cached_contacts orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_contacts_generation)) cached else null;
     }
 
     pub fn get_contacts(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -717,6 +758,7 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_contacts(instance);
         try @import("dom").same_object_cache.made(instance, value, "contacts", .impl_keeps);
         state.own.cached_contacts = value;
+        state.own.cached_contacts_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -728,7 +770,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_credentials(state: *const State) ?*runtime.Instance {
-        return state.own.cached_credentials;
+        const cached = state.own.cached_credentials orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_credentials_generation)) cached else null;
     }
 
     pub fn get_credentials(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -739,12 +782,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_credentials(instance);
         try @import("dom").same_object_cache.made(instance, value, "credentials", .per_miss);
         state.own.cached_credentials = value;
+        state.own.cached_credentials_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=(Window)]
     pub inline fn kept_devicePosture(state: *const State) ?*runtime.Instance {
-        return state.own.cached_devicePosture;
+        const cached = state.own.cached_devicePosture orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_devicePosture_generation)) cached else null;
     }
 
     pub fn get_devicePosture(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -755,12 +800,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_devicePosture(instance);
         try @import("dom").same_object_cache.made(instance, value, "devicePosture", .impl_keeps);
         state.own.cached_devicePosture = value;
+        state.own.cached_devicePosture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [LegacyUnforgeable], [SameObject]
     pub inline fn kept_epubReadingSystem(state: *const State) ?*runtime.Instance {
-        return state.own.cached_epubReadingSystem;
+        const cached = state.own.cached_epubReadingSystem orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_epubReadingSystem_generation)) cached else null;
     }
 
     pub fn get_epubReadingSystem(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -771,12 +818,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_epubReadingSystem(instance);
         try @import("dom").same_object_cache.made(instance, value, "epubReadingSystem", .impl_keeps);
         state.own.cached_epubReadingSystem = value;
+        state.own.cached_epubReadingSystem_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_geolocation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_geolocation;
+        const cached = state.own.cached_geolocation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_geolocation_generation)) cached else null;
     }
 
     pub fn get_geolocation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -787,12 +836,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_geolocation(instance);
         try @import("dom").same_object_cache.made(instance, value, "geolocation", .per_miss);
         state.own.cached_geolocation = value;
+        state.own.cached_geolocation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_hid(state: *const State) ?*runtime.Instance {
-        return state.own.cached_hid;
+        const cached = state.own.cached_hid orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_hid_generation)) cached else null;
     }
 
     pub fn get_hid(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -803,12 +854,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_hid(instance);
         try @import("dom").same_object_cache.made(instance, value, "hid", .impl_keeps);
         state.own.cached_hid = value;
+        state.own.cached_hid_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_userActivation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_userActivation;
+        const cached = state.own.cached_userActivation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_userActivation_generation)) cached else null;
     }
 
     pub fn get_userActivation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -819,12 +872,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_userActivation(instance);
         try @import("dom").same_object_cache.made(instance, value, "userActivation", .per_miss);
         state.own.cached_userActivation = value;
+        state.own.cached_userActivation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
     pub inline fn kept_ink(state: *const State) ?*runtime.Instance {
-        return state.own.cached_ink;
+        const cached = state.own.cached_ink orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ink_generation)) cached else null;
     }
 
     pub fn get_ink(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -835,6 +890,7 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_ink(instance);
         try @import("dom").same_object_cache.made(instance, value, "ink", .impl_keeps);
         state.own.cached_ink = value;
+        state.own.cached_ink_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -845,7 +901,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_keyboard(state: *const State) ?*runtime.Instance {
-        return state.own.cached_keyboard;
+        const cached = state.own.cached_keyboard orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_keyboard_generation)) cached else null;
     }
 
     pub fn get_keyboard(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -856,6 +913,7 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_keyboard(instance);
         try @import("dom").same_object_cache.made(instance, value, "keyboard", .per_miss);
         state.own.cached_keyboard = value;
+        state.own.cached_keyboard_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -867,7 +925,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_managed(state: *const State) ?*runtime.Instance {
-        return state.own.cached_managed;
+        const cached = state.own.cached_managed orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_managed_generation)) cached else null;
     }
 
     pub fn get_managed(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -878,12 +937,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_managed(instance);
         try @import("dom").same_object_cache.made(instance, value, "managed", .impl_keeps);
         state.own.cached_managed = value;
+        state.own.cached_managed_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
     pub inline fn kept_mediaCapabilities(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mediaCapabilities;
+        const cached = state.own.cached_mediaCapabilities orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mediaCapabilities_generation)) cached else null;
     }
 
     pub fn get_mediaCapabilities(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -894,12 +955,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_mediaCapabilities(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaCapabilities", .impl_keeps);
         state.own.cached_mediaCapabilities = value;
+        state.own.cached_mediaCapabilities_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_mediaDevices(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mediaDevices;
+        const cached = state.own.cached_mediaDevices orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mediaDevices_generation)) cached else null;
     }
 
     pub fn get_mediaDevices(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -910,12 +973,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_mediaDevices(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaDevices", .impl_keeps);
         state.own.cached_mediaDevices = value;
+        state.own.cached_mediaDevices_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window], [SecureContext]
     pub inline fn kept_preferences(state: *const State) ?*runtime.Instance {
-        return state.own.cached_preferences;
+        const cached = state.own.cached_preferences orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_preferences_generation)) cached else null;
     }
 
     pub fn get_preferences(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -926,12 +991,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_preferences(instance);
         try @import("dom").same_object_cache.made(instance, value, "preferences", .impl_keeps);
         state.own.cached_preferences = value;
+        state.own.cached_preferences_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
     pub inline fn kept_mediaSession(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mediaSession;
+        const cached = state.own.cached_mediaSession orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mediaSession_generation)) cached else null;
     }
 
     pub fn get_mediaSession(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -942,12 +1009,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_mediaSession(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaSession", .impl_keeps);
         state.own.cached_mediaSession = value;
+        state.own.cached_mediaSession_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=(Window)]
     pub inline fn kept_permissions(state: *const State) ?*runtime.Instance {
-        return state.own.cached_permissions;
+        const cached = state.own.cached_permissions orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissions_generation)) cached else null;
     }
 
     pub fn get_permissions(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -958,6 +1027,7 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_permissions(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissions", .per_miss);
         state.own.cached_permissions = value;
+        state.own.cached_permissions_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -968,7 +1038,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_presentation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_presentation;
+        const cached = state.own.cached_presentation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_presentation_generation)) cached else null;
     }
 
     pub fn get_presentation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -979,12 +1050,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_presentation(instance);
         try @import("dom").same_object_cache.made(instance, value, "presentation", .impl_keeps);
         state.own.cached_presentation = value;
+        state.own.cached_presentation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_wakeLock(state: *const State) ?*runtime.Instance {
-        return state.own.cached_wakeLock;
+        const cached = state.own.cached_wakeLock orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_wakeLock_generation)) cached else null;
     }
 
     pub fn get_wakeLock(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -995,12 +1068,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_wakeLock(instance);
         try @import("dom").same_object_cache.made(instance, value, "wakeLock", .impl_keeps);
         state.own.cached_wakeLock = value;
+        state.own.cached_wakeLock_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window], [SecureContext]
     pub inline fn kept_serial(state: *const State) ?*runtime.Instance {
-        return state.own.cached_serial;
+        const cached = state.own.cached_serial orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serial_generation)) cached else null;
     }
 
     pub fn get_serial(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1011,12 +1086,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_serial(instance);
         try @import("dom").same_object_cache.made(instance, value, "serial", .impl_keeps);
         state.own.cached_serial = value;
+        state.own.cached_serial_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_serviceWorker(state: *const State) ?*runtime.Instance {
-        return state.own.cached_serviceWorker;
+        const cached = state.own.cached_serviceWorker orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceWorker_generation)) cached else null;
     }
 
     pub fn get_serviceWorker(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1027,12 +1104,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_serviceWorker(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceWorker", .per_miss);
         state.own.cached_serviceWorker = value;
+        state.own.cached_serviceWorker_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window], [SecureContext]
     pub inline fn kept_usb(state: *const State) ?*runtime.Instance {
-        return state.own.cached_usb;
+        const cached = state.own.cached_usb orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_usb_generation)) cached else null;
     }
 
     pub fn get_usb(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1043,12 +1122,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_usb(instance);
         try @import("dom").same_object_cache.made(instance, value, "usb", .impl_keeps);
         state.own.cached_usb = value;
+        state.own.cached_usb_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_virtualKeyboard(state: *const State) ?*runtime.Instance {
-        return state.own.cached_virtualKeyboard;
+        const cached = state.own.cached_virtualKeyboard orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_virtualKeyboard_generation)) cached else null;
     }
 
     pub fn get_virtualKeyboard(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1059,12 +1140,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_virtualKeyboard(instance);
         try @import("dom").same_object_cache.made(instance, value, "virtualKeyboard", .impl_keeps);
         state.own.cached_virtualKeyboard = value;
+        state.own.cached_virtualKeyboard_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_xr(state: *const State) ?*runtime.Instance {
-        return state.own.cached_xr;
+        const cached = state.own.cached_xr orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_xr_generation)) cached else null;
     }
 
     pub fn get_xr(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1075,12 +1158,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_xr(instance);
         try @import("dom").same_object_cache.made(instance, value, "xr", .impl_keeps);
         state.own.cached_xr = value;
+        state.own.cached_xr_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=(Window)]
     pub inline fn kept_windowControlsOverlay(state: *const State) ?*runtime.Instance {
-        return state.own.cached_windowControlsOverlay;
+        const cached = state.own.cached_windowControlsOverlay orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_windowControlsOverlay_generation)) cached else null;
     }
 
     pub fn get_windowControlsOverlay(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1091,12 +1176,14 @@ pub const Navigator = struct {
         const value = try NavigatorImpl.get_windowControlsOverlay(instance);
         try @import("dom").same_object_cache.made(instance, value, "windowControlsOverlay", .impl_keeps);
         state.own.cached_windowControlsOverlay = value;
+        state.own.cached_windowControlsOverlay_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_crossOriginStorage(state: *const State) ?*runtime.Instance {
-        return state.own.cached_crossOriginStorage;
+        const cached = state.own.cached_crossOriginStorage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_crossOriginStorage_generation)) cached else null;
     }
 
     pub fn get_crossOriginStorage(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1106,6 +1193,7 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorCrossOriginStorage.get_crossOriginStorage(instance);
         try @import("dom").same_object_cache.made(instance, value, "crossOriginStorage", .impl_keeps);
         state.own.cached_crossOriginStorage = value;
+        state.own.cached_crossOriginStorage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1148,7 +1236,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_plugins(state: *const State) ?*runtime.Instance {
-        return state.own.cached_plugins;
+        const cached = state.own.cached_plugins orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) cached else null;
     }
 
     pub fn get_plugins(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1158,12 +1247,14 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorPlugins.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .per_miss);
         state.own.cached_plugins = value;
+        state.own.cached_plugins_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_mimeTypes(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mimeTypes;
+        const cached = state.own.cached_mimeTypes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mimeTypes_generation)) cached else null;
     }
 
     pub fn get_mimeTypes(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1173,6 +1264,7 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorPlugins.get_mimeTypes(instance);
         try @import("dom").same_object_cache.made(instance, value, "mimeTypes", .per_miss);
         state.own.cached_mimeTypes = value;
+        state.own.cached_mimeTypes_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1182,7 +1274,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_connection(state: *const State) ?*runtime.Instance {
-        return state.own.cached_connection;
+        const cached = state.own.cached_connection orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_connection_generation)) cached else null;
     }
 
     pub fn get_connection(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1192,12 +1285,14 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorNetworkInformation.get_connection(instance);
         try @import("dom").same_object_cache.made(instance, value, "connection", .impl_keeps);
         state.own.cached_connection = value;
+        state.own.cached_connection_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_storageBuckets(state: *const State) ?*runtime.Instance {
-        return state.own.cached_storageBuckets;
+        const cached = state.own.cached_storageBuckets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storageBuckets_generation)) cached else null;
     }
 
     pub fn get_storageBuckets(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1207,12 +1302,14 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorStorageBuckets.get_storageBuckets(instance);
         try @import("dom").same_object_cache.made(instance, value, "storageBuckets", .impl_keeps);
         state.own.cached_storageBuckets = value;
+        state.own.cached_storageBuckets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_storage(state: *const State) ?*runtime.Instance {
-        return state.own.cached_storage;
+        const cached = state.own.cached_storage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storage_generation)) cached else null;
     }
 
     pub fn get_storage(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1222,6 +1319,7 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorStorage.get_storage(instance);
         try @import("dom").same_object_cache.made(instance, value, "storage", .per_miss);
         state.own.cached_storage = value;
+        state.own.cached_storage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1235,7 +1333,8 @@ pub const Navigator = struct {
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_gpu(state: *const State) ?*runtime.Instance {
-        return state.own.cached_gpu;
+        const cached = state.own.cached_gpu orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gpu_generation)) cached else null;
     }
 
     pub fn get_gpu(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1245,12 +1344,14 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorGPU.get_gpu(instance);
         try @import("dom").same_object_cache.made(instance, value, "gpu", .impl_keeps);
         state.own.cached_gpu = value;
+        state.own.cached_gpu_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_ml(state: *const State) ?*runtime.Instance {
-        return state.own.cached_ml;
+        const cached = state.own.cached_ml orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ml_generation)) cached else null;
     }
 
     pub fn get_ml(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1260,6 +1361,7 @@ pub const Navigator = struct {
         const value = try mixins.NavigatorML.get_ml(instance);
         try @import("dom").same_object_cache.made(instance, value, "ml", .impl_keeps);
         state.own.cached_ml = value;
+        state.own.cached_ml_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

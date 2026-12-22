@@ -717,15 +717,25 @@ pub const Window = struct {
         Meta.MixinTypes,
         struct {
             cached_cookieStore: ?*runtime.Instance = null,
+            cached_cookieStore_generation: u64 = 0,
             cached_viewport: ?*runtime.Instance = null,
+            cached_viewport_generation: u64 = 0,
             cached_screen: ?*runtime.Instance = null,
+            cached_screen_generation: u64 = 0,
             cached_visualViewport: ?*runtime.Instance = null,
+            cached_visualViewport_generation: u64 = 0,
             cached_documentPictureInPicture: ?*runtime.Instance = null,
+            cached_documentPictureInPicture_generation: u64 = 0,
             cached_external: ?*runtime.Instance = null,
+            cached_external_generation: u64 = 0,
             cached_speechSynthesis: ?*runtime.Instance = null,
+            cached_speechSynthesis_generation: u64 = 0,
             cached_indexedDB: ?*runtime.Instance = null,
+            cached_indexedDB_generation: u64 = 0,
             cached_caches: ?*runtime.Instance = null,
+            cached_caches_generation: u64 = 0,
             cached_crypto: ?*runtime.Instance = null,
+            cached_crypto_generation: u64 = 0,
             _internal: ?*WindowImpl.InternalState = null,
         },
     );
@@ -1530,7 +1540,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_cookieStore(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cookieStore;
+        const cached = state.own.cached_cookieStore orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookieStore_generation)) cached else null;
     }
 
     pub fn get_cookieStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1541,6 +1552,7 @@ pub const Window = struct {
         const value = try WindowImpl.get_cookieStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookieStore", .per_miss);
         state.own.cached_cookieStore = value;
+        state.own.cached_cookieStore_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1551,7 +1563,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject], [Replaceable]
     pub inline fn kept_viewport(state: *const State) ?*runtime.Instance {
-        return state.own.cached_viewport;
+        const cached = state.own.cached_viewport orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewport_generation)) cached else null;
     }
 
     pub fn get_viewport(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1562,6 +1575,7 @@ pub const Window = struct {
         const value = try WindowImpl.get_viewport(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewport", .impl_keeps);
         state.own.cached_viewport = value;
+        state.own.cached_viewport_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1575,7 +1589,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject], [Replaceable]
     pub inline fn kept_screen(state: *const State) ?*runtime.Instance {
-        return state.own.cached_screen;
+        const cached = state.own.cached_screen orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_screen_generation)) cached else null;
     }
 
     pub fn get_screen(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1586,6 +1601,7 @@ pub const Window = struct {
         const value = try WindowImpl.get_screen(instance);
         try @import("dom").same_object_cache.made(instance, value, "screen", .per_miss);
         state.own.cached_screen = value;
+        state.own.cached_screen_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1603,11 +1619,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_visualViewport) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_visualViewport_generation)) return cached;
         }
         const value = try WindowImpl.get_visualViewport(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "visualViewport", .impl_keeps);
         state.own.cached_visualViewport = value;
+        state.own.cached_visualViewport_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -1803,7 +1820,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=Window]
     pub inline fn kept_documentPictureInPicture(state: *const State) ?*runtime.Instance {
-        return state.own.cached_documentPictureInPicture;
+        const cached = state.own.cached_documentPictureInPicture orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_documentPictureInPicture_generation)) cached else null;
     }
 
     pub fn get_documentPictureInPicture(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1814,6 +1832,7 @@ pub const Window = struct {
         const value = try WindowImpl.get_documentPictureInPicture(instance);
         try @import("dom").same_object_cache.made(instance, value, "documentPictureInPicture", .impl_keeps);
         state.own.cached_documentPictureInPicture = value;
+        state.own.cached_documentPictureInPicture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1838,7 +1857,8 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable], [SameObject]
     pub inline fn kept_external(state: *const State) ?*runtime.Instance {
-        return state.own.cached_external;
+        const cached = state.own.cached_external orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_external_generation)) cached else null;
     }
 
     pub fn get_external(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1849,6 +1869,7 @@ pub const Window = struct {
         const value = try WindowImpl.get_external(instance);
         try @import("dom").same_object_cache.made(instance, value, "external", .per_miss);
         state.own.cached_external = value;
+        state.own.cached_external_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1923,7 +1944,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_speechSynthesis(state: *const State) ?*runtime.Instance {
-        return state.own.cached_speechSynthesis;
+        const cached = state.own.cached_speechSynthesis orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_speechSynthesis_generation)) cached else null;
     }
 
     pub fn get_speechSynthesis(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1934,6 +1956,7 @@ pub const Window = struct {
         const value = try WindowImpl.get_speechSynthesis(instance);
         try @import("dom").same_object_cache.made(instance, value, "speechSynthesis", .impl_keeps);
         state.own.cached_speechSynthesis = value;
+        state.own.cached_speechSynthesis_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -2336,7 +2359,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_indexedDB(state: *const State) ?*runtime.Instance {
-        return state.own.cached_indexedDB;
+        const cached = state.own.cached_indexedDB orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_indexedDB_generation)) cached else null;
     }
 
     pub fn get_indexedDB(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -2346,6 +2370,7 @@ pub const Window = struct {
         const value = try mixins.WindowOrWorkerGlobalScope.get_indexedDB(instance);
         try @import("dom").same_object_cache.made(instance, value, "indexedDB", .impl_keeps);
         state.own.cached_indexedDB = value;
+        state.own.cached_indexedDB_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -2359,7 +2384,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_caches(state: *const State) ?*runtime.Instance {
-        return state.own.cached_caches;
+        const cached = state.own.cached_caches orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_caches_generation)) cached else null;
     }
 
     pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -2369,6 +2395,7 @@ pub const Window = struct {
         const value = try mixins.WindowOrWorkerGlobalScope.get_caches(instance);
         try @import("dom").same_object_cache.made(instance, value, "caches", .impl_keeps);
         state.own.cached_caches = value;
+        state.own.cached_caches_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -2376,7 +2403,8 @@ pub const Window = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_crypto(state: *const State) ?*runtime.Instance {
-        return state.own.cached_crypto;
+        const cached = state.own.cached_crypto orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_crypto_generation)) cached else null;
     }
 
     pub fn get_crypto(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -2386,6 +2414,7 @@ pub const Window = struct {
         const value = try mixins.WindowOrWorkerGlobalScope.get_crypto(instance);
         try @import("dom").same_object_cache.made(instance, value, "crypto", .impl_keeps);
         state.own.cached_crypto = value;
+        state.own.cached_crypto_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

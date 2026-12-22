@@ -278,16 +278,27 @@ pub const SVGFESpecularLightingElement = struct {
         Meta.MixinTypes,
         struct {
             cached_in1: ?*runtime.Instance = null,
+            cached_in1_generation: u64 = 0,
             cached_surfaceScale: ?*runtime.Instance = null,
+            cached_surfaceScale_generation: u64 = 0,
             cached_specularConstant: ?*runtime.Instance = null,
+            cached_specularConstant_generation: u64 = 0,
             cached_specularExponent: ?*runtime.Instance = null,
+            cached_specularExponent_generation: u64 = 0,
             cached_kernelUnitLengthX: ?*runtime.Instance = null,
+            cached_kernelUnitLengthX_generation: u64 = 0,
             cached_kernelUnitLengthY: ?*runtime.Instance = null,
+            cached_kernelUnitLengthY_generation: u64 = 0,
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_width: ?*runtime.Instance = null,
+            cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
+            cached_height_generation: u64 = 0,
             cached_result: ?*runtime.Instance = null,
+            cached_result_generation: u64 = 0,
             _internal: ?*SVGFESpecularLightingElementImpl.InternalState = null,
         },
     );
@@ -398,7 +409,8 @@ pub const SVGFESpecularLightingElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
-        return state.own.cached_in1;
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
     }
 
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -409,12 +421,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try SVGFESpecularLightingElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
+        state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_surfaceScale(state: *const State) ?*runtime.Instance {
-        return state.own.cached_surfaceScale;
+        const cached = state.own.cached_surfaceScale orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_surfaceScale_generation)) cached else null;
     }
 
     pub fn get_surfaceScale(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -425,12 +439,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try SVGFESpecularLightingElementImpl.get_surfaceScale(instance);
         try @import("dom").same_object_cache.made(instance, value, "surfaceScale", .per_miss);
         state.own.cached_surfaceScale = value;
+        state.own.cached_surfaceScale_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_specularConstant(state: *const State) ?*runtime.Instance {
-        return state.own.cached_specularConstant;
+        const cached = state.own.cached_specularConstant orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_specularConstant_generation)) cached else null;
     }
 
     pub fn get_specularConstant(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -441,12 +457,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try SVGFESpecularLightingElementImpl.get_specularConstant(instance);
         try @import("dom").same_object_cache.made(instance, value, "specularConstant", .per_miss);
         state.own.cached_specularConstant = value;
+        state.own.cached_specularConstant_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_specularExponent(state: *const State) ?*runtime.Instance {
-        return state.own.cached_specularExponent;
+        const cached = state.own.cached_specularExponent orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_specularExponent_generation)) cached else null;
     }
 
     pub fn get_specularExponent(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -457,12 +475,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try SVGFESpecularLightingElementImpl.get_specularExponent(instance);
         try @import("dom").same_object_cache.made(instance, value, "specularExponent", .per_miss);
         state.own.cached_specularExponent = value;
+        state.own.cached_specularExponent_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_kernelUnitLengthX(state: *const State) ?*runtime.Instance {
-        return state.own.cached_kernelUnitLengthX;
+        const cached = state.own.cached_kernelUnitLengthX orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_kernelUnitLengthX_generation)) cached else null;
     }
 
     pub fn get_kernelUnitLengthX(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -473,12 +493,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try SVGFESpecularLightingElementImpl.get_kernelUnitLengthX(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthX", .per_miss);
         state.own.cached_kernelUnitLengthX = value;
+        state.own.cached_kernelUnitLengthX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_kernelUnitLengthY(state: *const State) ?*runtime.Instance {
-        return state.own.cached_kernelUnitLengthY;
+        const cached = state.own.cached_kernelUnitLengthY orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_kernelUnitLengthY_generation)) cached else null;
     }
 
     pub fn get_kernelUnitLengthY(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -489,12 +511,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try SVGFESpecularLightingElementImpl.get_kernelUnitLengthY(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthY", .per_miss);
         state.own.cached_kernelUnitLengthY = value;
+        state.own.cached_kernelUnitLengthY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_x(state: *const State) ?*runtime.Instance {
-        return state.own.cached_x;
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -504,12 +528,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_y(state: *const State) ?*runtime.Instance {
-        return state.own.cached_y;
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -519,12 +545,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_width(state: *const State) ?*runtime.Instance {
-        return state.own.cached_width;
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -534,12 +562,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
+        state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_height(state: *const State) ?*runtime.Instance {
-        return state.own.cached_height;
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -549,12 +579,14 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
+        state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_result(state: *const State) ?*runtime.Instance {
-        return state.own.cached_result;
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
     }
 
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -564,6 +596,7 @@ pub const SVGFESpecularLightingElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;
+        state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

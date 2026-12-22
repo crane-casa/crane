@@ -227,17 +227,29 @@ pub const WorkerNavigator = struct {
         Meta.MixinTypes,
         struct {
             cached_hid: ?*runtime.Instance = null,
+            cached_hid_generation: u64 = 0,
             cached_mediaCapabilities: ?*runtime.Instance = null,
+            cached_mediaCapabilities_generation: u64 = 0,
             cached_permissions: ?*runtime.Instance = null,
+            cached_permissions_generation: u64 = 0,
             cached_serial: ?*runtime.Instance = null,
+            cached_serial_generation: u64 = 0,
             cached_serviceWorker: ?*runtime.Instance = null,
+            cached_serviceWorker_generation: u64 = 0,
             cached_usb: ?*runtime.Instance = null,
+            cached_usb_generation: u64 = 0,
             cached_crossOriginStorage: ?*runtime.Instance = null,
+            cached_crossOriginStorage_generation: u64 = 0,
             cached_connection: ?*runtime.Instance = null,
+            cached_connection_generation: u64 = 0,
             cached_storageBuckets: ?*runtime.Instance = null,
+            cached_storageBuckets_generation: u64 = 0,
             cached_storage: ?*runtime.Instance = null,
+            cached_storage_generation: u64 = 0,
             cached_gpu: ?*runtime.Instance = null,
+            cached_gpu_generation: u64 = 0,
             cached_ml: ?*runtime.Instance = null,
+            cached_ml_generation: u64 = 0,
             _internal: ?*WorkerNavigatorImpl.InternalState = null,
         },
     );
@@ -369,7 +381,8 @@ pub const WorkerNavigator = struct {
 
     /// Extended attributes: [SameObject], [Exposed=(DedicatedWorker,ServiceWorker)], [SecureContext]
     pub inline fn kept_hid(state: *const State) ?*runtime.Instance {
-        return state.own.cached_hid;
+        const cached = state.own.cached_hid orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_hid_generation)) cached else null;
     }
 
     pub fn get_hid(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -380,12 +393,14 @@ pub const WorkerNavigator = struct {
         const value = try WorkerNavigatorImpl.get_hid(instance);
         try @import("dom").same_object_cache.made(instance, value, "hid", .impl_keeps);
         state.own.cached_hid = value;
+        state.own.cached_hid_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Worker]
     pub inline fn kept_mediaCapabilities(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mediaCapabilities;
+        const cached = state.own.cached_mediaCapabilities orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mediaCapabilities_generation)) cached else null;
     }
 
     pub fn get_mediaCapabilities(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -396,12 +411,14 @@ pub const WorkerNavigator = struct {
         const value = try WorkerNavigatorImpl.get_mediaCapabilities(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaCapabilities", .impl_keeps);
         state.own.cached_mediaCapabilities = value;
+        state.own.cached_mediaCapabilities_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=(Worker)]
     pub inline fn kept_permissions(state: *const State) ?*runtime.Instance {
-        return state.own.cached_permissions;
+        const cached = state.own.cached_permissions orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissions_generation)) cached else null;
     }
 
     pub fn get_permissions(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -412,12 +429,14 @@ pub const WorkerNavigator = struct {
         const value = try WorkerNavigatorImpl.get_permissions(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissions", .per_miss);
         state.own.cached_permissions = value;
+        state.own.cached_permissions_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=DedicatedWorker], [SecureContext]
     pub inline fn kept_serial(state: *const State) ?*runtime.Instance {
-        return state.own.cached_serial;
+        const cached = state.own.cached_serial orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serial_generation)) cached else null;
     }
 
     pub fn get_serial(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -428,12 +447,14 @@ pub const WorkerNavigator = struct {
         const value = try WorkerNavigatorImpl.get_serial(instance);
         try @import("dom").same_object_cache.made(instance, value, "serial", .impl_keeps);
         state.own.cached_serial = value;
+        state.own.cached_serial_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_serviceWorker(state: *const State) ?*runtime.Instance {
-        return state.own.cached_serviceWorker;
+        const cached = state.own.cached_serviceWorker orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceWorker_generation)) cached else null;
     }
 
     pub fn get_serviceWorker(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -444,12 +465,14 @@ pub const WorkerNavigator = struct {
         const value = try WorkerNavigatorImpl.get_serviceWorker(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceWorker", .per_miss);
         state.own.cached_serviceWorker = value;
+        state.own.cached_serviceWorker_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Worker], [SecureContext]
     pub inline fn kept_usb(state: *const State) ?*runtime.Instance {
-        return state.own.cached_usb;
+        const cached = state.own.cached_usb orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_usb_generation)) cached else null;
     }
 
     pub fn get_usb(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -460,12 +483,14 @@ pub const WorkerNavigator = struct {
         const value = try WorkerNavigatorImpl.get_usb(instance);
         try @import("dom").same_object_cache.made(instance, value, "usb", .impl_keeps);
         state.own.cached_usb = value;
+        state.own.cached_usb_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_crossOriginStorage(state: *const State) ?*runtime.Instance {
-        return state.own.cached_crossOriginStorage;
+        const cached = state.own.cached_crossOriginStorage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_crossOriginStorage_generation)) cached else null;
     }
 
     pub fn get_crossOriginStorage(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -475,6 +500,7 @@ pub const WorkerNavigator = struct {
         const value = try mixins.NavigatorCrossOriginStorage.get_crossOriginStorage(instance);
         try @import("dom").same_object_cache.made(instance, value, "crossOriginStorage", .impl_keeps);
         state.own.cached_crossOriginStorage = value;
+        state.own.cached_crossOriginStorage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -517,7 +543,8 @@ pub const WorkerNavigator = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_connection(state: *const State) ?*runtime.Instance {
-        return state.own.cached_connection;
+        const cached = state.own.cached_connection orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_connection_generation)) cached else null;
     }
 
     pub fn get_connection(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -527,12 +554,14 @@ pub const WorkerNavigator = struct {
         const value = try mixins.NavigatorNetworkInformation.get_connection(instance);
         try @import("dom").same_object_cache.made(instance, value, "connection", .impl_keeps);
         state.own.cached_connection = value;
+        state.own.cached_connection_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_storageBuckets(state: *const State) ?*runtime.Instance {
-        return state.own.cached_storageBuckets;
+        const cached = state.own.cached_storageBuckets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storageBuckets_generation)) cached else null;
     }
 
     pub fn get_storageBuckets(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -542,12 +571,14 @@ pub const WorkerNavigator = struct {
         const value = try mixins.NavigatorStorageBuckets.get_storageBuckets(instance);
         try @import("dom").same_object_cache.made(instance, value, "storageBuckets", .impl_keeps);
         state.own.cached_storageBuckets = value;
+        state.own.cached_storageBuckets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_storage(state: *const State) ?*runtime.Instance {
-        return state.own.cached_storage;
+        const cached = state.own.cached_storage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storage_generation)) cached else null;
     }
 
     pub fn get_storage(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -557,6 +588,7 @@ pub const WorkerNavigator = struct {
         const value = try mixins.NavigatorStorage.get_storage(instance);
         try @import("dom").same_object_cache.made(instance, value, "storage", .per_miss);
         state.own.cached_storage = value;
+        state.own.cached_storage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -568,7 +600,8 @@ pub const WorkerNavigator = struct {
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_gpu(state: *const State) ?*runtime.Instance {
-        return state.own.cached_gpu;
+        const cached = state.own.cached_gpu orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gpu_generation)) cached else null;
     }
 
     pub fn get_gpu(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -578,12 +611,14 @@ pub const WorkerNavigator = struct {
         const value = try mixins.NavigatorGPU.get_gpu(instance);
         try @import("dom").same_object_cache.made(instance, value, "gpu", .impl_keeps);
         state.own.cached_gpu = value;
+        state.own.cached_gpu_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_ml(state: *const State) ?*runtime.Instance {
-        return state.own.cached_ml;
+        const cached = state.own.cached_ml orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ml_generation)) cached else null;
     }
 
     pub fn get_ml(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -593,6 +628,7 @@ pub const WorkerNavigator = struct {
         const value = try mixins.NavigatorML.get_ml(instance);
         try @import("dom").same_object_cache.made(instance, value, "ml", .impl_keeps);
         state.own.cached_ml = value;
+        state.own.cached_ml_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

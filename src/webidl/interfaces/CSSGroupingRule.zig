@@ -75,6 +75,7 @@ pub const CSSGroupingRule = struct {
         Meta.MixinTypes,
         struct {
             cached_cssRules: ?*runtime.Instance = null,
+            cached_cssRules_generation: u64 = 0,
             _internal: ?*CSSGroupingRuleImpl.InternalState = null,
         },
     );
@@ -178,7 +179,8 @@ pub const CSSGroupingRule = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cssRules(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cssRules;
+        const cached = state.own.cached_cssRules orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cssRules_generation)) cached else null;
     }
 
     pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -189,6 +191,7 @@ pub const CSSGroupingRule = struct {
         const value = try CSSGroupingRuleImpl.get_cssRules(instance);
         try @import("dom").same_object_cache.made(instance, value, "cssRules", .per_miss);
         state.own.cached_cssRules = value;
+        state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -100,9 +100,13 @@ pub const DOMQuad = struct {
             p3: *runtime.Instance = undefined,
             p4: *runtime.Instance = undefined,
             cached_p1: ?*runtime.Instance = null,
+            cached_p1_generation: u64 = 0,
             cached_p2: ?*runtime.Instance = null,
+            cached_p2_generation: u64 = 0,
             cached_p3: ?*runtime.Instance = null,
+            cached_p3_generation: u64 = 0,
             cached_p4: ?*runtime.Instance = null,
+            cached_p4_generation: u64 = 0,
             _internal: ?*DOMQuadImpl.InternalState = null,
         },
     );
@@ -275,7 +279,8 @@ pub const DOMQuad = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_p1(state: *const State) ?*runtime.Instance {
-        return state.own.cached_p1;
+        const cached = state.own.cached_p1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_p1_generation)) cached else null;
     }
 
     pub fn get_p1(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -286,12 +291,14 @@ pub const DOMQuad = struct {
         const value = try DOMQuadImpl.get_p1(instance);
         try @import("dom").same_object_cache.made(instance, value, "p1", .impl_keeps);
         state.own.cached_p1 = value;
+        state.own.cached_p1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_p2(state: *const State) ?*runtime.Instance {
-        return state.own.cached_p2;
+        const cached = state.own.cached_p2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_p2_generation)) cached else null;
     }
 
     pub fn get_p2(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -302,12 +309,14 @@ pub const DOMQuad = struct {
         const value = try DOMQuadImpl.get_p2(instance);
         try @import("dom").same_object_cache.made(instance, value, "p2", .impl_keeps);
         state.own.cached_p2 = value;
+        state.own.cached_p2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_p3(state: *const State) ?*runtime.Instance {
-        return state.own.cached_p3;
+        const cached = state.own.cached_p3 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_p3_generation)) cached else null;
     }
 
     pub fn get_p3(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -318,12 +327,14 @@ pub const DOMQuad = struct {
         const value = try DOMQuadImpl.get_p3(instance);
         try @import("dom").same_object_cache.made(instance, value, "p3", .impl_keeps);
         state.own.cached_p3 = value;
+        state.own.cached_p3_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_p4(state: *const State) ?*runtime.Instance {
-        return state.own.cached_p4;
+        const cached = state.own.cached_p4 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_p4_generation)) cached else null;
     }
 
     pub fn get_p4(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -334,6 +345,7 @@ pub const DOMQuad = struct {
         const value = try DOMQuadImpl.get_p4(instance);
         try @import("dom").same_object_cache.made(instance, value, "p4", .impl_keeps);
         state.own.cached_p4 = value;
+        state.own.cached_p4_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

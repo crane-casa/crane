@@ -79,6 +79,7 @@ pub const PresentationConnectionAvailableEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_connection: ?*runtime.Instance = null,
+            cached_connection_generation: u64 = 0,
             _internal: ?*PresentationConnectionAvailableEventImpl.InternalState = null,
         },
     );
@@ -202,7 +203,8 @@ pub const PresentationConnectionAvailableEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_connection(state: *const State) ?*runtime.Instance {
-        return state.own.cached_connection;
+        const cached = state.own.cached_connection orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_connection_generation)) cached else null;
     }
 
     pub fn get_connection(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -213,6 +215,7 @@ pub const PresentationConnectionAvailableEvent = struct {
         const value = try PresentationConnectionAvailableEventImpl.get_connection(instance);
         try @import("dom").same_object_cache.made(instance, value, "connection", .impl_keeps);
         state.own.cached_connection = value;
+        state.own.cached_connection_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

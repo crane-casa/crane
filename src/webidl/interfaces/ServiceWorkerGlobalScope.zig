@@ -184,9 +184,13 @@ pub const ServiceWorkerGlobalScope = struct {
         Meta.MixinTypes,
         struct {
             cached_clients: ?*runtime.Instance = null,
+            cached_clients_generation: u64 = 0,
             cached_registration: ?*runtime.Instance = null,
+            cached_registration_generation: u64 = 0,
             cached_serviceWorker: ?*runtime.Instance = null,
+            cached_serviceWorker_generation: u64 = 0,
             cached_cookieStore: ?*runtime.Instance = null,
+            cached_cookieStore_generation: u64 = 0,
             _internal: ?*ServiceWorkerGlobalScopeImpl.InternalState = null,
         },
     );
@@ -331,7 +335,8 @@ pub const ServiceWorkerGlobalScope = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_clients(state: *const State) ?*runtime.Instance {
-        return state.own.cached_clients;
+        const cached = state.own.cached_clients orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_clients_generation)) cached else null;
     }
 
     pub fn get_clients(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -342,12 +347,14 @@ pub const ServiceWorkerGlobalScope = struct {
         const value = try ServiceWorkerGlobalScopeImpl.get_clients(instance);
         try @import("dom").same_object_cache.made(instance, value, "clients", .per_miss);
         state.own.cached_clients = value;
+        state.own.cached_clients_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_registration(state: *const State) ?*runtime.Instance {
-        return state.own.cached_registration;
+        const cached = state.own.cached_registration orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_registration_generation)) cached else null;
     }
 
     pub fn get_registration(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -358,12 +365,14 @@ pub const ServiceWorkerGlobalScope = struct {
         const value = try ServiceWorkerGlobalScopeImpl.get_registration(instance);
         try @import("dom").same_object_cache.made(instance, value, "registration", .impl_keeps);
         state.own.cached_registration = value;
+        state.own.cached_registration_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_serviceWorker(state: *const State) ?*runtime.Instance {
-        return state.own.cached_serviceWorker;
+        const cached = state.own.cached_serviceWorker orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceWorker_generation)) cached else null;
     }
 
     pub fn get_serviceWorker(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -374,6 +383,7 @@ pub const ServiceWorkerGlobalScope = struct {
         const value = try ServiceWorkerGlobalScopeImpl.get_serviceWorker(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceWorker", .impl_keeps);
         state.own.cached_serviceWorker = value;
+        state.own.cached_serviceWorker_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -491,7 +501,8 @@ pub const ServiceWorkerGlobalScope = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cookieStore(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cookieStore;
+        const cached = state.own.cached_cookieStore orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookieStore_generation)) cached else null;
     }
 
     pub fn get_cookieStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -502,6 +513,7 @@ pub const ServiceWorkerGlobalScope = struct {
         const value = try ServiceWorkerGlobalScopeImpl.get_cookieStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookieStore", .per_miss);
         state.own.cached_cookieStore = value;
+        state.own.cached_cookieStore_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

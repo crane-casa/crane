@@ -83,7 +83,9 @@ pub const XRInputSourceEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_frame: ?*runtime.Instance = null,
+            cached_frame_generation: u64 = 0,
             cached_inputSource: ?*runtime.Instance = null,
+            cached_inputSource_generation: u64 = 0,
             _internal: ?*XRInputSourceEventImpl.InternalState = null,
         },
     );
@@ -208,7 +210,8 @@ pub const XRInputSourceEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_frame(state: *const State) ?*runtime.Instance {
-        return state.own.cached_frame;
+        const cached = state.own.cached_frame orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_frame_generation)) cached else null;
     }
 
     pub fn get_frame(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -219,12 +222,14 @@ pub const XRInputSourceEvent = struct {
         const value = try XRInputSourceEventImpl.get_frame(instance);
         try @import("dom").same_object_cache.made(instance, value, "frame", .impl_keeps);
         state.own.cached_frame = value;
+        state.own.cached_frame_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_inputSource(state: *const State) ?*runtime.Instance {
-        return state.own.cached_inputSource;
+        const cached = state.own.cached_inputSource orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSource_generation)) cached else null;
     }
 
     pub fn get_inputSource(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -235,6 +240,7 @@ pub const XRInputSourceEvent = struct {
         const value = try XRInputSourceEventImpl.get_inputSource(instance);
         try @import("dom").same_object_cache.made(instance, value, "inputSource", .impl_keeps);
         state.own.cached_inputSource = value;
+        state.own.cached_inputSource_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

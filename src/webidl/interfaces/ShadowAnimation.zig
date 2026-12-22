@@ -94,6 +94,7 @@ pub const ShadowAnimation = struct {
         Meta.MixinTypes,
         struct {
             cached_sourceAnimation: ?*runtime.Instance = null,
+            cached_sourceAnimation_generation: u64 = 0,
             _internal: ?*ShadowAnimationImpl.InternalState = null,
         },
     );
@@ -224,7 +225,8 @@ pub const ShadowAnimation = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_sourceAnimation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_sourceAnimation;
+        const cached = state.own.cached_sourceAnimation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sourceAnimation_generation)) cached else null;
     }
 
     pub fn get_sourceAnimation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -235,6 +237,7 @@ pub const ShadowAnimation = struct {
         const value = try ShadowAnimationImpl.get_sourceAnimation(instance);
         try @import("dom").same_object_cache.made(instance, value, "sourceAnimation", .impl_keeps);
         state.own.cached_sourceAnimation = value;
+        state.own.cached_sourceAnimation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

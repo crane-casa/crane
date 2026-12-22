@@ -93,7 +93,9 @@ pub const CSSStyleSheet = struct {
         Meta.MixinTypes,
         struct {
             cached_cssRules: ?*runtime.Instance = null,
+            cached_cssRules_generation: u64 = 0,
             cached_rules: ?*runtime.Instance = null,
+            cached_rules_generation: u64 = 0,
             _internal: ?*CSSStyleSheetImpl.InternalState = null,
         },
     );
@@ -231,7 +233,8 @@ pub const CSSStyleSheet = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cssRules(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cssRules;
+        const cached = state.own.cached_cssRules orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cssRules_generation)) cached else null;
     }
 
     pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -242,12 +245,14 @@ pub const CSSStyleSheet = struct {
         const value = try CSSStyleSheetImpl.get_cssRules(instance);
         try @import("dom").same_object_cache.made(instance, value, "cssRules", .per_miss);
         state.own.cached_cssRules = value;
+        state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_rules(state: *const State) ?*runtime.Instance {
-        return state.own.cached_rules;
+        const cached = state.own.cached_rules orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rules_generation)) cached else null;
     }
 
     pub fn get_rules(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -258,6 +263,7 @@ pub const CSSStyleSheet = struct {
         const value = try CSSStyleSheetImpl.get_rules(instance);
         try @import("dom").same_object_cache.made(instance, value, "rules", .per_miss);
         state.own.cached_rules = value;
+        state.own.cached_rules_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

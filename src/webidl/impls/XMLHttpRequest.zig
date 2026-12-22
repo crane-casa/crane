@@ -888,11 +888,11 @@ fn fireFromAlgorithms(
 /// This's upload object, but only if it already exists.
 ///
 /// `[SameObject]` caching lives in the generated interface (`cached_upload`),
-/// so reading the field is how to ask "has anyone touched `xhr.upload`?"
-/// without creating one.
+/// so reading that (`kept_upload`: it is weak) is how to ask "has anyone
+/// touched `xhr.upload`?" without creating one.
 fn uploadObjectIfCreated(instance: *runtime.Instance) ?*runtime.Instance {
     const state = instance.getState(State);
-    return state.own.cached_upload;
+    return interfaces.XMLHttpRequest.kept_upload(state);
 }
 
 /// Build the event object and dispatch it at `target`.

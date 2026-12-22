@@ -111,6 +111,7 @@ pub const PublicKeyCredential = struct {
         struct {
             cached_rawId: ?runtime.JSValue = null,
             cached_response: ?*runtime.Instance = null,
+            cached_response_generation: u64 = 0,
             _internal: ?*PublicKeyCredentialImpl.InternalState = null,
         },
     );
@@ -222,7 +223,8 @@ pub const PublicKeyCredential = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_response(state: *const State) ?*runtime.Instance {
-        return state.own.cached_response;
+        const cached = state.own.cached_response orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_response_generation)) cached else null;
     }
 
     pub fn get_response(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -233,6 +235,7 @@ pub const PublicKeyCredential = struct {
         const value = try PublicKeyCredentialImpl.get_response(instance);
         try @import("dom").same_object_cache.made(instance, value, "response", .per_miss);
         state.own.cached_response = value;
+        state.own.cached_response_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

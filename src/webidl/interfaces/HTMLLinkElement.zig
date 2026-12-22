@@ -308,8 +308,11 @@ pub const HTMLLinkElement = struct {
         Meta.MixinTypes,
         struct {
             cached_relList: ?*runtime.Instance = null,
+            cached_relList_generation: u64 = 0,
             cached_sizes: ?*runtime.Instance = null,
+            cached_sizes_generation: u64 = 0,
             cached_blocking: ?*runtime.Instance = null,
+            cached_blocking_generation: u64 = 0,
             _internal: ?*HTMLLinkElementImpl.InternalState = null,
         },
     );
@@ -538,7 +541,8 @@ pub const HTMLLinkElement = struct {
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect="rel"]
     pub inline fn kept_relList(state: *const State) ?*runtime.Instance {
-        return state.own.cached_relList;
+        const cached = state.own.cached_relList orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_relList_generation)) cached else null;
     }
 
     pub fn get_relList(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -548,6 +552,7 @@ pub const HTMLLinkElement = struct {
         const value = if (comptime @hasDecl(HTMLLinkElementImpl, "get_relList")) try HTMLLinkElementImpl.get_relList(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "rel" });
         try @import("dom").same_object_cache.made(instance, value, "relList", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLLinkElementImpl, "get_relList")) .impl_keeps else .per_miss));
         state.own.cached_relList = value;
+        state.own.cached_relList_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -628,7 +633,8 @@ pub const HTMLLinkElement = struct {
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect]
     pub inline fn kept_sizes(state: *const State) ?*runtime.Instance {
-        return state.own.cached_sizes;
+        const cached = state.own.cached_sizes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sizes_generation)) cached else null;
     }
 
     pub fn get_sizes(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -638,6 +644,7 @@ pub const HTMLLinkElement = struct {
         const value = if (comptime @hasDecl(HTMLLinkElementImpl, "get_sizes")) try HTMLLinkElementImpl.get_sizes(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "sizes" });
         try @import("dom").same_object_cache.made(instance, value, "sizes", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLLinkElementImpl, "get_sizes")) .impl_keeps else .per_miss));
         state.own.cached_sizes = value;
+        state.own.cached_sizes_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -702,7 +709,8 @@ pub const HTMLLinkElement = struct {
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect]
     pub inline fn kept_blocking(state: *const State) ?*runtime.Instance {
-        return state.own.cached_blocking;
+        const cached = state.own.cached_blocking orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_blocking_generation)) cached else null;
     }
 
     pub fn get_blocking(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -712,6 +720,7 @@ pub const HTMLLinkElement = struct {
         const value = if (comptime @hasDecl(HTMLLinkElementImpl, "get_blocking")) try HTMLLinkElementImpl.get_blocking(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "blocking" });
         try @import("dom").same_object_cache.made(instance, value, "blocking", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLLinkElementImpl, "get_blocking")) .impl_keeps else .per_miss));
         state.own.cached_blocking = value;
+        state.own.cached_blocking_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

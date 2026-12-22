@@ -285,7 +285,9 @@ pub const SVGTextContentElement = struct {
         Meta.MixinTypes,
         struct {
             cached_textLength: ?*runtime.Instance = null,
+            cached_textLength_generation: u64 = 0,
             cached_lengthAdjust: ?*runtime.Instance = null,
+            cached_lengthAdjust_generation: u64 = 0,
             _internal: ?*SVGTextContentElementImpl.InternalState = null,
         },
     );
@@ -419,7 +421,8 @@ pub const SVGTextContentElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_textLength(state: *const State) ?*runtime.Instance {
-        return state.own.cached_textLength;
+        const cached = state.own.cached_textLength orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_textLength_generation)) cached else null;
     }
 
     pub fn get_textLength(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -430,12 +433,14 @@ pub const SVGTextContentElement = struct {
         const value = try SVGTextContentElementImpl.get_textLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "textLength", .per_miss);
         state.own.cached_textLength = value;
+        state.own.cached_textLength_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_lengthAdjust(state: *const State) ?*runtime.Instance {
-        return state.own.cached_lengthAdjust;
+        const cached = state.own.cached_lengthAdjust orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_lengthAdjust_generation)) cached else null;
     }
 
     pub fn get_lengthAdjust(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -446,6 +451,7 @@ pub const SVGTextContentElement = struct {
         const value = try SVGTextContentElementImpl.get_lengthAdjust(instance);
         try @import("dom").same_object_cache.made(instance, value, "lengthAdjust", .per_miss);
         state.own.cached_lengthAdjust = value;
+        state.own.cached_lengthAdjust_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

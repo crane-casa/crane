@@ -285,15 +285,25 @@ pub const SVGFEDisplacementMapElement = struct {
         Meta.MixinTypes,
         struct {
             cached_in1: ?*runtime.Instance = null,
+            cached_in1_generation: u64 = 0,
             cached_in2: ?*runtime.Instance = null,
+            cached_in2_generation: u64 = 0,
             cached_scale: ?*runtime.Instance = null,
+            cached_scale_generation: u64 = 0,
             cached_xChannelSelector: ?*runtime.Instance = null,
+            cached_xChannelSelector_generation: u64 = 0,
             cached_yChannelSelector: ?*runtime.Instance = null,
+            cached_yChannelSelector_generation: u64 = 0,
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_width: ?*runtime.Instance = null,
+            cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
+            cached_height_generation: u64 = 0,
             cached_result: ?*runtime.Instance = null,
+            cached_result_generation: u64 = 0,
             _internal: ?*SVGFEDisplacementMapElementImpl.InternalState = null,
         },
     );
@@ -437,7 +447,8 @@ pub const SVGFEDisplacementMapElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
-        return state.own.cached_in1;
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
     }
 
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -448,12 +459,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try SVGFEDisplacementMapElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
+        state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_in2(state: *const State) ?*runtime.Instance {
-        return state.own.cached_in2;
+        const cached = state.own.cached_in2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in2_generation)) cached else null;
     }
 
     pub fn get_in2(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -464,12 +477,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try SVGFEDisplacementMapElementImpl.get_in2(instance);
         try @import("dom").same_object_cache.made(instance, value, "in2", .per_miss);
         state.own.cached_in2 = value;
+        state.own.cached_in2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_scale(state: *const State) ?*runtime.Instance {
-        return state.own.cached_scale;
+        const cached = state.own.cached_scale orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_scale_generation)) cached else null;
     }
 
     pub fn get_scale(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -480,12 +495,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try SVGFEDisplacementMapElementImpl.get_scale(instance);
         try @import("dom").same_object_cache.made(instance, value, "scale", .per_miss);
         state.own.cached_scale = value;
+        state.own.cached_scale_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_xChannelSelector(state: *const State) ?*runtime.Instance {
-        return state.own.cached_xChannelSelector;
+        const cached = state.own.cached_xChannelSelector orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_xChannelSelector_generation)) cached else null;
     }
 
     pub fn get_xChannelSelector(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -496,12 +513,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try SVGFEDisplacementMapElementImpl.get_xChannelSelector(instance);
         try @import("dom").same_object_cache.made(instance, value, "xChannelSelector", .per_miss);
         state.own.cached_xChannelSelector = value;
+        state.own.cached_xChannelSelector_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_yChannelSelector(state: *const State) ?*runtime.Instance {
-        return state.own.cached_yChannelSelector;
+        const cached = state.own.cached_yChannelSelector orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_yChannelSelector_generation)) cached else null;
     }
 
     pub fn get_yChannelSelector(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -512,12 +531,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try SVGFEDisplacementMapElementImpl.get_yChannelSelector(instance);
         try @import("dom").same_object_cache.made(instance, value, "yChannelSelector", .per_miss);
         state.own.cached_yChannelSelector = value;
+        state.own.cached_yChannelSelector_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_x(state: *const State) ?*runtime.Instance {
-        return state.own.cached_x;
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -527,12 +548,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_y(state: *const State) ?*runtime.Instance {
-        return state.own.cached_y;
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -542,12 +565,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_width(state: *const State) ?*runtime.Instance {
-        return state.own.cached_width;
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -557,12 +582,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
+        state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_height(state: *const State) ?*runtime.Instance {
-        return state.own.cached_height;
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -572,12 +599,14 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
+        state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_result(state: *const State) ?*runtime.Instance {
-        return state.own.cached_result;
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
     }
 
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -587,6 +616,7 @@ pub const SVGFEDisplacementMapElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;
+        state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

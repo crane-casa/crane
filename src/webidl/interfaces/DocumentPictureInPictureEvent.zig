@@ -79,6 +79,7 @@ pub const DocumentPictureInPictureEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_window: ?*runtime.Instance = null,
+            cached_window_generation: u64 = 0,
             _internal: ?*DocumentPictureInPictureEventImpl.InternalState = null,
         },
     );
@@ -202,7 +203,8 @@ pub const DocumentPictureInPictureEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_window(state: *const State) ?*runtime.Instance {
-        return state.own.cached_window;
+        const cached = state.own.cached_window orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_window_generation)) cached else null;
     }
 
     pub fn get_window(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -213,6 +215,7 @@ pub const DocumentPictureInPictureEvent = struct {
         const value = try DocumentPictureInPictureEventImpl.get_window(instance);
         try @import("dom").same_object_cache.made(instance, value, "window", .impl_keeps);
         state.own.cached_window = value;
+        state.own.cached_window_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

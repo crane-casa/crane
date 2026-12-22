@@ -94,6 +94,7 @@ pub const MediaStreamAudioSourceNode = struct {
         Meta.MixinTypes,
         struct {
             cached_mediaStream: ?*runtime.Instance = null,
+            cached_mediaStream_generation: u64 = 0,
             _internal: ?*MediaStreamAudioSourceNodeImpl.InternalState = null,
         },
     );
@@ -224,7 +225,8 @@ pub const MediaStreamAudioSourceNode = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_mediaStream(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mediaStream;
+        const cached = state.own.cached_mediaStream orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mediaStream_generation)) cached else null;
     }
 
     pub fn get_mediaStream(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -235,6 +237,7 @@ pub const MediaStreamAudioSourceNode = struct {
         const value = try MediaStreamAudioSourceNodeImpl.get_mediaStream(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaStream", .impl_keeps);
         state.own.cached_mediaStream = value;
+        state.own.cached_mediaStream_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

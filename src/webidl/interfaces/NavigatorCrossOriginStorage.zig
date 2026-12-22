@@ -61,6 +61,7 @@ pub const NavigatorCrossOriginStorage = struct {
         Meta.MixinTypes,
         struct {
             cached_crossOriginStorage: ?*runtime.Instance = null,
+            cached_crossOriginStorage_generation: u64 = 0,
             _internal: ?*NavigatorCrossOriginStorageImpl.InternalState = null,
         },
     );
@@ -76,7 +77,8 @@ pub const NavigatorCrossOriginStorage = struct {
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_crossOriginStorage(state: *const State) ?*runtime.Instance {
-        return state.own.cached_crossOriginStorage;
+        const cached = state.own.cached_crossOriginStorage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_crossOriginStorage_generation)) cached else null;
     }
 
     pub fn get_crossOriginStorage(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -87,6 +89,7 @@ pub const NavigatorCrossOriginStorage = struct {
         const value = try NavigatorCrossOriginStorageImpl.get_crossOriginStorage(instance);
         try @import("dom").same_object_cache.made(instance, value, "crossOriginStorage", .impl_keeps);
         state.own.cached_crossOriginStorage = value;
+        state.own.cached_crossOriginStorage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

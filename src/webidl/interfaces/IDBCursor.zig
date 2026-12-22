@@ -91,6 +91,7 @@ pub const IDBCursor = struct {
         Meta.MixinTypes,
         struct {
             cached_request: ?*runtime.Instance = null,
+            cached_request_generation: u64 = 0,
             _internal: ?*IDBCursorImpl.InternalState = null,
         },
     );
@@ -219,7 +220,8 @@ pub const IDBCursor = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_request(state: *const State) ?*runtime.Instance {
-        return state.own.cached_request;
+        const cached = state.own.cached_request orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_request_generation)) cached else null;
     }
 
     pub fn get_request(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -230,6 +232,7 @@ pub const IDBCursor = struct {
         const value = try IDBCursorImpl.get_request(instance);
         try @import("dom").same_object_cache.made(instance, value, "request", .impl_keeps);
         state.own.cached_request = value;
+        state.own.cached_request_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

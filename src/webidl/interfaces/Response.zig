@@ -124,6 +124,7 @@ pub const Response = struct {
         struct {
             body: ?*runtime.Instance = null,
             cached_headers: ?*runtime.Instance = null,
+            cached_headers_generation: u64 = 0,
             _internal: ?*ResponseImpl.InternalState = null,
         },
     );
@@ -292,7 +293,8 @@ pub const Response = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_headers(state: *const State) ?*runtime.Instance {
-        return state.own.cached_headers;
+        const cached = state.own.cached_headers orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_headers_generation)) cached else null;
     }
 
     pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -303,6 +305,7 @@ pub const Response = struct {
         const value = try ResponseImpl.get_headers(instance);
         try @import("dom").same_object_cache.made(instance, value, "headers", .per_miss);
         state.own.cached_headers = value;
+        state.own.cached_headers_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -41,8 +41,9 @@
 //! rooted at it (dom.node_holds.MemberHold) - which the owner keeps as
 //! WebKit keeps one (same_object_cache.keepCollection): weakly, its cache
 //! read through the child's generation (`cached_<name>_generation`,
-//! same_object_cache.liveChild) when it is in the generated State; the
-//! rare-data ones clear themselves (same_object_cache.collectionFreed).
+//! same_object_cache.liveChild) when it is in the generated State, as every
+//! platform object cached there is; the rare-data ones clear themselves
+//! (same_object_cache.collectionFreed).
 //!
 //! Codegen refuses an entry that names one of its definer's own attributes
 //! that is not a regular [SameObject] attribute returning a platform object

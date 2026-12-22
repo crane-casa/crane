@@ -274,12 +274,19 @@ pub const SVGComponentTransferFunctionElement = struct {
         Meta.MixinTypes,
         struct {
             cached_type: ?*runtime.Instance = null,
+            cached_type_generation: u64 = 0,
             cached_tableValues: ?*runtime.Instance = null,
+            cached_tableValues_generation: u64 = 0,
             cached_slope: ?*runtime.Instance = null,
+            cached_slope_generation: u64 = 0,
             cached_intercept: ?*runtime.Instance = null,
+            cached_intercept_generation: u64 = 0,
             cached_amplitude: ?*runtime.Instance = null,
+            cached_amplitude_generation: u64 = 0,
             cached_exponent: ?*runtime.Instance = null,
+            cached_exponent_generation: u64 = 0,
             cached_offset: ?*runtime.Instance = null,
+            cached_offset_generation: u64 = 0,
             _internal: ?*SVGComponentTransferFunctionElementImpl.InternalState = null,
         },
     );
@@ -426,7 +433,8 @@ pub const SVGComponentTransferFunctionElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_type(state: *const State) ?*runtime.Instance {
-        return state.own.cached_type;
+        const cached = state.own.cached_type orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_type_generation)) cached else null;
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -437,12 +445,14 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_type(instance);
         try @import("dom").same_object_cache.made(instance, value, "type", .per_miss);
         state.own.cached_type = value;
+        state.own.cached_type_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_tableValues(state: *const State) ?*runtime.Instance {
-        return state.own.cached_tableValues;
+        const cached = state.own.cached_tableValues orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_tableValues_generation)) cached else null;
     }
 
     pub fn get_tableValues(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -453,12 +463,14 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_tableValues(instance);
         try @import("dom").same_object_cache.made(instance, value, "tableValues", .per_miss);
         state.own.cached_tableValues = value;
+        state.own.cached_tableValues_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_slope(state: *const State) ?*runtime.Instance {
-        return state.own.cached_slope;
+        const cached = state.own.cached_slope orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_slope_generation)) cached else null;
     }
 
     pub fn get_slope(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -469,12 +481,14 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_slope(instance);
         try @import("dom").same_object_cache.made(instance, value, "slope", .per_miss);
         state.own.cached_slope = value;
+        state.own.cached_slope_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_intercept(state: *const State) ?*runtime.Instance {
-        return state.own.cached_intercept;
+        const cached = state.own.cached_intercept orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_intercept_generation)) cached else null;
     }
 
     pub fn get_intercept(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -485,12 +499,14 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_intercept(instance);
         try @import("dom").same_object_cache.made(instance, value, "intercept", .per_miss);
         state.own.cached_intercept = value;
+        state.own.cached_intercept_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_amplitude(state: *const State) ?*runtime.Instance {
-        return state.own.cached_amplitude;
+        const cached = state.own.cached_amplitude orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_amplitude_generation)) cached else null;
     }
 
     pub fn get_amplitude(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -501,12 +517,14 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_amplitude(instance);
         try @import("dom").same_object_cache.made(instance, value, "amplitude", .per_miss);
         state.own.cached_amplitude = value;
+        state.own.cached_amplitude_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_exponent(state: *const State) ?*runtime.Instance {
-        return state.own.cached_exponent;
+        const cached = state.own.cached_exponent orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_exponent_generation)) cached else null;
     }
 
     pub fn get_exponent(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -517,12 +535,14 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_exponent(instance);
         try @import("dom").same_object_cache.made(instance, value, "exponent", .per_miss);
         state.own.cached_exponent = value;
+        state.own.cached_exponent_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_offset(state: *const State) ?*runtime.Instance {
-        return state.own.cached_offset;
+        const cached = state.own.cached_offset orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_offset_generation)) cached else null;
     }
 
     pub fn get_offset(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -533,6 +553,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         const value = try SVGComponentTransferFunctionElementImpl.get_offset(instance);
         try @import("dom").same_object_cache.made(instance, value, "offset", .per_miss);
         state.own.cached_offset = value;
+        state.own.cached_offset_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

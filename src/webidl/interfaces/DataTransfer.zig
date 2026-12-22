@@ -93,7 +93,9 @@ pub const DataTransfer = struct {
         Meta.MixinTypes,
         struct {
             cached_items: ?*runtime.Instance = null,
+            cached_items_generation: u64 = 0,
             cached_files: ?*runtime.Instance = null,
+            cached_files_generation: u64 = 0,
             _internal: ?*DataTransferImpl.InternalState = null,
         },
     );
@@ -247,7 +249,8 @@ pub const DataTransfer = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_items(state: *const State) ?*runtime.Instance {
-        return state.own.cached_items;
+        const cached = state.own.cached_items orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_items_generation)) cached else null;
     }
 
     pub fn get_items(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -258,6 +261,7 @@ pub const DataTransfer = struct {
         const value = try DataTransferImpl.get_items(instance);
         try @import("dom").same_object_cache.made(instance, value, "items", .impl_keeps);
         state.own.cached_items = value;
+        state.own.cached_items_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -268,7 +272,8 @@ pub const DataTransfer = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_files(state: *const State) ?*runtime.Instance {
-        return state.own.cached_files;
+        const cached = state.own.cached_files orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_files_generation)) cached else null;
     }
 
     pub fn get_files(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -279,6 +284,7 @@ pub const DataTransfer = struct {
         const value = try DataTransferImpl.get_files(instance);
         try @import("dom").same_object_cache.made(instance, value, "files", .impl_keeps);
         state.own.cached_files = value;
+        state.own.cached_files_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

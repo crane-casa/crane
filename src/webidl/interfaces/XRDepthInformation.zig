@@ -93,7 +93,9 @@ pub const XRDepthInformation = struct {
         Meta.MixinTypes,
         struct {
             cached_normDepthBufferFromNormView: ?*runtime.Instance = null,
+            cached_normDepthBufferFromNormView_generation: u64 = 0,
             cached_transform: ?*runtime.Instance = null,
+            cached_transform_generation: u64 = 0,
             _internal: ?*XRDepthInformationImpl.InternalState = null,
         },
     );
@@ -207,7 +209,8 @@ pub const XRDepthInformation = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_normDepthBufferFromNormView(state: *const State) ?*runtime.Instance {
-        return state.own.cached_normDepthBufferFromNormView;
+        const cached = state.own.cached_normDepthBufferFromNormView orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_normDepthBufferFromNormView_generation)) cached else null;
     }
 
     pub fn get_normDepthBufferFromNormView(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -218,6 +221,7 @@ pub const XRDepthInformation = struct {
         const value = try XRDepthInformationImpl.get_normDepthBufferFromNormView(instance);
         try @import("dom").same_object_cache.made(instance, value, "normDepthBufferFromNormView", .impl_keeps);
         state.own.cached_normDepthBufferFromNormView = value;
+        state.own.cached_normDepthBufferFromNormView_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -231,7 +235,8 @@ pub const XRDepthInformation = struct {
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=Window]
     pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
-        return state.own.cached_transform;
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
     }
 
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -241,6 +246,7 @@ pub const XRDepthInformation = struct {
         const value = try mixins.XRViewGeometry.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;
+        state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

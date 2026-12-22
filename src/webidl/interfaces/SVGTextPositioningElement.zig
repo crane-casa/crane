@@ -278,10 +278,15 @@ pub const SVGTextPositioningElement = struct {
         Meta.MixinTypes,
         struct {
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_dx: ?*runtime.Instance = null,
+            cached_dx_generation: u64 = 0,
             cached_dy: ?*runtime.Instance = null,
+            cached_dy_generation: u64 = 0,
             cached_rotate: ?*runtime.Instance = null,
+            cached_rotate_generation: u64 = 0,
             _internal: ?*SVGTextPositioningElementImpl.InternalState = null,
         },
     );
@@ -386,7 +391,8 @@ pub const SVGTextPositioningElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_x(state: *const State) ?*runtime.Instance {
-        return state.own.cached_x;
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -397,12 +403,14 @@ pub const SVGTextPositioningElement = struct {
         const value = try SVGTextPositioningElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_y(state: *const State) ?*runtime.Instance {
-        return state.own.cached_y;
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -413,12 +421,14 @@ pub const SVGTextPositioningElement = struct {
         const value = try SVGTextPositioningElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_dx(state: *const State) ?*runtime.Instance {
-        return state.own.cached_dx;
+        const cached = state.own.cached_dx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dx_generation)) cached else null;
     }
 
     pub fn get_dx(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -429,12 +439,14 @@ pub const SVGTextPositioningElement = struct {
         const value = try SVGTextPositioningElementImpl.get_dx(instance);
         try @import("dom").same_object_cache.made(instance, value, "dx", .per_miss);
         state.own.cached_dx = value;
+        state.own.cached_dx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_dy(state: *const State) ?*runtime.Instance {
-        return state.own.cached_dy;
+        const cached = state.own.cached_dy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dy_generation)) cached else null;
     }
 
     pub fn get_dy(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -445,12 +457,14 @@ pub const SVGTextPositioningElement = struct {
         const value = try SVGTextPositioningElementImpl.get_dy(instance);
         try @import("dom").same_object_cache.made(instance, value, "dy", .per_miss);
         state.own.cached_dy = value;
+        state.own.cached_dy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_rotate(state: *const State) ?*runtime.Instance {
-        return state.own.cached_rotate;
+        const cached = state.own.cached_rotate orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rotate_generation)) cached else null;
     }
 
     pub fn get_rotate(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -461,6 +475,7 @@ pub const SVGTextPositioningElement = struct {
         const value = try SVGTextPositioningElementImpl.get_rotate(instance);
         try @import("dom").same_object_cache.made(instance, value, "rotate", .per_miss);
         state.own.cached_rotate = value;
+        state.own.cached_rotate_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

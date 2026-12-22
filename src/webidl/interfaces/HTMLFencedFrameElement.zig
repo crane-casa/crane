@@ -271,6 +271,7 @@ pub const HTMLFencedFrameElement = struct {
         Meta.MixinTypes,
         struct {
             cached_sandbox: ?*runtime.Instance = null,
+            cached_sandbox_generation: u64 = 0,
             _internal: ?*HTMLFencedFrameElementImpl.InternalState = null,
         },
     );
@@ -452,7 +453,8 @@ pub const HTMLFencedFrameElement = struct {
 
     /// Extended attributes: [SameObject], [PutForwards=value]
     pub inline fn kept_sandbox(state: *const State) ?*runtime.Instance {
-        return state.own.cached_sandbox;
+        const cached = state.own.cached_sandbox orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sandbox_generation)) cached else null;
     }
 
     pub fn get_sandbox(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -463,6 +465,7 @@ pub const HTMLFencedFrameElement = struct {
         const value = try HTMLFencedFrameElementImpl.get_sandbox(instance);
         try @import("dom").same_object_cache.made(instance, value, "sandbox", .impl_keeps);
         state.own.cached_sandbox = value;
+        state.own.cached_sandbox_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

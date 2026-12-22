@@ -88,6 +88,7 @@ pub const XRVisibilityMaskChangeEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_session: ?*runtime.Instance = null,
+            cached_session_generation: u64 = 0,
             cached_vertices: ?runtime.JSValue = null,
             cached_indices: ?runtime.JSValue = null,
             _internal: ?*XRVisibilityMaskChangeEventImpl.InternalState = null,
@@ -217,7 +218,8 @@ pub const XRVisibilityMaskChangeEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_session(state: *const State) ?*runtime.Instance {
-        return state.own.cached_session;
+        const cached = state.own.cached_session orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_session_generation)) cached else null;
     }
 
     pub fn get_session(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -228,6 +230,7 @@ pub const XRVisibilityMaskChangeEvent = struct {
         const value = try XRVisibilityMaskChangeEventImpl.get_session(instance);
         try @import("dom").same_object_cache.made(instance, value, "session", .impl_keeps);
         state.own.cached_session = value;
+        state.own.cached_session_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

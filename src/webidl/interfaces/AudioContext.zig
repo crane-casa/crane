@@ -173,6 +173,7 @@ pub const AudioContext = struct {
         Meta.MixinTypes,
         struct {
             cached_playbackStats: ?*runtime.Instance = null,
+            cached_playbackStats_generation: u64 = 0,
             _internal: ?*AudioContextImpl.InternalState = null,
         },
     );
@@ -352,7 +353,8 @@ pub const AudioContext = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_playbackStats(state: *const State) ?*runtime.Instance {
-        return state.own.cached_playbackStats;
+        const cached = state.own.cached_playbackStats orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_playbackStats_generation)) cached else null;
     }
 
     pub fn get_playbackStats(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -363,6 +365,7 @@ pub const AudioContext = struct {
         const value = try AudioContextImpl.get_playbackStats(instance);
         try @import("dom").same_object_cache.made(instance, value, "playbackStats", .impl_keeps);
         state.own.cached_playbackStats = value;
+        state.own.cached_playbackStats_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

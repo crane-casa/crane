@@ -62,6 +62,7 @@ pub const XRViewGeometry = struct {
         Meta.MixinTypes,
         struct {
             cached_transform: ?*runtime.Instance = null,
+            cached_transform_generation: u64 = 0,
             _internal: ?*XRViewGeometryImpl.InternalState = null,
         },
     );
@@ -82,7 +83,8 @@ pub const XRViewGeometry = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
-        return state.own.cached_transform;
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
     }
 
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -93,6 +95,7 @@ pub const XRViewGeometry = struct {
         const value = try XRViewGeometryImpl.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;
+        state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

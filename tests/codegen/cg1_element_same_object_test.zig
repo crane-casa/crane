@@ -199,6 +199,17 @@ test "a non-element and a leaf element's own attribute keep their State cache" {
     // An anchor's relList is its own interface's: few elements carry it.
     try testing.expect(contains(try stateFields(anchor), "cached_relList"));
     try testing.expect(contains(try function(anchor, "get_relList"), "state.own.cached_relList = value;"));
+    // An owner outlives the realm its child was wrapped in, whose end frees
+    // the child (lane bind621): each cache is read through the generation the
+    // child had, and a dead child is made again.
+    inline for (.{ .{ document, "children" }, .{ anchor, "relList" } }) |cache| {
+        try testing.expect(contains(try stateFields(cache[0]), "cached_" ++ cache[1] ++ "_generation: u64 = 0,"));
+        const kept = try function(cache[0], "kept_" ++ cache[1]);
+        try testing.expect(contains(kept, "return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_" ++ cache[1] ++ "_generation)) cached else null;"));
+        const getter = try function(cache[0], "get_" ++ cache[1]);
+        try testing.expect(contains(getter, "if (kept_" ++ cache[1] ++ "(state)) |cached| return cached;"));
+        try testing.expect(contains(getter, "state.own.cached_" ++ cache[1] ++ "_generation = runtime.SlabAllocator.generationOf(value);"));
+    }
     // Node's childNodes left the State too (lane nm2): the test below.
     try testing.expect(!contains(try stateFields(node), "cached_childNodes"));
 }

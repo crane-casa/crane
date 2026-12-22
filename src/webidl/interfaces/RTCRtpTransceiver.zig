@@ -84,7 +84,9 @@ pub const RTCRtpTransceiver = struct {
         Meta.MixinTypes,
         struct {
             cached_sender: ?*runtime.Instance = null,
+            cached_sender_generation: u64 = 0,
             cached_receiver: ?*runtime.Instance = null,
+            cached_receiver_generation: u64 = 0,
             _internal: ?*RTCRtpTransceiverImpl.InternalState = null,
         },
     );
@@ -197,7 +199,8 @@ pub const RTCRtpTransceiver = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_sender(state: *const State) ?*runtime.Instance {
-        return state.own.cached_sender;
+        const cached = state.own.cached_sender orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sender_generation)) cached else null;
     }
 
     pub fn get_sender(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -208,12 +211,14 @@ pub const RTCRtpTransceiver = struct {
         const value = try RTCRtpTransceiverImpl.get_sender(instance);
         try @import("dom").same_object_cache.made(instance, value, "sender", .impl_keeps);
         state.own.cached_sender = value;
+        state.own.cached_sender_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_receiver(state: *const State) ?*runtime.Instance {
-        return state.own.cached_receiver;
+        const cached = state.own.cached_receiver orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_receiver_generation)) cached else null;
     }
 
     pub fn get_receiver(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -224,6 +229,7 @@ pub const RTCRtpTransceiver = struct {
         const value = try RTCRtpTransceiverImpl.get_receiver(instance);
         try @import("dom").same_object_cache.made(instance, value, "receiver", .impl_keeps);
         state.own.cached_receiver = value;
+        state.own.cached_receiver_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

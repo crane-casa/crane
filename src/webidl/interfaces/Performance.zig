@@ -138,8 +138,11 @@ pub const Performance = struct {
         Meta.MixinTypes,
         struct {
             cached_eventCounts: ?*runtime.Instance = null,
+            cached_eventCounts_generation: u64 = 0,
             cached_timing: ?*runtime.Instance = null,
+            cached_timing_generation: u64 = 0,
             cached_navigation: ?*runtime.Instance = null,
+            cached_navigation_generation: u64 = 0,
             _internal: ?*PerformanceImpl.InternalState = null,
         },
     );
@@ -273,7 +276,8 @@ pub const Performance = struct {
 
     /// Extended attributes: [SameObject], [Exposed=Window]
     pub inline fn kept_eventCounts(state: *const State) ?*runtime.Instance {
-        return state.own.cached_eventCounts;
+        const cached = state.own.cached_eventCounts orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_eventCounts_generation)) cached else null;
     }
 
     pub fn get_eventCounts(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -284,6 +288,7 @@ pub const Performance = struct {
         const value = try PerformanceImpl.get_eventCounts(instance);
         try @import("dom").same_object_cache.made(instance, value, "eventCounts", .impl_keeps);
         state.own.cached_eventCounts = value;
+        state.own.cached_eventCounts_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -295,7 +300,8 @@ pub const Performance = struct {
 
     /// Extended attributes: [SameObject], [Exposed=Window]
     pub inline fn kept_timing(state: *const State) ?*runtime.Instance {
-        return state.own.cached_timing;
+        const cached = state.own.cached_timing orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_timing_generation)) cached else null;
     }
 
     pub fn get_timing(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -306,12 +312,14 @@ pub const Performance = struct {
         const value = try PerformanceImpl.get_timing(instance);
         try @import("dom").same_object_cache.made(instance, value, "timing", .per_miss);
         state.own.cached_timing = value;
+        state.own.cached_timing_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
     pub inline fn kept_navigation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_navigation;
+        const cached = state.own.cached_navigation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_navigation_generation)) cached else null;
     }
 
     pub fn get_navigation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -322,6 +330,7 @@ pub const Performance = struct {
         const value = try PerformanceImpl.get_navigation(instance);
         try @import("dom").same_object_cache.made(instance, value, "navigation", .per_miss);
         state.own.cached_navigation = value;
+        state.own.cached_navigation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

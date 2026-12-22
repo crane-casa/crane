@@ -63,7 +63,9 @@ pub const NavigatorPlugins = struct {
         Meta.MixinTypes,
         struct {
             cached_plugins: ?*runtime.Instance = null,
+            cached_plugins_generation: u64 = 0,
             cached_mimeTypes: ?*runtime.Instance = null,
+            cached_mimeTypes_generation: u64 = 0,
             _internal: ?*NavigatorPluginsImpl.InternalState = null,
         },
     );
@@ -79,7 +81,8 @@ pub const NavigatorPlugins = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_plugins(state: *const State) ?*runtime.Instance {
-        return state.own.cached_plugins;
+        const cached = state.own.cached_plugins orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) cached else null;
     }
 
     pub fn get_plugins(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -90,12 +93,14 @@ pub const NavigatorPlugins = struct {
         const value = try NavigatorPluginsImpl.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .per_miss);
         state.own.cached_plugins = value;
+        state.own.cached_plugins_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_mimeTypes(state: *const State) ?*runtime.Instance {
-        return state.own.cached_mimeTypes;
+        const cached = state.own.cached_mimeTypes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mimeTypes_generation)) cached else null;
     }
 
     pub fn get_mimeTypes(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -106,6 +111,7 @@ pub const NavigatorPlugins = struct {
         const value = try NavigatorPluginsImpl.get_mimeTypes(instance);
         try @import("dom").same_object_cache.made(instance, value, "mimeTypes", .per_miss);
         state.own.cached_mimeTypes = value;
+        state.own.cached_mimeTypes_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

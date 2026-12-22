@@ -73,6 +73,7 @@ pub const XRWebGLDepthInformation = struct {
         Meta.MixinTypes,
         struct {
             cached_texture: ?*runtime.Instance = null,
+            cached_texture_generation: u64 = 0,
             _internal: ?*XRWebGLDepthInformationImpl.InternalState = null,
         },
     );
@@ -175,7 +176,8 @@ pub const XRWebGLDepthInformation = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_texture(state: *const State) ?*runtime.Instance {
-        return state.own.cached_texture;
+        const cached = state.own.cached_texture orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_texture_generation)) cached else null;
     }
 
     pub fn get_texture(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -186,6 +188,7 @@ pub const XRWebGLDepthInformation = struct {
         const value = try XRWebGLDepthInformationImpl.get_texture(instance);
         try @import("dom").same_object_cache.made(instance, value, "texture", .impl_keeps);
         state.own.cached_texture = value;
+        state.own.cached_texture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

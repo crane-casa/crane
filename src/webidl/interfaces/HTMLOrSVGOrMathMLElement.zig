@@ -68,6 +68,7 @@ pub const HTMLOrSVGOrMathMLElement = struct {
         Meta.MixinTypes,
         struct {
             cached_dataset: ?*runtime.Instance = null,
+            cached_dataset_generation: u64 = 0,
             _internal: ?*HTMLOrSVGOrMathMLElementImpl.InternalState = null,
         },
     );
@@ -83,7 +84,8 @@ pub const HTMLOrSVGOrMathMLElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_dataset(state: *const State) ?*runtime.Instance {
-        return state.own.cached_dataset;
+        const cached = state.own.cached_dataset orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dataset_generation)) cached else null;
     }
 
     pub fn get_dataset(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -94,6 +96,7 @@ pub const HTMLOrSVGOrMathMLElement = struct {
         const value = try HTMLOrSVGOrMathMLElementImpl.get_dataset(instance);
         try @import("dom").same_object_cache.made(instance, value, "dataset", .per_miss);
         state.own.cached_dataset = value;
+        state.own.cached_dataset_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -110,6 +110,7 @@ pub const IDBTransaction = struct {
         Meta.MixinTypes,
         struct {
             cached_db: ?*runtime.Instance = null,
+            cached_db_generation: u64 = 0,
             _internal: ?*IDBTransactionImpl.InternalState = null,
         },
     );
@@ -240,7 +241,8 @@ pub const IDBTransaction = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_db(state: *const State) ?*runtime.Instance {
-        return state.own.cached_db;
+        const cached = state.own.cached_db orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_db_generation)) cached else null;
     }
 
     pub fn get_db(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -251,6 +253,7 @@ pub const IDBTransaction = struct {
         const value = try IDBTransactionImpl.get_db(instance);
         try @import("dom").same_object_cache.made(instance, value, "db", .impl_keeps);
         state.own.cached_db = value;
+        state.own.cached_db_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

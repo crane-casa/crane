@@ -103,6 +103,7 @@ pub const Gamepad = struct {
         Meta.MixinTypes,
         struct {
             cached_vibrationActuator: ?*runtime.Instance = null,
+            cached_vibrationActuator_generation: u64 = 0,
             _internal: ?*GamepadImpl.InternalState = null,
         },
     );
@@ -252,7 +253,8 @@ pub const Gamepad = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_vibrationActuator(state: *const State) ?*runtime.Instance {
-        return state.own.cached_vibrationActuator;
+        const cached = state.own.cached_vibrationActuator orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_vibrationActuator_generation)) cached else null;
     }
 
     pub fn get_vibrationActuator(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -263,6 +265,7 @@ pub const Gamepad = struct {
         const value = try GamepadImpl.get_vibrationActuator(instance);
         try @import("dom").same_object_cache.made(instance, value, "vibrationActuator", .impl_keeps);
         state.own.cached_vibrationActuator = value;
+        state.own.cached_vibrationActuator_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -729,11 +729,13 @@ pub const Document = struct {
         Meta.MixinTypes,
         struct {
             cached_implementation: ?*runtime.Instance = null,
+            cached_implementation_generation: u64 = 0,
             cached_images: ?*runtime.Instance = null,
             cached_images_generation: u64 = 0,
             cached_embeds: ?*runtime.Instance = null,
             cached_embeds_generation: u64 = 0,
             cached_plugins: ?*runtime.Instance = null,
+            cached_plugins_generation: u64 = 0,
             cached_links: ?*runtime.Instance = null,
             cached_links_generation: u64 = 0,
             cached_forms: ?*runtime.Instance = null,
@@ -743,11 +745,17 @@ pub const Document = struct {
             cached_anchors: ?*runtime.Instance = null,
             cached_anchors_generation: u64 = 0,
             cached_applets: ?*runtime.Instance = null,
+            cached_applets_generation: u64 = 0,
             cached_all: ?*runtime.Instance = null,
+            cached_all_generation: u64 = 0,
             cached_permissionsPolicy: ?*runtime.Instance = null,
+            cached_permissionsPolicy_generation: u64 = 0,
             cached_fragmentDirective: ?*runtime.Instance = null,
+            cached_fragmentDirective_generation: u64 = 0,
             cached_modelContext: ?*runtime.Instance = null,
+            cached_modelContext_generation: u64 = 0,
             cached_styleSheets: ?*runtime.Instance = null,
+            cached_styleSheets_generation: u64 = 0,
             cached_children: ?*runtime.Instance = null,
             cached_children_generation: u64 = 0,
             _internal: ?*DocumentImpl.InternalState = null,
@@ -1248,7 +1256,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_implementation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_implementation;
+        const cached = state.own.cached_implementation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_implementation_generation)) cached else null;
     }
 
     pub fn get_implementation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1259,6 +1268,7 @@ pub const Document = struct {
         const value = try DocumentImpl.get_implementation(instance);
         try @import("dom").same_object_cache.made(instance, value, "implementation", .per_miss);
         state.own.cached_implementation = value;
+        state.own.cached_implementation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1522,7 +1532,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_plugins(state: *const State) ?*runtime.Instance {
-        return state.own.cached_plugins;
+        const cached = state.own.cached_plugins orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) cached else null;
     }
 
     pub fn get_plugins(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1533,6 +1544,7 @@ pub const Document = struct {
         const value = try DocumentImpl.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .impl_keeps);
         state.own.cached_plugins = value;
+        state.own.cached_plugins_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1748,7 +1760,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_applets(state: *const State) ?*runtime.Instance {
-        return state.own.cached_applets;
+        const cached = state.own.cached_applets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_applets_generation)) cached else null;
     }
 
     pub fn get_applets(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1759,12 +1772,14 @@ pub const Document = struct {
         const value = try DocumentImpl.get_applets(instance);
         try @import("dom").same_object_cache.made(instance, value, "applets", .per_miss);
         state.own.cached_applets = value;
+        state.own.cached_applets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_all(state: *const State) ?*runtime.Instance {
-        return state.own.cached_all;
+        const cached = state.own.cached_all orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_all_generation)) cached else null;
     }
 
     pub fn get_all(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1775,6 +1790,7 @@ pub const Document = struct {
         const value = try DocumentImpl.get_all(instance);
         try @import("dom").same_object_cache.made(instance, value, "all", .impl_keeps);
         state.own.cached_all = value;
+        state.own.cached_all_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1805,7 +1821,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_permissionsPolicy(state: *const State) ?*runtime.Instance {
-        return state.own.cached_permissionsPolicy;
+        const cached = state.own.cached_permissionsPolicy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissionsPolicy_generation)) cached else null;
     }
 
     pub fn get_permissionsPolicy(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1816,6 +1833,7 @@ pub const Document = struct {
         const value = try DocumentImpl.get_permissionsPolicy(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissionsPolicy", .impl_keeps);
         state.own.cached_permissionsPolicy = value;
+        state.own.cached_permissionsPolicy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1861,7 +1879,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_fragmentDirective(state: *const State) ?*runtime.Instance {
-        return state.own.cached_fragmentDirective;
+        const cached = state.own.cached_fragmentDirective orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fragmentDirective_generation)) cached else null;
     }
 
     pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1872,6 +1891,7 @@ pub const Document = struct {
         const value = try DocumentImpl.get_fragmentDirective(instance);
         try @import("dom").same_object_cache.made(instance, value, "fragmentDirective", .impl_keeps);
         state.own.cached_fragmentDirective = value;
+        state.own.cached_fragmentDirective_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1882,7 +1902,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_modelContext(state: *const State) ?*runtime.Instance {
-        return state.own.cached_modelContext;
+        const cached = state.own.cached_modelContext orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_modelContext_generation)) cached else null;
     }
 
     pub fn get_modelContext(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1893,6 +1914,7 @@ pub const Document = struct {
         const value = try DocumentImpl.get_modelContext(instance);
         try @import("dom").same_object_cache.made(instance, value, "modelContext", .impl_keeps);
         state.own.cached_modelContext = value;
+        state.own.cached_modelContext_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1902,7 +1924,8 @@ pub const Document = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_styleSheets(state: *const State) ?*runtime.Instance {
-        return state.own.cached_styleSheets;
+        const cached = state.own.cached_styleSheets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) cached else null;
     }
 
     pub fn get_styleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1912,6 +1935,7 @@ pub const Document = struct {
         const value = try mixins.DocumentOrShadowRoot.get_styleSheets(instance);
         try @import("dom").same_object_cache.made(instance, value, "styleSheets", .impl_keeps);
         state.own.cached_styleSheets = value;
+        state.own.cached_styleSheets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

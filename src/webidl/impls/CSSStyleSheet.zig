@@ -129,8 +129,10 @@ fn ruleList(instance: *runtime.Instance) !*runtime.Instance {
     const record = try recordOf(instance);
     if (!record.origin_clean) return error.SecurityError;
     const state = instance.getState(State);
-    if (state.own.cached_cssRules) |list| return list;
-    if (state.own.cached_rules) |list| return list;
+    // Whichever attribute was read first made the list; the generated caches
+    // are weak.
+    if (interfaces.CSSStyleSheet.kept_cssRules(state)) |list| return list;
+    if (interfaces.CSSStyleSheet.kept_rules(state)) |list| return list;
     return dom.style.objects.ruleList(.{ .sheet = record }, instance);
 }
 

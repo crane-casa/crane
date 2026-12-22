@@ -78,6 +78,7 @@ pub const MediaStreamTrackEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_track: ?*runtime.Instance = null,
+            cached_track_generation: u64 = 0,
             _internal: ?*MediaStreamTrackEventImpl.InternalState = null,
         },
     );
@@ -201,7 +202,8 @@ pub const MediaStreamTrackEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_track(state: *const State) ?*runtime.Instance {
-        return state.own.cached_track;
+        const cached = state.own.cached_track orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_track_generation)) cached else null;
     }
 
     pub fn get_track(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -212,6 +214,7 @@ pub const MediaStreamTrackEvent = struct {
         const value = try MediaStreamTrackEventImpl.get_track(instance);
         try @import("dom").same_object_cache.made(instance, value, "track", .impl_keeps);
         state.own.cached_track = value;
+        state.own.cached_track_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

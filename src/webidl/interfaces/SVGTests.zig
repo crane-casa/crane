@@ -56,7 +56,9 @@ pub const SVGTests = struct {
         Meta.MixinTypes,
         struct {
             cached_requiredExtensions: ?*runtime.Instance = null,
+            cached_requiredExtensions_generation: u64 = 0,
             cached_systemLanguage: ?*runtime.Instance = null,
+            cached_systemLanguage_generation: u64 = 0,
             _internal: ?*SVGTestsImpl.InternalState = null,
         },
     );
@@ -72,7 +74,8 @@ pub const SVGTests = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_requiredExtensions(state: *const State) ?*runtime.Instance {
-        return state.own.cached_requiredExtensions;
+        const cached = state.own.cached_requiredExtensions orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_requiredExtensions_generation)) cached else null;
     }
 
     pub fn get_requiredExtensions(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -83,12 +86,14 @@ pub const SVGTests = struct {
         const value = try SVGTestsImpl.get_requiredExtensions(instance);
         try @import("dom").same_object_cache.made(instance, value, "requiredExtensions", .per_miss);
         state.own.cached_requiredExtensions = value;
+        state.own.cached_requiredExtensions_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_systemLanguage(state: *const State) ?*runtime.Instance {
-        return state.own.cached_systemLanguage;
+        const cached = state.own.cached_systemLanguage orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_systemLanguage_generation)) cached else null;
     }
 
     pub fn get_systemLanguage(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -99,6 +104,7 @@ pub const SVGTests = struct {
         const value = try SVGTestsImpl.get_systemLanguage(instance);
         try @import("dom").same_object_cache.made(instance, value, "systemLanguage", .per_miss);
         state.own.cached_systemLanguage = value;
+        state.own.cached_systemLanguage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

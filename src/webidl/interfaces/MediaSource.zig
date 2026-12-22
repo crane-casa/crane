@@ -128,6 +128,7 @@ pub const MediaSource = struct {
         Meta.MixinTypes,
         struct {
             cached_handle: ?*runtime.Instance = null,
+            cached_handle_generation: u64 = 0,
             _internal: ?*MediaSourceImpl.InternalState = null,
         },
     );
@@ -269,7 +270,8 @@ pub const MediaSource = struct {
 
     /// Extended attributes: [SameObject], [Exposed=DedicatedWorker]
     pub inline fn kept_handle(state: *const State) ?*runtime.Instance {
-        return state.own.cached_handle;
+        const cached = state.own.cached_handle orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_handle_generation)) cached else null;
     }
 
     pub fn get_handle(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -280,6 +282,7 @@ pub const MediaSource = struct {
         const value = try MediaSourceImpl.get_handle(instance);
         try @import("dom").same_object_cache.made(instance, value, "handle", .impl_keeps);
         state.own.cached_handle = value;
+        state.own.cached_handle_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

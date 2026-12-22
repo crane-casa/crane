@@ -101,7 +101,9 @@ pub const XRView = struct {
         Meta.MixinTypes,
         struct {
             cached_camera: ?*runtime.Instance = null,
+            cached_camera_generation: u64 = 0,
             cached_transform: ?*runtime.Instance = null,
+            cached_transform_generation: u64 = 0,
             _internal: ?*XRViewImpl.InternalState = null,
         },
     );
@@ -227,11 +229,12 @@ pub const XRView = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_camera) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_camera_generation)) return cached;
         }
         const value = try XRViewImpl.get_camera(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "camera", .impl_keeps);
         state.own.cached_camera = value;
+        state.own.cached_camera_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -245,7 +248,8 @@ pub const XRView = struct {
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=Window]
     pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
-        return state.own.cached_transform;
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
     }
 
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -255,6 +259,7 @@ pub const XRView = struct {
         const value = try mixins.XRViewGeometry.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;
+        state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

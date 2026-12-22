@@ -116,6 +116,7 @@ pub const IDBObjectStore = struct {
         Meta.MixinTypes,
         struct {
             cached_transaction: ?*runtime.Instance = null,
+            cached_transaction_generation: u64 = 0,
             _internal: ?*IDBObjectStoreImpl.InternalState = null,
         },
     );
@@ -256,7 +257,8 @@ pub const IDBObjectStore = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_transaction(state: *const State) ?*runtime.Instance {
-        return state.own.cached_transaction;
+        const cached = state.own.cached_transaction orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transaction_generation)) cached else null;
     }
 
     pub fn get_transaction(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -267,6 +269,7 @@ pub const IDBObjectStore = struct {
         const value = try IDBObjectStoreImpl.get_transaction(instance);
         try @import("dom").same_object_cache.made(instance, value, "transaction", .impl_keeps);
         state.own.cached_transaction = value;
+        state.own.cached_transaction_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

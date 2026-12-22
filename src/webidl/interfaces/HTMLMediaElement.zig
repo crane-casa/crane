@@ -394,9 +394,13 @@ pub const HTMLMediaElement = struct {
         Meta.MixinTypes,
         struct {
             cached_audioTracks: ?*runtime.Instance = null,
+            cached_audioTracks_generation: u64 = 0,
             cached_videoTracks: ?*runtime.Instance = null,
+            cached_videoTracks_generation: u64 = 0,
             cached_textTracks: ?*runtime.Instance = null,
+            cached_textTracks_generation: u64 = 0,
             cached_remote: ?*runtime.Instance = null,
+            cached_remote_generation: u64 = 0,
             _internal: ?*HTMLMediaElementImpl.InternalState = null,
         },
     );
@@ -874,7 +878,8 @@ pub const HTMLMediaElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_audioTracks(state: *const State) ?*runtime.Instance {
-        return state.own.cached_audioTracks;
+        const cached = state.own.cached_audioTracks orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_audioTracks_generation)) cached else null;
     }
 
     pub fn get_audioTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -885,12 +890,14 @@ pub const HTMLMediaElement = struct {
         const value = try HTMLMediaElementImpl.get_audioTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "audioTracks", .impl_keeps);
         state.own.cached_audioTracks = value;
+        state.own.cached_audioTracks_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_videoTracks(state: *const State) ?*runtime.Instance {
-        return state.own.cached_videoTracks;
+        const cached = state.own.cached_videoTracks orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_videoTracks_generation)) cached else null;
     }
 
     pub fn get_videoTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -901,12 +908,14 @@ pub const HTMLMediaElement = struct {
         const value = try HTMLMediaElementImpl.get_videoTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "videoTracks", .impl_keeps);
         state.own.cached_videoTracks = value;
+        state.own.cached_videoTracks_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_textTracks(state: *const State) ?*runtime.Instance {
-        return state.own.cached_textTracks;
+        const cached = state.own.cached_textTracks orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_textTracks_generation)) cached else null;
     }
 
     pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -917,6 +926,7 @@ pub const HTMLMediaElement = struct {
         const value = try HTMLMediaElementImpl.get_textTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "textTracks", .impl_keeps);
         state.own.cached_textTracks = value;
+        state.own.cached_textTracks_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -960,7 +970,8 @@ pub const HTMLMediaElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_remote(state: *const State) ?*runtime.Instance {
-        return state.own.cached_remote;
+        const cached = state.own.cached_remote orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) cached else null;
     }
 
     pub fn get_remote(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -971,6 +982,7 @@ pub const HTMLMediaElement = struct {
         const value = try HTMLMediaElementImpl.get_remote(instance);
         try @import("dom").same_object_cache.made(instance, value, "remote", .impl_keeps);
         state.own.cached_remote = value;
+        state.own.cached_remote_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

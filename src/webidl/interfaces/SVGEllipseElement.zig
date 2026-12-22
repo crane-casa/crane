@@ -268,9 +268,13 @@ pub const SVGEllipseElement = struct {
         Meta.MixinTypes,
         struct {
             cached_cx: ?*runtime.Instance = null,
+            cached_cx_generation: u64 = 0,
             cached_cy: ?*runtime.Instance = null,
+            cached_cy_generation: u64 = 0,
             cached_rx: ?*runtime.Instance = null,
+            cached_rx_generation: u64 = 0,
             cached_ry: ?*runtime.Instance = null,
+            cached_ry_generation: u64 = 0,
             _internal: ?*SVGEllipseElementImpl.InternalState = null,
         },
     );
@@ -374,7 +378,8 @@ pub const SVGEllipseElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cx(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cx;
+        const cached = state.own.cached_cx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) cached else null;
     }
 
     pub fn get_cx(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -385,12 +390,14 @@ pub const SVGEllipseElement = struct {
         const value = try SVGEllipseElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
+        state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cy(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cy;
+        const cached = state.own.cached_cy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) cached else null;
     }
 
     pub fn get_cy(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -401,12 +408,14 @@ pub const SVGEllipseElement = struct {
         const value = try SVGEllipseElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
+        state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_rx(state: *const State) ?*runtime.Instance {
-        return state.own.cached_rx;
+        const cached = state.own.cached_rx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rx_generation)) cached else null;
     }
 
     pub fn get_rx(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -417,12 +426,14 @@ pub const SVGEllipseElement = struct {
         const value = try SVGEllipseElementImpl.get_rx(instance);
         try @import("dom").same_object_cache.made(instance, value, "rx", .per_miss);
         state.own.cached_rx = value;
+        state.own.cached_rx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_ry(state: *const State) ?*runtime.Instance {
-        return state.own.cached_ry;
+        const cached = state.own.cached_ry orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ry_generation)) cached else null;
     }
 
     pub fn get_ry(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -433,6 +444,7 @@ pub const SVGEllipseElement = struct {
         const value = try SVGEllipseElementImpl.get_ry(instance);
         try @import("dom").same_object_cache.made(instance, value, "ry", .per_miss);
         state.own.cached_ry = value;
+        state.own.cached_ry_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

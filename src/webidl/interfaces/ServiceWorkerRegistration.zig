@@ -150,9 +150,13 @@ pub const ServiceWorkerRegistration = struct {
         Meta.MixinTypes,
         struct {
             cached_navigationPreload: ?*runtime.Instance = null,
+            cached_navigationPreload_generation: u64 = 0,
             cached_index: ?*runtime.Instance = null,
+            cached_index_generation: u64 = 0,
             cached_cookies: ?*runtime.Instance = null,
+            cached_cookies_generation: u64 = 0,
             cached_paymentManager: ?*runtime.Instance = null,
+            cached_paymentManager_generation: u64 = 0,
             _internal: ?*ServiceWorkerRegistrationImpl.InternalState = null,
         },
     );
@@ -288,7 +292,8 @@ pub const ServiceWorkerRegistration = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_navigationPreload(state: *const State) ?*runtime.Instance {
-        return state.own.cached_navigationPreload;
+        const cached = state.own.cached_navigationPreload orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_navigationPreload_generation)) cached else null;
     }
 
     pub fn get_navigationPreload(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -299,6 +304,7 @@ pub const ServiceWorkerRegistration = struct {
         const value = try ServiceWorkerRegistrationImpl.get_navigationPreload(instance);
         try @import("dom").same_object_cache.made(instance, value, "navigationPreload", .per_miss);
         state.own.cached_navigationPreload = value;
+        state.own.cached_navigationPreload_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -336,7 +342,8 @@ pub const ServiceWorkerRegistration = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_index(state: *const State) ?*runtime.Instance {
-        return state.own.cached_index;
+        const cached = state.own.cached_index orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_index_generation)) cached else null;
     }
 
     pub fn get_index(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -347,12 +354,14 @@ pub const ServiceWorkerRegistration = struct {
         const value = try ServiceWorkerRegistrationImpl.get_index(instance);
         try @import("dom").same_object_cache.made(instance, value, "index", .impl_keeps);
         state.own.cached_index = value;
+        state.own.cached_index_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject], [Exposed=(ServiceWorker,Window)]
     pub inline fn kept_cookies(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cookies;
+        const cached = state.own.cached_cookies orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookies_generation)) cached else null;
     }
 
     pub fn get_cookies(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -363,6 +372,7 @@ pub const ServiceWorkerRegistration = struct {
         const value = try ServiceWorkerRegistrationImpl.get_cookies(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookies", .per_miss);
         state.own.cached_cookies = value;
+        state.own.cached_cookies_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -374,7 +384,8 @@ pub const ServiceWorkerRegistration = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_paymentManager(state: *const State) ?*runtime.Instance {
-        return state.own.cached_paymentManager;
+        const cached = state.own.cached_paymentManager orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_paymentManager_generation)) cached else null;
     }
 
     pub fn get_paymentManager(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -385,6 +396,7 @@ pub const ServiceWorkerRegistration = struct {
         const value = try ServiceWorkerRegistrationImpl.get_paymentManager(instance);
         try @import("dom").same_object_cache.made(instance, value, "paymentManager", .impl_keeps);
         state.own.cached_paymentManager = value;
+        state.own.cached_paymentManager_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -122,6 +122,7 @@ pub const BluetoothRemoteGATTCharacteristic = struct {
         Meta.MixinTypes,
         struct {
             cached_service: ?*runtime.Instance = null,
+            cached_service_generation: u64 = 0,
             _internal: ?*BluetoothRemoteGATTCharacteristicImpl.InternalState = null,
         },
     );
@@ -237,7 +238,8 @@ pub const BluetoothRemoteGATTCharacteristic = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_service(state: *const State) ?*runtime.Instance {
-        return state.own.cached_service;
+        const cached = state.own.cached_service orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_service_generation)) cached else null;
     }
 
     pub fn get_service(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -248,6 +250,7 @@ pub const BluetoothRemoteGATTCharacteristic = struct {
         const value = try BluetoothRemoteGATTCharacteristicImpl.get_service(instance);
         try @import("dom").same_object_cache.made(instance, value, "service", .impl_keeps);
         state.own.cached_service = value;
+        state.own.cached_service_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

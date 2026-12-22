@@ -104,8 +104,11 @@ pub const BluetoothAdvertisingEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_device: ?*runtime.Instance = null,
+            cached_device_generation: u64 = 0,
             cached_manufacturerData: ?*runtime.Instance = null,
+            cached_manufacturerData_generation: u64 = 0,
             cached_serviceData: ?*runtime.Instance = null,
+            cached_serviceData_generation: u64 = 0,
             _internal: ?*BluetoothAdvertisingEventImpl.InternalState = null,
         },
     );
@@ -236,7 +239,8 @@ pub const BluetoothAdvertisingEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_device(state: *const State) ?*runtime.Instance {
-        return state.own.cached_device;
+        const cached = state.own.cached_device orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_device_generation)) cached else null;
     }
 
     pub fn get_device(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -247,6 +251,7 @@ pub const BluetoothAdvertisingEvent = struct {
         const value = try BluetoothAdvertisingEventImpl.get_device(instance);
         try @import("dom").same_object_cache.made(instance, value, "device", .impl_keeps);
         state.own.cached_device = value;
+        state.own.cached_device_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -277,7 +282,8 @@ pub const BluetoothAdvertisingEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_manufacturerData(state: *const State) ?*runtime.Instance {
-        return state.own.cached_manufacturerData;
+        const cached = state.own.cached_manufacturerData orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_manufacturerData_generation)) cached else null;
     }
 
     pub fn get_manufacturerData(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -288,12 +294,14 @@ pub const BluetoothAdvertisingEvent = struct {
         const value = try BluetoothAdvertisingEventImpl.get_manufacturerData(instance);
         try @import("dom").same_object_cache.made(instance, value, "manufacturerData", .impl_keeps);
         state.own.cached_manufacturerData = value;
+        state.own.cached_manufacturerData_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_serviceData(state: *const State) ?*runtime.Instance {
-        return state.own.cached_serviceData;
+        const cached = state.own.cached_serviceData orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_serviceData_generation)) cached else null;
     }
 
     pub fn get_serviceData(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -304,6 +312,7 @@ pub const BluetoothAdvertisingEvent = struct {
         const value = try BluetoothAdvertisingEventImpl.get_serviceData(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceData", .impl_keeps);
         state.own.cached_serviceData = value;
+        state.own.cached_serviceData_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

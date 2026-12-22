@@ -75,6 +75,7 @@ pub const XRMesh = struct {
         Meta.MixinTypes,
         struct {
             cached_meshSpace: ?*runtime.Instance = null,
+            cached_meshSpace_generation: u64 = 0,
             _internal: ?*XRMeshImpl.InternalState = null,
         },
     );
@@ -177,7 +178,8 @@ pub const XRMesh = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_meshSpace(state: *const State) ?*runtime.Instance {
-        return state.own.cached_meshSpace;
+        const cached = state.own.cached_meshSpace orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_meshSpace_generation)) cached else null;
     }
 
     pub fn get_meshSpace(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -188,6 +190,7 @@ pub const XRMesh = struct {
         const value = try XRMeshImpl.get_meshSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "meshSpace", .impl_keeps);
         state.own.cached_meshSpace = value;
+        state.own.cached_meshSpace_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

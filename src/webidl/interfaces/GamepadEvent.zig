@@ -78,6 +78,7 @@ pub const GamepadEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_gamepad: ?*runtime.Instance = null,
+            cached_gamepad_generation: u64 = 0,
             _internal: ?*GamepadEventImpl.InternalState = null,
         },
     );
@@ -201,7 +202,8 @@ pub const GamepadEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_gamepad(state: *const State) ?*runtime.Instance {
-        return state.own.cached_gamepad;
+        const cached = state.own.cached_gamepad orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gamepad_generation)) cached else null;
     }
 
     pub fn get_gamepad(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -212,6 +214,7 @@ pub const GamepadEvent = struct {
         const value = try GamepadEventImpl.get_gamepad(instance);
         try @import("dom").same_object_cache.made(instance, value, "gamepad", .impl_keeps);
         state.own.cached_gamepad = value;
+        state.own.cached_gamepad_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

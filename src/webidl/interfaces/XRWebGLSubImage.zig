@@ -84,8 +84,11 @@ pub const XRWebGLSubImage = struct {
         Meta.MixinTypes,
         struct {
             cached_colorTexture: ?*runtime.Instance = null,
+            cached_colorTexture_generation: u64 = 0,
             cached_depthStencilTexture: ?*runtime.Instance = null,
+            cached_depthStencilTexture_generation: u64 = 0,
             cached_motionVectorTexture: ?*runtime.Instance = null,
+            cached_motionVectorTexture_generation: u64 = 0,
             _internal: ?*XRWebGLSubImageImpl.InternalState = null,
         },
     );
@@ -193,7 +196,8 @@ pub const XRWebGLSubImage = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_colorTexture(state: *const State) ?*runtime.Instance {
-        return state.own.cached_colorTexture;
+        const cached = state.own.cached_colorTexture orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_colorTexture_generation)) cached else null;
     }
 
     pub fn get_colorTexture(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -204,6 +208,7 @@ pub const XRWebGLSubImage = struct {
         const value = try XRWebGLSubImageImpl.get_colorTexture(instance);
         try @import("dom").same_object_cache.made(instance, value, "colorTexture", .impl_keeps);
         state.own.cached_colorTexture = value;
+        state.own.cached_colorTexture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -213,11 +218,12 @@ pub const XRWebGLSubImage = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_depthStencilTexture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_depthStencilTexture_generation)) return cached;
         }
         const value = try XRWebGLSubImageImpl.get_depthStencilTexture(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "depthStencilTexture", .impl_keeps);
         state.own.cached_depthStencilTexture = value;
+        state.own.cached_depthStencilTexture_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -227,11 +233,12 @@ pub const XRWebGLSubImage = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_motionVectorTexture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_motionVectorTexture_generation)) return cached;
         }
         const value = try XRWebGLSubImageImpl.get_motionVectorTexture(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "motionVectorTexture", .impl_keeps);
         state.own.cached_motionVectorTexture = value;
+        state.own.cached_motionVectorTexture_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

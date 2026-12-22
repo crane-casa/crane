@@ -243,6 +243,7 @@ pub const SVGFEMergeNodeElement = struct {
         Meta.MixinTypes,
         struct {
             cached_in1: ?*runtime.Instance = null,
+            cached_in1_generation: u64 = 0,
             _internal: ?*SVGFEMergeNodeElementImpl.InternalState = null,
         },
     );
@@ -343,7 +344,8 @@ pub const SVGFEMergeNodeElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
-        return state.own.cached_in1;
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
     }
 
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -354,6 +356,7 @@ pub const SVGFEMergeNodeElement = struct {
         const value = try SVGFEMergeNodeElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
+        state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

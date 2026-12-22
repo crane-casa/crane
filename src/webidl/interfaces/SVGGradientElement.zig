@@ -265,9 +265,13 @@ pub const SVGGradientElement = struct {
         Meta.MixinTypes,
         struct {
             cached_gradientUnits: ?*runtime.Instance = null,
+            cached_gradientUnits_generation: u64 = 0,
             cached_gradientTransform: ?*runtime.Instance = null,
+            cached_gradientTransform_generation: u64 = 0,
             cached_spreadMethod: ?*runtime.Instance = null,
+            cached_spreadMethod_generation: u64 = 0,
             cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGGradientElementImpl.InternalState = null,
         },
     );
@@ -399,7 +403,8 @@ pub const SVGGradientElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_gradientUnits(state: *const State) ?*runtime.Instance {
-        return state.own.cached_gradientUnits;
+        const cached = state.own.cached_gradientUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientUnits_generation)) cached else null;
     }
 
     pub fn get_gradientUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -410,12 +415,14 @@ pub const SVGGradientElement = struct {
         const value = try SVGGradientElementImpl.get_gradientUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "gradientUnits", .per_miss);
         state.own.cached_gradientUnits = value;
+        state.own.cached_gradientUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_gradientTransform(state: *const State) ?*runtime.Instance {
-        return state.own.cached_gradientTransform;
+        const cached = state.own.cached_gradientTransform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientTransform_generation)) cached else null;
     }
 
     pub fn get_gradientTransform(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -426,12 +433,14 @@ pub const SVGGradientElement = struct {
         const value = try SVGGradientElementImpl.get_gradientTransform(instance);
         try @import("dom").same_object_cache.made(instance, value, "gradientTransform", .per_miss);
         state.own.cached_gradientTransform = value;
+        state.own.cached_gradientTransform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_spreadMethod(state: *const State) ?*runtime.Instance {
-        return state.own.cached_spreadMethod;
+        const cached = state.own.cached_spreadMethod orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spreadMethod_generation)) cached else null;
     }
 
     pub fn get_spreadMethod(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -442,12 +451,14 @@ pub const SVGGradientElement = struct {
         const value = try SVGGradientElementImpl.get_spreadMethod(instance);
         try @import("dom").same_object_cache.made(instance, value, "spreadMethod", .per_miss);
         state.own.cached_spreadMethod = value;
+        state.own.cached_spreadMethod_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_href(state: *const State) ?*runtime.Instance {
-        return state.own.cached_href;
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
     }
 
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -457,6 +468,7 @@ pub const SVGGradientElement = struct {
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

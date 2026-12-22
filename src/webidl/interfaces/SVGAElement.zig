@@ -301,8 +301,11 @@ pub const SVGAElement = struct {
         Meta.MixinTypes,
         struct {
             cached_target: ?*runtime.Instance = null,
+            cached_target_generation: u64 = 0,
             cached_relList: ?*runtime.Instance = null,
+            cached_relList_generation: u64 = 0,
             cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGAElementImpl.InternalState = null,
         },
     );
@@ -438,7 +441,8 @@ pub const SVGAElement = struct {
 
     /// Extended attributes: [Reflect], [SameObject]
     pub inline fn kept_target(state: *const State) ?*runtime.Instance {
-        return state.own.cached_target;
+        const cached = state.own.cached_target orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_target_generation)) cached else null;
     }
 
     pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -449,6 +453,7 @@ pub const SVGAElement = struct {
         const value = try SVGAElementImpl.get_target(instance);
         try @import("dom").same_object_cache.made(instance, value, "target", .per_miss);
         state.own.cached_target = value;
+        state.own.cached_target_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -492,7 +497,8 @@ pub const SVGAElement = struct {
 
     /// Extended attributes: [Reflect="rel"], [SameObject], [PutForwards=value]
     pub inline fn kept_relList(state: *const State) ?*runtime.Instance {
-        return state.own.cached_relList;
+        const cached = state.own.cached_relList orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_relList_generation)) cached else null;
     }
 
     pub fn get_relList(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -502,6 +508,7 @@ pub const SVGAElement = struct {
         const value = if (comptime @hasDecl(SVGAElementImpl, "get_relList")) try SVGAElementImpl.get_relList(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "rel" });
         try @import("dom").same_object_cache.made(instance, value, "relList", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(SVGAElementImpl, "get_relList")) .impl_keeps else .per_miss));
         state.own.cached_relList = value;
+        state.own.cached_relList_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -528,7 +535,8 @@ pub const SVGAElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_href(state: *const State) ?*runtime.Instance {
-        return state.own.cached_href;
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
     }
 
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -538,6 +546,7 @@ pub const SVGAElement = struct {
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

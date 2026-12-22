@@ -80,6 +80,7 @@ pub const ViewTransition = struct {
         Meta.MixinTypes,
         struct {
             cached_types: ?*runtime.Instance = null,
+            cached_types_generation: u64 = 0,
             _internal: ?*ViewTransitionImpl.InternalState = null,
         },
     );
@@ -200,7 +201,8 @@ pub const ViewTransition = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_types(state: *const State) ?*runtime.Instance {
-        return state.own.cached_types;
+        const cached = state.own.cached_types orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_types_generation)) cached else null;
     }
 
     pub fn get_types(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -211,6 +213,7 @@ pub const ViewTransition = struct {
         const value = try ViewTransitionImpl.get_types(instance);
         try @import("dom").same_object_cache.made(instance, value, "types", .per_miss);
         state.own.cached_types = value;
+        state.own.cached_types_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

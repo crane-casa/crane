@@ -90,6 +90,7 @@ pub const Screen = struct {
         Meta.MixinTypes,
         struct {
             cached_orientation: ?*runtime.Instance = null,
+            cached_orientation_generation: u64 = 0,
             _internal: ?*ScreenImpl.InternalState = null,
         },
     );
@@ -228,7 +229,8 @@ pub const Screen = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_orientation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_orientation;
+        const cached = state.own.cached_orientation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_orientation_generation)) cached else null;
     }
 
     pub fn get_orientation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -239,6 +241,7 @@ pub const Screen = struct {
         const value = try ScreenImpl.get_orientation(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientation", .per_miss);
         state.own.cached_orientation = value;
+        state.own.cached_orientation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -75,8 +75,11 @@ pub const XRPose = struct {
         Meta.MixinTypes,
         struct {
             cached_transform: ?*runtime.Instance = null,
+            cached_transform_generation: u64 = 0,
             cached_linearVelocity: ?*runtime.Instance = null,
+            cached_linearVelocity_generation: u64 = 0,
             cached_angularVelocity: ?*runtime.Instance = null,
+            cached_angularVelocity_generation: u64 = 0,
             _internal: ?*XRPoseImpl.InternalState = null,
         },
     );
@@ -178,7 +181,8 @@ pub const XRPose = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
-        return state.own.cached_transform;
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
     }
 
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -189,6 +193,7 @@ pub const XRPose = struct {
         const value = try XRPoseImpl.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;
+        state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -198,11 +203,12 @@ pub const XRPose = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_linearVelocity) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_linearVelocity_generation)) return cached;
         }
         const value = try XRPoseImpl.get_linearVelocity(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "linearVelocity", .impl_keeps);
         state.own.cached_linearVelocity = value;
+        state.own.cached_linearVelocity_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -212,11 +218,12 @@ pub const XRPose = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_angularVelocity) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_angularVelocity_generation)) return cached;
         }
         const value = try XRPoseImpl.get_angularVelocity(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "angularVelocity", .impl_keeps);
         state.own.cached_angularVelocity = value;
+        state.own.cached_angularVelocity_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

@@ -95,6 +95,7 @@ pub const FetchEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_request: ?*runtime.Instance = null,
+            cached_request_generation: u64 = 0,
             _internal: ?*FetchEventImpl.InternalState = null,
         },
     );
@@ -225,7 +226,8 @@ pub const FetchEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_request(state: *const State) ?*runtime.Instance {
-        return state.own.cached_request;
+        const cached = state.own.cached_request orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_request_generation)) cached else null;
     }
 
     pub fn get_request(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -236,6 +238,7 @@ pub const FetchEvent = struct {
         const value = try FetchEventImpl.get_request(instance);
         try @import("dom").same_object_cache.made(instance, value, "request", .impl_keeps);
         state.own.cached_request = value;
+        state.own.cached_request_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

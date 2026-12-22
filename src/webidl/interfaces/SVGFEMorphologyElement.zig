@@ -280,14 +280,23 @@ pub const SVGFEMorphologyElement = struct {
         Meta.MixinTypes,
         struct {
             cached_in1: ?*runtime.Instance = null,
+            cached_in1_generation: u64 = 0,
             cached_operator: ?*runtime.Instance = null,
+            cached_operator_generation: u64 = 0,
             cached_radiusX: ?*runtime.Instance = null,
+            cached_radiusX_generation: u64 = 0,
             cached_radiusY: ?*runtime.Instance = null,
+            cached_radiusY_generation: u64 = 0,
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_width: ?*runtime.Instance = null,
+            cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
+            cached_height_generation: u64 = 0,
             cached_result: ?*runtime.Instance = null,
+            cached_result_generation: u64 = 0,
             _internal: ?*SVGFEMorphologyElementImpl.InternalState = null,
         },
     );
@@ -418,7 +427,8 @@ pub const SVGFEMorphologyElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
-        return state.own.cached_in1;
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
     }
 
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -429,12 +439,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try SVGFEMorphologyElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
+        state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_operator(state: *const State) ?*runtime.Instance {
-        return state.own.cached_operator;
+        const cached = state.own.cached_operator orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_operator_generation)) cached else null;
     }
 
     pub fn get_operator(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -445,12 +457,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try SVGFEMorphologyElementImpl.get_operator(instance);
         try @import("dom").same_object_cache.made(instance, value, "operator", .per_miss);
         state.own.cached_operator = value;
+        state.own.cached_operator_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_radiusX(state: *const State) ?*runtime.Instance {
-        return state.own.cached_radiusX;
+        const cached = state.own.cached_radiusX orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_radiusX_generation)) cached else null;
     }
 
     pub fn get_radiusX(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -461,12 +475,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try SVGFEMorphologyElementImpl.get_radiusX(instance);
         try @import("dom").same_object_cache.made(instance, value, "radiusX", .per_miss);
         state.own.cached_radiusX = value;
+        state.own.cached_radiusX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_radiusY(state: *const State) ?*runtime.Instance {
-        return state.own.cached_radiusY;
+        const cached = state.own.cached_radiusY orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_radiusY_generation)) cached else null;
     }
 
     pub fn get_radiusY(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -477,12 +493,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try SVGFEMorphologyElementImpl.get_radiusY(instance);
         try @import("dom").same_object_cache.made(instance, value, "radiusY", .per_miss);
         state.own.cached_radiusY = value;
+        state.own.cached_radiusY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_x(state: *const State) ?*runtime.Instance {
-        return state.own.cached_x;
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -492,12 +510,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_y(state: *const State) ?*runtime.Instance {
-        return state.own.cached_y;
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -507,12 +527,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_width(state: *const State) ?*runtime.Instance {
-        return state.own.cached_width;
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -522,12 +544,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
+        state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_height(state: *const State) ?*runtime.Instance {
-        return state.own.cached_height;
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -537,12 +561,14 @@ pub const SVGFEMorphologyElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
+        state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_result(state: *const State) ?*runtime.Instance {
-        return state.own.cached_result;
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
     }
 
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -552,6 +578,7 @@ pub const SVGFEMorphologyElement = struct {
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;
+        state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -78,6 +78,7 @@ pub const RTCErrorEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_error: ?*runtime.Instance = null,
+            cached_error_generation: u64 = 0,
             _internal: ?*RTCErrorEventImpl.InternalState = null,
         },
     );
@@ -201,7 +202,8 @@ pub const RTCErrorEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_error(state: *const State) ?*runtime.Instance {
-        return state.own.cached_error;
+        const cached = state.own.cached_error orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_error_generation)) cached else null;
     }
 
     pub fn get_error(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -212,6 +214,7 @@ pub const RTCErrorEvent = struct {
         const value = try RTCErrorEventImpl.get_error(instance);
         try @import("dom").same_object_cache.made(instance, value, "error", .impl_keeps);
         state.own.cached_error = value;
+        state.own.cached_error_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -262,11 +262,17 @@ pub const SVGRadialGradientElement = struct {
         Meta.MixinTypes,
         struct {
             cached_cx: ?*runtime.Instance = null,
+            cached_cx_generation: u64 = 0,
             cached_cy: ?*runtime.Instance = null,
+            cached_cy_generation: u64 = 0,
             cached_r: ?*runtime.Instance = null,
+            cached_r_generation: u64 = 0,
             cached_fx: ?*runtime.Instance = null,
+            cached_fx_generation: u64 = 0,
             cached_fy: ?*runtime.Instance = null,
+            cached_fy_generation: u64 = 0,
             cached_fr: ?*runtime.Instance = null,
+            cached_fr_generation: u64 = 0,
             _internal: ?*SVGRadialGradientElementImpl.InternalState = null,
         },
     );
@@ -372,7 +378,8 @@ pub const SVGRadialGradientElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cx(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cx;
+        const cached = state.own.cached_cx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) cached else null;
     }
 
     pub fn get_cx(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -383,12 +390,14 @@ pub const SVGRadialGradientElement = struct {
         const value = try SVGRadialGradientElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
+        state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cy(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cy;
+        const cached = state.own.cached_cy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) cached else null;
     }
 
     pub fn get_cy(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -399,12 +408,14 @@ pub const SVGRadialGradientElement = struct {
         const value = try SVGRadialGradientElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
+        state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_r(state: *const State) ?*runtime.Instance {
-        return state.own.cached_r;
+        const cached = state.own.cached_r orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_r_generation)) cached else null;
     }
 
     pub fn get_r(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -415,12 +426,14 @@ pub const SVGRadialGradientElement = struct {
         const value = try SVGRadialGradientElementImpl.get_r(instance);
         try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
         state.own.cached_r = value;
+        state.own.cached_r_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_fx(state: *const State) ?*runtime.Instance {
-        return state.own.cached_fx;
+        const cached = state.own.cached_fx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fx_generation)) cached else null;
     }
 
     pub fn get_fx(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -431,12 +444,14 @@ pub const SVGRadialGradientElement = struct {
         const value = try SVGRadialGradientElementImpl.get_fx(instance);
         try @import("dom").same_object_cache.made(instance, value, "fx", .per_miss);
         state.own.cached_fx = value;
+        state.own.cached_fx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_fy(state: *const State) ?*runtime.Instance {
-        return state.own.cached_fy;
+        const cached = state.own.cached_fy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fy_generation)) cached else null;
     }
 
     pub fn get_fy(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -447,12 +462,14 @@ pub const SVGRadialGradientElement = struct {
         const value = try SVGRadialGradientElementImpl.get_fy(instance);
         try @import("dom").same_object_cache.made(instance, value, "fy", .per_miss);
         state.own.cached_fy = value;
+        state.own.cached_fy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_fr(state: *const State) ?*runtime.Instance {
-        return state.own.cached_fr;
+        const cached = state.own.cached_fr orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fr_generation)) cached else null;
     }
 
     pub fn get_fr(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -463,6 +480,7 @@ pub const SVGRadialGradientElement = struct {
         const value = try SVGRadialGradientElementImpl.get_fr(instance);
         try @import("dom").same_object_cache.made(instance, value, "fr", .per_miss);
         state.own.cached_fr = value;
+        state.own.cached_fr_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

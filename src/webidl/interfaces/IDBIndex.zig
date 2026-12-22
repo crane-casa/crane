@@ -98,6 +98,7 @@ pub const IDBIndex = struct {
         Meta.MixinTypes,
         struct {
             cached_objectStore: ?*runtime.Instance = null,
+            cached_objectStore_generation: u64 = 0,
             _internal: ?*IDBIndexImpl.InternalState = null,
         },
     );
@@ -221,7 +222,8 @@ pub const IDBIndex = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_objectStore(state: *const State) ?*runtime.Instance {
-        return state.own.cached_objectStore;
+        const cached = state.own.cached_objectStore orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_objectStore_generation)) cached else null;
     }
 
     pub fn get_objectStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -232,6 +234,7 @@ pub const IDBIndex = struct {
         const value = try IDBIndexImpl.get_objectStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "objectStore", .impl_keeps);
         state.own.cached_objectStore = value;
+        state.own.cached_objectStore_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

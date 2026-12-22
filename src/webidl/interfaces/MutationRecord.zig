@@ -85,8 +85,11 @@ pub const MutationRecord = struct {
         Meta.MixinTypes,
         struct {
             cached_target: ?*runtime.Instance = null,
+            cached_target_generation: u64 = 0,
             cached_addedNodes: ?*runtime.Instance = null,
+            cached_addedNodes_generation: u64 = 0,
             cached_removedNodes: ?*runtime.Instance = null,
+            cached_removedNodes_generation: u64 = 0,
             _internal: ?*MutationRecordImpl.InternalState = null,
         },
     );
@@ -198,7 +201,8 @@ pub const MutationRecord = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_target(state: *const State) ?*runtime.Instance {
-        return state.own.cached_target;
+        const cached = state.own.cached_target orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_target_generation)) cached else null;
     }
 
     pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -209,12 +213,14 @@ pub const MutationRecord = struct {
         const value = try MutationRecordImpl.get_target(instance);
         try @import("dom").same_object_cache.made(instance, value, "target", .impl_keeps);
         state.own.cached_target = value;
+        state.own.cached_target_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_addedNodes(state: *const State) ?*runtime.Instance {
-        return state.own.cached_addedNodes;
+        const cached = state.own.cached_addedNodes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedNodes_generation)) cached else null;
     }
 
     pub fn get_addedNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -225,12 +231,14 @@ pub const MutationRecord = struct {
         const value = try MutationRecordImpl.get_addedNodes(instance);
         try @import("dom").same_object_cache.made(instance, value, "addedNodes", .per_miss);
         state.own.cached_addedNodes = value;
+        state.own.cached_addedNodes_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_removedNodes(state: *const State) ?*runtime.Instance {
-        return state.own.cached_removedNodes;
+        const cached = state.own.cached_removedNodes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedNodes_generation)) cached else null;
     }
 
     pub fn get_removedNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -241,6 +249,7 @@ pub const MutationRecord = struct {
         const value = try MutationRecordImpl.get_removedNodes(instance);
         try @import("dom").same_object_cache.made(instance, value, "removedNodes", .per_miss);
         state.own.cached_removedNodes = value;
+        state.own.cached_removedNodes_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

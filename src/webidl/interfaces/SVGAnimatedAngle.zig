@@ -68,7 +68,9 @@ pub const SVGAnimatedAngle = struct {
         Meta.MixinTypes,
         struct {
             cached_baseVal: ?*runtime.Instance = null,
+            cached_baseVal_generation: u64 = 0,
             cached_animVal: ?*runtime.Instance = null,
+            cached_animVal_generation: u64 = 0,
             _internal: ?*SVGAnimatedAngleImpl.InternalState = null,
         },
     );
@@ -168,7 +170,8 @@ pub const SVGAnimatedAngle = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_baseVal(state: *const State) ?*runtime.Instance {
-        return state.own.cached_baseVal;
+        const cached = state.own.cached_baseVal orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_baseVal_generation)) cached else null;
     }
 
     pub fn get_baseVal(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -179,12 +182,14 @@ pub const SVGAnimatedAngle = struct {
         const value = try SVGAnimatedAngleImpl.get_baseVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "baseVal", .per_miss);
         state.own.cached_baseVal = value;
+        state.own.cached_baseVal_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_animVal(state: *const State) ?*runtime.Instance {
-        return state.own.cached_animVal;
+        const cached = state.own.cached_animVal orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animVal_generation)) cached else null;
     }
 
     pub fn get_animVal(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -195,6 +200,7 @@ pub const SVGAnimatedAngle = struct {
         const value = try SVGAnimatedAngleImpl.get_animVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "animVal", .per_miss);
         state.own.cached_animVal = value;
+        state.own.cached_animVal_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

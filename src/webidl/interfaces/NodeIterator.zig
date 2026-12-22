@@ -82,6 +82,7 @@ pub const NodeIterator = struct {
         Meta.MixinTypes,
         struct {
             cached_root: ?*runtime.Instance = null,
+            cached_root_generation: u64 = 0,
             _internal: ?*NodeIteratorImpl.InternalState = null,
         },
     );
@@ -188,7 +189,8 @@ pub const NodeIterator = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_root(state: *const State) ?*runtime.Instance {
-        return state.own.cached_root;
+        const cached = state.own.cached_root orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_root_generation)) cached else null;
     }
 
     pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -199,6 +201,7 @@ pub const NodeIterator = struct {
         const value = try NodeIteratorImpl.get_root(instance);
         try @import("dom").same_object_cache.made(instance, value, "root", .impl_keeps);
         state.own.cached_root = value;
+        state.own.cached_root_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

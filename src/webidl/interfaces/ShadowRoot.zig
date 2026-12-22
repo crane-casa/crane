@@ -191,6 +191,7 @@ pub const ShadowRoot = struct {
         Meta.MixinTypes,
         struct {
             cached_styleSheets: ?*runtime.Instance = null,
+            cached_styleSheets_generation: u64 = 0,
             _internal: ?*ShadowRootImpl.InternalState = null,
         },
     );
@@ -387,7 +388,8 @@ pub const ShadowRoot = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_styleSheets(state: *const State) ?*runtime.Instance {
-        return state.own.cached_styleSheets;
+        const cached = state.own.cached_styleSheets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) cached else null;
     }
 
     pub fn get_styleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -397,6 +399,7 @@ pub const ShadowRoot = struct {
         const value = try mixins.DocumentOrShadowRoot.get_styleSheets(instance);
         try @import("dom").same_object_cache.made(instance, value, "styleSheets", .impl_keeps);
         state.own.cached_styleSheets = value;
+        state.own.cached_styleSheets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

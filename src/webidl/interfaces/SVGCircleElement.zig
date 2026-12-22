@@ -265,8 +265,11 @@ pub const SVGCircleElement = struct {
         Meta.MixinTypes,
         struct {
             cached_cx: ?*runtime.Instance = null,
+            cached_cx_generation: u64 = 0,
             cached_cy: ?*runtime.Instance = null,
+            cached_cy_generation: u64 = 0,
             cached_r: ?*runtime.Instance = null,
+            cached_r_generation: u64 = 0,
             _internal: ?*SVGCircleElementImpl.InternalState = null,
         },
     );
@@ -369,7 +372,8 @@ pub const SVGCircleElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cx(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cx;
+        const cached = state.own.cached_cx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) cached else null;
     }
 
     pub fn get_cx(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -380,12 +384,14 @@ pub const SVGCircleElement = struct {
         const value = try SVGCircleElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
+        state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_cy(state: *const State) ?*runtime.Instance {
-        return state.own.cached_cy;
+        const cached = state.own.cached_cy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) cached else null;
     }
 
     pub fn get_cy(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -396,12 +402,14 @@ pub const SVGCircleElement = struct {
         const value = try SVGCircleElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
+        state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_r(state: *const State) ?*runtime.Instance {
-        return state.own.cached_r;
+        const cached = state.own.cached_r orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_r_generation)) cached else null;
     }
 
     pub fn get_r(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -412,6 +420,7 @@ pub const SVGCircleElement = struct {
         const value = try SVGCircleElementImpl.get_r(instance);
         try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
         state.own.cached_r = value;
+        state.own.cached_r_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

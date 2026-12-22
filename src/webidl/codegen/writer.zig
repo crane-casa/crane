@@ -2249,6 +2249,7 @@ pub fn writeGeneratedState(
             try writer.writeAll("            ");
             try writeEscapedIdentifier(writer, cached_field_name);
             try writer.writeAll(": ?");
+            var names_child = false;
 
             // Write the type - must match getter return type exactly
             const cached_type_name = attr.idlType.type;
@@ -2271,6 +2272,7 @@ pub fn writeGeneratedState(
                 } else if (is_interface_type) {
                     // Interface types use *runtime.Instance
                     try writer.writeAll("*runtime.Instance");
+                    names_child = true;
                 } else {
                     // Non-interface types - use mapWebIDLTypeWithRegistry to match getter
                     // This ensures cached value type matches what the getter returns
@@ -2289,13 +2291,16 @@ pub fn writeGeneratedState(
             }
 
             try writer.writeAll(" = null,\n");
-            // A live collection's cache is weak (codegen same_object_children.zig,
-            // dom.same_object_cache.liveChild): the child's generation.
-            if (same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name)) |entry| if (entry.collection) {
+            // A platform object can go before its owner - a live collection,
+            // which holds its owner and not the reverse; any child, at the end
+            // of the realm it was wrapped in, which its owner outlives. So the
+            // cache is weak: the generation the child had when it was cached
+            // (dom.same_object_cache.liveChild).
+            if (names_child) {
                 try writer.writeAll("            ");
                 try writeEscapedIdentifier(writer, cached_field_name);
                 try writer.writeAll("_generation: u64 = 0,\n");
-            };
+            }
         }
     }
 
@@ -6170,14 +6175,10 @@ pub fn writeDelegateFunctions(
                 try writer.print("        return @import(\"dom\").same_object_cache.keptByNode(node, .{s});\n", .{field});
             } else {
                 try writer.print("    pub inline fn kept_{s}(state: *const State) ?*runtime.Instance {{\n", .{sanitized_name});
-                if (collection) {
-                    // A live collection's cache is weak: a collection freed before
-                    // its owner is made again, never read freed.
-                    try writer.print("        const cached = state.own.cached_{s} orelse return null;\n", .{sanitized_name});
-                    try writer.print("        return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) cached else null;\n", .{sanitized_name});
-                } else {
-                    try writer.print("        return state.own.cached_{s};\n", .{sanitized_name});
-                }
+                // The cache is weak: a child freed before its owner is made
+                // again, never read freed.
+                try writer.print("        const cached = state.own.cached_{s} orelse return null;\n", .{sanitized_name});
+                try writer.print("        return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) cached else null;\n", .{sanitized_name});
             }
             try writer.writeAll("    }\n\n");
         }
@@ -6224,6 +6225,7 @@ pub fn writeDelegateFunctions(
         } else if (caches) {
             // [SameObject] - Cache the result and return same instance every time
             const child_entry = same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name);
+            const names_child = std.mem.eql(u8, return_type, "*runtime.Instance");
             if (collection and is_nullable) {
                 std.debug.print("codegen: {s}.{s}: a live collection's [SameObject] cache is never nullable\n", .{ options.owner.interface_name, attr.name });
                 return error.SameObjectChild;
@@ -6232,6 +6234,12 @@ pub fn writeDelegateFunctions(
             try writer.print("        // [SameObject] - Return cached instance\n", .{});
             if (keeps) {
                 try writer.print("        if (kept_{s}(state)) |cached| return cached;\n", .{sanitized_name});
+            } else if (names_child) {
+                // A child freed before its owner is made again, never read
+                // freed.
+                try writer.print("        if (state.own.cached_{s}) |cached| {{\n", .{sanitized_name});
+                try writer.print("            if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) return cached;\n", .{sanitized_name});
+                try writer.writeAll("        }\n");
             } else {
                 try writer.print("        if (state.own.cached_{s}) |cached| {{\n", .{sanitized_name});
                 try writer.writeAll("            return cached;\n");
@@ -6264,7 +6272,10 @@ pub fn writeDelegateFunctions(
                 try writer.writeAll(");\n");
             }
             try writer.print("        state.own.cached_{s} = value;\n", .{sanitized_name});
-            if (collection) try writer.print("        state.own.cached_{s}_generation = runtime.SlabAllocator.generationOf(value);\n", .{sanitized_name});
+            if (names_child) {
+                const child: []const u8 = if (is_nullable) "if (value) |child| runtime.SlabAllocator.generationOf(child) else 0" else "runtime.SlabAllocator.generationOf(value)";
+                try writer.print("        state.own.cached_{s}_generation = {s};\n", .{ sanitized_name, child });
+            }
             try writer.writeAll("        return value;\n");
         } else if (reflect_getter) {
             if (!getter_steps_over_stub) try writer.print("        if (comptime @hasDecl({s}, \"{s}{s}\")) return try {s}.{s}{s}(instance);\n", .{ member_impl, get_prefix, sanitized_name, member_impl, get_prefix, sanitized_name });

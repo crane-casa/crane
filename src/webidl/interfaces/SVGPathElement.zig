@@ -273,6 +273,7 @@ pub const SVGPathElement = struct {
         Meta.MixinTypes,
         struct {
             cached_pathLength: ?*runtime.Instance = null,
+            cached_pathLength_generation: u64 = 0,
             _internal: ?*SVGPathElementImpl.InternalState = null,
         },
     );
@@ -379,7 +380,8 @@ pub const SVGPathElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_pathLength(state: *const State) ?*runtime.Instance {
-        return state.own.cached_pathLength;
+        const cached = state.own.cached_pathLength orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_pathLength_generation)) cached else null;
     }
 
     pub fn get_pathLength(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -390,6 +392,7 @@ pub const SVGPathElement = struct {
         const value = try SVGPathElementImpl.get_pathLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "pathLength", .per_miss);
         state.own.cached_pathLength = value;
+        state.own.cached_pathLength_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

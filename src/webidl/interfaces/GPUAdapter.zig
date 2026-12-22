@@ -83,8 +83,11 @@ pub const GPUAdapter = struct {
         Meta.MixinTypes,
         struct {
             cached_features: ?*runtime.Instance = null,
+            cached_features_generation: u64 = 0,
             cached_limits: ?*runtime.Instance = null,
+            cached_limits_generation: u64 = 0,
             cached_info: ?*runtime.Instance = null,
+            cached_info_generation: u64 = 0,
             _internal: ?*GPUAdapterImpl.InternalState = null,
         },
     );
@@ -187,7 +190,8 @@ pub const GPUAdapter = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_features(state: *const State) ?*runtime.Instance {
-        return state.own.cached_features;
+        const cached = state.own.cached_features orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_features_generation)) cached else null;
     }
 
     pub fn get_features(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -198,12 +202,14 @@ pub const GPUAdapter = struct {
         const value = try GPUAdapterImpl.get_features(instance);
         try @import("dom").same_object_cache.made(instance, value, "features", .impl_keeps);
         state.own.cached_features = value;
+        state.own.cached_features_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_limits(state: *const State) ?*runtime.Instance {
-        return state.own.cached_limits;
+        const cached = state.own.cached_limits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limits_generation)) cached else null;
     }
 
     pub fn get_limits(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -214,12 +220,14 @@ pub const GPUAdapter = struct {
         const value = try GPUAdapterImpl.get_limits(instance);
         try @import("dom").same_object_cache.made(instance, value, "limits", .impl_keeps);
         state.own.cached_limits = value;
+        state.own.cached_limits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_info(state: *const State) ?*runtime.Instance {
-        return state.own.cached_info;
+        const cached = state.own.cached_info orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_info_generation)) cached else null;
     }
 
     pub fn get_info(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -230,6 +238,7 @@ pub const GPUAdapter = struct {
         const value = try GPUAdapterImpl.get_info(instance);
         try @import("dom").same_object_cache.made(instance, value, "info", .impl_keeps);
         state.own.cached_info = value;
+        state.own.cached_info_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

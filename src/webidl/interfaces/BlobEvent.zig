@@ -80,6 +80,7 @@ pub const BlobEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_data: ?*runtime.Instance = null,
+            cached_data_generation: u64 = 0,
             _internal: ?*BlobEventImpl.InternalState = null,
         },
     );
@@ -204,7 +205,8 @@ pub const BlobEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_data(state: *const State) ?*runtime.Instance {
-        return state.own.cached_data;
+        const cached = state.own.cached_data orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_data_generation)) cached else null;
     }
 
     pub fn get_data(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -215,6 +217,7 @@ pub const BlobEvent = struct {
         const value = try BlobEventImpl.get_data(instance);
         try @import("dom").same_object_cache.made(instance, value, "data", .impl_keeps);
         state.own.cached_data = value;
+        state.own.cached_data_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

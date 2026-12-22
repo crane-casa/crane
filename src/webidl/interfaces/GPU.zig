@@ -78,6 +78,7 @@ pub const GPU = struct {
         Meta.MixinTypes,
         struct {
             cached_wgslLanguageFeatures: ?*runtime.Instance = null,
+            cached_wgslLanguageFeatures_generation: u64 = 0,
             _internal: ?*GPUImpl.InternalState = null,
         },
     );
@@ -179,7 +180,8 @@ pub const GPU = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_wgslLanguageFeatures(state: *const State) ?*runtime.Instance {
-        return state.own.cached_wgslLanguageFeatures;
+        const cached = state.own.cached_wgslLanguageFeatures orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_wgslLanguageFeatures_generation)) cached else null;
     }
 
     pub fn get_wgslLanguageFeatures(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -190,6 +192,7 @@ pub const GPU = struct {
         const value = try GPUImpl.get_wgslLanguageFeatures(instance);
         try @import("dom").same_object_cache.made(instance, value, "wgslLanguageFeatures", .impl_keeps);
         state.own.cached_wgslLanguageFeatures = value;
+        state.own.cached_wgslLanguageFeatures_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

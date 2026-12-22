@@ -292,10 +292,15 @@ pub const SVGTextPathElement = struct {
         Meta.MixinTypes,
         struct {
             cached_startOffset: ?*runtime.Instance = null,
+            cached_startOffset_generation: u64 = 0,
             cached_method: ?*runtime.Instance = null,
+            cached_method_generation: u64 = 0,
             cached_spacing: ?*runtime.Instance = null,
+            cached_spacing_generation: u64 = 0,
             cached_side: ?*runtime.Instance = null,
+            cached_side_generation: u64 = 0,
             cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGTextPathElementImpl.InternalState = null,
         },
     );
@@ -458,7 +463,8 @@ pub const SVGTextPathElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_startOffset(state: *const State) ?*runtime.Instance {
-        return state.own.cached_startOffset;
+        const cached = state.own.cached_startOffset orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_startOffset_generation)) cached else null;
     }
 
     pub fn get_startOffset(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -469,12 +475,14 @@ pub const SVGTextPathElement = struct {
         const value = try SVGTextPathElementImpl.get_startOffset(instance);
         try @import("dom").same_object_cache.made(instance, value, "startOffset", .per_miss);
         state.own.cached_startOffset = value;
+        state.own.cached_startOffset_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_method(state: *const State) ?*runtime.Instance {
-        return state.own.cached_method;
+        const cached = state.own.cached_method orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_method_generation)) cached else null;
     }
 
     pub fn get_method(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -485,12 +493,14 @@ pub const SVGTextPathElement = struct {
         const value = try SVGTextPathElementImpl.get_method(instance);
         try @import("dom").same_object_cache.made(instance, value, "method", .per_miss);
         state.own.cached_method = value;
+        state.own.cached_method_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_spacing(state: *const State) ?*runtime.Instance {
-        return state.own.cached_spacing;
+        const cached = state.own.cached_spacing orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spacing_generation)) cached else null;
     }
 
     pub fn get_spacing(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -501,12 +511,14 @@ pub const SVGTextPathElement = struct {
         const value = try SVGTextPathElementImpl.get_spacing(instance);
         try @import("dom").same_object_cache.made(instance, value, "spacing", .per_miss);
         state.own.cached_spacing = value;
+        state.own.cached_spacing_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_side(state: *const State) ?*runtime.Instance {
-        return state.own.cached_side;
+        const cached = state.own.cached_side orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_side_generation)) cached else null;
     }
 
     pub fn get_side(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -517,12 +529,14 @@ pub const SVGTextPathElement = struct {
         const value = try SVGTextPathElementImpl.get_side(instance);
         try @import("dom").same_object_cache.made(instance, value, "side", .per_miss);
         state.own.cached_side = value;
+        state.own.cached_side_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_href(state: *const State) ?*runtime.Instance {
-        return state.own.cached_href;
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
     }
 
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -532,6 +546,7 @@ pub const SVGTextPathElement = struct {
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

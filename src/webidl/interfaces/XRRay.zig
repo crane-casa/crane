@@ -74,7 +74,9 @@ pub const XRRay = struct {
         Meta.MixinTypes,
         struct {
             cached_origin: ?*runtime.Instance = null,
+            cached_origin_generation: u64 = 0,
             cached_direction: ?*runtime.Instance = null,
+            cached_direction_generation: u64 = 0,
             cached_matrix: ?runtime.JSValue = null,
             _internal: ?*XRRayImpl.InternalState = null,
         },
@@ -226,7 +228,8 @@ pub const XRRay = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_origin(state: *const State) ?*runtime.Instance {
-        return state.own.cached_origin;
+        const cached = state.own.cached_origin orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_origin_generation)) cached else null;
     }
 
     pub fn get_origin(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -237,12 +240,14 @@ pub const XRRay = struct {
         const value = try XRRayImpl.get_origin(instance);
         try @import("dom").same_object_cache.made(instance, value, "origin", .impl_keeps);
         state.own.cached_origin = value;
+        state.own.cached_origin_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_direction(state: *const State) ?*runtime.Instance {
-        return state.own.cached_direction;
+        const cached = state.own.cached_direction orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_direction_generation)) cached else null;
     }
 
     pub fn get_direction(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -253,6 +258,7 @@ pub const XRRay = struct {
         const value = try XRRayImpl.get_direction(instance);
         try @import("dom").same_object_cache.made(instance, value, "direction", .impl_keeps);
         state.own.cached_direction = value;
+        state.own.cached_direction_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

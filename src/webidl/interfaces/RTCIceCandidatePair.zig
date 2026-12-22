@@ -68,7 +68,9 @@ pub const RTCIceCandidatePair = struct {
         Meta.MixinTypes,
         struct {
             cached_local: ?*runtime.Instance = null,
+            cached_local_generation: u64 = 0,
             cached_remote: ?*runtime.Instance = null,
+            cached_remote_generation: u64 = 0,
             _internal: ?*RTCIceCandidatePairImpl.InternalState = null,
         },
     );
@@ -168,7 +170,8 @@ pub const RTCIceCandidatePair = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_local(state: *const State) ?*runtime.Instance {
-        return state.own.cached_local;
+        const cached = state.own.cached_local orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_local_generation)) cached else null;
     }
 
     pub fn get_local(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -179,12 +182,14 @@ pub const RTCIceCandidatePair = struct {
         const value = try RTCIceCandidatePairImpl.get_local(instance);
         try @import("dom").same_object_cache.made(instance, value, "local", .impl_keeps);
         state.own.cached_local = value;
+        state.own.cached_local_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_remote(state: *const State) ?*runtime.Instance {
-        return state.own.cached_remote;
+        const cached = state.own.cached_remote orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) cached else null;
     }
 
     pub fn get_remote(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -195,6 +200,7 @@ pub const RTCIceCandidatePair = struct {
         const value = try RTCIceCandidatePairImpl.get_remote(instance);
         try @import("dom").same_object_cache.made(instance, value, "remote", .impl_keeps);
         state.own.cached_remote = value;
+        state.own.cached_remote_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -248,7 +248,9 @@ pub const SVGClipPathElement = struct {
         Meta.MixinTypes,
         struct {
             cached_clipPathUnits: ?*runtime.Instance = null,
+            cached_clipPathUnits_generation: u64 = 0,
             cached_transform: ?*runtime.Instance = null,
+            cached_transform_generation: u64 = 0,
             _internal: ?*SVGClipPathElementImpl.InternalState = null,
         },
     );
@@ -350,7 +352,8 @@ pub const SVGClipPathElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_clipPathUnits(state: *const State) ?*runtime.Instance {
-        return state.own.cached_clipPathUnits;
+        const cached = state.own.cached_clipPathUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_clipPathUnits_generation)) cached else null;
     }
 
     pub fn get_clipPathUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -361,12 +364,14 @@ pub const SVGClipPathElement = struct {
         const value = try SVGClipPathElementImpl.get_clipPathUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "clipPathUnits", .per_miss);
         state.own.cached_clipPathUnits = value;
+        state.own.cached_clipPathUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
-        return state.own.cached_transform;
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
     }
 
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -377,6 +382,7 @@ pub const SVGClipPathElement = struct {
         const value = try SVGClipPathElementImpl.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .per_miss);
         state.own.cached_transform = value;
+        state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

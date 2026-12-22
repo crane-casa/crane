@@ -84,7 +84,9 @@ pub const BufferedChangeEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_addedRanges: ?*runtime.Instance = null,
+            cached_addedRanges_generation: u64 = 0,
             cached_removedRanges: ?*runtime.Instance = null,
+            cached_removedRanges_generation: u64 = 0,
             _internal: ?*BufferedChangeEventImpl.InternalState = null,
         },
     );
@@ -209,7 +211,8 @@ pub const BufferedChangeEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_addedRanges(state: *const State) ?*runtime.Instance {
-        return state.own.cached_addedRanges;
+        const cached = state.own.cached_addedRanges orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedRanges_generation)) cached else null;
     }
 
     pub fn get_addedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -220,12 +223,14 @@ pub const BufferedChangeEvent = struct {
         const value = try BufferedChangeEventImpl.get_addedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "addedRanges", .impl_keeps);
         state.own.cached_addedRanges = value;
+        state.own.cached_addedRanges_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_removedRanges(state: *const State) ?*runtime.Instance {
-        return state.own.cached_removedRanges;
+        const cached = state.own.cached_removedRanges orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedRanges_generation)) cached else null;
     }
 
     pub fn get_removedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -236,6 +241,7 @@ pub const BufferedChangeEvent = struct {
         const value = try BufferedChangeEventImpl.get_removedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "removedRanges", .impl_keeps);
         state.own.cached_removedRanges = value;
+        state.own.cached_removedRanges_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

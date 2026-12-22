@@ -56,6 +56,7 @@ pub const NavigatorStorageBuckets = struct {
         Meta.MixinTypes,
         struct {
             cached_storageBuckets: ?*runtime.Instance = null,
+            cached_storageBuckets_generation: u64 = 0,
             _internal: ?*NavigatorStorageBucketsImpl.InternalState = null,
         },
     );
@@ -71,7 +72,8 @@ pub const NavigatorStorageBuckets = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_storageBuckets(state: *const State) ?*runtime.Instance {
-        return state.own.cached_storageBuckets;
+        const cached = state.own.cached_storageBuckets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storageBuckets_generation)) cached else null;
     }
 
     pub fn get_storageBuckets(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -82,6 +84,7 @@ pub const NavigatorStorageBuckets = struct {
         const value = try NavigatorStorageBucketsImpl.get_storageBuckets(instance);
         try @import("dom").same_object_cache.made(instance, value, "storageBuckets", .impl_keeps);
         state.own.cached_storageBuckets = value;
+        state.own.cached_storageBuckets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -260,7 +260,9 @@ pub const SVGSymbolElement = struct {
         Meta.MixinTypes,
         struct {
             cached_viewBox: ?*runtime.Instance = null,
+            cached_viewBox_generation: u64 = 0,
             cached_preserveAspectRatio: ?*runtime.Instance = null,
+            cached_preserveAspectRatio_generation: u64 = 0,
             _internal: ?*SVGSymbolElementImpl.InternalState = null,
         },
     );
@@ -362,7 +364,8 @@ pub const SVGSymbolElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_viewBox(state: *const State) ?*runtime.Instance {
-        return state.own.cached_viewBox;
+        const cached = state.own.cached_viewBox orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewBox_generation)) cached else null;
     }
 
     pub fn get_viewBox(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -372,12 +375,14 @@ pub const SVGSymbolElement = struct {
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
+        state.own.cached_viewBox_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_preserveAspectRatio(state: *const State) ?*runtime.Instance {
-        return state.own.cached_preserveAspectRatio;
+        const cached = state.own.cached_preserveAspectRatio orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_preserveAspectRatio_generation)) cached else null;
     }
 
     pub fn get_preserveAspectRatio(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -387,6 +392,7 @@ pub const SVGSymbolElement = struct {
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;
+        state.own.cached_preserveAspectRatio_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

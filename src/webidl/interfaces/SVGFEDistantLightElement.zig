@@ -247,7 +247,9 @@ pub const SVGFEDistantLightElement = struct {
         Meta.MixinTypes,
         struct {
             cached_azimuth: ?*runtime.Instance = null,
+            cached_azimuth_generation: u64 = 0,
             cached_elevation: ?*runtime.Instance = null,
+            cached_elevation_generation: u64 = 0,
             _internal: ?*SVGFEDistantLightElementImpl.InternalState = null,
         },
     );
@@ -349,7 +351,8 @@ pub const SVGFEDistantLightElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_azimuth(state: *const State) ?*runtime.Instance {
-        return state.own.cached_azimuth;
+        const cached = state.own.cached_azimuth orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_azimuth_generation)) cached else null;
     }
 
     pub fn get_azimuth(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -360,12 +363,14 @@ pub const SVGFEDistantLightElement = struct {
         const value = try SVGFEDistantLightElementImpl.get_azimuth(instance);
         try @import("dom").same_object_cache.made(instance, value, "azimuth", .per_miss);
         state.own.cached_azimuth = value;
+        state.own.cached_azimuth_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_elevation(state: *const State) ?*runtime.Instance {
-        return state.own.cached_elevation;
+        const cached = state.own.cached_elevation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_elevation_generation)) cached else null;
     }
 
     pub fn get_elevation(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -376,6 +381,7 @@ pub const SVGFEDistantLightElement = struct {
         const value = try SVGFEDistantLightElementImpl.get_elevation(instance);
         try @import("dom").same_object_cache.made(instance, value, "elevation", .per_miss);
         state.own.cached_elevation = value;
+        state.own.cached_elevation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -246,6 +246,7 @@ pub const SVGMPathElement = struct {
         Meta.MixinTypes,
         struct {
             cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGMPathElementImpl.InternalState = null,
         },
     );
@@ -346,7 +347,8 @@ pub const SVGMPathElement = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_href(state: *const State) ?*runtime.Instance {
-        return state.own.cached_href;
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
     }
 
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -356,6 +358,7 @@ pub const SVGMPathElement = struct {
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

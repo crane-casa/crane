@@ -31,6 +31,16 @@
 //! freed unwrapped calls from its teardown. The edge of an owner that has a
 //! wrapper dies with the wrapper.
 //!
+//! An owner can outlive the realm its child was wrapped in, whose wrapper
+//! cache frees the child as it ends. A NODE does: its tree and its references
+//! keep it, and a realm's end frees no node. So does an object made for a node
+//! whose realm has ended (an SVG shape's width, which keeps its baseVal): each
+//! such object is wrapped by the realm that reads it first. So a cache is
+//! WEAK: it is read through the child's generation (`liveChild`), and the next
+//! read makes another child, wrapped in a realm that lives (lane bind621: an
+//! element of a removed frame, its classList read before, was answered from
+//! freed memory).
+//!
 //! The slot is the attribute's, in a namespace of its own ("SameObject:"),
 //! apart from the slots impls trace their own children in.
 //!
@@ -128,8 +138,9 @@ fn giveBack(child: *runtime.Instance, comptime how: Made, err: engine.Error) eng
 
 /// Whether a generated cache's `child` - its slab generation `generation`
 /// when it was cached - is still that child: its slot not freed or reissued,
-/// its teardown not begun. A generated cache of a live collection reads
-/// through it (codegen's `cached_<name>_generation`): the cache is WEAK, as
+/// its teardown not begun. Every generated cache reads through it (codegen's
+/// `cached_<name>_generation`; a node's rare data, `keptIn`), a live
+/// collection's among them: the cache is WEAK, as
 /// WebKit's are, so a collection freed before its owner - one no script saw,
 /// whose own weak wrapper owned it (`keepCollection`) - is made again, never
 /// read freed. Two loads. Blink's owner caches are traced Members (Oilpan
@@ -280,16 +291,38 @@ pub fn end(comptime State: type, owner: *runtime.Instance) void {
 /// read of a [SameObject] attribute, through the generated `kept_<attribute>`
 /// (engines/v8 direct_members.zig `answerKept`, lane bind621).
 pub inline fn keptByNode(node: *const @import("node_base.zig").NodeBase, comptime field: node_rare_data.Field) ?*runtime.Instance {
-    comptime std.debug.assert(node_rare_data.Value(field) == *runtime.Instance);
-    return node_rare_data.get(node.rare, field);
+    return keptIn(node.rare, field);
 }
 
 /// The child `owner`, an element, keeps in its rare data's `field`, or null
 /// before it made one. The generated getter's hit: the element's holder,
 /// then the field's slot (bit 0 needs no popcount). Never allocates.
 pub inline fn elementGet(owner: *runtime.Instance, comptime field: node_rare_data.Field) ?*runtime.Instance {
+    return keptIn(node_rare_data.of(owner), field);
+}
+
+/// The child `holder`'s `field` keeps: while it lives (`liveChild`), but for a
+/// live collection, which clears its slot as it is freed (`collectionFreed`).
+inline fn keptIn(holder: node_rare_data.Holder, comptime field: node_rare_data.Field) ?*runtime.Instance {
     comptime std.debug.assert(node_rare_data.Value(field) == *runtime.Instance);
-    return node_rare_data.get(node_rare_data.of(owner), field);
+    if (comptime node_rare_data.keptOf(field)) |kept| {
+        const link = node_rare_data.keptLink(holder, kept) orelse return null;
+        return if (liveChild(link.instance, link.generation)) link.instance else null;
+    }
+    comptime std.debug.assert(holdsItsOwner(field));
+    return node_rare_data.get(holder, field);
+}
+
+/// Give `field`, and the generation beside it, their bits before the child is made.
+fn reserveIn(context: node_rare_data.Context, holder: *node_rare_data.Holder, comptime field: node_rare_data.Field) error{OutOfMemory}!void {
+    if (comptime node_rare_data.keptOf(field)) |kept| return node_rare_data.keptReserve(context, holder, kept);
+    return node_rare_data.reserve(context, holder, field);
+}
+
+/// Name `child` in `field`, whose bits `reserveIn` gave. Never allocates.
+fn nameIn(holder: *node_rare_data.Holder, comptime field: node_rare_data.Field, child: *runtime.Instance) void {
+    if (comptime node_rare_data.keptOf(field)) |kept| return node_rare_data.keptSet(holder, kept, child);
+    node_rare_data.putReserved(holder, field, child);
 }
 
 /// Give `field` its bit in `owner`'s rare data before the child is made, so
@@ -298,7 +331,7 @@ pub inline fn elementGet(owner: *runtime.Instance, comptime field: node_rare_dat
 /// element.
 pub fn elementReserve(owner: *runtime.Instance, comptime field: node_rare_data.Field) error{ OutOfMemory, InvalidStateError }!void {
     const access = node_rare_data.access(owner) orelse return error.InvalidStateError;
-    try node_rare_data.reserve(node_rare_data.contextOf(owner), access.holder, field);
+    try reserveIn(node_rare_data.contextOf(owner), access.holder, field);
 }
 
 /// `child` was just made for `owner`'s [SameObject] `attribute`, whose
@@ -312,7 +345,7 @@ pub fn elementMade(owner: *runtime.Instance, comptime field: node_rare_data.Fiel
     // once kept (`made`).
     if (comptime holdsItsOwner(field)) try madeCollection(owner, child, attribute, how) else try made(owner, child, attribute, how);
     const access = node_rare_data.access(owner).?;
-    node_rare_data.putReserved(access.holder, field, child);
+    nameIn(access.holder, field, child);
 }
 
 /// One rare-data cache of a level: its field and its attribute (the slot of
@@ -343,9 +376,8 @@ pub fn endElement(owner: *runtime.Instance, comptime caches: []const ElementCach
 /// before it made one - and for an instance that is no live node. The
 /// generated getter's hit. Never allocates.
 pub inline fn nodeGet(owner: *runtime.Instance, comptime field: node_rare_data.Field) ?*runtime.Instance {
-    comptime std.debug.assert(node_rare_data.Value(field) == *runtime.Instance);
     const node = instance_bridge.getNodeBase(owner) orelse return null;
-    return node_rare_data.get(node.rare, field);
+    return keptIn(node.rare, field);
 }
 
 /// Give `field` its bit in `owner`'s rare data before the child is made, so
@@ -353,7 +385,7 @@ pub inline fn nodeGet(owner: *runtime.Instance, comptime field: node_rare_data.F
 /// instance that is no live node.
 pub fn nodeReserve(owner: *runtime.Instance, comptime field: node_rare_data.Field) error{ OutOfMemory, InvalidStateError }!void {
     const node = instance_bridge.getNodeBase(owner) orelse return error.InvalidStateError;
-    try node_rare_data.reserve(node.rareContext(), &node.rare, field);
+    try reserveIn(node.rareContext(), &node.rare, field);
 }
 
 /// `child` was just made for `owner`'s [SameObject] `attribute`, whose
@@ -364,7 +396,7 @@ pub fn nodeMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, 
     // Kept first, named only once kept (`made`, `madeCollection`).
     if (comptime holdsItsOwner(field)) try madeCollection(owner, child, attribute, how) else try made(owner, child, attribute, how);
     const node = instance_bridge.getNodeBase(owner).?;
-    node_rare_data.putReserved(&node.rare, field, child);
+    nameIn(&node.rare, field, child);
 }
 
 /// `owner`'s destruction chain is at Node's level, whose caches `caches` are

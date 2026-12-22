@@ -79,6 +79,7 @@ pub const XRSessionEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_session: ?*runtime.Instance = null,
+            cached_session_generation: u64 = 0,
             _internal: ?*XRSessionEventImpl.InternalState = null,
         },
     );
@@ -202,7 +203,8 @@ pub const XRSessionEvent = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_session(state: *const State) ?*runtime.Instance {
-        return state.own.cached_session;
+        const cached = state.own.cached_session orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_session_generation)) cached else null;
     }
 
     pub fn get_session(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -213,6 +215,7 @@ pub const XRSessionEvent = struct {
         const value = try XRSessionEventImpl.get_session(instance);
         try @import("dom").same_object_cache.made(instance, value, "session", .impl_keeps);
         state.own.cached_session = value;
+        state.own.cached_session_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

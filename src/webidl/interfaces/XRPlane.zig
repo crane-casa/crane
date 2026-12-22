@@ -83,6 +83,7 @@ pub const XRPlane = struct {
         Meta.MixinTypes,
         struct {
             cached_planeSpace: ?*runtime.Instance = null,
+            cached_planeSpace_generation: u64 = 0,
             _internal: ?*XRPlaneImpl.InternalState = null,
         },
     );
@@ -185,7 +186,8 @@ pub const XRPlane = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_planeSpace(state: *const State) ?*runtime.Instance {
-        return state.own.cached_planeSpace;
+        const cached = state.own.cached_planeSpace orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_planeSpace_generation)) cached else null;
     }
 
     pub fn get_planeSpace(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -196,6 +198,7 @@ pub const XRPlane = struct {
         const value = try XRPlaneImpl.get_planeSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "planeSpace", .impl_keeps);
         state.own.cached_planeSpace = value;
+        state.own.cached_planeSpace_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

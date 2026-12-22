@@ -56,7 +56,9 @@ pub const SVGAnimatedPoints = struct {
         Meta.MixinTypes,
         struct {
             cached_points: ?*runtime.Instance = null,
+            cached_points_generation: u64 = 0,
             cached_animatedPoints: ?*runtime.Instance = null,
+            cached_animatedPoints_generation: u64 = 0,
             _internal: ?*SVGAnimatedPointsImpl.InternalState = null,
         },
     );
@@ -72,7 +74,8 @@ pub const SVGAnimatedPoints = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_points(state: *const State) ?*runtime.Instance {
-        return state.own.cached_points;
+        const cached = state.own.cached_points orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_points_generation)) cached else null;
     }
 
     pub fn get_points(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -83,12 +86,14 @@ pub const SVGAnimatedPoints = struct {
         const value = try SVGAnimatedPointsImpl.get_points(instance);
         try @import("dom").same_object_cache.made(instance, value, "points", .per_miss);
         state.own.cached_points = value;
+        state.own.cached_points_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_animatedPoints(state: *const State) ?*runtime.Instance {
-        return state.own.cached_animatedPoints;
+        const cached = state.own.cached_animatedPoints orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animatedPoints_generation)) cached else null;
     }
 
     pub fn get_animatedPoints(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -99,6 +104,7 @@ pub const SVGAnimatedPoints = struct {
         const value = try SVGAnimatedPointsImpl.get_animatedPoints(instance);
         try @import("dom").same_object_cache.made(instance, value, "animatedPoints", .per_miss);
         state.own.cached_animatedPoints = value;
+        state.own.cached_animatedPoints_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -118,8 +118,11 @@ pub const WindowOrWorkerGlobalScope = struct {
         Meta.MixinTypes,
         struct {
             cached_indexedDB: ?*runtime.Instance = null,
+            cached_indexedDB_generation: u64 = 0,
             cached_caches: ?*runtime.Instance = null,
+            cached_caches_generation: u64 = 0,
             cached_crypto: ?*runtime.Instance = null,
+            cached_crypto_generation: u64 = 0,
             _internal: ?*WindowOrWorkerGlobalScopeImpl.InternalState = null,
         },
     );
@@ -159,7 +162,8 @@ pub const WindowOrWorkerGlobalScope = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_indexedDB(state: *const State) ?*runtime.Instance {
-        return state.own.cached_indexedDB;
+        const cached = state.own.cached_indexedDB orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_indexedDB_generation)) cached else null;
     }
 
     pub fn get_indexedDB(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -170,6 +174,7 @@ pub const WindowOrWorkerGlobalScope = struct {
         const value = try WindowOrWorkerGlobalScopeImpl.get_indexedDB(instance);
         try @import("dom").same_object_cache.made(instance, value, "indexedDB", .impl_keeps);
         state.own.cached_indexedDB = value;
+        state.own.cached_indexedDB_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -203,7 +208,8 @@ pub const WindowOrWorkerGlobalScope = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_caches(state: *const State) ?*runtime.Instance {
-        return state.own.cached_caches;
+        const cached = state.own.cached_caches orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_caches_generation)) cached else null;
     }
 
     pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -214,6 +220,7 @@ pub const WindowOrWorkerGlobalScope = struct {
         const value = try WindowOrWorkerGlobalScopeImpl.get_caches(instance);
         try @import("dom").same_object_cache.made(instance, value, "caches", .impl_keeps);
         state.own.cached_caches = value;
+        state.own.cached_caches_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -224,7 +231,8 @@ pub const WindowOrWorkerGlobalScope = struct {
 
     /// Extended attributes: [SameObject]
     pub inline fn kept_crypto(state: *const State) ?*runtime.Instance {
-        return state.own.cached_crypto;
+        const cached = state.own.cached_crypto orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_crypto_generation)) cached else null;
     }
 
     pub fn get_crypto(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -235,6 +243,7 @@ pub const WindowOrWorkerGlobalScope = struct {
         const value = try WindowOrWorkerGlobalScopeImpl.get_crypto(instance);
         try @import("dom").same_object_cache.made(instance, value, "crypto", .impl_keeps);
         state.own.cached_crypto = value;
+        state.own.cached_crypto_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

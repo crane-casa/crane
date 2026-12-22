@@ -61,6 +61,7 @@ pub const NavigatorGPU = struct {
         Meta.MixinTypes,
         struct {
             cached_gpu: ?*runtime.Instance = null,
+            cached_gpu_generation: u64 = 0,
             _internal: ?*NavigatorGPUImpl.InternalState = null,
         },
     );
@@ -76,7 +77,8 @@ pub const NavigatorGPU = struct {
 
     /// Extended attributes: [SameObject], [SecureContext]
     pub inline fn kept_gpu(state: *const State) ?*runtime.Instance {
-        return state.own.cached_gpu;
+        const cached = state.own.cached_gpu orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gpu_generation)) cached else null;
     }
 
     pub fn get_gpu(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -87,6 +89,7 @@ pub const NavigatorGPU = struct {
         const value = try NavigatorGPUImpl.get_gpu(instance);
         try @import("dom").same_object_cache.made(instance, value, "gpu", .impl_keeps);
         state.own.cached_gpu = value;
+        state.own.cached_gpu_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

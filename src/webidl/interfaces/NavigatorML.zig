@@ -61,6 +61,7 @@ pub const NavigatorML = struct {
         Meta.MixinTypes,
         struct {
             cached_ml: ?*runtime.Instance = null,
+            cached_ml_generation: u64 = 0,
             _internal: ?*NavigatorMLImpl.InternalState = null,
         },
     );
@@ -76,7 +77,8 @@ pub const NavigatorML = struct {
 
     /// Extended attributes: [SecureContext], [SameObject]
     pub inline fn kept_ml(state: *const State) ?*runtime.Instance {
-        return state.own.cached_ml;
+        const cached = state.own.cached_ml orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ml_generation)) cached else null;
     }
 
     pub fn get_ml(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -87,6 +89,7 @@ pub const NavigatorML = struct {
         const value = try NavigatorMLImpl.get_ml(instance);
         try @import("dom").same_object_cache.made(instance, value, "ml", .impl_keeps);
         state.own.cached_ml = value;
+        state.own.cached_ml_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
