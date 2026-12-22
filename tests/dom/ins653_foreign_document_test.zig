@@ -1,7 +1,7 @@
 //! Lane ins653 (GitHub #653): a node of another document that comes to one - given to `createDocument`, `appendChild`,
 //! `insertBefore`, `replaceChild`, `append`, `before` or `document.body` - is adopted, and both documents' books say so: the
-//! nodes that name each (dom.refcount.DocumentCounts.referencing_nodes), its detached trees and the holds in them
-//! (foreign_roots, foreign_holds), and the holds of its own tree (NodeBase.subtree_holds).
+//! nodes that name each (dom.refcount.DocumentCounts.referencing_nodes), its detached trees and how many of them something
+//! holds (foreign_roots, foreign_holds), and what its own tree says is held (NodeBase.subtree_holds).
 //!
 //! "Insert" and "remove" read the node document once, and the counts of the link and the unlink are taken from that one
 //! (refcount.SharedDocument): so no node may be given another document while a parent of the old one still has it.
@@ -110,7 +110,7 @@ const Page = struct {
             errdefer std.log.err("document {d} of {d}", .{ i + 1, self.documents.items.len });
             var naming: u32 = 0;
             var roots: u32 = 0;
-            var holds: u32 = 0;
+            var held: u32 = 0;
             for (self.documents.items) |other| naming += countNaming(base(other), document);
             for (self.nodes.items) |node| {
                 const root = base(node);
@@ -119,13 +119,14 @@ const Page = struct {
                 naming += countNaming(root, document);
                 if (root.documentInstance() != document) continue;
                 roots += 1;
-                holds += root.subtree_holds;
+                // A tree that something holds counts once, however much of it is held.
+                held += @intFromBool(root.subtree_holds != 0);
             }
             try refcount.verifyTree(base(document));
             const counts = refcount.documentCounts(document).?;
             try testing.expectEqual(naming, counts.referencing_nodes);
             try testing.expectEqual(roots, counts.foreign_roots);
-            try testing.expectEqual(holds, counts.foreign_holds);
+            try testing.expectEqual(held, counts.foreign_holds);
         }
     }
 
