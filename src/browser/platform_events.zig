@@ -170,6 +170,7 @@ pub const PlatformEvents = struct {
             .window_rect_changed => self.postWindowRect(event.tab, event.rect),
             .screen_changed => self.postScreen(event.tab, event.screen),
             .position => self.postPosition(event.watch, event.position),
+            .preferences_changed => self.postPreferences(),
             // Not turned into steps yet (docs/platform-protocol.md 7; no
             // platform posts them).
             else => {},
@@ -267,6 +268,25 @@ pub const PlatformEvents = struct {
         change.* = .{ .allocator = self.allocator, .scope = scope, .tab = tab, .screen = screen };
         // The sink takes the task whatever happens (see postSystemVisibility).
         _ = held.post(.{ .run = ScreenChange.run, .drop = ScreenChange.drop, .data = change, .source = .internal });
+    }
+
+    /// `preferences_changed`: the platform's user preferences moved (its
+    /// `userPreferences` answers the new ones). One task for the window's
+    /// loop, which moves the Browser's layout inputs: what a document's kept
+    /// media values are checked against, so the next style read builds them
+    /// again with the platform's new answers (GitHub #598 round 2). Any
+    /// thread.
+    fn postPreferences(self: *PlatformEvents) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        const sink = if (self.sink) |held| held.retain() else null;
+        std.Io.Threaded.mutexUnlock(&self.mutex);
+        const held = sink orelse return;
+        defer held.release();
+        const scope = self.scope orelse return;
+        const change = self.allocator.create(PreferencesChange) catch return;
+        change.* = .{ .allocator = self.allocator, .scope = scope };
+        // The sink takes the task whatever happens (see postSystemVisibility).
+        _ = held.post(.{ .run = PreferencesChange.run, .drop = PreferencesChange.drop, .data = change, .source = .internal });
     }
 
     /// `position(watch, position)`: one task for the window's loop, delivering
@@ -406,6 +426,9 @@ const ScreenChange = struct {
         const self: *ScreenChange = @ptrCast(@alignCast(data orelse return));
         defer self.allocator.destroy(self);
         html.screen_info.screenChanged(self.scope, self.tab, self.screen);
+        // The screen is an input of the documents' media values (GitHub #598
+        // round 2: Document's kept media values).
+        layoutInputsMoved(self.scope);
     }
 
     fn drop(data: ?*anyopaque) void {
@@ -413,6 +436,31 @@ const ScreenChange = struct {
         self.allocator.destroy(self);
     }
 };
+
+/// A platform user preferences change, on its way to the window's loop.
+const PreferencesChange = struct {
+    allocator: std.mem.Allocator,
+    scope: *runtime.BrowserScope,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *PreferencesChange = @ptrCast(@alignCast(data orelse return));
+        defer self.allocator.destroy(self);
+        layoutInputsMoved(self.scope);
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *PreferencesChange = @ptrCast(@alignCast(data orelse return));
+        self.allocator.destroy(self);
+    }
+};
+
+/// An input of every document's media values and layout moved that the
+/// platform owns: the Browser's layout inputs counter moves (Navigables.
+/// layout_inputs). On the window agent's thread, the list's.
+fn layoutInputsMoved(scope: *runtime.BrowserScope) void {
+    const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return;
+    navigables.layout_inputs +%= 1;
+}
 
 /// A platform geolocation watch update, on its way to the window's loop.
 const PositionUpdate = struct {
