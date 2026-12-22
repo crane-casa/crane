@@ -281,6 +281,8 @@ pub const OwnerSteps = struct {
     cancel_element: *const fn (*runtime.Instance) void,
     is_scoped: *const fn (*runtime.Instance) bool,
     associate_document: *const fn (*runtime.Instance, *runtime.Instance) anyerror!void,
+    /// What makes a copy from its source, by its interface (dom.node_copy).
+    copy_makers: ?*const @import("node_copy.zig").Interfaces = null,
 };
 /// HTML 4.10.18.3 "reset the form owner" and the disabled state of
 /// form-associated custom elements, where a mutation can change them
@@ -483,6 +485,11 @@ pub fn lookup(registry: ?*runtime.Instance, namespace: ?[]const u8, local_name: 
 /// HTMLConstructor's registry lookup uses SameValue on the constructor.
 pub fn definitionForConstructor(registry: *runtime.Instance, realm: runtime.Context, constructor: runtime.JSValue) ?*Definition {
     return (implementation.read().owner orelse return null).definition_for_constructor(registry, realm, constructor);
+}
+/// The interfaces a copy is made of from its source, with "clone a node"'s construction argument
+/// (dom.node_copy), or null when their owner installed none.
+pub fn copyMakers() ?*const @import("node_copy.zig").Interfaces {
+    return (implementation.read().owner orelse return null).copy_makers;
 }
 pub fn create(options: Creation) !*runtime.Instance {
     return (implementation.read().owner orelse return error.InvalidStateError).create(options);

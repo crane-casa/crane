@@ -120,6 +120,20 @@ pub fn LiveList(comptime T: type) type {
             self.walks = walk;
         }
 
+        /// A walk for a pass that only reads the entries until a step of its own can change the list, if one ever
+        /// does: `joinWalk` before that step, and then `endWalk`. Until then nothing may leave the list.
+        pub fn unlistedWalk(self: *Self) Walk {
+            return .{ .list = self, .next = 0, .outer = null };
+        }
+
+        /// Make `walk`, begun by `unlistedWalk`, a walk in progress from the place it is at. It stays where it is until
+        /// `endWalk(walk)`.
+        pub fn joinWalk(self: *Self, walk: *Walk) void {
+            invariant.assert(walk.list == self and walk.next <= self.entries.items.len, @src());
+            walk.outer = self.walks;
+            self.walks = walk;
+        }
+
         /// End `walk`, the innermost walk in progress (walks nest).
         pub fn endWalk(self: *Self, walk: *Walk) void {
             invariant.assert(self.walks == walk, @src());
@@ -173,6 +187,31 @@ test "a walk with no removal visits every entry once, in order" {
         fn step(_: *List, _: *const u8) void {}
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 3, 4 });
+}
+
+test "a walk that joins at an entry visits each one that is left once, whatever goes from then on" {
+    var list = try filled(6);
+    defer list.deinit(testing.allocator);
+    var visited: std.ArrayListUnmanaged(u8) = .empty;
+    defer visited.deinit(testing.allocator);
+    var walk = list.unlistedWalk();
+    while (walk.nextEntry()) |current| {
+        try visited.append(testing.allocator, current.*);
+        // Two entries read, and the third one's step takes one behind the walk, itself and one ahead.
+        if (current.* != 2) continue;
+        list.joinWalk(&walk);
+        list.remove(at(0));
+        list.remove(current);
+        list.remove(at(4));
+    }
+    list.endWalk(&walk);
+    try expectVisited(visited.items, &.{ 0, 1, 2, 3, 5 });
+    // A pass that never joins leaves the list as it was.
+    var quiet = list.unlistedWalk();
+    var count: usize = 0;
+    while (quiet.nextEntry()) |_| count += 1;
+    try testing.expectEqual(@as(usize, 3), count);
+    try testing.expect(list.walks == null);
 }
 
 test "removing the current entry visits the one after it next" {

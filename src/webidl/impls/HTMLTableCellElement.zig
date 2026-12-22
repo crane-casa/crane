@@ -24,20 +24,6 @@ pub const InternalState = struct {
     pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
 };
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // Chain to parent class (HTMLElement)
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    // HTMLTableCellElement has no additional initialization
-    return instance;
-}
-
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     // HTMLTableCellElement has no additional cleanup

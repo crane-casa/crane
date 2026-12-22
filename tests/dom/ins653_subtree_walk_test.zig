@@ -501,9 +501,9 @@ test "which nodes of a subtree a step is for: their kind's, their parent's kind'
         const node = base(try page.element(case.name));
         defer dom.node_creation.destroyUninserted(node.instance());
         for ([_]bool{ false, true }) |connected| {
-            var inserting: dom.node_steps.Due(.insertion) = .init(node, connected, false, null);
+            var inserting: dom.node_steps.Due(.insertion) = .init(node, connected, false, null, null);
             try testing.expectEqual(case.inserted, inserting.hasStepFor(node, Attributes.of(node)));
-            var removing: dom.node_steps.Due(.removing) = .init(node, connected, false, null);
+            var removing: dom.node_steps.Due(.removing) = .init(node, connected, false, null, null);
             try testing.expectEqual(case.removed, removing.hasStepFor(node, Attributes.of(node)));
         }
     }
@@ -513,7 +513,7 @@ test "which nodes of a subtree a step is for: their kind's, their parent's kind'
     defer dom.node_creation.destroyUninserted(plain);
     try interfaces.Element.call_setAttribute(plain, str("autofocus"), .{ .domstring = str("") });
     for ([_]bool{ false, true }) |connected| {
-        var due: dom.node_steps.Due(.insertion) = .init(base(plain), connected, false, null);
+        var due: dom.node_steps.Due(.insertion) = .init(base(plain), connected, false, null, null);
         try testing.expectEqual(connected, due.hasStepFor(base(plain), Attributes.of(base(plain))));
     }
 
@@ -522,12 +522,12 @@ test "which nodes of a subtree a step is for: their kind's, their parent's kind'
     const video = try page.element("video");
     defer dom.node_creation.destroyUninserted(video);
     const child = try page.add(video, "p");
-    var due: dom.node_steps.Due(.insertion) = .init(base(video), false, false, null);
+    var due: dom.node_steps.Due(.insertion) = .init(base(video), false, false, null, null);
     try testing.expect(!due.hasStepFor(base(child), Attributes.of(base(child))));
     try testing.expect(due.hasStepFor(base(video), Attributes.of(base(video))));
     try testing.expect(due.hasStepFor(base(child), Attributes.of(base(child))));
-    var into: dom.node_steps.Due(.insertion) = .init(base(child), false, false, base(video));
+    var into: dom.node_steps.Due(.insertion) = .init(base(child), false, false, base(video), null);
     try testing.expect(into.hasStepFor(base(child), Attributes.of(base(child))));
-    var out: dom.node_steps.Due(.removing) = .init(base(child), false, true, base(video));
+    var out: dom.node_steps.Due(.removing) = .init(base(child), false, true, base(video), null);
     try testing.expect(out.hasStepFor(base(child), Attributes.of(base(child))));
 }

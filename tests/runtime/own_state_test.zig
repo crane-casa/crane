@@ -173,6 +173,35 @@ test "OwnState: a level's state is its instance's own, beside the other levels' 
     MidOwn.remove(mid);
 }
 
+test "OwnState.createFor: each level of the type being made, where create finds it" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const leaf = try make(&scope, LeafState, &leaf_vtable);
+    defer unmake(LeafState, leaf);
+    const mid = try make(&scope, MidState, &mid_vtable);
+    defer unmake(MidState, mid);
+
+    // As a chain's construction steps run: the root's first, each given the type being made.
+    const leaf_root = RootOwn.createFor(LeafState, leaf);
+    const leaf_mid = MidOwn.createFor(LeafState, leaf);
+    const leaf_own = LeafOwn.createFor(LeafState, leaf);
+    // The same level of a shorter chain.
+    const mid_mid = MidOwn.createFor(MidState, mid);
+
+    const leaf_state: *LeafState = @ptrCast(@alignCast(leaf.state));
+    try testing.expectEqual(@as(u32, 0b111), leaf_state.base.base._live);
+    try testing.expectEqual(leaf_root, RootOwn.get(leaf).?);
+    try testing.expectEqual(leaf_mid, MidOwn.get(leaf).?);
+    try testing.expectEqual(leaf_own, LeafOwn.get(leaf).?);
+    try testing.expectEqual(mid_mid, MidOwn.get(mid).?);
+    try testing.expect(RootOwn.get(mid) == null);
+
+    LeafOwn.remove(leaf);
+    MidOwn.remove(leaf);
+    RootOwn.remove(leaf);
+    MidOwn.remove(mid);
+}
+
 test "OwnState: a freed slot answers null, and its reissue starts with no state" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();

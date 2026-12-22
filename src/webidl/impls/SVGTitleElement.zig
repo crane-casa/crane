@@ -26,6 +26,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .children_changed = &childrenChangedSteps,
+        .children_changed_in_clone = .once,
     };
 };
 
