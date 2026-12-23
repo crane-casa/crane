@@ -396,6 +396,26 @@ pub fn parseWithEncodingAndStateOverride(
     return parseByStates(allocator, input, null, state_override, url_mut, encoding);
 }
 
+/// What the pathname, search and hash setters set (6.1).
+pub const SetPart = enum { path, query, fragment };
+
+/// The steps of a URL object's setter of `part` (6.1) but for what it does with an empty value and with the "?" or "#" that `given` may begin
+/// with: "empty this's URL's path", "set url's query to the empty string" or "set url's fragment to the empty string", and "basic URL parse
+/// `given` with this's URL as url and path start state, query state or fragment state as state override". `record`'s path is no opaque one
+/// for `.path`. What fails leaves it as it was.
+pub fn setPart(record: *URLRecord, comptime part: SetPart, given: []const u8) ParseError!void {
+    return setByStates(record, part, given);
+}
+
+fn setByStates(record: *URLRecord, comptime part: SetPart, given: []const u8) ParseError!void {
+    if (part == .path) try record.setPath(.{ .segments = .{} });
+    _ = try parseByStates(record.allocator, given, null, switch (part) {
+        .path => .path_start,
+        .query => .query,
+        .fragment => .fragment,
+    }, record, &encoding_mod.encoding.UTF_8);
+}
+
 /// Debug: `plain`, which was read off `input` in one pass, is what the states make of it.
 fn compareWithStates(input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding, plain: *const URLRecord) error{OutOfMemory}!void {
     var record = try statesBeside(input, base, encoding);

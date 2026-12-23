@@ -53,6 +53,56 @@ test "whether a text is a URL is asked of no memory" {
     try testing.expect(!try parser.canParse(testing.allocator, "x", "about:blank"));
 }
 
+/// A URL, what its part is set to, and the URL then.
+const set_parts = [_]struct { []const u8, parser.SetPart, []const u8, []const u8 }{
+    .{ "https://example.test/a/b?q#f", .path, "/c/d", "https://example.test/c/d?q#f" },
+    .{ "https://example.test/a/b?q#f", .path, "c/../d/", "https://example.test/d/?q#f" },
+    .{ "https://example.test/a/b?q#f", .path, "", "https://example.test/?q#f" },
+    .{ "http://u:p@example.test:81/a/b", .path, "/x//y", "http://u:p@example.test:81/x//y" },
+    .{ "https://example.test/a/b?q#f", .query, "x=1&y=2", "https://example.test/a/b?x=1&y=2#f" },
+    .{ "https://example.test/", .query, "", "https://example.test/?" },
+    .{ "https://example.test/a/b?q#f", .fragment, "top", "https://example.test/a/b?q#top" },
+    .{ "https://example.test/a/b", .fragment, "", "https://example.test/a/b#" },
+    .{ "data:text/plain,x?y", .fragment, "top", "data:text/plain,x?y#top" },
+    .{ "foo:/a/b", .fragment, "top", "foo:/a/b#top" },
+};
+
+test "a URL's path, query and fragment are set in one new block, whose URL is written once" {
+    for (set_parts) |of| {
+        errdefer std.debug.print("{t} of '{s}' set to '{s}'\n", .{ of[1], of[0], of[2] });
+        var counting = testing.FailingAllocator.init(testing.allocator, .{});
+        var record = try parser.parse(counting.allocator(), of[0], null);
+        defer record.deinit();
+        const before = counting.allocations;
+        switch (of[1]) {
+            inline else => |part| try parser.setPart(&record, part, of[2]),
+        }
+        try testing.expectEqualStrings(of[3], record.text);
+        try testing.expectEqual(before + 1, counting.allocations);
+        try testing.expectEqual(1, counting.allocations - counting.deallocations);
+        var again = try parser.parse(testing.allocator, of[3], null);
+        defer again.deinit();
+        try testing.expect(record.same(&again));
+    }
+}
+
+test "a part that memory fails for leaves the URL as it was" {
+    for (set_parts) |of| for (0..8) |fail| {
+        errdefer std.debug.print("{t} of '{s}' set to '{s}', allocation {d}\n", .{ of[1], of[0], of[2], fail });
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var record = try parser.parse(failing.allocator(), of[0], null);
+        defer record.deinit();
+        failing.fail_index = failing.alloc_index + fail;
+        const set = switch (of[1]) {
+            inline else => |part| parser.setPart(&record, part, of[2]),
+        };
+        if (set) |_| try testing.expectEqualStrings(of[3], record.text) else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expectEqualStrings(of[0], record.text);
+        }
+    };
+}
+
 test "a URL that is wanted as text alone is one block, the text" {
     for (resolved) |of| {
         errdefer std.debug.print("'{s}' against '{s}'\n", .{ of[0], of[1] });
