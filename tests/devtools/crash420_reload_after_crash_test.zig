@@ -808,6 +808,38 @@ test "B2: each session keeps its state across the crash, as Chrome's session sta
     try testing.expectEqualStrings("during=crash", seen.cookieHeader());
 }
 
+const work_url = "data:text/html,<title>work</title><script>function work(n) {%0A  return n;%0A}</script>";
+
+test "#900: a breakpoint that a client set by its script's URL is set in the page that a crashed tab loads again, as in Chrome" {
+    // Chrome 160 (wpt-results/lanes/str652/old4-evidence/chrome160-breaks.txt).
+    // The breakpoint is DevTools' logpoint: its condition speaks, and lets the
+    // script go on.
+    const f = try Fixture.start(testing.allocator, 2);
+    defer f.stop();
+    // The crash is read as the discoverers hear it (Fixture.crash).
+    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+    const t = try f.newTarget(work_url, null);
+    defer testing.allocator.free(t);
+    const a = try attach(f.client, t);
+    defer testing.allocator.free(a);
+    try evaluateOn(f.client, a, "document.title", "work");
+    for ([_][2][]const u8{
+        .{ "Debugger.enable", "{}" },
+        .{ "Debugger.setBreakpointByUrl", "{\"lineNumber\":1,\"urlRegex\":\"^data:text/html,<title>work\",\"condition\":\"globalThis.heard = 'work ' + n, false\"}" },
+    }) |c| (try send(f.client, c[0], c[1], a)).deinit();
+    try evaluateOn(f.client, a, "work(1), globalThis.heard", "work 1");
+
+    _ = try f.crash(f.client, a, t, 1);
+    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
+    var log: Log = .{};
+    defer log.deinit();
+    try log.until(f.client, reload);
+    try evaluateOn(f.client, a, "document.title + ' ' + typeof work", "work function");
+    const heard = try evaluateString(f.client, a, "work(2), String(globalThis.heard)");
+    defer testing.allocator.free(heard);
+    try testing.expectEqualStrings("work 2", heard);
+}
+
 test "B2: while crashed, the browser answers from what it keeps - the window's bounds, a WebAuthn authenticator still there after the reload, Fetch's patterns still in force, and Page.close closes the crashed tab" {
     // Chrome 157 (result2-chrome-window.txt, result-chrome-flat-reload-
     // browser.txt): Browser.getWindowForTarget answers the window, the

@@ -210,3 +210,116 @@ fn notEnabledStaysQuiet() !void {
 test "a session that enabled nothing is taken up silently" {
     if (supported) try notEnabledStaysQuiet() else return error.SkipZigTest;
 }
+
+// ----------------------------------------------------------------------------
+// Breakpoints by URL (GitHub #900)
+// ----------------------------------------------------------------------------
+
+/// Three scripts of one function each, whose second line a breakpoint's
+/// condition speaks at: one found by its URL, one by a regular expression for
+/// it, one by its hash alone.
+const scripts = [_][]const u8{
+    "function byUrl(n) {\n  return n;\n}\n//# sourceURL=https://example.test/\u{e9}t\u{e9}.js",
+    "function byRegex(n) {\n  return n;\n}\n//# sourceURL=https://example.test/work-1.js",
+    "function byHash(n) {\n  return n;\n}",
+};
+
+/// The scripts are run, and their functions called: what the conditions said.
+fn heardIn(page: *Page, load: bool) ![]u8 {
+    if (load) for (scripts) |script| testing.allocator.free(try eval(page.realm, script));
+    return eval(page.realm, "globalThis.heard = []; byUrl(1); byRegex(2); byHash(3); heard.join()");
+}
+
+fn expectHeard(page: *Page, load: bool, expected: []const u8) !void {
+    const heard = try heardIn(page, load);
+    defer testing.allocator.free(heard);
+    try testing.expectEqualStrings(expected, heard);
+}
+
+/// Debugger.setBreakpointByUrl with `selector`, a member of its params: a
+/// breakpoint that speaks and lets the script go on.
+fn setBreakpoint(session: *engine.InspectorSession, id: u32, selector: []const u8, says: []const u8) !void {
+    var buffer: [512]u8 = undefined;
+    engine.inspectorDispatch(session, try std.fmt.bufPrint(&buffer, "{{\"id\":{d},\"method\":\"Debugger.setBreakpointByUrl\",\"params\":{{\"lineNumber\":1,{s},\"condition\":\"heard.push('{s} ' + n), false\"}}}}", .{ id, selector, says }));
+}
+
+/// The string member `name` of the first message with all of `needles`.
+fn memberOf(received: *const Received, needles: []const []const u8, name: []const u8) ![]const u8 {
+    try received.expectFound(needles);
+    const message = received.find(needles).?;
+    var buffer: [64]u8 = undefined;
+    const key = try std.fmt.bufPrint(&buffer, "\"{s}\":\"", .{name});
+    const start = (std.mem.indexOf(u8, message, key) orelse return error.NoSuchMember) + key.len;
+    return message[start..std.mem.indexOfScalarPos(u8, message, start, '"').?];
+}
+
+/// `session` ends, and one in `agent` takes up its state.
+fn takenUp(session: *engine.InspectorSession, agent: *engine.Agent, received: *Received) !*engine.InspectorSession {
+    const state = try engine.inspectorSessionState(session, testing.allocator);
+    defer testing.allocator.free(state);
+    engine.inspectorDisconnect(session);
+    received.clear();
+    return engine.inspectorConnectWithState(agent, 1, received.channel(), state);
+}
+
+fn breakpointsTakenUp() !void {
+    var received: Received = .{};
+    defer received.deinit();
+    var state: []u8 = &.{};
+    defer testing.allocator.free(state);
+    {
+        var first = try Page.make();
+        defer first.end();
+        const session = try engine.inspectorConnect(first.agent, 1, received.channel());
+        _ = try registerMain(&first);
+        engine.inspectorDispatch(session, "{\"id\":1,\"method\":\"Debugger.enable\"}");
+        received.clear();
+        testing.allocator.free(try eval(first.realm, scripts[2]));
+        var buffer: [128]u8 = undefined;
+        const hash = try std.fmt.bufPrint(&buffer, "\"scriptHash\":\"{s}\"", .{try memberOf(&received, &.{"Debugger.scriptParsed"}, "hash")});
+        const by_url = "\"url\":\"https://example.test/\u{e9}t\u{e9}.js\"";
+        try setBreakpoint(session, 2, by_url, "url \u{e9}");
+        try setBreakpoint(session, 3, "\"urlRegex\":\"^https://example\\\\.test/work-.*\"", "regex");
+        try setBreakpoint(session, 4, hash, "hash");
+        // Refused: there is one already.
+        try setBreakpoint(session, 5, by_url, "again");
+        try received.expectFound(&.{ "\"id\":5", "\"error\"" });
+        // One that goes again.
+        try setBreakpoint(session, 6, "\"url\":\"https://example.test/work-1.js\"", "removed");
+        var remove: [256]u8 = undefined;
+        engine.inspectorDispatch(session, try std.fmt.bufPrint(&remove, "{{\"id\":7,\"method\":\"Debugger.removeBreakpoint\",\"params\":{{\"breakpointId\":\"{s}\"}}}}", .{try memberOf(&received, &.{"\"id\":6"}, "breakpointId")}));
+        try received.expectFound(&.{ "\"id\":7", "\"result\"" });
+        state = try engine.inspectorSessionState(session, testing.allocator);
+        engine.inspectorDisconnect(session);
+    }
+    var second = try Page.make();
+    defer second.end();
+    received.clear();
+    _ = try registerMain(&second);
+    var session = try engine.inspectorConnectWithState(second.agent, 1, received.channel(), state);
+    try expectHeard(&second, true, "url \u{e9} 1,regex 2,hash 3");
+    // The client is told where each is, with the script and after it.
+    const id = try testing.allocator.dupe(u8, try memberOf(&received, &.{ "Debugger.scriptParsed", "\\u00e9t" }, "breakpointId"));
+    defer testing.allocator.free(id);
+    try received.expectFound(&.{ "Debugger.breakpointResolved", id, "\"lineNumber\":1" });
+
+    // Taken up once more, beside scripts that are there already.
+    session = try takenUp(session, second.agent, &received);
+    try received.expectFound(&.{ "Debugger.breakpointResolved", id });
+    try expectHeard(&second, false, "url \u{e9} 1,regex 2,hash 3");
+    // What the client removes, in whichever session, is gone; and all of them
+    // are when it disables its debugger.
+    var remove: [256]u8 = undefined;
+    engine.inspectorDispatch(session, try std.fmt.bufPrint(&remove, "{{\"id\":8,\"method\":\"Debugger.removeBreakpoint\",\"params\":{{\"breakpointId\":\"{s}\"}}}}", .{id}));
+    session = try takenUp(session, second.agent, &received);
+    try expectHeard(&second, false, "regex 2,hash 3");
+    engine.inspectorDispatch(session, "{\"id\":9,\"method\":\"Debugger.disable\"}");
+    engine.inspectorDispatch(session, "{\"id\":10,\"method\":\"Debugger.enable\"}");
+    session = try takenUp(session, second.agent, &received);
+    try expectHeard(&second, false, "");
+    engine.inspectorDisconnect(session);
+}
+
+test "#900: a session's breakpoints by URL are in its state, by URL, regular expression and hash: set again in the scripts that are there and in those that come, and those the client removed are not" {
+    if (supported) try breakpointsTakenUp() else return error.SkipZigTest;
+}
