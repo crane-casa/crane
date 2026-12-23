@@ -4868,7 +4868,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
-                            if (direct_members.answerListener(member, info)) return;
+                            if (direct_members.answerListener(Interface, member, info)) return;
                         } else if (comptime direct_members.dispatches(member)) {
                             if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
@@ -4903,9 +4903,11 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (!direct_members.declares(Interface, operation_name)) break :blk false;
                     if (!plain_but_for_a_list and !of_global) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
-                    // the call that passes it is not the member's. (A list of texts it writes is its result, and a maker of elements is
-                    // given the tag its name is.)
-                    if (!direct_members.writesTexts(@field(Interface, direct_members.declarationName(operation_name))) and !direct_members.makesElement(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))) and zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn").len != zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))).@"fn").len)
+                    // the call that passes it is not the member's. (A list of texts it writes is its result, a maker of elements is
+                    // given the tag its name is, and dispatchEvent its target's State and a bracket beside.)
+                    const member = @field(Interface, direct_members.declarationName(operation_name));
+                    const given_more = direct_members.writesTexts(member) or direct_members.makesElement(@TypeOf(member)) or direct_members.dispatches(member);
+                    if (!given_more and @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len != @typeInfo(@TypeOf(member)).@"fn".param_types.len)
                         @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member has a parameter for each argument of its operation");
                     break :blk true;
                 };

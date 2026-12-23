@@ -1792,7 +1792,7 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
 
 // ----------------------------------------------------------------------------
 // Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
-// #621): a node's listener added or removed by its type, its callback and its
+// #621): a target's listener added or removed by its type, its callback and its
 // options: none, a boolean, or a dictionary whose members the binding read of a
 // plain object of the page's, with no getter to run (GitHub #873). The
 // same steps as the operations': they run no script, make no wrapper and free
@@ -1802,9 +1802,16 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
 // listener there.
 // ----------------------------------------------------------------------------
 
-pub fn direct_addEventListener(node: *dom_module.NodeBase, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, options: *const dictionaries.AddEventListenerOptions) error{AskGeneric}!void {
-    const instance = node.instance();
-    const listeners: Listeners = .{ .place = .{ .node = node } };
+/// A direct member's target, a node or `dom.WithState(State)`, and where its listeners are: none kept for an object that never
+/// ran EventTarget's init, the generic callback's to make.
+inline fn directTarget(target: anytype) error{AskGeneric}!struct { *runtime.Instance, Listeners } {
+    if (comptime @TypeOf(target) == *dom_module.NodeBase) return .{ target.instance(), .{ .place = .{ .node = target } } };
+    const own = Own.ofState(target.state) orelse return error.AskGeneric;
+    return .{ @constCast(target.instance), .{ .place = .{ .own = @constCast(&own.listeners) } } };
+}
+
+pub fn direct_addEventListener(target: anytype, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, options: *const dictionaries.AddEventListenerOptions) error{AskGeneric}!void {
+    const instance, const listeners = try directTarget(target);
     if (listeners.current().watched()) return error.AskGeneric;
     // A host that hears of discouraged API use (DevTools, for as long as its session is open) is told of these alone.
     if (dom_module.performance_monitor.active(instance.ctx) != null and dom_module.performance_monitor.isScrollBlocking(@"type".bytes())) return error.AskGeneric;
@@ -1812,10 +1819,10 @@ pub fn direct_addEventListener(node: *dom_module.NodeBase, @"type": *dom_module.
     addAnEventListener(listeners, instance, @"type".bytes(), callback, flatOf(options)) catch return error.AskGeneric;
 }
 
-pub fn direct_removeEventListener(node: *dom_module.NodeBase, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, options: *const dictionaries.EventListenerOptions) error{AskGeneric}!void {
-    const listeners: Listeners = .{ .place = .{ .node = node } };
+pub fn direct_removeEventListener(target: anytype, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, options: *const dictionaries.EventListenerOptions) error{AskGeneric}!void {
+    const instance, const listeners = try directTarget(target);
     if (listeners.current().watched()) return error.AskGeneric;
-    removeAnEventListener(listeners, node.instance(), @"type".bytes(), callback, options.capture orelse false);
+    removeAnEventListener(listeners, instance, @"type".bytes(), callback, options.capture orelse false);
 }
 
 /// Operation: dispatchEvent
@@ -1842,13 +1849,14 @@ pub inline fn direct_dispatchEvent(target: *runtime.Instance, own: ?*const State
 /// `dispatchEventWithTrust` for script's event at a target that stands alone
 /// (`standsAlone`) and has no listener: what the event is left with, and
 /// nothing that runs script, makes an object or lets a node go - so it needs no
-/// bracket. Null, and nothing done, for any other. A page that builds on events
-/// sends most of them to nobody.
+/// bracket. Null, and nothing done, for any other, and for an event that holds
+/// the node it was sent at before. A page that builds on events sends most of
+/// them to nobody.
 inline fn dispatchUnheard(target: *runtime.Instance, own: *const State, event: dom_module.WithState(interfaces.Event.State)) ?bool {
     const listeners = Own.ofState(own) orelse return null;
     if (listeners.listeners.len() != 0) return null;
     const state = event_dispatch.ofState(event.state) orelse return null;
-    if (state.dispatch_flag or !state.initialized_flag or !standsAlone(target, state)) return null;
+    if (state.dispatch_flag or !state.initialized_flag or state.target_hold.hold.node != null or !standsAlone(target, state)) return null;
     state.is_trusted = false;
     state.target = target;
     state.finishDispatch(@constCast(event.instance), false);
