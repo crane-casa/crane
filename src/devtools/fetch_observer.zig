@@ -401,6 +401,7 @@ fn sessionsWith(side: *BrowserSide, tab: u64, comptime field: []const u8, out: [
 pub fn emitToTab(side: *BrowserSide, tab: u64, method: []const u8, params_json: []const u8) void {
     var buffer: [16]*PageSession = undefined;
     for (sessionsWith(side, tab, "Network", &buffer)) |s| {
+        if (s.isGone()) continue;
         const message = @import("json_rpc.zig").encodeRawEvent(s.link.allocator, method, params_json, s.link.sessionId()) catch continue;
         s.link.send(message);
     }

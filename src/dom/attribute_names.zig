@@ -292,6 +292,13 @@ pub const QualifiedName = struct {
     id: u32 = 0,
     /// One of the comptime records rather than a Browser's.
     is_static: bool = true,
+    /// A dynamic record's: the attribute is in no namespace, and ASCII lowercase
+    /// leaves its name as it is, so its id is the one a style sheet's name in
+    /// lower case has (dom.style invalidation.zig). A static record says nothing.
+    plain: bool = false,
+    /// A dynamic record's: it is one of its table's latest to lose its last
+    /// reference (`Table.rest`), whether or not it has some again.
+    rests: bool = false,
 
     /// Whether this name's namespace is `namespace_uri` and its local name
     /// is `local_name` (null matches only null): an attribute's identity in
@@ -520,6 +527,17 @@ pub const names = [_][]const u8{
     "movablelimits",               "accent",                          "accentunder",              "lspace",               "rspace",
     "fence",                       "separator",                       "minsize",                  "maxsize",              "columnspan",
     "rowspacing",                  "columnspacing",                   "notation",                 "encoding",
+
+    // CSS Shadow Parts 1: any element's.
+                "exportparts",
+    "part",
+
+    // Event handler content attributes that are neither a GlobalEventHandlers nor a WindowEventHandlers member: Element's
+    // own, a media element's, an SVG animation element's, and the body's of three other specifications. Trusted Types has
+    // data for each of them on any element (dom.trusted_types checks that none is missing here).
+                           "onbegin",                         "onencrypted",              "onend",                "onfullscreenchange",
+    "onfullscreenerror",           "ongamepadconnected",              "ongamepaddisconnected",    "onportalactivate",     "onrepeat",
+    "onwaitingforkey",
 };
 
 /// HTML "adjust foreign attributes": the names the parser puts in a
@@ -646,6 +664,8 @@ const Key = struct {
     local_name: []const u8,
 
     fn hash(self: Key) u64 {
+        // Nearly every name.
+        if (self.namespace_uri == null and self.prefix == null) return hash64(self.local_name);
         var hasher = std.hash.Wyhash.init(0);
         hashPart(&hasher, self.namespace_uri);
         hashPart(&hasher, self.prefix);
@@ -695,17 +715,35 @@ const KeyAdapter = struct {
 /// `.attribute_names` table, made on first use): one COUNTED record per
 /// distinct name no static table has that an attribute of the Browser names
 /// now (13-360 per real page against 545-19,124 attributes: nodedata-design
-/// A2), each with a dense id. WEAK: it holds no reference; a record's last
-/// release removes it, frees it and frees its slot for the next name. Its
-/// window agent's thread only, so no lock.
+/// A2), each with a dense id. WEAK: it holds no reference; a record nothing
+/// names is removed, freed, and its slot is the next name's - all but the
+/// last `most_resting`, which wait for the next that asks for them (`rest`).
+/// Its window agent's thread only, so no lock.
 pub const Table = struct {
     allocator: std.mem.Allocator,
     records: Map = .empty,
     ids: IdSlots(QualifiedName) = .{},
     /// When to drop the tombstones removals leave (infra.tombstones).
     tombstones: infra.tombstones.TombstoneGuard = .{},
+    /// Records made and freed so far, and one more: an answer of `find` is right as long as this stands still (`changesOf`).
+    /// 64 bits, never reset.
+    changes: u64 = 1,
+    /// The records that were last to lose their last reference, the latest at the end: each stays until as many others lost
+    /// theirs after it, so that a page that sets and removes one attribute again and again - `data-open`, `aria-busy` with a
+    /// prefix of its own - finds the name it had. Made and freed each time, its record was most of the pair's cost: two
+    /// blocks, three hashes (lane ins653, GitHub #653: 2,980 of 4,926 instructions). dom.attribute_values parks a value so,
+    /// and Gecko an atom nothing holds (nsDynamicAtom, xpcom/ds/nsAtom.h); Blink and WebKit free a name at its last
+    /// reference.
+    rest: [most_resting]*QualifiedName = undefined,
+    resting: usize = 0,
+    /// How many records nothing names now: each of them rests.
+    unnamed: usize = 0,
 
     const Map = std.HashMapUnmanaged(*const QualifiedName, void, RecordContext, 80);
+
+    /// How many names nothing names the table keeps: a few words of a page's own, for as long as it changes the attributes it
+    /// changed last.
+    pub const most_resting = 4;
 
     /// Below this many slots an emptied map keeps its storage.
     const kept_capacity = 64;
@@ -724,9 +762,9 @@ pub const Table = struct {
         self.ids.deinit(self.allocator);
     }
 
-    /// How many names the table holds.
+    /// How many names an attribute, or a holder, names now: not the ones that rest.
     pub fn count(self: *const Table) usize {
-        return self.records.count();
+        return self.records.count() - self.unnamed;
     }
 
     /// The record dynamic `id` names, checked: a freed slot, or (Debug) a
@@ -757,6 +795,7 @@ pub const Table = struct {
         const id = NameId.ofDynamic(slot, self.ids.generation(slot));
         name.id = @backingInt(id);
         self.records.putAssumeCapacityNoClobber(name, {});
+        self.changes += 1;
         return id;
     }
 
@@ -775,6 +814,7 @@ pub const Table = struct {
     pub fn retain(self: *Table, id: NameId) void {
         const name: *QualifiedName = @constCast(self.get(id));
         if (name.references == std.math.maxInt(u32)) @panic("an attribute name record's count overflowed");
+        if (name.references == 0) self.unnamed -= 1;
         name.references += 1;
     }
 
@@ -787,16 +827,46 @@ pub const Table = struct {
         return true;
     }
 
-    /// Drop one reference to dynamic `id`'s record; the last removes it from
-    /// the table, frees it and frees its slot, now.
+    /// Drop one reference to dynamic `id`'s record; with the last it rests,
+    /// and the one that has rested longest may go.
     pub fn release(self: *Table, id: NameId) void {
         const name: *QualifiedName = @constCast(self.get(id));
         if (name.references == 0) @panic("an attribute name record released more often than it was kept");
         name.references -= 1;
         if (name.references != 0) return;
+        self.unnamed += 1;
+        // The latest of them, asked for where it rested and let go of again.
+        if (self.resting != 0 and self.rest[self.resting - 1] == name) return;
+        self.takeToRest(name);
+    }
+
+    /// `name`, which nothing names now, is the latest that rests.
+    noinline fn takeToRest(self: *Table, name: *QualifiedName) void {
+        const at = if (name.rests)
+            std.mem.indexOfScalar(*QualifiedName, self.rest[0..self.resting], name).?
+        else if (self.resting == most_resting)
+            0
+        else
+            self.resting;
+        const goes: ?*QualifiedName = if (!name.rests and self.resting == most_resting) self.rest[0] else null;
+        if (at < self.resting) {
+            for (at + 1..self.resting) |later| self.rest[later - 1] = self.rest[later];
+        } else self.resting += 1;
+        self.rest[self.resting - 1] = name;
+        name.rests = true;
+        const oldest = goes orelse return;
+        oldest.rests = false;
+        if (oldest.references == 0) self.free(oldest);
+    }
+
+    /// A record nothing names, and that rests no more, goes from the table with its slot.
+    fn free(self: *Table, name: *QualifiedName) void {
+        const id: NameId = @fromBackingInt(@intCast(name.id));
         const removed = self.records.remove(name);
         if (debug_checks and !removed) @panic("a released attribute name record was not in its Browser's table");
         self.ids.give(id.slot());
+        self.changes += 1;
+        self.unnamed -= 1;
         destroy(self.allocator, name);
         self.afterRemove();
     }
@@ -857,6 +927,9 @@ fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]c
         .local_name = local,
         .references = 1,
         .is_static = false,
+        .plain = namespace_uri == null and prefix == null and for (local) |byte| {
+            if (std.ascii.isUpper(byte)) break false;
+        } else true,
     };
     return name;
 }
@@ -955,9 +1028,67 @@ pub fn tableOf(scope: *runtime.BrowserScope) ?*const Table {
     return scope.existingTable(.attribute_names, Table);
 }
 
+/// What a reader that keeps an answer of `find` compares: while it is the same, `find` answers the same. A page's names are
+/// made once and stay, so it seldom moves (lane sel667 round 6, GitHub #689).
+pub inline fn changesOf(scope: *runtime.BrowserScope) u64 {
+    return if (tableOf(scope)) |table| table.changes else 0;
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
+
+test "the count of changes moves with a record made or freed, and with nothing else" {
+    var table: Table = .init(std.testing.allocator);
+    defer table.deinit();
+    const none = table.changes;
+    const id = try table.intern(null, null, "data-one");
+    const one = table.changes;
+    try std.testing.expect(one != none);
+    _ = try table.intern(null, null, "data-one");
+    try std.testing.expectEqual(id, table.find(null, null, "data-one").?);
+    table.release(id);
+    try std.testing.expectEqual(one, table.changes);
+    // It rests, and is found there again.
+    table.release(id);
+    try std.testing.expectEqual(one, table.changes);
+    try std.testing.expectEqual(id, try table.intern(null, null, "data-one"));
+    try std.testing.expectEqual(one, table.changes);
+}
+
+test "a name that nothing names stays while it is one of the last four, and the oldest goes for a fifth" {
+    var table: Table = .init(std.testing.allocator);
+    defer table.deinit();
+    const texts = [_][]const u8{ "data-a", "data-b", "data-c", "data-d", "data-e" };
+    var ids: [texts.len]NameId = undefined;
+    for (&ids, texts) |*id, text| id.* = try table.intern(null, null, text);
+    // One that is named rests nowhere, whatever comes and goes.
+    const kept = try table.intern(null, null, "data-kept");
+    for (ids[0..Table.most_resting]) |id| table.release(id);
+    try std.testing.expectEqual(2, table.count());
+    for (ids[0..Table.most_resting], texts[0..Table.most_resting]) |id, text| try std.testing.expectEqual(id, table.find(null, null, text).?);
+    // The oldest is asked for and let go of: now it is the latest, and the second is the oldest.
+    try std.testing.expectEqual(ids[0], try table.intern(null, null, "data-a"));
+    try std.testing.expectEqual(3, table.count());
+    table.release(ids[0]);
+    const made_and_freed = table.changes;
+    table.release(ids[4]);
+    try std.testing.expectEqual(made_and_freed + 1, table.changes);
+    try std.testing.expectEqual(null, table.find(null, null, "data-b"));
+    for ([_]usize{ 0, 2, 3, 4 }) |i| try std.testing.expectEqual(ids[i], table.find(null, null, texts[i]).?);
+    // One of them that has a user again when its turn comes stays, as any name with one.
+    try std.testing.expectEqual(ids[2], try table.intern(null, null, "data-c"));
+    for ([_][]const u8{ "data-f", "data-g", "data-h", "data-i" }) |text| table.release(try table.intern(null, null, text));
+    try std.testing.expectEqual(ids[2], table.find(null, null, "data-c").?);
+    try std.testing.expectEqual(null, table.find(null, null, "data-e"));
+    try std.testing.expectEqual(2, table.count());
+    // Every record is one or the other: the two that are named and four at rest.
+    try std.testing.expectEqual(2 + Table.most_resting, table.records.count());
+    table.release(ids[2]);
+    table.release(kept);
+    try std.testing.expectEqual(0, table.count());
+    try std.testing.expectEqual(Table.most_resting, table.records.count());
+}
 
 test "the perfect hash finds every static name with ONE compare, and a miss with at most one" {
     var compares: usize = 0;
@@ -1018,7 +1149,11 @@ test "a dynamic name is one counted record with a dense id, freed and its slot r
     release(&scope, a);
     release(&scope, a);
     try std.testing.expectEqual(@as(usize, 1), table.count());
-    // The freed slot is the next name's.
+    // It is freed when as many others went after it as rest, and its slot is the next name's.
+    var others: [Table.most_resting]NameId = undefined;
+    for (&others, [_][]const u8{ "data-1", "data-2", "data-3", "data-4" }) |*id, text| id.* = try intern(&scope, null, null, text);
+    for (others) |id| release(&scope, id);
+    try std.testing.expectEqual(@as(usize, 1), table.count());
     const b = try intern(&scope, null, null, "data-b");
     try std.testing.expectEqual(a.slot(), b.slot());
     if (debug_checks) try std.testing.expect(a != b);
@@ -1040,8 +1175,8 @@ test "names that come and go keep the table small" {
         release(&scope, live[at]);
         live[at] = try intern(&scope, null, null, try std.fmt.bufPrint(&buffer, "data-{d}", .{i}));
     }
-    // Ids stay dense: the slots never outgrow the names alive at once.
-    try std.testing.expectEqual(@as(usize, 100), table.ids.len());
+    // Ids stay dense: the slots never outgrow the names alive at once, and the few that rest.
+    try std.testing.expectEqual(@as(usize, 100 + Table.most_resting), table.ids.len());
     try std.testing.expect(table.records.capacity() <= 256);
     for (live) |id| release(&scope, id);
     try std.testing.expectEqual(@as(usize, 0), table.count());

@@ -125,8 +125,28 @@ pub fn direct_childElementCount(node: *const NodeBase) u32 {
 }
 
 /// A selector that does not parse is the generic callback's, which throws the SyntaxError.
-pub fn direct_querySelector(node: *const NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const NodeBase {
-    return dom.selector_matching.querySelectorText(node, selectors) catch error.AskGeneric;
+pub fn direct_querySelector(node: *const NodeBase, selectors: *dom.CallText) error{AskGeneric}!?*const NodeBase {
+    const found = dom.selector_matching.querySelectorText(node, selectors);
+    if (found == .ask) return error.AskGeneric;
+    return found.node();
+}
+
+// ... and writers of the tree (lane ins653, GitHub #653): the call with one argument, a node, which "converting nodes into
+// a node" leaves as it is, where nobody is told of the change (dom.mutation asks).
+
+/// `append(node)`.
+pub fn direct_append(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
+    try dom.mutation.insertDirectly(other, node, null);
+}
+
+/// `prepend(node)`.
+pub fn direct_prepend(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
+    try dom.mutation.insertDirectly(other, node, node.firstChild());
+}
+
+/// `replaceChildren(node)` and `replaceChildren()`, of one child or none.
+pub fn direct_replaceChildren(node: *NodeBase, other: ?*NodeBase) error{AskGeneric}!void {
+    try dom.mutation.replaceAllDirectly(other, node);
 }
 
 /// Create an HTMLCollection of child elements

@@ -190,7 +190,7 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -414,12 +414,10 @@ fn radioValueMissing(instance: *runtime.Instance) bool {
     // An empty name has no group (Blink RadioInputType::ValueMissing).
     const name = groupName(instance) orelse return false;
     defer instance.ctx.allocator.free(name);
-    const owner = form_associated.formOwner(instance);
-    const root = form_associated.rootOf(instance);
     var required = false;
-    var node: ?*runtime.Instance = root;
-    while (node) |member| : (node = form_associated.nextInTree(member, root, false)) {
-        if (member != instance and !inSameGroup(instance, name, owner, member)) continue;
+    var owned = form_associated.ownedAs(instance);
+    while (owned.next()) |member| {
+        if (member != instance and !isRadioNamed(member, name)) continue;
         if (getInternal(member)) |state| if (state.checkedness) return false;
         required = required or hasAttribute(member, "required");
     }
@@ -507,7 +505,7 @@ fn styleStateCreated(instance: *runtime.Instance) void {
 pub fn installHooks() void {
     dom.style.hooks.install(.{ .input_style_state_created = &styleStateCreated });
     // The steps other code runs on inputs.
-    dom.attribute_change_steps.install("input", &attributeChangeSteps);
+    dom.attribute_change_steps.install("input", InternalState.node_steps.attribute_changed.?);
     dom.activation.install(.{
         .has = &hasActivationBehavior,
         .run = &runActivationBehavior,
@@ -521,7 +519,6 @@ pub fn installHooks() void {
     // (dom.orphan_states, lane orphanleak). Its validity object, made only
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Registry);
-    dom.adopting_steps.install(&imageAdoptingSteps);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 
@@ -605,23 +602,19 @@ fn isInput(instance: *runtime.Instance) bool {
 // Attribute change steps, insertion steps and the type change steps
 // ============================================================================
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { type, src, multiple, alpha, colorspace, checked, name, form };
+
 /// dom.attribute_change_steps for input elements.
-fn attributeChangeSteps(
-    instance: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    if (namespace != null) return;
+fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(instance) orelse return;
-    if (std.mem.eql(u8, local_name, "type")) {
+    if (name == .type) {
         const previous = InputType.fromAttribute(old_value);
         const now = InputType.fromAttribute(value);
         if (previous != now) typeChangeSteps(instance, previous, now);
-    } else if (std.mem.eql(u8, local_name, "src")) {
+    } else if (name == .src) {
         if (typeOf(instance) == .image) updateImageResource(instance, value, true);
-    } else if (std.mem.eql(u8, local_name, "multiple")) {
+    } else if (name == .multiple) {
         // HTML 4.10.5.1.5: setting or removing multiple runs the Email
         // state's value sanitization algorithm. A clean value is derived
         // from its attribute; an assigned value must be updated here.
@@ -631,7 +624,7 @@ fn attributeChangeSteps(
             defer sanitized.deinit(internal.allocator);
             internal.setValue(sanitized.asSlice()) catch {};
         }
-    } else if (std.mem.eql(u8, local_name, "alpha") or std.mem.eql(u8, local_name, "colorspace")) {
+    } else if (name == .alpha or name == .colorspace) {
         // Color state: update a color well control color on either attribute
         // change. Clean values still reparse their value attribute on read.
         if (typeOf(instance) != .color) return;
@@ -640,7 +633,7 @@ fn attributeChangeSteps(
             defer sanitized.deinit(internal.allocator);
             internal.setValue(sanitized.asSlice()) catch {};
         }
-    } else if (std.mem.eql(u8, local_name, "checked")) {
+    } else if (name == .checked) {
         // "When the checked content attribute is added, if the control does
         // not have dirty checkedness, the user agent must set the checkedness
         // of the element to true; when the checked content attribute is
@@ -649,10 +642,10 @@ fn attributeChangeSteps(
         if (internal.dirty_checkedness) return;
         if ((old_value == null) == (value == null)) return;
         setCheckedness(instance, value != null);
-    } else if (std.mem.eql(u8, local_name, "name")) {
+    } else if (name == .name) {
         // The radio button group rule: the name changed.
         if (internal.checkedness and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
-    } else if (std.mem.eql(u8, local_name, "form")) {
+    } else if (name == .form) {
         // The radio button group rule: "the element's form owner changes" -
         // setting, changing or removing the form attribute resets the form
         // owner (4.10.18.3). The owner is computed when read
@@ -869,12 +862,17 @@ fn groupName(instance: *runtime.Instance) ?[]u8 {
 /// the same tree, with the same form owner (or none for both) and the same
 /// non-empty name.
 fn inSameGroup(instance: *runtime.Instance, name: []const u8, owner: ?*runtime.Instance, other: *runtime.Instance) bool {
-    if (other == instance or !form_associated.isInput(other)) return false;
-    if (typeOf(other) != .radio) return false;
-    const other_name = groupName(other) orelse return false;
-    defer other.ctx.allocator.free(other_name);
-    if (!std.mem.eql(u8, name, other_name)) return false;
-    return form_associated.formOwner(other) == owner;
+    return other != instance and isRadioNamed(other, name) and form_associated.formOwner(other) == owner;
+}
+
+/// Whether `other` is a radio button named `name`, which is not empty: in the group of one so named if they have one tree and
+/// one form owner, or none.
+fn isRadioNamed(other: *runtime.Instance, name: []const u8) bool {
+    if (!form_associated.isInput(other)) return false;
+    // Its name is asked first: a group is few of a form's controls.
+    const data = dom.element_data.of(other) orelse return false;
+    if (!std.mem.eql(u8, name, dom.element_data.getAttributeValue(data, "name", null))) return false;
+    return typeOf(other) == .radio;
 }
 
 /// "The checkedness state of all the other elements in the same radio
@@ -882,11 +880,9 @@ fn inSameGroup(instance: *runtime.Instance, name: []const u8, owner: ?*runtime.I
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
     const name = groupName(instance) orelse return;
     defer instance.ctx.allocator.free(name);
-    const owner = form_associated.formOwner(instance);
-    const root = form_associated.rootOf(instance);
-    var node: ?*runtime.Instance = root;
-    while (node) |n| : (node = form_associated.nextInTree(n, root, false)) {
-        if (!inSameGroup(instance, name, owner, n)) continue;
+    var owned = form_associated.ownedAs(instance);
+    while (owned.next()) |n| {
+        if (n == instance or !isRadioNamed(n, name)) continue;
         if (getInternal(n)) |other| other.checkedness = false;
     }
 }
@@ -895,11 +891,9 @@ fn uncheckOthersInGroup(instance: *runtime.Instance) void {
 fn checkedInGroup(instance: *runtime.Instance) ?*runtime.Instance {
     const name = groupName(instance) orelse return null;
     defer instance.ctx.allocator.free(name);
-    const owner = form_associated.formOwner(instance);
-    const root = form_associated.rootOf(instance);
-    var node: ?*runtime.Instance = root;
-    while (node) |n| : (node = form_associated.nextInTree(n, root, false)) {
-        if (!inSameGroup(instance, name, owner, n)) continue;
+    var owned = form_associated.ownedAs(instance);
+    while (owned.next()) |n| {
+        if (n == instance or !isRadioNamed(n, name)) continue;
         if (getInternal(n)) |other| {
             if (other.checkedness) return n;
         }

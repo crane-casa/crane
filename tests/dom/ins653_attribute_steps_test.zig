@@ -135,7 +135,16 @@ test "the types with attribute change steps declare them, and the types the tree
     }) |Interface| {
         errdefer std.debug.print("{s} declares no attribute change steps\n", .{@typeName(Interface)});
         const declared: *const dom.node_steps.Steps = @ptrCast(@alignCast(Interface.vtable.node_steps orelse return error.NoSteps));
-        try testing.expect(declared.attribute_changed != null);
+        const own = declared.attribute_changed orelse return error.NoSteps;
+        // Each says which attributes they are for; the animation elements' are for every one, by its text. The
+        // attributes a page writes most are none of any other's: such a change calls nothing for the type.
+        const all = std.mem.startsWith(u8, @typeName(Interface), @typeName(interfaces.SVGSetElement)) or
+            std.mem.indexOf(u8, @typeName(Interface), "SVGAnimate") != null;
+        try testing.expectEqual(all, own.names == null);
+        inline for (.{ "class", "title", "style", "role", "tabindex", "slot", "hidden", "lang" }) |name| {
+            try testing.expectEqual(all, own.takes(.inNoNamespace(names.comptimeLocalId(name))));
+        }
+        try testing.expectEqual(all, own.takes(.inNoNamespace(@fromBackingInt(1 << 31))));
     }
     inline for (.{
         interfaces.HTMLDivElement,    interfaces.HTMLSpanElement,      interfaces.HTMLLIElement,
@@ -319,8 +328,8 @@ test "the element type's own steps run last, and what they did to the element st
     steps.installForAttribute(html, "id", .{ .change = &Order.first });
     steps.installForAttribute(html, "id", .{ .change = &Order.second });
     // A type of the test's own: a div whose vtable declares the step, as the search is told.
-    steps.install("div", &Order.ownType);
-    const own: dom.node_steps.Steps = .{ .attribute_changed = &Order.ownType };
+    steps.install("div", .ofEvery(Order.ownType));
+    const own: dom.node_steps.Steps = .{ .attribute_changed = .ofEvery(Order.ownType) };
     const div = try page.add(html, "div");
     var vtable = div.vtable.*;
     vtable.node_steps = &own;
@@ -350,4 +359,64 @@ test "the element type's own steps run last, and what they did to the element st
     try testing.expect((try interfaces.Document.call_getElementById(other, str("b"))) == null);
     try testing.expect((try interfaces.Node.get_ownerDocument(div)) == other);
     try testing.expect(dom.instance_bridge.getNodeBase(div).?.is_connected);
+}
+
+/// A type of the tests' own, whose steps are for two attributes.
+const Two = struct {
+    const Name = enum { open, @"http-equiv" };
+    var heard: [8]struct { name: Name, old: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8 = null } = undefined;
+    var len: usize = 0;
+
+    fn plain(_: Node, name: Name, old: ?[]const u8, value: ?[]const u8) void {
+        heard[len] = .{ .name = name, .old = old, .value = value };
+        len += 1;
+    }
+    fn anywhere(_: Node, name: Name, old: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+        heard[len] = .{ .name = name, .old = old, .value = value, .namespace = namespace };
+        len += 1;
+    }
+};
+
+test "a type's steps are given the attributes they name, by the tag, and are not called for any other" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const override = steps.overrideForTest();
+    defer override.restore();
+    const html = infra.namespaces.HTML_NAMESPACE;
+    const svg = "http://www.w3.org/2000/svg";
+    // An HTML type's, and one of an SVG type, whose steps are given an attribute in a namespace too.
+    inline for (.{ .{ html, "div", steps.TypeSteps.of(Two.Name, Two.plain) }, .{ svg, "g", steps.TypeSteps.inAnyNamespace(Two.Name, Two.anywhere) } }) |case| {
+        const uri, const local_name, const type_steps = case;
+        const is_svg = comptime std.mem.eql(u8, uri, svg);
+        if (is_svg) steps.installForSvgElement(local_name, type_steps) else steps.install(local_name, type_steps);
+        const own: dom.node_steps.Steps = .{ .attribute_changed = type_steps };
+        const element = try page.add(uri, local_name);
+        var vtable = element.vtable.*;
+        vtable.node_steps = &own;
+        const real = element.vtable;
+        element.vtable = &vtable;
+        defer element.vtable = real;
+        Two.len = 0;
+
+        try set(element, "open", "a");
+        try set(element, "http-equiv", "b");
+        // A static name that is not theirs, and one that is no static name.
+        try set(element, "class", "c");
+        try set(element, "data-open", "d");
+        try testing.expectEqual(@as(usize, 2), Two.len);
+        try testing.expectEqual(Two.Name.open, Two.heard[0].name);
+        try testing.expect(Two.heard[0].old == null);
+        try testing.expectEqualStrings("a", Two.heard[0].value.?);
+        try testing.expectEqual(Two.Name.@"http-equiv", Two.heard[1].name);
+
+        // "open" in a namespace: another attribute, which only the SVG type's hear of.
+        try setNS(element, "urn:x", "p:open", "e");
+        try testing.expectEqual(@as(usize, if (is_svg) 3 else 2), Two.len);
+        if (is_svg) try testing.expectEqualStrings("urn:x", Two.heard[2].namespace.?);
+        Two.len = 0;
+        try set(element, "open", "f");
+        try testing.expectEqual(@as(usize, 1), Two.len);
+        try testing.expectEqualStrings("a", Two.heard[0].old.?);
+    }
 }

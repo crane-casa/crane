@@ -501,11 +501,23 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     const state = (layer.ofElement(element, false) catch null) orelse return false;
     // HTML removal steps: hide without events or focus restoration, and remove
     // any pending top-layer removal immediately (Position 4 §3.3).
-    if (state.find(element) != null) hide(element, false, false, false, null, false) catch {};
-    if (state.findKind(element, true) != null) hide(element, false, false, false, null, true) catch {};
+    var acted = false;
+    if (state.find(element) != null) {
+        hide(element, false, false, false, null, false) catch {};
+        acted = true;
+    }
+    if (state.findKind(element, true) != null) {
+        hide(element, false, false, false, null, true) catch {};
+        acted = true;
+    }
+    const entries = state.entries.items.len;
     state.removePendingRemovalsFor(element, true);
-    if (state.pointerdown_target.get() == element) state.setPointerdownTarget(null);
-    return true;
+    if (state.entries.items.len != entries) acted = true;
+    if (state.pointerdown_target.get() == element) {
+        state.setPointerdownTarget(null);
+        acted = true;
+    }
+    return acted;
 }
 
 /// togglePopover(options)'s steps, given what its `(TogglePopoverOptions or

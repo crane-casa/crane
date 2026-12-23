@@ -1,0 +1,411 @@
+//! The storage of dead objects of one type, kept for the next ones of it (runtime.DeadStorage; GitHub #650).
+//!
+//! A block that waits is no object, no garbage and no free memory of the heap's: so what a freed block promises has to be
+//! promised for it here. What this file pins:
+//! - to whoever still names it, it is freed: its slot reads dead, its words and its State read as a freed block's, in a
+//!   heap that zeroes and in one that poisons; no walk and no count knows it;
+//! - a free of it is a double free and is named one; a write into it is found when it is issued;
+//! - it is not issued while it is young: the newest are never, however often one is asked for; past that a draw says
+//!   which run of them goes, and its nodes go one after another;
+//! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point;
+//! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
+//!   safe point in eight at most.
+
+const std = @import("std");
+const runtime = @import("runtime");
+const testing = std.testing;
+const BrowserScope = runtime.BrowserScope;
+const SlabAllocator = runtime.SlabAllocator;
+const DeadStorage = runtime.DeadStorage;
+const heap = runtime.heap;
+
+const ElementInternal = struct {
+    pub const counted_node = true;
+    pub const heap_kind: heap.NodeKind = .element;
+    words: [14]u64 = @splat(0),
+};
+const State = struct { _embedded: ElementInternal };
+
+const no_methods = .{};
+const vtable: runtime.VTable = .{
+    .name = "Node650Dead",
+    .deinit = null,
+    .methods_ptr = &no_methods,
+    .counted = &runtime.lifetime.node,
+    .state_size = @sizeOf(State),
+    .state_align = @alignOf(State),
+};
+
+const Case = struct {
+    scope: BrowserScope,
+    engine: *heap.Engine,
+    dead: DeadStorage,
+
+    fn start(self: *Case, config: heap.Config) !void {
+        self.scope = BrowserScope.init(testing.allocator);
+        errdefer self.scope.deinit();
+        self.engine = try self.scope.heapEngine();
+        self.engine.configureForTest(config);
+        self.engine.checks = .report;
+        self.dead = .init(testing.allocator, &self.scope.slab, &vtable);
+    }
+
+    fn end(self: *Case) void {
+        self.dead.letGo();
+        self.scope.deinit();
+    }
+
+    fn live(self: *Case) usize {
+        return self.scope.slab.stats().currently_allocated;
+    }
+
+    /// `n` objects, each asked of the storage first, as its maker does. How many came from it.
+    fn make(self: *Case, into: []*runtime.Instance) !usize {
+        var again: usize = 0;
+        for (into) |*inst| {
+            if (self.dead.take(State)) |taken| {
+                inst.* = taken;
+                again += 1;
+            } else inst.* = try self.scope.slab.allocWithState(&vtable, State);
+            const state: *State = @ptrCast(@alignCast(inst.*.state));
+            try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), 0));
+            try testing.expect(inst.*.vtable == &vtable and SlabAllocator.generationOf(inst.*) != SlabAllocator.dead_generation and SlabAllocator.lifecycleBitsOf(inst.*) == 0);
+            state._embedded.words = @splat(@intFromPtr(inst.*));
+        }
+        return again;
+    }
+
+    /// The safe point where all of `dead` are freed. How many stayed.
+    fn free(self: *Case, dead: []const *runtime.Instance) usize {
+        self.dead.open(dead.len);
+        for (dead) |inst| {
+            SlabAllocator.markTornDown(inst);
+            if (!self.dead.keep(inst)) SlabAllocator.freeTornDown(&.{inst});
+        }
+        self.dead.close();
+        return self.dead.waiting();
+    }
+};
+
+const plenty = 4000;
+
+test "node650: storage that waits is freed for whoever still names it, and is no object to a walk or a count" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        const before = case.live();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        const one = made[plenty - 1];
+        const state: *const State = @ptrCast(@alignCast(one.state));
+        const generation = SlabAllocator.generationOf(one);
+        try testing.expectEqual(@as(usize, plenty), case.free(&made));
+
+        // What a freed block reads: zero, or the bug-finding builds' poison (heap.Fill).
+        const fill: u8 = if (config.fill == .zero) 0 else 0xdd;
+        try testing.expect(SlabAllocator.isResting(one) and generation != SlabAllocator.dead_generation);
+        try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(one));
+        try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), fill));
+        try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(one), fill));
+        try testing.expectEqual(before, case.live());
+        var walk = case.scope.slab.iterateLive();
+        while (walk.next()) |inst| try testing.expect(!SlabAllocator.isResting(inst));
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
+test "node650: a free of storage that waits is a double free, and it still waits" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    var made: [plenty]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    const stays = case.free(&made);
+    try testing.expectEqual(@as(usize, plenty), stays);
+    for ([_]*runtime.Instance{ made[0], made[plenty - 1] }) |inst| {
+        SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        try testing.expectEqual(heap.Violation.double_free, case.engine.takeViolation().?);
+        case.scope.slab.free(inst);
+        try testing.expectEqual(heap.Violation.double_free, case.engine.takeViolation().?);
+        try testing.expect(SlabAllocator.isResting(inst));
+    }
+    try testing.expectEqual(stays, case.dead.waiting());
+}
+
+test "node650: a write into storage that waits is found when it is issued, and the object is zero all the same" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        const states: [2]*State = .{ @ptrCast(@alignCast(made[0].state)), @ptrCast(@alignCast(made[1].state)) };
+        _ = case.free(&made);
+        states[0]._embedded.words[9] = 0x1234;
+        @as(*usize, @ptrCast(made[1])).* = 0x5678;
+        var caught: usize = 0;
+        var more: [plenty]*runtime.Instance = undefined;
+        for (0..plenty) |i| {
+            _ = try case.make(more[i..][0..1]);
+            if (case.engine.takeViolation()) |violation| {
+                try testing.expectEqual(heap.Violation.write_after_free, violation);
+                try testing.expect(more[i] == made[0] or more[i] == made[1]);
+                caught += 1;
+            }
+        }
+        // The first two freed are the oldest: past their least age they go among the others.
+        try testing.expectEqual(@as(usize, 2), caught);
+        _ = case.free(&more);
+    }
+}
+
+test "node650: the newest are never issued, and past their least age a draw says which run of them goes" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    const young = case.dead.leastAge();
+    try testing.expect(young >= 512 and young * (@sizeOf(State) + SlabAllocator.slot_bytes) >= 128 * 1024 - 256);
+
+    var made: [plenty]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    _ = case.free(&made);
+    var place: std.AutoHashMapUnmanaged(usize, usize) = .empty;
+    defer place.deinit(testing.allocator);
+    for (made, 0..) |inst, i| try place.put(testing.allocator, @intFromPtr(inst), i);
+
+    var more: [plenty + 100]*runtime.Instance = undefined;
+    const run = DeadStorage.run_length;
+    const runs = (plenty - young) / run;
+    const again = runs * run;
+    try testing.expectEqual(@as(usize, again), try case.make(&more));
+    var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
+    defer seen.deinit(testing.allocator);
+    var falls: usize = 0;
+    for (more[0..again], 0..) |inst, i| {
+        // Each once, and none of the newest.
+        try testing.expect(!(try seen.getOrPut(testing.allocator, @intFromPtr(inst))).found_existing);
+        const at = place.get(@intFromPtr(inst)).?;
+        try testing.expect(at < plenty - young);
+        if (i == 0) continue;
+        const before = place.get(@intFromPtr(more[i - 1])).?;
+        // Those that died one after another, one after another.
+        if (i % run != 0) try testing.expectEqual(before - 1, at) else if (before > at) falls += 1;
+    }
+    // In order of their deaths, or in the reverse of it, every step from a run to the next would go one way.
+    const steps = runs - 1;
+    try testing.expect(falls > steps / 4 and falls < steps * 3 / 4);
+    // Nor do the heap's own fresh blocks come from what waits.
+    for (more[again..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
+}
+
+/// Of a thousand neighbours among `made`, how many are side by side in memory: on one page or on two that meet.
+fn sideBySide(made: []const *runtime.Instance) usize {
+    const page = 4096;
+    var near: usize = 0;
+    for (made[1..], made[0 .. made.len - 1]) |one, before| {
+        near += @intFromBool(@max(@intFromPtr(one), @intFromPtr(before)) - @min(@intFromPtr(one), @intFromPtr(before)) < page);
+    }
+    return near * 1000 / (made.len - 1);
+}
+
+test "node650: objects that died in no order leave storage that is issued side by side" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        // V8 finds a collection's dead a block of handles at a time, and what a page keeps is between them.
+        var prng: std.Random.DefaultPrng = .init(650);
+        prng.random().shuffle(*runtime.Instance, &made);
+        for (0..24) |_| {
+            _ = case.free(&made);
+            const again = try case.make(&made);
+            try testing.expect(again >= plenty - case.dead.leastAge() - DeadStorage.run_length);
+            try testing.expect(sideBySide(made[0..again]) >= 800);
+        }
+        _ = case.free(&made);
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
+test "node650: storage is put in order one safe point in eight at most" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    var made: [plenty]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    var prng: std.Random.DefaultPrng = .init(650);
+    var in_order: usize = 0;
+    for (0..32) |_| {
+        prng.random().shuffle(*runtime.Instance, &made);
+        _ = case.free(&made);
+        const again = try case.make(&made);
+        in_order += @intFromBool(sideBySide(made[0..again]) >= 800);
+    }
+    try testing.expectEqual(@as(usize, 4), in_order);
+    _ = case.free(&made);
+    try testing.expectEqual(null, case.engine.takeViolation());
+}
+
+test "node650: what is left of each run when the storage goes, the one under way and the one drawn after it among them, goes once" {
+    // Up to a run and a half taken, with and without older runs a draw is not among yet.
+    for ([_]usize{ 0, 1, 15, 16, 17, 40 }) |taken| for ([_]usize{ 1000, 1100, plenty }) |many| {
+        var case: Case = undefined;
+        try case.start(heap.Config.debug_default);
+        defer case.end();
+        const before = case.live();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(made[0..many]);
+        const waiting = case.free(made[0..many]);
+        try testing.expectEqual(if (many <= case.dead.leastAge()) 0 else many, waiting);
+        const again = try case.make(made[0..taken]);
+        try testing.expectEqual(waiting - again, case.dead.waiting());
+        case.dead.letGo();
+        try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+        try testing.expectEqual(before + taken, case.live());
+        for (made[0..taken]) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    };
+}
+
+test "node650: one after another with a keeper, dead objects stay as one by one" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        case.dead.open(made.len);
+        var keeper = case.dead.keeper();
+        try testing.expectEqual(@as(u32, plenty), keeper.room);
+        for (made[0..3000]) |inst| {
+            SlabAllocator.markTornDown(inst);
+            keeper.keep(@alignCast(inst));
+        }
+        case.dead.kept(keeper);
+        for (made[3000..]) |inst| {
+            SlabAllocator.markTornDown(inst);
+            try testing.expect(case.dead.keep(inst));
+        }
+        case.dead.close();
+        try testing.expectEqual(@as(usize, plenty), case.dead.waiting());
+        for (made) |inst| try testing.expect(SlabAllocator.isResting(inst));
+        var more: [plenty]*runtime.Instance = undefined;
+        try testing.expect(try case.make(&more) >= plenty - case.dead.leastAge() - DeadStorage.run_length);
+        try testing.expectEqual(null, case.engine.takeViolation());
+        _ = case.free(&more);
+    }
+}
+
+test "node650: no more stay than were made, none that would all be too young, and what nobody took goes at the next safe point" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    const young = case.dead.leastAge();
+    const before = case.live();
+    var others: [plenty]*runtime.Instance = undefined;
+    for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
+
+    // Two thousand made, four thousand dead.
+    var made: [2000]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    try testing.expectEqual(@as(usize, 2000), case.free(&others));
+    // Nothing made since: they go, and so do the next dead.
+    try testing.expectEqual(@as(usize, 0), case.free(&made));
+    try testing.expectEqual(before, case.live());
+
+    // Fewer than the least age: the heap's at once.
+    var few: [512]*runtime.Instance = undefined;
+    try testing.expect(few.len <= young);
+    _ = try case.make(&few);
+    try testing.expectEqual(@as(usize, 0), case.free(&few));
+
+    // Let go of, all of it.
+    _ = try case.make(&made);
+    _ = try case.make(&others);
+    try testing.expectEqual(@as(usize, plenty), case.free(&others));
+    case.dead.letGo();
+    try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+    try testing.expectEqual(null, case.dead.take(State));
+    _ = case.free(&made);
+    try testing.expectEqual(before, case.live());
+    try testing.expectEqual(null, case.engine.takeViolation());
+}
+
+test "node650: a safe point has to do with the storage whose maker made an object since the last one, or that keeps some, and with no other" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    const before = case.live();
+    var busy: DeadStorage.Busy = .{};
+    var others: [3]DeadStorage = undefined;
+    for (&others) |*one| {
+        one.* = .init(testing.allocator, &case.scope.slab, &vtable);
+        one.busy = &busy;
+    }
+    defer for (&others) |*one| one.letGo();
+    case.dead.busy = &busy;
+    try testing.expectEqual(null, busy.first);
+
+    // One maker makes some, and they die: its storage is opened, keeps them, and is asked again.
+    var made: [1500]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    try testing.expectEqual(null, case.dead.next_busy);
+    busy.open(made.len);
+    for (made) |inst| {
+        SlabAllocator.markTornDown(inst);
+        try testing.expect(case.dead.keep(inst));
+    }
+    busy.close();
+    try testing.expectEqual(made.len, case.dead.waiting());
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    // Nobody took one: they go at the next, which has nothing more to do with it.
+    busy.open(10);
+    busy.close();
+    try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+    try testing.expectEqual(null, busy.first);
+    try testing.expectEqual(before, case.live());
+
+    // Each is there once, whatever order they come and go in.
+    for ([_]usize{ 0, 1, 2, 1 }) |i| try testing.expectEqual(null, others[i].take(State));
+    _ = try case.make(&made);
+    var listed: usize = 0;
+    var at = busy.first;
+    while (at) |one| : (at = one.next_busy) listed += 1;
+    try testing.expectEqual(@as(usize, 4), listed);
+    others[1].letGo();
+    others[0].letGo();
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    try testing.expectEqual(@as(?*DeadStorage, &others[2]), case.dead.next_busy);
+    try testing.expectEqual(null, others[2].next_busy);
+    busy.letGo();
+    try testing.expectEqual(null, busy.first);
+    for (made) |inst| {
+        SlabAllocator.markTornDown(inst);
+        SlabAllocator.freeTornDown(&.{inst});
+    }
+    try testing.expectEqual(before, case.live());
+    try testing.expectEqual(null, case.engine.takeViolation());
+}
+
+test "node650: without memory for the list every dead object is the heap's" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    _ = try scope.heapEngine();
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    var dead: DeadStorage = .init(failing.allocator(), &scope.slab, &vtable);
+    defer dead.letGo();
+    var made: [plenty]*runtime.Instance = undefined;
+    for (&made) |*inst| inst.* = dead.take(State) orelse try scope.slab.allocWithState(&vtable, State);
+    dead.open(made.len);
+    for (&made) |inst| {
+        SlabAllocator.markTornDown(inst);
+        try testing.expect(!dead.keep(inst));
+        SlabAllocator.freeTornDown(&.{inst});
+    }
+    dead.close();
+}

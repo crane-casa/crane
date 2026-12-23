@@ -135,60 +135,12 @@ test "a pipe read to its end keeps nothing once script drops it" {
     });
 }
 
-/// DECLARED (stage 1 of the design, section 4): a pipe whose destination is
-/// never read waits forever on a TransformStream's backpressure, and the
-/// pipe's own pending work holds its reader and writer - a hold on work that
-/// can never finish is a root, so this graph lives until its realm ends,
-/// exactly as every stream did before. Blink collects it: its pipe reactions
-/// are traced from the promises they wait on, and those from their owners
-/// (pipe_to_engine.cc). The next streamslife batch adds the two operations
-/// that make Crane's do the same (reactToPromiseKeeping,
-/// weakenPromiseCapability; design section 5), and this count becomes 0.
-/// It was 42 handles while every streams object lived as long as its realm;
-/// the 3 fewer are values its algorithms keep that are now traced, not
-/// strong. Declared in BYTES of V8's handle tables since lane wrap1 b3: a
-/// v8::Global is 32 of them, and the wrapper cache's reference to a wrapper
-/// is no longer always one. A wrapper nothing changed is held by a traced
-/// reference of 16 (and a strong Global of 32 beside it while pending
-/// activity keeps it); a wrapper the binding drew an edge on - every stream,
-/// reader, writer and controller here - by ONE Global made in the cache's
-/// record, weak or strong. The graph was 39 Globals (1,248 B), then 1,232 B,
-/// and is 1,200 B since lane ctor1: the TextDecoderStream's TransformStream
-/// no longer keeps the startPromise of its setup (Streams 9.3 "set up a
-/// TransformStream" step 8) - one Global, 32 B - past that setup
-/// (docs/lessons/architecture-a-promise-kept-past-its-algorithm-keeps-what-
-/// waits-on-it.md). It is 1,104 B since lane rc10: the reader's and the
-/// writer's promises ([[closedPromise]], [[readyPromise]]) are traced from
-/// their objects, so the three Globals of the Deferreds' own holds (96 B)
-/// went; the pipe's pending work still roots the graph, so the DECLARED
-/// behaviour stands - only its byte count moved. It is 704 B since lane
-/// leak2 (queue 34): every promise the graph hands out is held by its
-/// capability alone (js.Deferred.takePromise: the pipe's promise, the
-/// transform's backpressure wait), the pipe keeps no last write and the
-/// wait no chunk (both read where the spec keeps them), a queued chunk is a
-/// 16 B traced hold of its controller's instead of a 32 B Global, and a
-/// pending capability its owner keeps - the transform's
-/// [[backpressureChangePromise]], the writer's and reader's promises, the
-/// write requests - is one 16 B traced hold instead of two Globals. It is
-/// 640 B since lane str652 (GitHub #652): a pending capability nothing
-/// traces - the pipe's promise, the transform's backpressure wait - is one
-/// Global to its JSPromise instead of two (the resolver is the promise).
-/// 432 B since its round 3: the promises of the pipe's own readers and
-/// writers are made when script reads them (js.LazyPromise), and script never
-/// sees these; the transform's own promises are no engine promises
-/// (runtime.InternalPromise).
-/// 384 B with the streams' edges in fields of their wrappers
-/// (engine.TracedSlot.field): three wrappers no longer changed by one are held
-/// by a traced reference, 16 B less than a weak Global.
-const unread_pipe_through_hold = 384;
-
-test "DECLARED: an unread pipeThrough is held by its pending pipe until its realm ends" {
-    var page: rounds_lib.Page = undefined;
-    try page.start("https://streams-lifetime.test");
-    defer page.end();
-    const per_call = try rounds_lib.handleBytesPerRound(page.agent, page.realm, "new Response('x').body.pipeThrough(new TextDecoderStream()); 'ok'", rounds);
-    if (per_call != unread_pipe_through_hold) {
-        std.debug.print("an unread pipeThrough kept {d} B of V8 handles a call (declared {d})\n", .{ per_call, unread_pipe_through_hold });
-        return error.UnreadPipeHoldChanged;
-    }
+// A pipe whose destination is never read waits for good on a TransformStream's
+// backpressure. Its members are linked, and what its steps wait for keeps them
+// (dom/streams_readable.zig PipeState): none is a root, so all of them go with
+// what script had of the pipe, here nothing. (Until lane str652's reads round
+// the pipe held its reader and its writer, 384 B of V8's handles a call.)
+// str652_pipe_cycle_test.zig counts the objects.
+test "an unread pipeThrough keeps nothing once script drops it" {
+    try expectNoneKept(&.{.{ .name = "pipeThrough(new TextDecoderStream()) not read", .source = "new Response('x').body.pipeThrough(new TextDecoderStream()); 'ok'" }});
 }

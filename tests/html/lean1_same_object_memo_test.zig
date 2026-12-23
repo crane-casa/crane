@@ -214,6 +214,36 @@ test "an owner kept in the tree whose wrappers were collected links its child's 
     try fixture.expectOk("owner.classList.mark === 3 ? 'ok' : 'lost'");
 }
 
+test "one first read of an attribute whose child its owner keeps links the pair once" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // GitHub #767: the owner keeps the child it just made before the read
+    // hands it out (dom.same_object_cache.made), and the read linked the pair
+    // again. The mark is under a symbol: a DOMStringMap keeps a name as its
+    // element's attribute.
+    // A node's two lists of its children draw no link: the collector's walk of the tree finds them from the node, and the
+    // node from them (engine TracedSlot.by_walk; GitHub #653).
+    try fixture.expectOk("globalThis.mark = Symbol('mark'); 'ok'");
+    inline for (.{ .{ "classList", 1 }, .{ "dataset", 1 }, .{ "children", 0 }, .{ "childNodes", 0 }, .{ "attributes", 1 }, .{ "part", 1 } }) |case| {
+        const attribute = case[0];
+        try fixture.expectOk("globalThis.el = document.createElement('div'); 'ok'");
+        const before = if (counts) try fixture.links() else 0;
+        try fixture.expectOk("globalThis.first = el." ++ attribute ++ "; 'ok'");
+        if (counts) testing.expectEqual(@as(i64, case[1]), try fixture.links() - before) catch |err| {
+            std.debug.print("one read of {s}: {d} links\n", .{ attribute, try fixture.links() - before });
+            return err;
+        };
+        try fixture.expectOk("first[mark] = 5; first = null; 'ok'");
+        try fixture.collect();
+        // The one link holds both ways, and so does the walk: the owner's
+        // child is the one it was, and a child script keeps alone keeps its owner.
+        try fixture.expectOk("el." ++ attribute ++ "[mark] === 5 ? 'ok' : 'the owner lost its child'");
+        try fixture.expectOk("el.mark = 6; globalThis.child = el." ++ attribute ++ "; globalThis.owner = new WeakRef(el); el = null; 'ok'");
+        try fixture.collect();
+        try fixture.expectOk("owner.deref()?.mark === 6 ? 'ok' : 'the child lost its owner'");
+    }
+}
+
 test "a second world's wrapper of the same child links on its own" {
     var fixture = try Fixture.start();
     defer fixture.stop();

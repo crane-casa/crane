@@ -14,6 +14,10 @@ fn makeElement(document: *runtime.Instance, name: []const u8) !*runtime.Instance
     return element;
 }
 
+fn another(document: *runtime.Instance) !*runtime.Instance {
+    return makeElement(document, "s");
+}
+
 const Fixture = struct {
     document: *runtime.Instance,
     host: *runtime.Instance,
@@ -32,7 +36,7 @@ const Fixture = struct {
         const scope = runtime.BrowserScope.ofInstance(self.doomed);
         runtime.Instance.deinit(self.doomed);
         // The next element takes the slot just freed.
-        var next = try freed_slot.next(scope, self.doomed);
+        var next = try freed_slot.nextNode(scope, self.doomed, self.document, another);
         defer next.release();
         const fresh = try makeElement(self.document, "u");
         errdefer runtime.Instance.deinit(fresh);

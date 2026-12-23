@@ -243,3 +243,31 @@ test "the lifecycle flags' layout is pinned: each flag's bit, and one byte in al
     const flags: lifecycle.LifecycleFlags = .{ .storage_release_pending = true };
     try testing.expectEqual(@as(u8, 0b0100_0000), @as(u8, @bitCast(flags)));
 }
+
+test "a generation and the flags that end it, asked in one read, are what they are asked one by one" {
+    var slab_scope = runtime.BrowserScope.init(testing.allocator);
+    defer slab_scope.deinit();
+    const slab = &slab_scope.slab;
+    const instance = try slab.alloc(&vtable);
+    const generation = runtime.SlabAllocator.generationOf(instance);
+    const check = struct {
+        fn check(asked: *const runtime.Instance, taken: u64) !void {
+            const same = runtime.SlabAllocator.generationOf(asked) == taken;
+            try testing.expectEqual(same and !lifecycle.isCleanupStarted(asked), lifecycle.isStillLive(asked, taken));
+            try testing.expectEqual(same and !lifecycle.isCleanedUpOrCollected(asked), lifecycle.isStillOffered(asked, taken));
+        }
+    }.check;
+    // Every flag a slot can have, each beside every other.
+    for (0..256) |flags| {
+        runtime.SlabAllocator.setLifecycleBits(instance, @intCast(flags));
+        errdefer std.debug.print("flags: {b:0>8}\n", .{flags});
+        try check(instance, generation);
+        try check(instance, generation + 1);
+        try testing.expect(!lifecycle.isStillLive(instance, generation + 1));
+    }
+    runtime.SlabAllocator.setLifecycleBits(instance, 0);
+    try testing.expect(lifecycle.isStillLive(instance, generation) and lifecycle.isStillOffered(instance, generation));
+    slab.free(instance);
+    try check(instance, generation);
+    try testing.expect(!lifecycle.isStillLive(instance, generation) and !lifecycle.isStillOffered(instance, generation));
+}

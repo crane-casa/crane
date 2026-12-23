@@ -186,7 +186,7 @@ test "reading the slottable state of elements no slot assigns makes no rare data
 // Writers: assign slottables and assign()
 // ============================================================================
 
-test "named assignment: an assigned element gets its state in rare data and follows its slot attribute" {
+test "named assignment: an assigned element keeps nothing for its slot, and follows its slot attribute" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
@@ -198,7 +198,8 @@ test "named assignment: an assigned element gets its state in rare data and foll
     _ = try interfaces.Node.call_appendChild(h.element, text);
     try testing.expect(assignedSlotOf(child).? == h.default);
     try testing.expect(assignedSlotOf(text).? == h.default);
-    if (comptime has_rare_slottable) try testing.expect(rareOf(child) != null);
+    // Its slot is the first of its name: nothing to write down (lane ins653).
+    try testing.expect(rareOf(child) == null);
 
     try interfaces.Element.set_slot(child, str("a"));
     try testing.expect(assignedSlotOf(child).? == h.named);

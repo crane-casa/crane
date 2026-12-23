@@ -77,7 +77,7 @@ fn runTerminated(browser: *Browser, source: []const u8) !void {
 fn expectStackEmpty(browser: *Browser) !void {
     const state = html.custom_elements.stateForRealm(browser.getRealm().?) orelse return error.NoAgentState;
     try testing.expectEqual(@as(usize, 0), state.queues.scopes.depth);
-    try testing.expectEqual(@as(usize, 0), state.queues.frames.len);
+    try testing.expectEqual(@as(usize, 0), state.queues.frames.items.len);
 }
 
 /// After the termination the page's [CEReactions] members work as before:

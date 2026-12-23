@@ -21,6 +21,11 @@
 //! inaccessible: reading a freed slot's generation is a LEGAL read
 //! (`generationOf`), and a decommitted slot reads generation 0, dead.
 //!
+//! A NODE's slot is the head of its one block, its State right after it
+//! (heap.node_head_bytes): what is said of a slot here holds for it, but for
+//! the bug-finding heap, which makes an emptied span of nodes inaccessible,
+//! and is asked first in a build that has one (`Slot.loadStamp`).
+//!
 //! Thread safety: every thread that makes platform objects allocates here -
 //! a Browser's thread and each of its workers' (docs/instances.md) - and the
 //! heap's objects partition takes its lock. `generationOf` and the
@@ -32,6 +37,7 @@
 //! docs/testing/test-variant-findings-2026-11-02.tsv F2).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 const heap = @import("heap/root.zig");
@@ -58,6 +64,7 @@ pub const SlabAllocator = struct {
         stamp: u64,
 
         fn loadStamp(self: *const Slot) u64 {
+            if (comptime heap.stamps_ask_first) if (heap.Engine.of(browser_heap.heapOf(self)).isRetired(self)) return dead_generation;
             return @atomicLoad(u64, &self.stamp, .monotonic);
         }
 
@@ -102,39 +109,47 @@ pub const SlabAllocator = struct {
         return &BrowserScope.ofHeap(browser_heap.heapOf(inst)).slab;
     }
 
-    /// The bytes of a State block before the State: an object that is no node
-    /// has the engine's word there (`Instance.engineWord`), at the State's
-    /// alignment; a node, whose wrapper is in its own NodeBase, has none.
-    inline fn headOf(vtable: *const VTable, alignment: usize) usize {
-        return if (vtable.counted != null) 0 else @max(@sizeOf(usize), alignment);
+    /// The bytes of a State block before the State, of an object that is no
+    /// node: the engine's word (`Instance.engineWord`), at the State's
+    /// alignment. (A node's wrapper is in its own NodeBase.)
+    inline fn headOf(alignment: usize) usize {
+        return @max(@sizeOf(usize), alignment);
     }
 
-    /// The bytes of an Instance's State block (`headOf` included), for what
-    /// counts an object's memory; 0 for one with none.
+    /// Whether `vtable` is a node's, whose State is in its Instance's block.
+    inline fn isNode(vtable: *const VTable) bool {
+        return vtable.counted != null;
+    }
+
+    /// The bytes of an Instance's State with the engine's word before it, which
+    /// a node has not, for what counts an object's memory; 0 for one with none.
     pub fn stateBlockBytes(vtable: *const VTable) usize {
-        return headOf(vtable, vtable.state_align) + vtable.state_size;
+        return (if (isNode(vtable)) 0 else headOf(vtable.state_align)) + vtable.state_size;
     }
 
-    /// A slot for an Instance with `vtable`, under a generation no earlier
-    /// occupant of that address ever carried, with no lifecycle flags. An
-    /// object that is no node gets a block for the engine's word alone, and
-    /// an empty State after it.
+    /// What an Instance of `vtable` holds, the Instance included, for what
+    /// counts an object's memory: a node's one block, or a slot and the block
+    /// of the engine's word and the State.
+    pub fn heldBytes(vtable: *const VTable) usize {
+        if (isNode(vtable)) return nodeBytes(vtable.state_size, vtable.state_align);
+        const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
+        return slot_bytes + ArenaAllocator.heldBytes(stateBlockBytes(vtable), vtable.state_align);
+    }
+
+    /// What a node whose State has this size and alignment holds.
+    pub inline fn nodeBytes(state_size: usize, state_align: usize) usize {
+        return @import("arena_allocator.zig").ArenaAllocator.heldBytes(heap.node_head_bytes + state_size, state_align);
+    }
+
+    /// An Instance with `vtable`, under a generation no earlier occupant of
+    /// that address ever carried, with no lifecycle flags: a node with its
+    /// State, zeroed; any other object with a block for the engine's word
+    /// alone, and an empty State after it.
     pub fn alloc(self: *SlabAllocator, vtable: *const VTable) !*Instance {
         const e = try self.engine();
-        if (vtable.counted == null) {
-            const head = headOf(vtable, vtable.state_align);
-            return self.stamped(vtable, try e.allocInstanceWith(.objects, head, @max(vtable.state_align, 1), null, @returnAddress()), head);
-        }
-        const slot: *Slot = @ptrCast(@alignCast(try e.allocInstance()));
-        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
-        slot.storeStamp(generation & generation_mask);
-        const inst = slot.asInstance();
-        inst.* = .{
-            .vtable = vtable,
-            .state = undefined, // Caller will set this
-            .ctx = undefined, // Caller will set this
-        };
-        return inst;
+        if (isNode(vtable)) return self.stamped(vtable, try e.allocInstanceWith(.{ .node = .other }, vtable.state_size, @max(vtable.state_align, 1), null, @returnAddress()), 0);
+        const head = headOf(vtable.state_align);
+        return self.stamped(vtable, try e.allocInstanceWith(.objects, head, @max(vtable.state_align, 1), null, @returnAddress()), head);
     }
 
     /// `alloc`, and its State - a `StateType`, ZEROED, made as
@@ -143,22 +158,19 @@ pub const SlabAllocator = struct {
     /// Instance.init makes.
     pub fn allocWithState(self: *SlabAllocator, vtable: *const VTable, comptime StateType: type) !*Instance {
         // Its type says at compile time whether the object is a node, and so
-        // whether its block has a head; the vtable says the same to the free
-        // (`headOf`), from the same function (vtable_builder.buildVTable).
+        // where its State is; the vtable says the same to the free (`isNode`),
+        // from the same function (vtable_builder.buildVTable).
         const node = comptime @import("lifetime.zig").countedOf(StateType) != null;
         invariant.assert((vtable.counted != null) == node, @src());
         const head = comptime if (node) 0 else @max(@sizeOf(usize), @alignOf(StateType));
         const size = comptime head + @sizeOf(StateType);
-        if (size == 0) {
-            const inst = try self.alloc(vtable);
-            inst.state = @ptrFromInt(@alignOf(StateType));
-            return inst;
-        }
+        comptime std.debug.assert(size != 0);
         const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
         const target = comptime ArenaAllocator.targetOf(StateType);
         // Past the largest class, a run of spans, or aligned past what every
         // class block is: the call that takes any size.
-        if (comptime heap.classes.classOf(size, @alignOf(StateType)) == null or @alignOf(StateType) > heap.classes.natural_alignment) {
+        const block_size = comptime if (node) heap.node_head_bytes + size else size;
+        if (comptime heap.classes.classOf(block_size, @alignOf(StateType)) == null or @alignOf(StateType) > heap.classes.natural_alignment) {
             const e = try self.engine();
             return self.stamped(vtable, try e.allocInstanceWith(target, size, @alignOf(StateType), heap.Site.of(StateType), @returnAddress()), head);
         }
@@ -189,20 +201,25 @@ pub const SlabAllocator = struct {
     }
 
     /// `free`, and the State block of `size`/`alignment` it points to, in
-    /// one heap call (heap.Engine.freeInstanceWith): runtime.gc.releaseStorage.
-    /// Of whichever Browser's slab issued it (`ownerOf`).
+    /// one heap call (heap.Engine.freeInstanceWith, or a node's NodeFrees):
+    /// runtime.gc.releaseStorage. Of whichever Browser's slab issued it
+    /// (`ownerOf`).
     pub fn freeWithState(inst: *Instance, size: usize, alignment: usize) void {
         if (isDead(inst)) return ownerOf(inst).freeSlot(inst);
-        const head = headOf(inst.vtable, alignment);
-        if (head + size == 0) return ownerOf(inst).freeSlot(inst);
+        const slot: *Slot = @ptrCast(inst);
+        const e = heap.Engine.of(browser_heap.heapOf(inst));
+        if (isNode(inst.vtable)) {
+            slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
+            return e.nodeFrees().free(@ptrCast(slot), size, @max(alignment, 1));
+        }
+        const head = headOf(alignment);
         // An engine object that names the instance would name whatever has its
         // slot next: its wrapper is gone, or let go of, before its storage is
         // (runtime.gc.releaseStorage's callers).
-        if (head != 0) invariant.assert(inst.engineWord().* == null, @src());
+        invariant.assert(inst.engineWord().* == null, @src());
         const state: [*]u8 = @as([*]u8, @ptrCast(inst.state)) - head;
-        const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
-        heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), state, head + size, @max(alignment, 1));
+        e.freeInstanceWith(@ptrCast(slot), state, head + size, @max(alignment, 1));
     }
 
     /// `inst` was torn down without its destruction chain
@@ -214,16 +231,79 @@ pub const SlabAllocator = struct {
         slot.storeStamp((@as(u64, torn_down) << generation_bits) | dead_generation);
     }
 
-    /// `freeWithState` of Instances of one Browser marked torn down, together:
-    /// one heap lock for all of them.
-    pub fn freeTornDown(instances: []const *Instance) void {
-        if (instances.len == 0) return;
-        var frees = heap.Engine.of(browser_heap.heapOf(instances[0])).beginInstanceFrees();
-        defer frees.end();
-        for (instances) |inst| frees.free(@ptrCast(inst), @ptrCast(inst.state), inst.vtable.state_size, inst.vtable.state_align);
+    /// `freeWithState` of nodes of one Browser marked torn down, together: the
+    /// heap is asked once whether a task runs.
+    pub fn freeTornDown(nodes: []const *Instance) void {
+        if (nodes.len == 0) return;
+        const frees = heap.Engine.of(browser_heap.heapOf(nodes[0])).nodeFrees();
+        for (nodes) |node| {
+            if (builtin.mode == .debug) invariant.assert(isNode(node.vtable), @src());
+            frees.free(@ptrCast(node), node.vtable.state_size, node.vtable.state_align);
+        }
+    }
+
+    /// `node`, torn down, keeps its block for the next node of its type
+    /// (dead_storage.zig): freed for whoever still names it - its slot reads
+    /// dead under a mark no other has (`resting`), its words and its State as in
+    /// a freed block - until `issueAgain` or `endRest`. `state_size`: its
+    /// type's. `engine_of_it`: its heap.
+    pub inline fn rest(node: *align(16) Instance, engine_of_it: *heap.Engine, state_size: usize) void {
+        if (builtin.mode == .debug) invariant.assert(isNode(node.vtable) and node.vtable.state_size == state_size, @src());
+        const slot: *Slot = @ptrCast(node);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        const block: [*]align(16) u8 = @ptrCast(node);
+        engine_of_it.restNode(block[0 .. heap.node_head_bytes + state_size]);
+    }
+
+    /// Whether `inst` stands under `generation`, with the lifecycle flags `flags` and no other: one read of its stamp.
+    pub inline fn standsWith(inst: *const Instance, generation: u64, flags: u8) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        return slot.loadStamp() == (@as(u64, flags) << generation_bits) | generation;
+    }
+
+    /// The heap of a Browser that has issued an object.
+    pub fn standingHeap(self: *SlabAllocator) *heap.Engine {
+        const BrowserScope = @import("browser_scope.zig").BrowserScope;
+        const scope: *BrowserScope = @fieldParentPtr("slab", self);
+        return scope.existingHeapEngine().?;
+    }
+
+    /// `node`, which rested, is a node of `vtable` from here, whose State is a
+    /// `StateType`: zeroed, and under a generation no earlier occupant of its
+    /// address carried, as `allocWithState` makes one.
+    pub inline fn issueAgain(self: *SlabAllocator, node: *align(16) Instance, vtable: *const VTable, comptime StateType: type) void {
+        comptime std.debug.assert(@import("lifetime.zig").countedOf(StateType) != null);
+        if (builtin.mode == .debug) invariant.assert(isResting(node) and isNode(vtable) and vtable.state_size == @sizeOf(StateType), @src());
+        const block: [*]align(16) u8 = @ptrCast(node);
+        heap.Engine.of(browser_heap.heapOf(node)).wakeNode(comptime heap.node_head_bytes + @sizeOf(StateType), block);
+        const slot: *Slot = @ptrCast(node);
+        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
+        slot.storeStamp(generation & generation_mask);
+        node.* = .{
+            .vtable = vtable,
+            .state = @ptrCast(@alignCast(block + heap.node_head_bytes)),
+            .ctx = undefined, // Caller will set this
+        };
+    }
+
+    /// `node`, a node of `vtable` which rested, waits for no other: it is as
+    /// `markTornDown` leaves one, for `freeTornDown`.
+    pub fn endRest(node: *align(16) Instance, vtable: *const VTable) void {
+        invariant.assert(isResting(node), @src());
+        const block: [*]align(16) u8 = @ptrCast(node);
+        node.* = .{ .vtable = vtable, .state = @ptrCast(@alignCast(block + heap.node_head_bytes)), .ctx = undefined };
+        markTornDown(node);
+    }
+
+    /// Whether `inst`'s storage rests (`rest`).
+    pub inline fn isResting(inst: *const Instance) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        return slot.loadStamp() == (@as(u64, resting) << generation_bits) | dead_generation;
     }
 
     const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
+    /// The lifecycle flags of a resting slot: every one, which no teardown leaves.
+    const resting: u8 = 0xff;
 
     /// Raise the generation counter to at least `seed` (never back).
     pub fn seedGenerations(self: *SlabAllocator, seed: u64) void {
@@ -253,6 +333,14 @@ pub const SlabAllocator = struct {
         return @truncate(slot.loadStamp() >> generation_bits);
     }
 
+    /// Whether the slot of `inst` still holds the instance that had `generation`, with none of the lifecycle flags `without`
+    /// (runtime.instance_lifecycle.LifecycleFlags' bits) set of it: one read of the stamp, for a holder that asks both.
+    pub inline fn isStill(inst: *const Instance, generation: u64, comptime without: u8) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        const asked = comptime generation_mask | @as(u64, without) << generation_bits;
+        return slot.loadStamp() & asked == generation;
+    }
+
     /// Set the lifecycle flags of the slot holding `inst` - its own thread's
     /// object, which only that thread frees.
     pub fn setLifecycleBits(inst: *const Instance, bits: u8) void {
@@ -260,14 +348,21 @@ pub const SlabAllocator = struct {
         slot.storeStamp((slot.loadStamp() & generation_mask) | (@as(u64, bits) << generation_bits));
     }
 
+    /// Set the lifecycle flags `set` of the slot holding `inst` and clear
+    /// `clear`: one read and one write of its stamp (`setLifecycleBits` of
+    /// `lifecycleBitsOf` reads it twice).
+    pub inline fn changeLifecycleBits(inst: *const Instance, comptime set: u8, comptime clear: u8) void {
+        const slot: *Slot = @ptrCast(@constCast(inst));
+        slot.storeStamp((slot.loadStamp() | @as(u64, set) << generation_bits) & ~(@as(u64, clear) << generation_bits));
+    }
+
     /// Free an Instance `alloc` made: its stamp reads dead (its lifecycle flags
-    /// stay until the slot is issued again), then the heap takes the slot back
-    /// - validated, its Instance words zeroed, held while its task runs - and
-    /// the block of an object that is no node. (A node's State block is its
-    /// caller's to free: `freeWithState` frees both.)
+    /// stay until the slot is issued again), then the heap takes it back -
+    /// validated, its Instance words zeroed, held while its task runs - with
+    /// the State `alloc` gave it.
     pub fn free(self: *SlabAllocator, inst: *Instance) void {
-        if (!isDead(inst) and inst.vtable.counted == null) return freeWithState(inst, 0, inst.vtable.state_align);
-        self.freeSlot(inst);
+        if (isDead(inst)) return self.freeSlot(inst);
+        freeWithState(inst, if (isNode(inst.vtable)) inst.vtable.state_size else 0, inst.vtable.state_align);
     }
 
     /// Whether the slot holding `inst` is free already. A free asks before it
@@ -277,11 +372,14 @@ pub const SlabAllocator = struct {
         return generationOf(inst) == dead_generation;
     }
 
-    /// `free` of the slot alone.
+    /// `free` of an Instance whose stamp is dead already: what the heap names.
     fn freeSlot(self: *SlabAllocator, inst: *Instance) void {
         const slot: *Slot = @ptrCast(inst);
-        slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         const e = self.engine() catch @panic("SlabAllocator.free: an Instance of a scope that never had a heap");
+        // Freed, and waiting for the next node of its type (`rest`): the heap
+        // has its block as issued, and could not say so.
+        if (isResting(inst)) return e.namedFreedTwice(@ptrCast(slot));
+        slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         e.freeInstance(@ptrCast(slot));
     }
 
@@ -326,10 +424,17 @@ pub const SlabAllocator = struct {
         const scope: *BrowserScope = @fieldParentPtr("slab", self);
         const e = scope.existingHeapEngine() orelse return .{};
         const counts = e.instanceCounts();
+        // Resting storage is no object's (`rest`), though the heap has it as
+        // issued.
+        var live = counts.live;
+        var slots = e.instanceSlots();
+        while (slots.next()) |bytes| {
+            if (isResting(@ptrCast(@alignCast(bytes)))) live -= 1;
+        }
         return .{
             .total_allocated = counts.issued,
-            .total_freed = counts.issued - counts.live,
-            .currently_allocated = counts.live,
+            .total_freed = counts.issued - live,
+            .currently_allocated = live,
             .peak_allocated = counts.peak,
             .total_capacity = counts.capacity,
         };

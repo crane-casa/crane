@@ -446,7 +446,39 @@ pub const DispatchPath = struct {
 /// tests/dom/ev1_event_memory_test.zig pins).
 pub const ActiveDispatch = struct {
     root: runtime.gc.StackRoot = .{ .trace = trace },
-    path: *const DispatchPath,
+    path: *DispatchPath,
+    /// Whether the event's main-world wrapper is kept until the dispatch has
+    /// ended by the frame of the script that asked for it: `dispatchEvent(ev)`
+    /// passes the wrapper, and the engine keeps a call's arguments in the
+    /// calling frame. A listener is then handed it as it is
+    /// (engine.CallbackInterface.arguments_rooted). No trace of this root
+    /// would do: an Event has an own property from birth (isTrusted), so its
+    /// wrapper is held by a weak handle, which a young collection takes too.
+    /// `.no` for an event the user agent fires, and for one that an isolated
+    /// world's script dispatches: the engine's own hold keeps those from the
+    /// first listener on (V8: dom_algorithm.keepHandedOff). Script's
+    /// dispatchEvent leaves it `.unasked`, for inner invoke to answer before
+    /// the dispatch's first listener: a dispatch no listener hears - most of a
+    /// component library's own events - asks nothing.
+    event_kept: enum { no, unasked, yes } = .no,
+    /// The callback of the `once` listener being called (DOM inner invoke
+    /// steps 2.5 to 2.15); empty for none. Step 2.5 took the listener out of
+    /// its target's list, which is what names a callback to the collector,
+    /// and an inline function has no other holder: a full collection before
+    /// the call reads it - the event's wrapper is made after step 2.5, and
+    /// its allocation can start one - would take it. BORROWED: the walk's,
+    /// which releases it after the call. All three browsers hold it there.
+    /// WebKit's EventTarget::innerInvokeEventListeners keeps the wrapper and
+    /// the function by a JSC::EnsureStillAliveScope each - "event listeners
+    /// with 'once' flag may get collected as soon as they get unregistered
+    /// below, before we call the js function" (Source/WebCore/dom/
+    /// EventTarget.cpp); Gecko's HandleEventWithListenerArray moves the
+    /// listener to the stack (dom/events/EventListenerManager.cpp); Blink's
+    /// FireEventListeners walks a snapshot of the vector, whose
+    /// RegisteredEventListener keeps its callback in a Member
+    /// (core/dom/events/event_target.cc). tests/v8/
+    /// evt657_r9_once_callback_test.zig.
+    once_callback: engine.TracedHold = .{},
     /// The queue the root is on, while it is: `begin` to `end`.
     queue: ?*runtime.gc.DeferredTeardown = null,
 
@@ -475,6 +507,7 @@ pub const ActiveDispatch = struct {
             const node = item.invocation_ref.base orelse continue;
             @import("wrapper_tracing.zig").traceHeld(node, tracer);
         }
+        if (self.once_callback.handle != null) engine.traceHeld(tracer, self.once_callback);
     }
 };
 

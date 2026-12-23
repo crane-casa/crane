@@ -68,13 +68,14 @@ const wrapper_tracing = @import("wrapper_tracing.zig");
 /// native link to a node: a counted hold (`Hold`) and a weak one
 /// (dom.lazy_load_observer's targets, a same_object.Link) both read it
 /// before they read anything of the node ([ruling lazy635-9]).
-pub fn nodeStillLive(node: *runtime.Instance, generation: u64) bool {
-    if (runtime.SlabAllocator.generationOf(node) != generation) return false;
-    return !runtime.instance_lifecycle.isCleanupStarted(node);
+pub inline fn nodeStillLive(node: *runtime.Instance, generation: u64) bool {
+    return runtime.instance_lifecycle.isStillLive(node, generation);
 }
 
 /// One hold on one node: one counted reference on it (`refcount.holderRef`)
-/// for as long as it holds it. No link: it may move while it holds - only
+/// for as long as it holds it. Two words, since a result list has one for each
+/// of its nodes: the node's tree node is found from the node (`treeNodeOf`),
+/// once it is known to stand. No link: it may move while it holds - only
 /// its holder names it.
 pub const Hold = struct {
     /// The held node; null when this hold holds nothing (released, or a null
@@ -82,7 +83,6 @@ pub const Hold = struct {
     node: ?*runtime.Instance = null,
     /// The node's slab generation when it was held.
     generation: u64 = 0,
-    base: *NodeBase = undefined,
 
     /// The held node, or null when it was freed outside the collector - a
     /// teardown net, never the behaviour: the hold is what keeps it.
@@ -98,11 +98,17 @@ pub const Hold = struct {
         return nodeStillLive(node, generation);
     }
 
+    /// The tree node of a held node that stands (`stillHeld`): it is read
+    /// from the node's own state, which goes with it.
+    inline fn treeNodeOf(node: *runtime.Instance) *NodeBase {
+        return @import("node_base.zig").ofState(node.state);
+    }
+
     fn link(self: *Hold, node: *runtime.Instance, base: *NodeBase) void {
+        if (builtin.mode == .debug) invariant.assert(base == treeNodeOf(node), @src());
         self.* = .{
             .node = node,
             .generation = runtime.SlabAllocator.generationOf(node),
-            .base = base,
         };
         refcount.holderRef(base);
     }
@@ -112,15 +118,14 @@ pub const Hold = struct {
         self.node = null;
         // A node freed under it took its reference with it: forgotten.
         if (!stillHeld(node, self.generation)) return;
-        refcount.holderDeref(self.base);
+        refcount.holderDeref(treeNodeOf(node));
     }
 
     /// The collector's pause (a holder's `traceHeldNodes`): the held node's
     /// wrapper and every wrapper of its trees are kept (design 3.2 (d)).
     /// Reads only.
     pub fn trace(self: *const Hold, tracer: *engine.Tracer) void {
-        _ = self.get() orelse return;
-        wrapper_tracing.traceHeld(self.base, tracer);
+        wrapper_tracing.traceHeld(treeNodeOf(self.get() orelse return), tracer);
     }
 };
 
@@ -175,8 +180,7 @@ pub const MemberHold = struct {
 
     /// The member's tree node while it is alive and a node; null otherwise.
     pub fn liveBase(self: *const MemberHold) ?*NodeBase {
-        _ = self.hold.get() orelse return null;
-        return self.hold.base;
+        return Hold.treeNodeOf(self.hold.get() orelse return null);
     }
 
     /// The member, or null once it was freed (a teardown net).
@@ -203,8 +207,8 @@ pub const MemberHold = struct {
     }
 };
 
-/// A `MemberHold` whose member is always a node: 24 bytes on an engine that
-/// traces held nodes itself, half a MemberHold, for a holder script makes in
+/// A `MemberHold` whose member is always a node: 16 bytes on an engine that
+/// traces held nodes itself, against a MemberHold's 40, for a holder script makes in
 /// numbers - every getComputedStyle's declaration names its element with one
 /// (GitHub #598), as Blink's CSSComputedStyleDeclaration does with its
 /// `Member<Element> element_` - and for a member that changes often: a
@@ -237,6 +241,26 @@ pub const NodeMemberHold = struct {
         self.hold = .{};
         self.take(owner, node, slot);
         before.unlink();
+    }
+
+    /// `set` for a step that frees nothing and asks the engine nothing (a
+    /// direct member): hold `node` in place of what this holds. False, with
+    /// nothing done, where the node this holds would go with it, and on an
+    /// engine that keeps node edges.
+    pub inline fn moveTo(self: *NodeMemberHold, node: *NodeBase) bool {
+        if (keeps_node_edges) return false;
+        const before = self.treeNode() orelse return false;
+        if (before == node) return true;
+        if (!refcount.isHeldBesides(before)) return false;
+        const next = node.registeredInstance() orelse return false;
+        self.hold.link(next, node);
+        refcount.holderDeref(before);
+        return true;
+    }
+
+    /// The member's tree node while it stands; null otherwise.
+    pub inline fn treeNode(self: *const NodeMemberHold) ?*NodeBase {
+        return Hold.treeNodeOf(self.hold.get() orelse return null);
     }
 
     /// `take` for an owner native code may have made, which script has not
@@ -958,8 +982,7 @@ pub const TreesNamed = struct {
     /// In the collector's pause: the wrappers of `held`'s node and of its
     /// trees (`Hold.trace`), unless a hold before it named them.
     pub fn trace(self: *TreesNamed, held: *const Hold, tracer: *engine.Tracer) void {
-        _ = held.get() orelse return;
-        const base = held.base;
+        const base = Hold.treeNodeOf(held.get() orelse return);
         // Connected: its tree is its document's, named once.
         if (wrapper_tracing.connectedDocument(base)) |document| {
             if (document != self.last_document) wrapper_tracing.traceHeld(document, tracer);

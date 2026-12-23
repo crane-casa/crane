@@ -1755,6 +1755,10 @@ pub const HTMLElement = struct {
 
     pub const call_focus = mixins.HTMLOrSVGOrMathMLElement.call_focus;
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_set_title = HTMLElementImpl.direct_set_title;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{
@@ -2096,5 +2100,13 @@ pub const HTMLElement = struct {
         .call_hidePopover = @hasDecl(HTMLElementImpl, "call_hidePopover"),
         .call_focus = mixins.HTMLOrSVGOrMathMLElement.implemented.call_focus,
         .call_constructor = @hasDecl(HTMLElementImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// and where the getter itself keeps the object it makes.
+    pub const kept_objects = .{
+        .{ "get_style", "CSSStyleProperties", "style_object", "style" },
     };
 };

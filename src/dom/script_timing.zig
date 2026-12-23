@@ -118,9 +118,23 @@ fn windowOf(realm: runtime.Context) ?*Instance {
     return global;
 }
 
-fn agentScriptsOf(realm: runtime.Context) ?*AgentScripts {
+inline fn agentScriptsOf(realm: runtime.Context) ?*AgentScripts {
     const host = agent_hosts.ofOwnAgent(realm) orelse return null;
     return &host.script_timing;
+}
+
+/// Whether an entry point of `realm` now is a nested one - a listener a
+/// script's dispatchEvent calls, a promise it resolves, a callback it runs -
+/// in the realm whose entry point made its root's pending script: "create
+/// script entry point" then returns at step 7 having done nothing. So it does
+/// in an agent made with no host state, which keeps no pending script. A few
+/// loads, in line at the entry points of a hot path, before anything is
+/// prepared for one. (Blink: AnimationFrameTimingMonitor::
+/// PushScriptEntryPoint's entry_point_depth_ check, before anything else.)
+/// Another realm's entry point takes the steps.
+pub inline fn isNested(realm: runtime.Context) bool {
+    const scripts = agentScriptsOf(realm) orelse return true;
+    return scripts.hasRealm(realm);
 }
 
 // ============================================================================
@@ -134,12 +148,7 @@ fn agentScriptsOf(realm: runtime.Context) ?*AgentScripts {
 pub fn createScriptEntryPoint(settings: runtime.Context, invoker_type: InvokerType, inputs: frame_timing.Inputs) ?Entered {
     // 1. If settings is not a Window, then return.
     if (!settings.isWindow()) return null;
-    // A nested entry point - a listener a script's dispatchEvent calls, a
-    // promise it resolves, a callback it runs - in the realm whose entry
-    // point made its root's pending script returns at step 7 having done
-    // nothing: return before steps 2-6 look the root up. (Blink:
-    // AnimationFrameTimingMonitor::PushScriptEntryPoint's entry_point_depth_
-    // check, before anything else.) Another realm's takes the steps.
+    // A nested one returns before steps 2-6 look the root up (`isNested`).
     const scripts = agentScriptsOf(settings) orelse return null;
     if (scripts.hasRealm(settings)) return null;
     const window = windowOf(settings) orelse return null;
@@ -335,8 +344,11 @@ pub fn holdEventListenerCallback(entered: ?Entered, callback: runtime.JSValue) v
 /// after: a script still pending - its invocation returned before a
 /// microtask checkpoint finished it - takes its attribution now, while what
 /// its inputs borrowed is alive. Nothing for null, or one already finished.
-pub fn leave(entered: ?Entered) void {
-    const e = entered orelse return;
+pub inline fn leave(entered: ?Entered) void {
+    if (entered) |e| leaveEntered(e);
+}
+
+fn leaveEntered(e: Entered) void {
     // One load and a branch on the common path: the checkpoint the
     // invocation ended with finished the script.
     const scripts = agentScriptsOf(e.realm) orelse return;
@@ -371,8 +383,17 @@ pub fn recordTimingInfoForTimerHandler(settings: runtime.Context, handler: ?runt
 /// currentTarget) and `settings` (the listener's relevant settings object:
 /// its callback's associated realm, whose global is DOM inner invoke's
 /// listenerGlobal). DOM inner invoke step 12 calls it when listenerGlobal is
-/// a Window.
-pub fn recordTimingInfoForEventListener(settings: runtime.Context, event: *Instance, current_target: *Instance, callback: runtime.JSValue) ?Entered {
+/// a Window. A listener script called - most are - is nested in that script's
+/// entry point and records nothing (`isNested`).
+pub inline fn recordTimingInfoForEventListener(settings: runtime.Context, event: *Instance, current_target: *Instance, callback: runtime.JSValue) ?Entered {
+    if (isNested(settings)) return null;
+    return recordOuterEventListener(settings, event, current_target, callback);
+}
+
+/// `recordTimingInfoForEventListener` for a listener no script of its realm
+/// called.
+fn recordOuterEventListener(settings: runtime.Context, event: *Instance, current_target: *Instance, callback: runtime.JSValue) ?Entered {
+    @import("event_listener_list.zig").DispatchCounts.countIn(settings, .listener_entry_points);
     const entered = createScriptEntryPoint(settings, .event_listener, .{ .event_listener = .{ .event = event, .target = current_target, .callback = callback, .realm = settings } }) orelse return null;
     // Step 6: if event is a UIEvent and frameTimingInfo's first ui event
     // timestamp is null, set it to event's relevant settings object's time

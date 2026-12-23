@@ -286,7 +286,7 @@ pub const URLSearchParamsImpl = struct {
         // Step 1: Sort in ascending order by name (code unit less than)
         const Context = struct {
             fn lessThan(_: void, a: Tuple, b: Tuple) bool {
-                return std.mem.order(u8, a.name, b.name) == .lt;
+                return infra.wtf8.order(a.name, b.name) == .lt;
             }
         };
 

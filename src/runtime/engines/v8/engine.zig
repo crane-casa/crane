@@ -30,9 +30,9 @@ const DebugAssertions = pointer_tag.DebugAssertions;
 /// Promise handle for tracking V8 promise state
 pub const V8PromiseHandle = struct {
     allocator: std.mem.Allocator,
-    /// One realm-tagged Global to the JSPromise, which a
-    /// v8::Promise::Resolver is (`one_global`, from creation since lane
-    /// str652) - or, once `traced` (engine.keepPromiseCapabilityTraced),
+    /// One Global to the JSPromise, which a v8::Promise::Resolver is
+    /// (`one_global`, from creation since lane str652), listed with its agent
+    /// (`linked_at`) - or, once `traced` (engine.keepPromiseCapabilityTraced),
     /// both the same hold cell of the agent's hold slab, read through the
     /// Global readers only (v8_wrapper.cpp "the agent's hold slab": a cell is
     /// read as a Global, never written as one).
@@ -40,7 +40,13 @@ pub const V8PromiseHandle = struct {
     promise: *ffi.Promise,
     isolate: *ffi.Isolate,
     context: *ffi.Context,
-    next_free: ?*V8PromiseHandle = null,
+    /// The next of the list this is in: the agent's strong capabilities
+    /// (`linked_at`), or its free handles (protocol_agents.zig).
+    next: ?*V8PromiseHandle = null,
+    /// Where the agent's list of strong capabilities points at this one: what
+    /// its realm's detach goes through (protocol_agents.weakenHandlesOf). Null
+    /// for a traced capability, one weakened there, and a free handle.
+    linked_at: ?*?*V8PromiseHandle = null,
     /// The promise is held by one traced hold cell its owner traces
     /// (protocol.keepPromiseCapabilityTraced), not by the two Globals.
     traced: bool = false,
@@ -49,11 +55,8 @@ pub const V8PromiseHandle = struct {
     /// (protocol.keepPromiseCapabilityStrong) - ended once, as the
     /// resolver's.
     one_global: bool = false,
-    /// The key the Globals were tagged with (context_manager.keyOf of
-    /// `context`, read once at creation), 0 for none: a Global made strong
-    /// again from the cell is tagged with it without reading the context's
-    /// address again (protocol.keepPromiseCapabilityStrong; lane leak2's cost
-    /// pair, [ruling leak2-c3]).
+    /// The key of the realm the promise is made in (context_manager.keyOf of
+    /// `context`, read once at creation), 0 for none.
     realm_key: usize = 0,
 };
 
@@ -73,8 +76,7 @@ pub fn v8CreatePromise(
     errdefer ffi.v8_Global_Dispose(@ptrCast(resolver));
     // ONE Global serves as resolver and promise: a v8::Promise::Resolver is
     // its promise, the same JSPromise (lane str652, GitHub #652). Two cost a
-    // second handle and a second realm tag - a process-wide table under a
-    // lock - made and later dropped for every native promise; the capability
+    // second handle, made and later dropped for every native promise; the capability
     // was already one Global once made strong again from its traced cell
     // (protocol.keepPromiseCapabilityStrong). Ended once, as the resolver's
     // (`one_global`).
@@ -84,29 +86,28 @@ pub fn v8CreatePromise(
     const handle = @import("protocol_agents.zig").acquirePromiseHandle(isolate, allocator) catch
         return EngineError.OutOfMemory;
 
-    // The handle is tagged with the realm the promise is made in. If that
+    // The capability is the realm's the promise is made in. If that
     // realm is detached - its navigable destroyed, or its document replaced
     // by a navigation - its detach keeps it by an edge from its global
     // object instead of as a root (protocol_realms,
-    // v8_Object_WeakenTaggedHandles): a capability that realm's own objects
+    // protocol_agents.weakenHandlesOf): a capability that realm's own objects
     // keep, such as a navigation API method tracker's, which HTML leaves
     // ongoing on a document a cross-document navigation left, must not keep
     // the realm forever. A collected realm's capability then reads empty, and
-    // settling it does nothing (no one can observe the promise). Released
-    // through v8_Global_Dispose, which untags.
-    const realm_key = context_manager.keyOf(context) orelse 0;
-    if (realm_key != 0) ffi.v8_Global_TagRealm(@ptrCast(resolver), realm_key);
-
+    // settling it does nothing (no one can observe the promise). The agent
+    // lists it for that (`holdStrongly`): a tag in the process's table of
+    // tagged handles cost a lock, a look-up and a node of its own at the
+    // promise's making and again at its end.
     handle.* = .{
         .allocator = handle.allocator,
         .resolver = resolver,
         .promise = promise,
         .isolate = isolate,
         .context = context,
-        .next_free = null,
         .one_global = true,
-        .realm_key = realm_key,
+        .realm_key = context_manager.keyOf(context) orelse 0,
     };
+    @import("protocol_agents.zig").holdStrongly(handle);
 
     return @ptrCast(handle);
 }
@@ -163,14 +164,15 @@ pub fn v8DestroyPromiseHandle(promise_handle: *anyopaque, _: std.mem.Allocator) 
     // handle is gone, and a Global to the resolver keeps the promise - and its
     // page - alive, whatever the GC would do otherwise. The promise's own
     // handle is not: getPromiseObject gave it to the caller, which returns it.
-    // v8_Global_Dispose, not v8_PromiseResolver_Dispose: it also drops the
-    // realm tag v8CreatePromise put on it.
+    // v8_Global_Dispose, not v8_PromiseResolver_Dispose: it also takes the
+    // promise out of a detached realm's retained store.
     // A traced capability's one hold cell ends instead (lane leak2): a cell is
     // never written as a Global.
     if (handle.traced) {
         ffi.v8_TracedHold_Dispose(@ptrCast(handle.resolver));
         handle.traced = false;
     } else {
+        @import("protocol_agents.zig").letStrongGo(handle);
         ffi.v8_Global_Dispose(@ptrCast(handle.resolver));
     }
     handle.one_global = false;
@@ -276,7 +278,7 @@ pub fn v8StructuredSerializeForStorage(realm: runtime.Context, value: runtime.JS
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = true, .allocator = allocator };
     // forStorage: a WebAssembly.Module throws DataCloneError, so no record
     // here names an agent cluster.
-    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true, .agent_cluster = 0 };
+    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true };
     // A step that fails - a file-backed Blob whose file cannot be read
     // included - has thrown its DataCloneError (serializable_objects.zig
     // throwStepFailure): pending, like any other throw here.
@@ -310,7 +312,7 @@ pub fn v8StructuredSerializeForStorageWithAttachments(realm: runtime.Context, va
         .write_attachments = &attachments,
         .attachments_allocator = allocator,
     };
-    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true, .agent_cluster = 0 };
+    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true };
     // A step that fails - a file-backed Blob whose file cannot be read
     // included - has thrown its DataCloneError (serializable_objects.zig
     // throwStepFailure): pending, like any other throw here.
@@ -332,7 +334,7 @@ pub fn v8StructuredDeserialize(realm: runtime.Context, bytes: []const u8) Engine
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator };
     // A forStorage record holds no WebAssembly.Module: no agent cluster to
     // compare.
-    const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps(), 0) orelse
+    const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps()) orelse
         return EngineError.DataCloneError;
     return .{ .handle = .{ .ptr = value } };
 }

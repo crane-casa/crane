@@ -37,7 +37,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .post_connection = &postConnectionSteps,
-        .attribute_changed = &attributeChangeSteps,
+        .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
 };
 
@@ -46,7 +46,7 @@ pub const InternalState = struct {
 pub fn installHooks() void {
     // The "referrer" and "color-scheme" metadata names run again when name
     // or content changes.
-    dom_module.attribute_change_steps.install("meta", &attributeChangeSteps);
+    dom_module.attribute_change_steps.install("meta", InternalState.node_steps.attribute_changed.?);
 }
 
 /// `node` as a meta element: the brand check every node inserted into or
@@ -293,14 +293,18 @@ fn documentSelfOrigin(document: *runtime.Instance, allocator: std.mem.Allocator)
     return fetch.internal.policy_container.selfOriginOf(allocator, origin) catch null;
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { name, content, @"http-equiv" };
+
 /// The meta element's attribute change steps: HTML's "referrer" metadata
 /// name runs when a meta element "has its name or content attributes
 /// changed".
-fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null) return;
-    if (std.mem.eql(u8, local_name, "name") or std.mem.eql(u8, local_name, "content")) referrerMetadataName(element);
-    colorSchemeAttributeChanged(element, local_name, old_value, value);
-    if (!std.mem.eql(u8, local_name, "content") and !std.mem.eql(u8, local_name, "http-equiv")) return;
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
+    if (name != .@"http-equiv") {
+        referrerMetadataName(element);
+        colorSchemeAttributeChanged(element, name, old_value, value);
+    }
+    if (name == .name) return;
     if (element.stateAs(State) == null) return;
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!inDocumentTree(node)) return;
@@ -323,9 +327,8 @@ fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_
 /// supported color schemes - a name that is, or was, color-scheme (Blink's
 /// HTMLMetaElement::NameRemoved, WebKit's process(oldValue)), and the
 /// content of a meta named so. Only for a meta in a document tree.
-fn colorSchemeAttributeChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8) void {
-    const is_name = std.mem.eql(u8, local_name, "name");
-    if (!is_name and !std.mem.eql(u8, local_name, "content")) return;
+fn colorSchemeAttributeChanged(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
+    const is_name = name == .name;
     if (element.vtable != &HTMLMetaElement.vtable) return;
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!inDocumentTree(node)) return;
@@ -375,11 +378,7 @@ fn referrerMetadataName(element: *runtime.Instance) void {
 /// Whether `node`'s root is a document: it is in a document tree.
 fn inDocumentTree(node: *NodeBase) bool {
     var root = node;
-    var depth: usize = 0;
-    while (root.parent_node) |parent| : (depth += 1) {
-        if (depth > 4096) return false;
-        root = parent;
-    }
+    while (root.parent_node) |parent| root = parent;
     return root.node_type == 9;
 }
 

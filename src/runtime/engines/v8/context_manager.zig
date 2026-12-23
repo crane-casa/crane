@@ -49,6 +49,8 @@ const std = @import("std");
 const log = std.log.scoped(.v8_context);
 const v8 = @import("ffi.zig");
 const runtime = @import("runtime");
+const invariant = @import("invariant");
+const isolate_templates = @import("isolate_templates.zig");
 const V8EventLoop = @import("event_loop.zig").V8EventLoop;
 const v8_engine = @import("engine.zig");
 const fetch = @import("fetch");
@@ -639,7 +641,18 @@ pub fn getOrCreateWithIsolate(v8_ctx: *v8.Context, isolate: ?*v8.Isolate, alloca
 /// Returns null if no runtime context exists for this V8 context.
 ///
 /// On the agent's own thread (the current isolate's realms).
+///
+/// Read from the context's own slot, as `currentRealm`.
 pub fn get(v8_ctx: *v8.Context) ?runtime.Context {
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return null;
+    if (v8.v8_Context_RealmEntry(isolate, v8_ctx)) |entry| return hosted(isolate, entry);
+    return getInMap(v8_ctx);
+}
+
+/// `get` by the context's key: for a context that names no realm - one never
+/// registered, and every context while a snapshot is being built
+/// (v8_Context_SetRealmEntry).
+fn getInMap(v8_ctx: *v8.Context) ?runtime.Context {
     const state = currentRealms() orelse return null;
 
     // Use the raw V8 internal address as the key (stable across Global/Local conversions)
@@ -651,6 +664,62 @@ pub fn get(v8_ctx: *v8.Context) ?runtime.Context {
     }
 
     return null;
+}
+
+/// The realm of the context script runs in now on `isolate`, which is current:
+/// ECMAScript's current realm inside a platform object's operation, which V8
+/// runs in its function's creation context. Null with no context entered, for
+/// one no realm was registered for, and for one whose realm has ended - a
+/// script of a removed frame's can still be running. BORROWED.
+///
+/// One call, with no handle made: the context's own slot names the realm. It
+/// was a Global of the context, made and disposed, its key and a map (about
+/// 350 instructions, three times in one getComputedStyle; lane bind621, GitHub
+/// #621). Blink's ScriptState::ForCurrentRealm reads the current context's
+/// embedder data the same way (platform/bindings/script_state.h).
+pub fn currentRealm(isolate: *v8.Isolate) ?runtime.Context {
+    if (v8.v8_Isolate_CurrentRealmEntry(isolate)) |entry| return hosted(isolate, entry);
+    // GetCurrentContext allocates a Global we own - AGENTS.md, the C++ seam.
+    const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return null;
+    defer v8.v8_Context_Dispose(context);
+    return getInMap(context);
+}
+
+/// HTML's incumbent realm on `isolate`, which is current (protocol_realms.
+/// incumbentRealm), as `currentRealm` reads the current one. V8 walks the stack
+/// for it.
+pub fn incumbentRealm(isolate: *v8.Isolate) ?runtime.Context {
+    if (v8.v8_Isolate_IncumbentRealmEntry(isolate)) |entry| return hosted(isolate, entry);
+    const context = v8.v8_Isolate_GetIncumbentContext(isolate) orelse return null;
+    defer v8.v8_Context_Dispose(context);
+    return getInMap(context);
+}
+
+/// The realm `value` was made in when it is a function whose code is a
+/// script's (engine.isScriptFunction): the function's [[Realm]]. Null for any
+/// other value, and for a function whose realm has ended or was never
+/// registered. BORROWED; `isolate` is current.
+pub fn scriptFunctionRealm(isolate: *v8.Isolate, value: *v8.Value) ?runtime.Context {
+    return hosted(isolate, v8.v8_Value_ScriptFunctionRealmEntry(isolate, value) orelse return null);
+}
+
+/// The realm a context's own slot names (v8_Context_SetRealmEntry's `entry`),
+/// while the realm is one its agent hosts - what `Realms.contexts` answers by
+/// having it.
+///
+/// A context outlives its realm: script of a removed frame can hold it for as
+/// long as it likes, and V8 may keep it past that. Its slot is never cleared -
+/// a realm's end must not touch a context the collector may have taken
+/// (`removeContextByKey`) - so the entry says it is over (`registered`), and an
+/// entry is only retired, never freed, until its agent's end. That end frees
+/// them all with the isolate still alive: from then on the agent hosts no realm,
+/// and nothing here reads an entry (tests/v8/bind621_realm_slot_test.zig).
+pub fn hosted(isolate: *v8.Isolate, entry: *anyopaque) ?runtime.Context {
+    const realms = protocol_agents.enteredRealmsOf(isolate) orelse protocol_agents.realmsOf(isolate) orelse return null;
+    // The map has storage from the agent's first realm to its end (endRealms).
+    if (realms.contexts.capacity() == 0) return null;
+    const named: *ContextEntry = @ptrCast(@alignCast(entry));
+    return if (named.registered) &named.runtime_ctx else null;
 }
 
 /// The realm registered under `key` (keyOf: the context's Crane id), or
@@ -673,16 +742,82 @@ pub const CurrentGlobal = union(enum) {
     realm: *ContextEntry,
 };
 
+/// The realm the call `info` runs in - the current realm - or null for a context its agent hosts no realm of.
+///
+/// The isolate keeps the last call's context and the realm it named (ffi.LastCall), so the answer is one compare for a call
+/// from where the last one came: a loop, a component's render. V8 is asked otherwise, 90 instructions; what it says of a
+/// context stands until a collection moves the context or the context is given another realm, and each of those empties the
+/// pair (v8_wrapper.cpp noteCollectionBegins, forgetLastCall). A realm's end does not: its entry says that itself
+/// (`registered`).
+pub inline fn callRealm(info: *const v8.FunctionCallbackInfo) ?*ContextEntry {
+    const isolate = v8.v8_layout.isolateOf(info);
+    if (isolate_templates.getTemplateStorage(isolate)) |storage| if (storage.last_call) |last| {
+        if (last.context == v8.v8_layout.contextAddress(info)) {
+            const entry: *ContextEntry = @ptrCast(@alignCast(last.entry));
+            if (comptime v8.v8_layout.compared) invariant.assert(v8.v8_Isolate_CurrentRealmEntry(isolate) == last.entry, @src());
+            return if (entry.registered) entry else null;
+        }
+    };
+    return askedRealm(isolate, info);
+}
+
+/// V8's answer, kept for the next call.
+noinline fn askedRealm(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo) ?*ContextEntry {
+    const found = v8.v8_Isolate_CurrentRealmEntry(isolate) orelse return null;
+    if (lastCallOf(isolate)) |last| {
+        last.context = v8.v8_layout.contextAddress(info);
+        last.entry = found;
+    }
+    const entry: *ContextEntry = @ptrCast(@alignCast(found));
+    return if (entry.registered) entry else null;
+}
+
+/// Where `isolate` keeps its last calls' answers; null for an isolate no collection would empty them in.
+fn lastCallOf(isolate: *v8.Isolate) ?*v8.LastCall {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    if (storage.last_call == null) storage.last_call = v8.v8_Isolate_LastCall(isolate);
+    return storage.last_call;
+}
+
 /// Step 1 of the Window-receiver rule (realm_global.receiverRealm) for a call:
 /// `this` is the current realm's own global - every contextual call of a
 /// Window member and every `frame.member()` - answered from the context, with
 /// no handle and no lookup (lane bind621, GitHub #621).
+///
+/// The receiver and the context are nearly always the last Window member's, so
+/// the pair is kept with its answer, as `callRealm` keeps a context: two
+/// compares, where V8 was asked for its current context, that context's global
+/// and its embedder data, 170 instructions of a `clearTimeout(id)`. Blink unwraps the receiver itself
+/// (`V8Window::ToWrappableUnsafe`, bind_gen/interface.py
+/// bind_blink_local_vars): its WindowProxy is an API object with its DOMWindow
+/// behind it. Crane's is V8's global proxy, whose realm the context names.
 pub inline fn currentGlobal(info: *const v8.FunctionCallbackInfo) CurrentGlobal {
-    const found = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CurrentGlobalEntry(info) orelse return .not_current;
-    const entry: *ContextEntry = @ptrCast(@alignCast(found));
+    const isolate = v8.v8_layout.isolateOf(info);
+    const entry = lastGlobal(isolate, info) orelse askedGlobal(isolate, info) orelse return .not_current;
     if (!entry.registered) return .ended;
-    protocol_agents.countReadPath(info.getIsolate(), "current_global_calls");
+    protocol_agents.countReadPath(isolate, "current_global_calls");
     return .{ .realm = entry };
+}
+
+/// The entry of the last call's realm, when this call has its receiver and its context.
+inline fn lastGlobal(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo) ?*ContextEntry {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const last = storage.last_call orelse return null;
+    if (last.global != v8.v8_layout.receiverAddress(info) or last.global_context != v8.v8_layout.contextAddress(info)) return null;
+    if (comptime v8.v8_layout.compared) invariant.assert(v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CurrentGlobalEntry(info) == last.global_entry, @src());
+    return @ptrCast(@alignCast(last.global_entry));
+}
+
+/// V8's answer, kept for the next call.
+noinline fn askedGlobal(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo) ?*ContextEntry {
+    protocol_agents.countReadPath(isolate, "current_global_api_reads");
+    const found = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CurrentGlobalEntry(info) orelse return null;
+    if (lastCallOf(isolate)) |last| {
+        last.global = v8.v8_layout.receiverAddress(info);
+        last.global_context = v8.v8_layout.contextAddress(info);
+        last.global_entry = found;
+    }
+    return @ptrCast(@alignCast(found));
 }
 
 /// The global object `this` is when it is the current realm's own
@@ -764,7 +899,10 @@ fn markInRealmMap(ctx_data: runtime.Context, in_map: bool) void {
     const storage = ctx_data.getV8WrapperCacheStorage() orelse return;
     const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
     cache.in_realm_map = in_map;
-    if (!in_map) cache.plain.close(cache.allocator);
+    if (!in_map) {
+        cache.plain.close(cache.allocator);
+        cache.held.close();
+    }
 }
 
 /// `removeContext` by the context's key (`keyOf`): the realm's Window, its

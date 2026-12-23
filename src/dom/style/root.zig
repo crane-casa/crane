@@ -27,7 +27,9 @@ pub const match_sharing = @import("match_sharing.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
 pub const inspect = @import("inspect.zig");
+pub const invalidation = @import("invalidation.zig");
 pub const text_facts = @import("text_facts.zig");
+pub const custom_names = @import("custom_names.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;
@@ -37,6 +39,8 @@ pub const RulesOf = sheet.RulesOf;
 pub const ElementStyle = element_style.ElementStyle;
 pub const computedStyle = engine.computedStyle;
 pub const scriptStyle = engine.scriptStyle;
+/// The custom-property names a computed style lists, kept by its document.
+pub const customNames = engine.customNames;
 /// What computedStyle answers: a computed style held until released.
 pub const HeldStyle = engine.HeldStyle;
 /// What rendered text asks of an element's style.

@@ -45,8 +45,10 @@
 //! - one directory per perf_bench window out (`WINDOW`, `window.log`,
 //!   `cost-tip-vs-base.txt`);
 //! - `rulings.txt`: `<ruling id>\t<kind>\t<key>` per ruled finding - kinds
-//!   wpt-loss (a file path, or `<test id> :: <subtest>`), bug-gate (a CRASH
-//!   path, a NEW difference's `<test>\t<subtest>`, or `*`), cost (`<workload>
+//!   wpt-loss (a file path, or `<test id> :: <subtest>`; with `\t#<issue>`
+//!   after it for one that came back: below), crash (`<path>\t#<issue>`:
+//!   below), bug-gate (a NEW difference's `<test>\t<subtest>`, or
+//!   `*`), cost (`<workload>
 //!   <measure>`, or `*`), cost-waived (`*`, or `only`), ab-waived (`*`,
 //!   a worklist file the A/B's list may lack: lane mgred1, or
 //!   `in:<tip>`, another A/B of the lane's in the evidence that ran every
@@ -133,6 +135,24 @@
 //! native gates (test-browser, the wpt-runner build) take DOCS, MAIN-ONLY and
 //! GATE DATA. A changed test needs its own run.
 //!
+//! A TRAIN'S EARLIER TREE (GitHub #825): when a member corrects one test the
+//! train is another tree, and what ran at the earlier one read the same
+//! product. A run at a tree that differs from a standing train's only in DOCS,
+//! TESTFILE and GATE DATA (`Context.trainNear`) stands as follows. The smoke,
+//! the cross links, the runners' build and the A/B stand as they are, but that
+//! a changed gate list voids what reads it. A verify stands for the files it
+//! names that did not change since, and so does one that FAILED by nothing but
+//! tests of files that did (GitHub #852). A whole test run and test-browser stand
+//! when each changed test file has its own run at the train's tree on that OS,
+//! a plain test-verify that passes. A Zig source whose tokens outside its
+//! top-level `test` blocks are the same is a changed test file too
+//! (`sameButTests`, GitHub #846). A file of the product voids them all, but
+//! where main's `evidence-stands` ruling names that file, the EARLIER tree
+//! and the run's kind (GitHub #849): a repair in a tool that no page runs.
+//! A FLAKY there of a test whose file was corrected since is answered by that
+//! same run. A test file the train no longer holds has no run of its own, so
+//! everything runs again.
+//!
 //! A file the lane changes that differs between E and T (a later lane
 //! commit, or main's hunk in it brought by a merge of main) voids every kind
 //! of evidence, unless main rules that the evidence stands: an
@@ -189,7 +209,7 @@
 //! A merge train (the same decision, "1 yes"; widened by the user's ruling
 //! of 2026-12-21 9:58 AM ET, "share the comparisons", lane train2, [ruling
 //! train2-1]): a `train.txt` in the evidence names a tree the integrator
-//! built from main and up to three ready lanes' tips. Every native gate on
+//! built from main and up to twelve ready lanes' tips. Every native gate on
 //! both OSes (test, test-browser, the wpt-runner build, check-cross-links,
 //! test-verify plain and under ThreadSanitizer, naming every member's
 //! changed tests), the release smoke, and the FULL WPT A/B with its
@@ -210,9 +230,34 @@
 //! ruled at once as a chance failure (`rerunsPass`, lane rerun1, GitHub
 //! #786). So is a file only the bug-finding run failed, by that build's own
 //! re-runs (`bug-rerun<N>-tip/journal.jsonl`, each with every subtest passing,
-//! GitHub #810). The cost pair is never a train's: a cost row must be attributable
+//! GitHub #810). A crash is neither: below. The cost pair is never a train's: a cost row must be attributable
 //! to one lane's diff (`costRunProblem`). The red and the targeted runs are
 //! each lane's own.
+//!
+//! A crash is never chance (GitHub #853). A page often crashes for what the
+//! page before it left, so a file that crashed and then passed alone has shown
+//! nothing: css/selectors/invalidation/has-sibling.html crashed once in 17,732
+//! files, passed its three re-runs, and crashed every time in one process after
+//! has-css-nesting-shared.html. Each file that crashed the tip in an A/B or its
+//! bug-finding run - its re-runs, timers and verify too, and a process that
+//! ended between two files - needs main's `crash` ruling, `<path>\t#<issue>`,
+//! with that issue open: the issue that owns the crash (`tipCrashes`,
+//! `judgeCrashes`). Neither re-runs that pass, nor a newer A/B that passed the
+//! file, nor a member's own tree, nor a `wpt-loss`, `bug-gate` or `verify`
+//! ruling stands in for it. The results a crashed file is missing are the
+//! crash's and need no ruling of their own. wpt_ab names each crash in the
+//! CRASHES sections of ab-compare.txt with the files before it and in how many
+//! of the re-runs after them it came again (`parseCrashes`).
+//!
+//! A loss that comes back is not chance either (GitHub #853). An A/B runs the
+//! files it changed three more times, and its LOST AGAIN section says of every
+//! lost file and subtest in how many of those it was lost again
+//! (`lostAgain`; an A/B from before the section is read by its re-runs'
+//! journals, file by file). A `wpt-loss` ruling for one that was lost again in
+//! any of them counts only when its line names the open issue that owns it,
+//! `<id>\twpt-loss\t<key>\t#<issue>`: trusted-types/trusted-types-event-
+//! handlers.html passed 119 of 121 in a train's run and in each re-run, and
+//! was ruled chance.
 //!
 //! The release smoke (lane norepl1, [ruling norepl1-1]: the repl is retired,
 //! and the binary that ships is what the smoke proves): a macOS job builds
@@ -1639,6 +1684,32 @@ pub fn verifyTally(text: []const u8, first_line: usize) VerifyTally {
     return t;
 }
 
+/// The tests a verify's section shows failing, when they are all that failed
+/// in it (GitHub #852): each has a line `VERIFY FAIL <name>: batched ...`,
+/// every other test its VERIFY PASS line, the suites' sums agree with the
+/// lines, and the Build Summary's failed steps are the suites with a failing
+/// test. Empty otherwise: the run then says nothing of any file.
+pub fn verifyFailures(arena: Allocator, sec: Section) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var passed: u32 = 0;
+    var failed_suites: u32 = 0;
+    var lines = mem.splitScalar(u8, sec.text, '\n');
+    while (lines.next()) |raw| {
+        const l = mem.trimEnd(u8, raw, "\r");
+        if (mem.startsWith(u8, l, "VERIFY PASS ")) passed += 1;
+        if (mem.startsWith(u8, l, "VERIFY FAIL ")) {
+            const end = mem.lastIndexOf(u8, l, ": batched ") orelse return &.{};
+            try names.append(arena, l["VERIFY FAIL ".len..end]);
+        }
+        if (mem.startsWith(u8, l, "test_launcher: ") and mem.indexOf(u8, l, ": verify: ") != null and verifyTally(l, 1).fail > 0) failed_suites += 1;
+    }
+    const t = verifyTally(sec.text, sec.first_line);
+    if (names.items.len == 0 or t.fail != names.items.len or t.pass != passed or t.pass + t.fail != t.total) return &.{};
+    const counted = summaryFailures(sec.summary.line) orelse return &.{};
+    if (counted.steps != failed_suites or counted.tests != 0) return &.{};
+    return names.items;
+}
+
 // ---------------------------------------------------------------------------
 // Native evidence from one job log.
 
@@ -1655,6 +1726,11 @@ pub const Item = struct {
     shown: []const []const u8,
     /// verify: the files -Dverify-files names.
     verify_files: []const []const u8 = &.{},
+    /// verify: the tests with a VERIFY FAIL line, when they are all that failed
+    /// in it (`verifyFailures`). The item keeps its `problem`; whether those
+    /// tests' files were corrected since is `Context.correctedSince`'s to say
+    /// (GitHub #852).
+    verify_failed: []const []const u8 = &.{},
     /// check-cross-links: its -Dtarget, and every argument it was given.
     target: ?[]const u8 = null,
     args: []const []const u8 = &.{},
@@ -2193,7 +2269,15 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
             if (problem == null) problem = exit_problem;
             if (problem == null and inv.piped) problem = "its output goes through a pipe, so the job's exit status is the pipe's last command's";
             if (problem == null and !reconciled) problem = try std.fmt.allocPrint(arena, "NOT RECONCILED: {d} `zig build` invocations but {d} Build Summary lines (give each `--summary line`)", .{ invs.items.len, cut.parts.len });
+            // Whatever the run says: one that failed decides for the files it
+            // names as one that passed does (GitHub #825).
             var verify_files: []const []const u8 = &.{};
+            if (kind == .verify_plain or kind == .verify_tsan) {
+                var files: std.ArrayList([]const u8) = .empty;
+                var it = mem.tokenizeAny(u8, inv.argPrefixed("-Dverify-files=") orelse "", ",");
+                while (it.next()) |p| try files.append(arena, p);
+                verify_files = files.items;
+            }
             var flaky: []const Flaky = &.{};
             if (problem == null) {
                 const sec = cut.parts[part_index];
@@ -2232,10 +2316,6 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                     },
                     .verify_plain, .verify_tsan => {
                         const list = inv.argPrefixed("-Dverify-files=") orelse "";
-                        var files: std.ArrayList([]const u8) = .empty;
-                        var it = mem.tokenizeAny(u8, list, ",");
-                        while (it.next()) |p| try files.append(arena, p);
-                        verify_files = files.items;
                         const t = verifyTally(sec.text, sec.first_line);
                         if (findLine(sec.text, sec.first_line, isVerifyFail)) |f| {
                             problem = try std.fmt.allocPrint(arena, "a VERIFY FAIL line: {s}", .{try shownLine(arena, file, f)});
@@ -2243,7 +2323,7 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                             problem = "no `test_launcher: <suite>: verify: N of M tests PASS` line: nothing was verified";
                         } else if (t.fail > 0 or t.pass != t.total or t.total == 0) {
                             problem = try std.fmt.allocPrint(arena, "verify: {d} of {d} tests PASS, {d} FAIL over {d} suite(s)", .{ t.pass, t.total, t.fail, t.lines });
-                        } else if (files.items.len == 0) {
+                        } else if (verify_files.len == 0) {
                             problem = "test-verify without -Dverify-files=: the files it verified are not named";
                         } else if (mem.indexOfScalar(u8, list, '$') != null) {
                             problem = try std.fmt.allocPrint(arena, "-Dverify-files={s} names a variable no assignment of the command sets: the files it verified are not known", .{list});
@@ -2266,8 +2346,14 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                     .test_browser, .wpt_runner => {},
                 };
             }
+            // Read whatever the exit says: which of its files a failed verify
+            // still answers for is the check's question (GitHub #852).
+            const verify_failed: []const []const u8 = if (verify_files.len > 0 and problem != null and log.clean and log.exit != null and !inv.piped and reconciled and invs.items.len == 1)
+                try verifyFailures(arena, cut.parts[part_index])
+            else
+                &.{};
             const suites: []const SuiteCount = if (kind == .test_all and problem == null) try suiteCounts(arena, cut.parts[part_index].text) else &.{};
-            try items.append(arena, .{ .kind = kind, .file = file, .tree = log.tree, .os = log.os, .problem = problem, .shown = shown.items, .verify_files = verify_files, .target = inv.argPrefixed("-Dtarget="), .args = inv.args, .suites = suites, .flaky = if (problem == null) flaky else &.{}, .shape = try gateShape(arena, log, inv, kind, crane_runs), .stamp = log.stamp, .order = k });
+            try items.append(arena, .{ .kind = kind, .file = file, .tree = log.tree, .os = log.os, .problem = problem, .shown = shown.items, .verify_files = verify_files, .verify_failed = verify_failed, .target = inv.argPrefixed("-Dtarget="), .args = inv.args, .suites = suites, .flaky = if (problem == null) flaky else &.{}, .shape = try gateShape(arena, log, inv, kind, crane_runs), .stamp = log.stamp, .order = k });
         }
     }
     return items.items;
@@ -2814,6 +2900,10 @@ pub const BugGate = struct {
     new_lines: []const []const u8 = &.{},
     /// Whether NEW line `i` is a subtest PASS in one build and FAIL in the other.
     new_flips: []const bool = &.{},
+    /// Whether NEW line `i` says that a file crashed in one of the two builds.
+    new_crash: []const bool = &.{},
+    /// The gate line's `panics N`: a runner that dies after its last file has the panic counted and no file blamed.
+    panics: u64 = 0,
     /// Whether NEW line `i` is a result the bug-finding build passed and the
     /// production build did not, or one the production run does not have:
     /// the production run's own failure.
@@ -2844,6 +2934,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
     var new_lines: std.ArrayList([]const u8) = .empty;
     var new_flips: std.ArrayList(bool) = .empty;
     var new_production: std.ArrayList(bool) = .empty;
+    var new_crash: std.ArrayList(bool) = .empty;
     var in_new = false;
     var n = first_line;
     var lines = mem.splitScalar(u8, text, '\n');
@@ -2852,6 +2943,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
         if (mem.indexOf(u8, l, "bug-finding gate: ")) |at| {
             g.gate = .{ .line_no = n, .line = l[at..] };
             g.passed = mem.startsWith(u8, l[at + "bug-finding gate: ".len ..], "PASS");
+            g.panics = numberAfter(l, ", panics ") orelse 0;
             in_new = false;
         } else if (mem.indexOf(u8, l, "differences: ")) |at| {
             if (at == 0 or l[at - 1] == ' ') {
@@ -2896,6 +2988,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
             const production = it.next() orelse "";
             const bug_finding = it.next() orelse "";
             try new_flips.append(arena, (mem.eql(u8, production, "PASS") and mem.eql(u8, bug_finding, "FAIL")) or (mem.eql(u8, production, "FAIL") and mem.eql(u8, bug_finding, "PASS")));
+            try new_crash.append(arena, mem.eql(u8, production, "CRASH") or mem.eql(u8, bug_finding, "CRASH"));
             // No result at all in the production run (its file timed out) is that run's failure, whatever the other says (GitHub #810).
             try new_production.append(arena, !passedStatus(production) and (passedStatus(bug_finding) or mem.eql(u8, production, "MISSING")));
         }
@@ -2904,7 +2997,67 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
     g.new_lines = new_lines.items;
     g.new_flips = new_flips.items;
     g.new_production = new_production.items;
+    g.new_crash = new_crash.items;
     return g;
+}
+
+/// A CRASHED line of wpt_ab's CRASHES sections (tests/wpt_runner/ab.zig writeCrashes), or its ADDED-CRASH line.
+pub const CrashLine = struct {
+    tip: bool,
+    build: []const u8,
+    /// The run it crashed in: ab-tip, bug-tip, timers2-tip.
+    run: []const u8,
+    path: []const u8,
+    /// What the line says of its re-runs and the files before it.
+    text: []const u8,
+    line: Found,
+};
+
+/// `text`'s CRASHED and ADDED-CRASH lines: ab-compare.txt, or the log that printed it.
+pub fn parseCrashes(arena: Allocator, text: []const u8, first_line: usize) ![]const CrashLine {
+    var out: std.ArrayList(CrashLine) = .empty;
+    var n = first_line;
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| : (n += 1) {
+        const l = mem.trimEnd(u8, raw, "\r");
+        const added = mem.startsWith(u8, l, "  ADDED-CRASH ");
+        if (!added and !mem.startsWith(u8, l, "  CRASHED ")) continue;
+        const colon = mem.indexOf(u8, l, ": ") orelse continue;
+        const rest = l[colon + 2 ..];
+        var it = mem.tokenizeScalar(u8, l[0..colon], ' ');
+        _ = it.next(); // CRASHED
+        if (added) {
+            try out.append(arena, .{ .tip = true, .build = "production", .run = "ab-tip", .path = it.next() orelse continue, .text = rest, .line = .{ .line_no = n, .line = l } });
+            continue;
+        }
+        const side = it.next() orelse continue;
+        const build = it.next() orelse continue;
+        const run = it.next() orelse continue;
+        try out.append(arena, .{ .tip = mem.eql(u8, side, "tip"), .build = build, .run = run, .path = it.next() orelse continue, .text = rest, .line = .{ .line_no = n, .line = l } });
+    }
+    return out.items;
+}
+
+/// In how many of `of` re-runs something was lost again.
+pub const Again = struct { n: u64, of: u64 };
+
+/// `text`'s LOST-AGAIN lines (tests/wpt_runner/ab.zig writeLostAgain), `<n>/<of> <key>`, by their key: a file's path, or
+/// `<test id> :: <subtest>` as the A/B's own line has it.
+pub fn parseLostAgain(arena: Allocator, text: []const u8) !std.StringHashMapUnmanaged(Again) {
+    var out: std.StringHashMapUnmanaged(Again) = .empty;
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const l = mem.trimEnd(u8, raw, "\r");
+        const marker = "LOST-AGAIN ";
+        if (!mem.startsWith(u8, l, "  ") or !mem.startsWith(u8, mem.trimStart(u8, l, " "), marker)) continue;
+        const rest = mem.trimStart(u8, l, " ")[marker.len..];
+        const sp = mem.indexOfScalar(u8, rest, ' ') orelse continue;
+        const slash = mem.indexOfScalar(u8, rest[0..sp], '/') orelse continue;
+        const n = std.fmt.parseInt(u64, rest[0..slash], 10) catch continue;
+        const of = std.fmt.parseInt(u64, rest[slash + 1 .. sp], 10) catch continue;
+        try out.put(arena, rest[sp + 1 ..], .{ .n = n, .of = of });
+    }
+    return out;
 }
 
 pub const AbRun = struct {
@@ -2922,6 +3075,10 @@ pub const AbRun = struct {
     unstable_file: []const u8 = "",
     compare: Compare = .{},
     compare_file: []const u8 = "",
+    /// The crashes wpt_ab names in its CRASHES sections, of both sides (GitHub #853).
+    crashes: []const CrashLine = &.{},
+    /// How often each loss came back, by the A/B's LOST AGAIN section.
+    lost_again: std.StringHashMapUnmanaged(Again) = .empty,
     bug: BugGate = .{},
     bug_file: []const u8 = "",
     /// The A/B's list.txt beside its log (lane abfast1), its sha256 as read,
@@ -3014,6 +3171,22 @@ pub const UnstableEntry = struct {
     line: Found,
     /// A `subtest` entry's name; null for a file or harness entry.
     subtest: ?[]const u8 = null,
+
+    /// Whether the entry is the file's own status and a repetition crashed (tests/wpt_runner/repeat.zig: `file a.html:
+    /// OK 9, CRASH 1`).
+    fn crashed(e: UnstableEntry) bool {
+        const at = mem.indexOf(u8, e.line.line, ": ") orelse return false;
+        return e.subtest == null and mem.indexOf(u8, e.line.line[at..], " CRASH ") != null;
+    }
+
+    /// Whether every repetition that reported it said the same good thing: `PASS 9, (not reported) 1`, as a crash of its
+    /// file leaves it.
+    fn unreported(e: UnstableEntry) bool {
+        const at = mem.lastIndexOf(u8, e.line.line, ": ") orelse return false;
+        const said = e.line.line[at + 2 ..];
+        const rest = said[(mem.indexOf(u8, said, ", ") orelse return false) + 2 ..];
+        return (mem.startsWith(u8, said, "PASS ") or mem.startsWith(u8, said, "OK ")) and mem.startsWith(u8, rest, "(not reported) ");
+    }
 };
 
 pub const Unstable = struct {
@@ -3498,7 +3671,7 @@ pub fn parseCost(arena: Allocator, run: *CostRun, text: []const u8) !void {
 // ---------------------------------------------------------------------------
 // Rulings.
 
-pub const RulingKind = enum { @"wpt-loss", @"bug-gate", cost, @"cost-waived", @"ab-waived", exemption, @"build-difference", @"handle-baseline", @"handle-unsettled", @"worklist-removal", verify, @"evidence-stands", flaky, @"ab-base", @"cost-base", @"floor-moved", @"floor-removed", @"floor-retired", @"red-waived", placement, fences };
+pub const RulingKind = enum { @"wpt-loss", crash, @"bug-gate", cost, @"cost-waived", @"ab-waived", exemption, @"build-difference", @"handle-baseline", @"handle-unsettled", @"worklist-removal", verify, @"evidence-stands", flaky, @"ab-base", @"cost-base", @"floor-moved", @"floor-removed", @"floor-retired", @"red-waived", placement, fences };
 
 pub const Ruling = struct {
     id: []const u8,
@@ -3508,6 +3681,9 @@ pub const Ruling = struct {
     used: bool = false,
     /// A waiver's tree column (`waiverParts`): the tree it was ruled for.
     tree: ?[]const u8 = null,
+    /// The issue a `crash` line, or a `wpt-loss` line for a loss that came back, says owns it (GitHub #853); its `key` is
+    /// without the column.
+    issue: ?u32 = null,
     /// The kinds of evidence an `evidence-stands` ruling let stand in this
     /// check (GitHub #732).
     stood: EvidenceKinds = .{},
@@ -3590,6 +3766,11 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: floor-retired wants <id>\\tfloor-retired\\t<suite>\\t<file>[,<file>...] (the suite's name as the launcher prints it; each file repo-relative, named once)", .{n}));
             continue;
         }
+        const owned = if (kind == .crash or kind == .@"wpt-loss") ownedKey(key) else null;
+        if (kind == .crash and owned == null) {
+            try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: crash wants <id>\\tcrash\\t<the file that crashed, as the A/B names it>\\t#<the issue that owns the crash>", .{n}));
+            continue;
+        }
         if (kind == .flaky and FlakyKey.parse(key) == null) {
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: flaky wants <id>\\tflaky\\t<suite>\\t<the test's name as FLAKY prints it>\\t#<the issue that owns the flake>\\t<the main commit it was seen at>", .{n}));
             continue;
@@ -3613,7 +3794,7 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
             try out.append(arena, .{ .id = id, .kind = kind, .key = w.key, .line_no = n, .tree = w.tree });
             continue;
         }
-        try out.append(arena, .{ .id = id, .kind = kind, .key = key, .line_no = n });
+        try out.append(arena, .{ .id = id, .kind = kind, .key = if (owned) |o| o.key else key, .line_no = n, .issue = if (owned) |o| o.issue else null });
     }
     return out.items;
 }
@@ -3989,6 +4170,34 @@ pub fn countTestBlocks(text: []const u8) u64 {
     return n;
 }
 
+/// Whether two versions of a Zig source are the same but for their top-level
+/// `test` blocks, token by token (GitHub #846): no binary but the file's own
+/// suite holds such a block. A comment is no token; a documentation comment
+/// is one, and so is a helper that only tests read. A version that does not
+/// parse is the same as nothing.
+pub fn sameButTests(arena: Allocator, a: []const u8, b: []const u8) !bool {
+    const x = (try tokensOutsideTests(arena, a)) orelse return false;
+    const y = (try tokensOutsideTests(arena, b)) orelse return false;
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| if (!mem.eql(u8, p, q)) return false;
+    return true;
+}
+
+fn tokensOutsideTests(arena: Allocator, text: []const u8) !?[]const []const u8 {
+    const ast = try std.zig.Ast.parse(arena, try arena.dupeSentinel(u8, text, 0), .{});
+    if (ast.errors.len > 0) return null;
+    var out: std.ArrayList([]const u8) = .empty;
+    var next: std.zig.Ast.TokenIndex = 0;
+    for (ast.rootDecls()) |decl| {
+        if (ast.nodeTag(decl) != .test_decl) continue;
+        while (next < ast.firstToken(decl)) : (next += 1) try out.append(arena, ast.tokenSlice(next));
+        next = ast.lastToken(decl) + 1;
+    }
+    // The last token is the end of the file.
+    while (next + 1 < ast.tokens.len) : (next += 1) try out.append(arena, ast.tokenSlice(next));
+    return out.items;
+}
+
 /// Main's `floor-retired` ruling for `suite`, with its held-files line, or null.
 fn floorRetiredRuling(arena: Allocator, rulings: []Ruling, held: *const HeldLog, suite: []const u8) !?struct { ruling: *Ruling, key: FloorRetired } {
     for (rulings) |*r| {
@@ -4077,6 +4286,18 @@ pub const FlakyKey = struct {
         return .{ .suite = suite, .name = name, .issue = issue, .commit = commit };
     }
 };
+
+/// A `crash` or `wpt-loss` ruling's key and the issue in its last column, `<key>\t#<issue>` (GitHub #853): what a crash or a
+/// loss that came back is owned by. A crash's key is the file it is charged to, `-` for a process that ended with no file
+/// named, or `panics` for the bug-finding gate's count of them. Null when the last column names no issue.
+pub fn ownedKey(key: []const u8) ?struct { key: []const u8, issue: u32 } {
+    const tab = mem.lastIndexOfScalar(u8, key, '\t') orelse return null;
+    const column = mem.trim(u8, key[tab + 1 ..], " ");
+    if (!mem.startsWith(u8, column, "#")) return null;
+    const issue = std.fmt.parseInt(u32, column[1..], 10) catch return null;
+    const owned = mem.trim(u8, key[0..tab], " ");
+    return if (owned.len == 0 or issue == 0) null else .{ .key = owned, .issue = issue };
+}
 
 /// The files of a test (GitHub #210): every path of `tree` whose name is
 /// the file part of the test's name - Zig names a test `<module path>.test.
@@ -4511,7 +4732,7 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
         }
         // An A/B's re-runs are read with its log, below.
         const run_name = std.fs.path.basename(dir);
-        if (mem.eql(u8, base, "journal.jsonl") and (mem.startsWith(u8, run_name, "rerun") or mem.startsWith(u8, run_name, "bug-rerun"))) {
+        if (mem.eql(u8, base, "journal.jsonl") and (mem.startsWith(u8, run_name, "rerun") or mem.startsWith(u8, run_name, "bug-rerun") or mem.startsWith(u8, run_name, "crash"))) {
             if (dirs.contains(std.fs.path.dirname(dir) orelse ".")) continue;
         }
         if (dirs.contains(dir)) {
@@ -4526,9 +4747,13 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
                 const cmp_path = try j(arena, dir, "ab-compare.txt");
                 if (text_of(files, cmp_path)) |t| {
                     run.compare = try parseCompare(arena, t, 1);
+                    run.crashes = try parseCrashes(arena, t, 1);
+                    run.lost_again = try parseLostAgain(arena, t);
                     run.compare_file = cmp_path;
                 } else {
                     run.compare = try parseCompare(arena, f.text, 1);
+                    run.crashes = try parseCrashes(arena, f.text, 1);
+                    run.lost_again = try parseLostAgain(arena, f.text);
                     run.compare_file = f.path;
                 }
                 for ([_][]const u8{ "verify/repeat-tally.txt", "verify.log" }) |name| {
@@ -4586,6 +4811,8 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
             try parseAbLog(arena, &run, f.text);
             run.unstable = try parseUnstable(arena, f.text, 1);
             run.compare = try parseCompare(arena, f.text, 1);
+            run.crashes = try parseCrashes(arena, f.text, 1);
+            run.lost_again = try parseLostAgain(arena, f.text);
             run.bug = try parseBugGate(arena, f.text, 1);
             try window_abs.append(arena, run);
             continue;
@@ -4601,6 +4828,29 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
 pub const Standing = struct {
     problem: ?[]const u8,
     how: []const u8,
+    /// The run is at an earlier tree of a train (`Context.trainNear`): what
+    /// changed since, which a verify does not cover and a flake may be of.
+    near: ?*const Near = null,
+};
+
+/// An earlier tree of a merge train (GitHub #825): the train a run there may
+/// stand from, and what differs between the two but documents.
+pub const Near = struct {
+    train: *const TrainStanding,
+    /// Test files the train holds otherwise, or that the tree lacks.
+    tests: []const []const u8,
+    /// The gate's lists (`gate_data_files`).
+    data: []const []const u8,
+    /// Files of the product, each one that an `evidence-stands` ruling names
+    /// for this tree: what the ruling's kinds do not cover does not stand
+    /// (GitHub #849).
+    product: []const []const u8 = &.{},
+
+    /// Whether the test file `path` is another one in the train's tree.
+    fn changed(n: *const Near, path: []const u8) bool {
+        for (n.tests) |t| if (mem.eql(u8, t, path)) return true;
+        return false;
+    }
 };
 
 pub const Context = struct {
@@ -4617,8 +4867,6 @@ pub const Context = struct {
     held: *const HeldLog = &.{ .text = "" },
     /// Where a `flaky` ruling's issue state is read (GitHub #210).
     issues: ?Issues = null,
-    /// The tip's files (cached): where a FLAKY test's file is found.
-    tip_files: ?[]const []const u8 = null,
     /// The tip's test declarations (cached; `tipTests`).
     tip_tests: ?[]const u8 = null,
     /// The merge trains in the evidence, as each stands for this lane
@@ -4631,6 +4879,13 @@ pub const Context = struct {
     md_reads: std.StringHashMapUnmanaged(MdReads) = .empty,
     /// commit -> its git tree (cached; `gitTree`).
     git_trees: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+    /// The evidence's native runs: where a test file a train changed has its
+    /// own run (`verifiedAt`).
+    items: []const Item = &.{},
+    /// tree -> the train it is an earlier tree of (cached; `trainNear`).
+    nears: std.StringHashMapUnmanaged(?*const Near) = .empty,
+    /// tree -> its files (cached; `filesAt`).
+    files_at: std.StringHashMapUnmanaged([]const []const u8) = .empty,
 
     /// The train whose tree is `tree` - one that stands, if any does - or
     /// null: the train's own commit, or one whose git tree is exactly the
@@ -4673,8 +4928,159 @@ pub const Context = struct {
         return std.fmt.allocPrint(c.arena, "{s}; run at {s}, whose git tree is exactly the train's", .{ t.how, tree[0..@min(10, tree.len)] });
     }
 
+    /// The train that `tree` is an earlier tree of: one that stands for the
+    /// lane, and from whose tree `tree` differs in nothing but documents,
+    /// test files and the gate's lists (GitHub #825). When a member corrects
+    /// one test the train is another tree, and what ran at the earlier one
+    /// read the same product; `nearStanding` says which runs count. A test
+    /// file the train no longer holds is no such difference: nothing can run
+    /// in its place, so everything runs again.
+    fn trainNear(c: *Context, tree: []const u8) !?*const Near {
+        if (c.trains.len == 0) return null;
+        if (c.nears.get(tree)) |n| return n;
+        const n = try c.trainNearNow(tree);
+        try c.nears.put(c.arena, tree, n);
+        return n;
+    }
+
+    fn trainNearNow(c: *Context, tree_text: []const u8) !?*const Near {
+        const tree = (try c.git.resolve(c.arena, tree_text)) orelse return null;
+        if (mem.eql(u8, tree, c.tip) or try c.trainAt(tree) != null) return null;
+        next: for (c.trains) |*t| {
+            if (t.problem != null) continue;
+            const diff = c.git.names(c.arena, tree, t.tree, null) catch |err| if (err == error.GitDiffFailed) continue else return err;
+            var tests: std.ArrayList([]const u8) = .empty;
+            var data: std.ArrayList([]const u8) = .empty;
+            var product: std.ArrayList([]const u8) = .empty;
+            for (diff) |p| {
+                if (isDocsPath(p)) continue;
+                if (isTestFilePath(p) or try c.testsAlone(p, tree, t.tree)) try tests.append(c.arena, p) else if (gateData(p) != null) try data.append(c.arena, p) else if (try c.ruledFile(p, tree)) try product.append(c.arena, p) else continue :next;
+            }
+            if (tests.items.len > 0) {
+                const gone = c.git.names(c.arena, tree, t.tree, "D") catch |err| if (err == error.GitDiffFailed) continue else return err;
+                for (gone) |p| if (isTestFilePath(p)) continue :next;
+            }
+            const n = try c.arena.create(Near);
+            n.* = .{ .train = t, .tests = tests.items, .data = data.items, .product = product.items };
+            return n;
+        }
+        return null;
+    }
+
+    /// Whether an `evidence-stands` ruling names `path` at `tree`, whatever
+    /// its kinds (`nearProduct` asks for those).
+    fn ruledFile(c: *Context, path: []const u8, tree: []const u8) !bool {
+        for (c.rulings) |*r| {
+            if (r.kind != .@"evidence-stands") continue;
+            const key = EvidenceStands.parse(r.key) orelse continue;
+            if (!mem.eql(u8, key.path, path)) continue;
+            if (mem.eql(u8, (try c.git.resolve(c.arena, key.tree)) orelse continue, tree)) return true;
+        }
+        return false;
+    }
+
+    /// The product's files that differ between a train's earlier tree and the
+    /// train: each stands for a run there only by main's `evidence-stands`
+    /// ruling for that file, that tree and every kind of evidence the run is
+    /// (GitHub #849). `how` names the rulings.
+    fn nearProduct(c: *Context, n: *const Near, tree: []const u8, kinds: EvidenceKinds) !Standing {
+        const from = tree[0..@min(10, tree.len)];
+        const to = n.train.tree[0..@min(10, n.train.tree.len)];
+        var how: std.ArrayList(u8) = .empty;
+        var by_rulings: std.ArrayList(*Ruling) = .empty;
+        for (n.product) |p| switch (try c.evidenceStands(p, tree, kinds)) {
+            .stands => |by| {
+                try how.print(c.arena, "; {s} stands by [ruling {s}] for {s}: {s}", .{ p, by.ruling.id, try kindsText(c.arena, by.key.kinds), by.key.reason });
+                try by_rulings.append(c.arena, by.ruling);
+            },
+            .none => unreachable,
+            .refused => |why| return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s}: {s}", .{ from, to, p, why }), .how = "" },
+        };
+        for (by_rulings.items) |r| r.stood.set.setUnion(kinds.set);
+        return .{ .problem = null, .how = how.items };
+    }
+
+    /// Whether the Zig source `path` holds the same code at both commits and
+    /// other tests beside it (GitHub #846).
+    fn testsAlone(c: *Context, path: []const u8, a: []const u8, b: []const u8) !bool {
+        if (!mem.endsWith(u8, path, ".zig")) return false;
+        const x = (try c.git.show(c.arena, a, path)) orelse return false;
+        const y = (try c.git.show(c.arena, b, path)) orelse return false;
+        return sameButTests(c.arena, x, y);
+    }
+
+    /// What the verify `it`, at an earlier tree of a train, still says though
+    /// it failed (GitHub #852): when every test that failed in it is of a file
+    /// corrected since (`Near.changed`), the files that did not change passed
+    /// there, and this is the line that says so. Null when it says nothing.
+    fn correctedSince(c: *Context, n: *const Near, it: Item) !?[]const u8 {
+        if (it.verify_failed.len == 0) return null;
+        var how: std.ArrayList(u8) = .empty;
+        for (it.verify_failed) |name| {
+            const files = try testFiles(c.arena, name, try c.filesAt(n.train.tree));
+            if (files.len == 0) return null;
+            for (files) |p| if (!n.changed(p)) return null;
+            try how.print(c.arena, "; {s} failed there, of {s}, which changed since", .{ name, try mem.join(c.arena, ", ", files) });
+        }
+        return how.items;
+    }
+
+    /// Whether run `it`, at an earlier tree of the train `n` names, stands
+    /// for the tip. No test file is in what the smoke, the cross links and
+    /// the runners build (`Reach.build`). A verify stands for the files it
+    /// names that are the same in the train (its caller asks `Near.changed`
+    /// of each). A whole test run ran every other test as it is now; each
+    /// changed file needs its own run at the train's tree on the same OS, a
+    /// plain test-verify, which runs it more often than a whole run does.
+    fn nearStanding(c: *Context, n: *const Near, it: Item) !Standing {
+        const from = it.tree[0..@min(10, it.tree.len)];
+        const to = n.train.tree[0..@min(10, n.train.tree.len)];
+        if (!inTrainScope(it.kind, it.os)) return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}: {s} on an OS its log does not name stands for no OS", .{ from, to, kindName(it.kind) }), .how = "" };
+        const reach: Reach = if (it.kind == .wpt_runner) .build else reachOf(it.kind);
+        for (n.data) |p| if (!classAllowed(.gate_data, p, reach))
+            return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s}, a gate data file a test suite opens at run time (build.zig addSuiteRuntimeInputs): it needs its own run", .{ from, to, p }), .how = "" };
+        const product = try c.nearProduct(n, (try c.git.resolve(c.arena, it.tree)).?, nativeEvidenceKinds(it.kind, it.os));
+        if (product.problem != null) return product;
+        var own: std.ArrayList(u8) = .empty;
+        switch (it.kind) {
+            .smoke, .cross_links, .wpt_runner => {},
+            .verify_plain, .verify_tsan => if (n.tests.len > 0) try own.print(c.arena, " (which this run does not cover: {s})", .{try mem.join(c.arena, ", ", n.tests)}),
+            .test_all, .test_browser => for (n.tests) |t| switch (try c.verifiedAt(n.train, t, it.os.?)) {
+                .file => |f| try own.print(c.arena, "{s} {s}, verified at the train's tree on {t} ({s})", .{ if (own.items.len > 0) "," else ":", t, it.os.?, f }),
+                .none => |why| return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s} changed since: {s}", .{ from, to, t, why }), .how = "" },
+            },
+        }
+        return .{
+            .problem = null,
+            .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s), {d} gate data file(s), {d} ruled file(s) and docs{s}{s}", .{ n.train.how, from, n.tests.len, n.data.len, n.product.len, own.items, product.how }),
+            .near = n,
+        };
+    }
+
+    /// The plain test-verify that ran the test file `path` at the train
+    /// `t`'s own tree on `os` and passed - the newest that names it decides -
+    /// or why there is none.
+    fn verifiedAt(c: *Context, t: *const TrainStanding, path: []const u8, os: Os) !union(enum) { file: []const u8, none: []const u8 } {
+        var newest: ?Item = null;
+        for (c.items) |it| {
+            if (it.kind != .verify_plain or it.shape != null or it.os != os) continue;
+            const at = (try c.trainAt(it.tree)) orelse continue;
+            if (at != t) continue;
+            const names_it = for (it.verify_files) |v| {
+                if (mem.eql(u8, v, path)) break true;
+            } else false;
+            if (!names_it) continue;
+            if (newest) |x| if (it.stamp < x.stamp or (it.stamp == x.stamp and it.order <= x.order)) continue;
+            newest = it;
+        }
+        const it = newest orelse return .{ .none = try std.fmt.allocPrint(c.arena, "a changed test file needs its own run, and no plain test-verify at the train's tree names it on {t}", .{os}) };
+        if (it.problem) |p| return .{ .none = try std.fmt.allocPrint(c.arena, "its test-verify at the train's tree does not pass, {s}: {s}", .{ it.file, p }) };
+        return .{ .file = it.file };
+    }
+
     /// Whether run `it` stands for the tip: from a train when it ran at a
-    /// train's tree (lane gate2), else by `standing`.
+    /// train's tree (lane gate2) or at an earlier one (`nearStanding`), else
+    /// by `standing`.
     fn standingOf(c: *Context, it: Item) !Standing {
         if (it.store) return c.storeStanding(it);
         if (try c.trainAt(it.tree)) |t| {
@@ -4683,16 +5089,38 @@ pub const Context = struct {
             if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" };
             return .{ .problem = null, .how = try c.trainHow(t, it.tree) };
         }
+        if (try c.trainNear(it.tree)) |n| return c.nearStanding(n, it);
         return c.standing(it.tree, reachOf(it.kind), nativeEvidenceKinds(it.kind, it.os));
     }
 
-    /// Whether a test suite's run at `tree` stands for the tip: from a train
-    /// that stands when it ran at that train's tree, which is the tree that
-    /// merges (GitHub #750), else by `standing`.
-    fn suiteStanding(c: *Context, tree: []const u8, os: ?Os) !Standing {
-        const t = (try c.trainAt(tree)) orelse return c.standing(tree, .suites, .native(os));
+    /// Whether a test suite's run at `tree` stands for the tip, to show the
+    /// test `name` passing: from a train that stands when it ran at that
+    /// train's tree, which is the tree that merges (GitHub #750), or at an
+    /// earlier one that holds the test's file as it is now (GitHub #825),
+    /// else by `standing`.
+    fn suiteStanding(c: *Context, tree: []const u8, os: ?Os, name: []const u8) !Standing {
+        const t = (try c.trainAt(tree)) orelse {
+            const n = (try c.trainNear(tree)) orelse return c.standing(tree, .suites, .native(os));
+            const from = tree[0..@min(10, tree.len)];
+            const to = n.train.tree[0..@min(10, n.train.tree.len)];
+            for (n.data) |p| if (!classAllowed(.gate_data, p, .suites))
+                return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s} (a gate data file a test suite opens)", .{ from, to, p }), .how = "" };
+            const product = try c.nearProduct(n, (try c.git.resolve(c.arena, tree)).?, .native(os));
+            if (product.problem != null) return product;
+            for (try testFiles(c.arena, name, n.tests)) |p|
+                return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s}, the test's file, changed since", .{ from, to, p }), .how = "" };
+            return .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train that holds the test's file as it is now", .{ n.train.how, from }), .near = n };
+        };
         if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ t.tree[0..@min(10, t.tree.len)], t.file, p }), .how = "" };
         return .{ .problem = null, .how = try c.trainHow(t, tree) };
+    }
+
+    /// Whether `tip_text` is the tree of a train that stands for the lane, or
+    /// an earlier one of it.
+    fn atTrain(c: *Context, tip_text: []const u8) !bool {
+        const tree = (try c.git.resolve(c.arena, tip_text)) orelse return false;
+        if (try c.trainAt(tree)) |t| return t.problem == null;
+        return try c.trainNear(tree) != null;
     }
 
     /// Whether an A/B (with its bug-finding run, timers and WPT verify)
@@ -4706,6 +5134,12 @@ pub const Context = struct {
             const short = t.tree[0..@min(10, t.tree.len)];
             if (t.problem) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" } };
             return .{ .st = .{ .problem = null, .how = try c.trainHow(t, tree) }, .train = t };
+        } else if (try c.trainNear(tree)) |n| {
+            // The runners hold no test file; they read the gate's lists.
+            for (n.data) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s} (a gate data file the WPT runners read: it needs a new run)", .{ tree[0..10], n.train.tree[0..@min(10, n.train.tree.len)], p }), .how = "" } };
+            const product = try c.nearProduct(n, tree, .initOne(.ab));
+            if (product.problem != null) return .{ .st = product };
+            return .{ .st = .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s) and docs, which no runner holds{s}", .{ n.train.how, tree[0..10], n.tests.len, product.how }), .near = n }, .train = n.train };
         };
         return .{ .st = try c.standing(tip_text, .runner, .initOne(.ab)) };
     }
@@ -4744,16 +5178,18 @@ pub const Context = struct {
         return out;
     }
 
-    fn tipFiles(c: *Context) ![]const []const u8 {
-        if (c.tip_files) |f| return f;
-        const out = (try c.git.run(c.arena, &.{ "ls-tree", "-r", "--name-only", "-z", c.tip })) orelse "";
+    /// The files of the commit `rev` (cached): where a FLAKY test's file is
+    /// found.
+    fn filesAt(c: *Context, rev: []const u8) ![]const []const u8 {
+        if (c.files_at.get(rev)) |f| return f;
+        const out = (try c.git.run(c.arena, &.{ "ls-tree", "-r", "--name-only", "-z", rev })) orelse "";
         var list: std.ArrayList([]const u8) = .empty;
         var it = mem.tokenizeScalar(u8, out, 0);
         while (it.next()) |p| {
             const t = mem.trim(u8, p, "\n");
             if (t.len > 0) try list.append(c.arena, t);
         }
-        c.tip_files = list.items;
+        try c.files_at.put(c.arena, rev, list.items);
         return list.items;
     }
 
@@ -4763,10 +5199,23 @@ pub const Context = struct {
     /// only where main showed it); its issue open (the flake still has an
     /// owner); and no file of the test changed by the branch (else the flake
     /// may be the branch's). `lines` says, per test, what cleared it.
-    fn flakyRuled(c: *Context, it: Item) !struct { problem: ?[]const u8 = null, lines: []const []const u8 = &.{} } {
+    /// A flake at an earlier tree of a train (`near`) whose test's file was
+    /// corrected since is answered by the file's own run at the train's tree,
+    /// which `nearStanding` has asked for (GitHub #825).
+    fn flakyRuled(c: *Context, it: Item, near: ?*const Near) !struct { problem: ?[]const u8 = null, lines: []const []const u8 = &.{} } {
         var lines: std.ArrayList([]const u8) = .empty;
         for (it.flaky) |f| {
             const what = try std.fmt.allocPrint(c.arena, "{s} {s} in {s} ({s})", .{ f.kind.word(), f.name, f.suite, f.shown });
+            if (near) |n| {
+                const now = try testFiles(c.arena, f.name, try c.filesAt(n.train.tree));
+                const corrected = for (now) |p| {
+                    if (!n.changed(p)) break false;
+                } else now.len > 0;
+                if (corrected) {
+                    try lines.append(c.arena, try std.fmt.allocPrint(c.arena, "{s} {s} {s}: {s} changed since, and passes test-verify at the train's tree; {s}", .{ f.kind.word(), f.suite, f.name, try mem.join(c.arena, ", ", now), f.shown }));
+                    continue;
+                }
+            }
             const r = for (c.rulings) |*r| {
                 if (r.kind != .flaky) continue;
                 const k = FlakyKey.parse(r.key) orelse continue;
@@ -4785,7 +5234,7 @@ pub const Context = struct {
                 .open => {},
                 .closed => return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: issue #{d} is closed: the flake has no owner, so it is no known flake", .{ what, r.id, k.issue }) },
             }
-            const files = try testFiles(c.arena, f.name, try c.tipFiles());
+            const files = try testFiles(c.arena, f.name, try c.filesAt(c.tip));
             if (files.len == 0) return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: no file of the tip is the test's, so whether the branch changes it cannot be told", .{ what, r.id }) };
             for (files) |p| if (c.lane_at_tip.contains(p))
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: the branch changes {s}, the test's file: the flake may be the branch's", .{ what, r.id, p }) };
@@ -4796,6 +5245,15 @@ pub const Context = struct {
             try lines.append(c.arena, try std.fmt.allocPrint(c.arena, "{s} {s} {s} cleared by [ruling {s}]: issue #{d} open; seen at main {s}; {s} unchanged by the branch; {s}; {s}", .{ f.kind.word(), f.suite, f.name, r.id, k.issue, commit[0..10], try mem.join(c.arena, ", ", files), f.shown, t[0..@min(t.len, 240)] }));
         }
         return .{ .lines = lines.items };
+    }
+
+    /// Why GitHub issue `number` owns nothing, or null when it is open.
+    fn unowned(c: *Context, number: u32) !?[]const u8 {
+        const state = if (c.issues) |is| try is.state(c.arena, number) else null;
+        return switch (state orelse return try std.fmt.allocPrint(c.arena, "the state of issue #{d} cannot be read, and the ruling counts only while the issue is open", .{number})) {
+            .open => null,
+            .closed => try std.fmt.allocPrint(c.arena, "issue #{d} is closed, so nobody owns it", .{number}),
+        };
     }
 
     /// Whether `path`, which differs between `tree` and the tip, is docs: by
@@ -5226,6 +5684,12 @@ fn osMatches(want: ?Os, got: ?Os) bool {
     const w = want orelse return true;
     const g = got orelse return false;
     return w == g;
+}
+
+/// Whether run `a` is newer than run `b`, for the newest that decides: by the
+/// job's own stamp, then its place in the same job.
+fn runNewer(a: Item, b: Item) bool {
+    return a.stamp > b.stamp or (a.stamp == b.stamp and mem.eql(u8, a.file, b.file) and a.order > b.order);
 }
 
 fn reachOf(kind: NativeKind) Reach {
@@ -5967,7 +6431,7 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // train's tree). Until
 // 2026-12-21 the Linux gates, TSan verify, check-cross-links and the A/B
 // stayed each member's own too: the two Linux hosts ran one 80-150-minute
-// A/B per lane per round. Up to eight members (`train_max_members`); a red
+// A/B per lane per round. Up to twelve members (`train_max_members`); a red
 // train is split and re-run (docs/agents/working-on-crane.md, "The merge
 // train").
 //
@@ -5995,16 +6459,17 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // (`isDocsPath`) are no gate's, and no part of those file checks: the merge
 // commits add the members' lessons index lines, and two members may each
 // change a section of one AGENTS.md. A run
-// stands from a train only at exactly its tree, and only for the kinds
-// `inTrainScope` names.
+// stands from a train only at exactly its tree, or at an earlier one that
+// differs in no file the run reads (`Context.nearStanding`, GitHub #825),
+// and only for the kinds `inTrainScope` names.
 
 /// "Start with pairs" (the user, 2026-12-14); three since the A/B is shared
 /// (the user's ruling of 2026-12-21, "share the comparisons"; lane train2,
 /// [ruling train2-1]): every check is per path or per member (`checkTrain`'s
 /// file owners, `attributeTrainFinding`), so nothing reads the number but
-/// this bound - the tests pin a train of five standing and one of nine
+/// this bound - the tests pin a train of five standing and one of thirteen
 /// refused. Raising it is main's ruling.
-pub const train_max_members = 8;
+pub const train_max_members = 12;
 
 pub const TrainMember = struct { lane: []const u8, tip: []const u8 };
 
@@ -6177,7 +6642,7 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     };
     out.tree = tree;
     if (t.members.len > train_max_members) {
-        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1]; five since [ruling train-14], GitHub #755; eight since [ruling train-28], GitHub #811)", .{ t.members.len, train_max_members });
+        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1]; five since [ruling train-14], GitHub #755; eight since [ruling train-28], GitHub #811; twelve since GitHub #863)", .{ t.members.len, train_max_members });
         return out;
     }
     const me = for (t.members) |m| {
@@ -6511,9 +6976,7 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
         .subtest => for (run.compare.subs) |x| {
             if (mem.eql(u8, x.test_id, f.path) and mem.eql(u8, x.subtest, f.subtest) and x.lost()) return true;
         },
-        .crash => for (run.bug.crashes) |x| {
-            if (mem.eql(u8, x, f.key)) return true;
-        },
+        .crash => {}, // asked of every member (attributeTrainFinding)
         .new_difference => for (run.bug.new_lines) |x| {
             if (mem.eql(u8, x, f.key)) return true;
         },
@@ -6533,10 +6996,9 @@ fn recordOf(records: []const RerunRecord, body: []const u8) ?RerunRecord {
 /// - every one of the tip passes the finding's file on the production build, with the base's status and no fewer passes;
 /// - for a file whose record is the same on both sides, every one of the tip says what the base's beside it says;
 /// - for what the bug-finding run alone failed, that build's own re-runs each pass every subtest of the file (GitHub #810).
-/// Null when one does not, or when they cannot say: a crash, a file no re-run has, or one that also gained a subtest in
-/// the A/B (a record is counts, which would hide the swap).
+/// Null when one does not, or when they cannot say: a file that crashed, one no re-run has, or one that also gained a
+/// subtest in the A/B (a record is counts, which would hide the swap).
 fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8 {
-    if (f.kind == .crash) return null;
     const body = try findingPath(arena, f.path);
     if (!f.production) {
         // Only the bug-finding run failed it: that build's own re-runs, each with every subtest of the file passing.
@@ -6562,6 +7024,7 @@ fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8
         }
         return try std.fmt.allocPrint(arena, "does with its file what main does in all {d} re-runs of the A/B", .{run.reruns.len});
     };
+    if (mem.eql(u8, was.tip_status, "CRASH")) return null;
     for (run.compare.subs) |s| if (mem.eql(u8, s.tip, "PASS") and !mem.eql(u8, s.base, "PASS") and mem.eql(u8, try findingPath(arena, s.test_id), body)) return null;
     for (run.reruns) |records| {
         const r = recordOf(records, testPathBody(was.path)) orelse return null;
@@ -6597,6 +7060,9 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         return .{ .other = try std.fmt.allocPrint(arena, "{s}, not {s}'s", .{ areas.items, lane }) };
     }
     const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
+    // A crash: the file it is charged to is often not the one that caused it, so a run of that file at a member's tree clears
+    // no member, and three passes of it alone show nothing (GitHub #853). Each of them asks for its owner.
+    if (f.kind == .crash) return .{ .here = try std.fmt.allocPrint(arena, "in {s}", .{where}) };
     if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree {s}: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
     // Several members' areas, or none: each candidate's own tree decides.
     var cands: std.ArrayList(TrainMember) = .empty;
@@ -6679,8 +7145,121 @@ fn findingKey(line: []const u8) struct { test_id: []const u8, subtest: []const u
     return .{ .test_id = line[0..t], .subtest = line[t + 1 ..] };
 }
 
+/// A file that crashed the tip, and where the evidence says so.
+const TipCrash = struct { path: []const u8, where: []const u8 };
+
+/// Every crash of the tip that the A/B's evidence shows, each file once (GitHub #853): wpt_ab's own CRASHED lines first,
+/// which say what the re-runs after the files before it did; then the comparison's file lines, the bug-finding gate's CRASH
+/// lines and the crashes among its NEW differences, the re-runs' records and the verify's tally, which an A/B from before
+/// those lines has; and the bug-finding gate's panics when they are more than its crashes.
+fn tipCrashes(arena: Allocator, run: *const AbRun) ![]const TipCrash {
+    var out: std.StringArrayHashMapUnmanaged(TipCrash) = .empty;
+    const add = struct {
+        fn f(a: Allocator, to: *std.StringArrayHashMapUnmanaged(TipCrash), path: []const u8, where: []const u8) !void {
+            const gop = try to.getOrPut(a, try findingPath(a, path));
+            if (!gop.found_existing) gop.value_ptr.* = .{ .path = gop.key_ptr.*, .where = where };
+        }
+    }.f;
+    var bug_named: u64 = 0;
+    for (run.crashes) |c| if (c.tip) {
+        if (mem.eql(u8, c.build, "bug-finding")) bug_named += 1;
+        try add(arena, &out, c.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s} build, {s}: {s}", .{ run.compare_file, c.line.line_no, c.build, c.run, c.text }));
+    };
+    for (run.compare.files) |f| if (mem.eql(u8, f.tip_status, "CRASH"))
+        try add(arena, &out, f.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.compare_file, f.line.line_no, mem.trim(u8, f.line.line, " ") }));
+    for (run.bug.crashes) |c| try add(arena, &out, c, try std.fmt.allocPrint(arena, "{s}: CRASH {s}", .{ run.bug_file, c }));
+    for (run.bug.new_lines, run.bug.new_crash) |l, crash| if (crash)
+        try add(arena, &out, l, try std.fmt.allocPrint(arena, "{s}: NEW difference {s}", .{ run.bug_file, l }));
+    for ([_][]const []const RerunRecord{ run.reruns, run.bug_reruns }, [_][]const u8{ "rerun", "bug-rerun" }) |reruns, name| for (reruns, 1..) |records, i| for (records) |r| if (mem.eql(u8, r.status, "CRASH"))
+        try add(arena, &out, r.path, try std.fmt.allocPrint(arena, "{s}: {s}{d}-tip", .{ run.file, name, i }));
+    for (run.unstable.entries) |e| if (e.crashed())
+        try add(arena, &out, e.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.unstable_file, e.line.line_no, mem.trim(u8, e.line.line, " ") }));
+    if (run.bug.panics > @max(bug_named, run.bug.crashes.len))
+        try add(arena, &out, "panics", try std.fmt.allocPrint(arena, "{s}:{d}: panics {d}, and {d} named: a runner died after its last file and no file is blamed", .{ run.bug_file, run.bug.gate.?.line_no, run.bug.panics, @max(bug_named, run.bug.crashes.len) }));
+    return out.values();
+}
+
+/// Asks for the owner of each crash of the tip: main's `crash` ruling, whose issue is open (GitHub #853). A crash of the
+/// base alone is main's own, and noted.
+fn judgeCrashes(ctx: *Context, crashes: []const TipCrash, run: *const AbRun, lane: []const u8, ev: Evidence, train_base: []const u8, ab_train: ?*const TrainStanding, need: *AttrNeed, report: *Report) !void {
+    const arena = ctx.arena;
+    crash: for (crashes) |c| {
+        if (ab_train) |t| switch (try attributeTrainFinding(arena, ctx.git, t, lane, train_base, ev.abs, run, .{ .kind = .crash, .path = c.path, .key = c.path }, need)) {
+            .other => |who| {
+                try report.note("crash of {s} in {s}: {s} (the train's A/B: that member's gate asks for its owner)", .{ c.path, who, c.where });
+                continue;
+            },
+            .here, .pending => {},
+        };
+        for (ctx.rulings) |*r| {
+            if (r.kind != .crash) continue;
+            if (!mem.eql(u8, try findingPath(arena, r.key), c.path)) continue;
+            r.used = true;
+            const src = ctx.held.ruling(r.id) orelse {
+                try report.refused("ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
+                continue :crash;
+            };
+            const issue = r.issue.?; // parseRulings takes no crash line without one
+            if (try ctx.unowned(issue)) |why| {
+                try report.refused("crash of {s}: [ruling {s}]: {s}: {s}", .{ c.path, r.id, why, c.where });
+            } else {
+                const t = mem.trim(u8, src, " ");
+                try report.ok("crash of {s}, owned by the open issue #{d} ([ruling {s}]): {s}; {s}", .{ c.path, issue, r.id, c.where, t[0..@min(t.len, 240)] });
+                try report.quote(try std.fmt.allocPrint(arena, "crash of {s}: owned by #{d} [ruling {s}]", .{ c.path, issue, r.id }));
+            }
+            continue :crash;
+        }
+        try report.refused("crash of {s} without an owner: {s}. A crash is never chance, whether or not a re-run repeats it: file the issue that owns it, and ask main for <id>\\tcrash\\t{s}\\t#<issue> (GitHub #853)", .{ c.path, c.where, c.path });
+    }
+    for (run.crashes) |c| if (!c.tip)
+        try report.note("the A/B's base crashed too, at {s}:{d}: {s}: {s}; main's own, which needs an issue", .{ run.compare_file, c.line.line_no, c.path, c.text });
+}
+
+/// In how many of the A/B's re-runs loss `key` of the file at `path` was lost again: by its LOST AGAIN section, or for an A/B
+/// from before that by the re-runs' journals, whose counts say it of the file. Null when neither can say.
+fn lostAgain(arena: Allocator, run: *const AbRun, key: []const u8, path: []const u8) !?Again {
+    if (run.lost_again.get(key)) |a| return a;
+    if (run.reruns.len == 0) return null;
+    const body = try findingPath(arena, path);
+    const was = for (run.compare.files) |*x| {
+        if (mem.eql(u8, try findingPath(arena, x.path), body)) break x;
+    } else return null;
+    var a: Again = .{ .n = 0, .of = run.reruns.len };
+    for (run.reruns, 0..) |records, i| {
+        const tip = recordOf(records, testPathBody(was.path)) orelse continue;
+        const base = if (i < run.base_reruns.len) recordOf(run.base_reruns[i], testPathBody(was.path)) else null;
+        a.n += @intFromBool(tip.passed < if (base) |b| b.passed else was.base_passed);
+    }
+    return a;
+}
+
+/// Rules one loss of the A/B or refuses it: `what` a "loss" or a "subtest loss", `at` its line. A `wpt-loss` ruling of one
+/// that was lost again in a re-run has to name the open issue that owns it (GitHub #853).
+fn judgeLoss(ctx: *Context, run: *const AbRun, what: []const u8, key: []const u8, path: []const u8, at: []const u8, report: *Report) !void {
+    const arena = ctx.arena;
+    const again = (try lostAgain(arena, run, key, path)) orelse Again{ .n = 0, .of = 0 };
+    if (again.n == 0) {
+        if (!try ruled(ctx.rulings, ctx.held, .@"wpt-loss", key, report)) try report.refused("A/B {s} without a ruling: {s}", .{ what, at });
+        return;
+    }
+    const back = try std.fmt.allocPrint(arena, "lost again in {d} of {d} re-runs, so no chance failure", .{ again.n, again.of });
+    var ruling: ?*Ruling = null;
+    for (ctx.rulings) |*r| if (r.kind == .@"wpt-loss" and keysMatch(key, r.key)) {
+        r.used = true;
+        if (ruling == null or ruling.?.issue == null) ruling = r;
+    };
+    const want = try std.fmt.allocPrint(arena, "main's line for it names the open issue that owns it: <id>\\twpt-loss\\t{s}\\t#<issue> (GitHub #853)", .{key[0..@min(key.len, 200)]});
+    const r = ruling orelse return report.refused("A/B {s} without a ruling: {s}; {s}: {s}", .{ what, at, back, want });
+    const src = ctx.held.ruling(r.id) orelse return report.refused("ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
+    const issue = r.issue orelse return report.refused("A/B {s}: {s}; {s}, and [ruling {s}] names no issue: {s}", .{ what, at, back, r.id, want });
+    if (try ctx.unowned(issue)) |why| return report.refused("A/B {s}: {s}; {s}: [ruling {s}]: {s}", .{ what, at, back, r.id, why });
+    const t = mem.trim(u8, src, " ");
+    try report.ok("ruling {s} (wpt-loss {s}), owned by the open issue #{d}; {s}: {s}", .{ r.id, key[0..@min(key.len, 200)], issue, back, t[0..@min(t.len, 240)] });
+    try report.quote(try std.fmt.allocPrint(arena, "A/B {s} {s}: {s}, owned by #{d} [ruling {s}]", .{ what, key[0..@min(key.len, 200)], back, issue, r.id }));
+}
+
 /// One A/B's findings, each ruled or refused: its lost files and subtests,
-/// its bug-finding gate and its WPT verify. `ab_train`: the train it stands
+/// its crashes, its bug-finding gate and its WPT verify. `ab_train`: the train it stands
 /// from. A finding of a file one of `newer` ran is only printed.
 fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*const TrainStanding, newer: []const NewerAb, tb: *const TimingBound, report: *Report) !void {
     const arena = ctx.arena;
@@ -6693,8 +7272,12 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
     var pending: u32 = 0;
     var attr_need: AttrNeed = .empty;
     const train_base = if (ab_train != null) (try git.resolve(arena, run.compare.base)) orelse run.compare.base else "";
+    const crashes = try tipCrashes(arena, &run);
+    var crashed: std.StringHashMapUnmanaged(void) = .empty;
+    for (crashes) |c| try crashed.put(arena, c.path, {});
+    try judgeCrashes(ctx, crashes, &run, opts.lane, ev, train_base, ab_train, &attr_need, report);
     for (run.compare.files) |f| {
-        if (!(f.lost() or f.newly_blocking or f.newCrash())) continue;
+        if (!(f.lost() or f.newly_blocking) or mem.eql(u8, f.tip_status, "CRASH")) continue;
         if (try decidedBy(arena, newer, f.path)) |by| {
             try report.note("A/B loss decided by the newer {s}: {s}:{d}: {s}", .{ by, run.compare_file, f.line.line_no, f.line.line });
             continue;
@@ -6740,11 +7323,16 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             .here => |why| if (why.len > 0) try report.note("A/B loss {s}: {s}:{d}: {s}", .{ why, run.compare_file, f.line.line_no, f.line.line }),
         };
         lost_files += 1;
-        if (!try ruled(ev.rulings, held, .@"wpt-loss", f.path, report))
-            try report.refused("A/B loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, f.line.line_no, f.line.line });
+        try judgeLoss(ctx, &run, "loss", f.path, f.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.compare_file, f.line.line_no, f.line.line }), report);
     }
+    var crash_subs: u32 = 0;
     for (run.compare.subs) |s| {
         if (!s.lost()) continue;
+        // No result at all of a file that crashed: the crash's, asked for above.
+        if (mem.eql(u8, s.tip, "MISSING") and crashed.contains(try findingPath(arena, s.test_id))) {
+            crash_subs += 1;
+            continue;
+        }
         if (try decidedBy(arena, newer, s.test_id)) |by| {
             try report.note("A/B subtest loss decided by the newer {s}: {s}:{d}: {s}", .{ by, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
             continue;
@@ -6768,10 +7356,10 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             .here => |why| if (why.len > 0) try report.note("A/B subtest loss {s}: {s}:{d}: {s}", .{ why, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") }),
         };
         lost_subs += 1;
-        if (!try ruled(ev.rulings, held, .@"wpt-loss", key, report))
-            try report.refused("A/B subtest loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
+        try judgeLoss(ctx, &run, "subtest loss", key, s.test_id, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") }), report);
     }
-    try report.ok("A/B losses counted here: {d} file(s) lost, newly blocking or crashing; {d} subtest(s) PASS -> not PASS; {d} files and {d} subtests changed in all; {d} known timing-bound", .{ lost_files, lost_subs, run.compare.files.len, run.compare.subs.len, known });
+    try report.ok("A/B losses counted here: {d} file(s) lost or newly blocking; {d} subtest(s) PASS -> not PASS; {d} files and {d} subtests changed in all; {d} known timing-bound", .{ lost_files, lost_subs, run.compare.files.len, run.compare.subs.len, known });
+    if (crashes.len > 0) try report.note("crashes of the tip: {d} file(s), each asked for its owner above; {d} subtest(s) have no result for it", .{ crashes.len, crash_subs });
     if (ab_train != null) try report.ok("A/B losses another member's: {d}, each that member's to rule (the train's A/B; the user's ruling of 2026-12-21, \"share the comparisons\"; [ruling train2-5])", .{others});
     try report.quote(try std.fmt.allocPrint(arena, "A/B losses: {d} files, {d} subtests (PASS -> not PASS), each ruled or refused above", .{ lost_files, lost_subs }));
     // The bug-finding gate.
@@ -6784,28 +7372,14 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
     if (g.handle_problem) |h| try report.refused("bug-finding gate: {s}:{d}: {s}", .{ run.bug_file, h.line_no, h.line });
     if (!g.passed or !g.build_compare_pass or g.new_differences > 0 or g.stale_differences > 0) {
         var keyed: u32 = 0;
-        for (g.crashes) |cr| {
-            keyed += 1;
-            if (try decidedBy(arena, newer, cr)) |by| {
-                try report.note("bug-finding gate: CRASH {s} decided by the newer {s}", .{ cr, by });
-                continue;
-            }
-            if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .crash, .path = cr, .key = cr }, &attr_need)) {
-                .other => |who| {
-                    try report.note("bug-finding gate: CRASH {s} is in {s} (the train's A/B: that member's gate rules it)", .{ cr, who });
-                    continue;
-                },
-                .pending => {
-                    pending += 1;
-                    continue;
-                },
-                .here => |why| if (why.len > 0) try report.note("bug-finding gate: CRASH {s}: {s}", .{ cr, why }),
-            };
-            if (!try ruled(ev.rulings, held, .@"bug-gate", cr, report)) try report.refused("bug-finding gate: CRASH {s} without a ruling", .{cr});
-        }
+        keyed += @intCast(g.crashes.len); // each asked for its owner above
         var known_new: u64 = 0;
         for (g.new_lines, 0..) |d, di| {
             keyed += 1;
+            if (g.new_crash[di]) {
+                known_new += 1;
+                continue;
+            }
             if (try differenceKnown(arena, tb, g, di)) |why| {
                 known_new += 1;
                 try report.ok("bug-finding gate: NEW difference {s}: {s}", .{ d, why });
@@ -6923,6 +7497,7 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
         },
     };
     ctx.trains = train_list.items;
+    ctx.items = ev.items;
 
     // 1. Native gates and the smoke, per OS.
     const Need = struct { kind: NativeKind, os: ?Os };
@@ -6966,32 +7541,55 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // run, the newest other run says why none counts. sweep414 (2026-12-12):
     // the first refused log in the folder's order was quoted, a red, and it
     // hid the real gate log's refusal.
+    //
+    // A verify that no single run answers is answered file by file (GitHub
+    // #825): a train's tree that changed by one test has that file's own run
+    // and the earlier tree's for the others. Of the runs that cover a file
+    // the newest decides for it, however it ended.
+    const Gate = struct { it: Item, how: []const u8, for_files: []const u8 = "" };
     for (needs.items) |need| {
         const kind_text = kindName(need.kind);
         const os_text = if (need.os) |o| @tagName(o) else "any";
-        var gate: ?Item = null;
-        var gate_how: []const u8 = "";
+        const verifies = need.kind == .verify_plain or need.kind == .verify_tsan;
+        var gate: ?Gate = null;
         var runs: u32 = 0;
         var nearest: ?[]const u8 = null;
         var nearest_stamp: u64 = 0;
+        // Per changed test file, the newest standing run that covers it.
+        const by_file = try arena.alloc(?Gate, if (verifies) changed_tests.len else 0);
+        @memset(by_file, null);
         for (ev.items) |cand| {
             if (cand.kind != need.kind or !osMatches(need.os, cand.os)) continue;
             const not_gate: ?[]const u8 = blk: {
                 if (cand.shape) |sh| break :blk sh;
-                if (need.kind == .verify_plain or need.kind == .verify_tsan) for (changed_tests) |t| {
-                    const covered = for (cand.verify_files) |v| {
+                // The first changed test this verify says nothing of.
+                var lacks: ?[]const u8 = null;
+                const near = if (verifies) (try ctx.standingOf(cand)).near else null;
+                const covers = try arena.alloc(bool, by_file.len);
+                for (covers, 0..) |*c, i| {
+                    const t = changed_tests[i];
+                    const named = for (cand.verify_files) |v| {
                         if (mem.eql(u8, v, t)) break true;
                     } else false;
-                    if (!covered) break :blk try std.fmt.allocPrint(arena, "its -Dverify-files does not name {s}", .{t});
-                };
-                const st = try ctx.standingOf(cand);
-                if (st.problem) |p| break :blk p;
-                runs += 1;
-                const newer = if (gate) |g| cand.stamp > g.stamp or (cand.stamp == g.stamp and mem.eql(u8, cand.file, g.file) and cand.order > g.order) else true;
-                if (newer) {
-                    gate = cand;
-                    gate_how = st.how;
+                    c.* = named and !(if (near) |n| n.changed(t) else false);
+                    if (!c.* and lacks == null) lacks = if (named)
+                        try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, and {s} changed since", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
+                    else
+                        try std.fmt.allocPrint(arena, "its -Dverify-files does not name {s}", .{t});
                 }
+                const st = try ctx.standingOf(cand);
+                if (st.problem) |p| break :blk lacks orelse p;
+                var this: Gate = .{ .it = cand, .how = st.how };
+                if (near) |n| if (try ctx.correctedSince(n, cand)) |corrected| {
+                    this.it.problem = null;
+                    this.how = try std.fmt.allocPrint(arena, "{s}{s}", .{ st.how, corrected });
+                };
+                for (covers, by_file) |c, *slot| {
+                    if (c and (slot.* == null or runNewer(cand, slot.*.?.it))) slot.* = this;
+                }
+                if (lacks) |w| break :blk w;
+                runs += 1;
+                if (gate == null or runNewer(cand, gate.?.it)) gate = this;
                 break :blk null;
             };
             if (not_gate) |w| if (nearest == null or cand.stamp > nearest_stamp) {
@@ -6999,60 +7597,89 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 nearest_stamp = cand.stamp;
             };
         }
-        const it = gate orelse {
+        // One run that answers for all of it, else each file's own.
+        var gates: std.ArrayList(Gate) = .empty;
+        if (gate) |g| try gates.append(arena, g) else if (by_file.len > 0) {
+            var parts: std.ArrayList(std.ArrayList([]const u8)) = .empty;
+            const every = for (by_file, changed_tests) |slot, t| {
+                const g = slot orelse break false;
+                const at = for (gates.items, 0..) |x, i| {
+                    if (mem.eql(u8, x.it.file, g.it.file) and x.it.order == g.it.order) break i;
+                } else null;
+                if (at == null) {
+                    try gates.append(arena, g);
+                    try parts.append(arena, .empty);
+                }
+                try parts.items[at orelse gates.items.len - 1].append(arena, t);
+            } else true;
+            // A file that no run covers: the need is not met by the others'.
+            if (!every) gates.clearRetainingCapacity();
+            for (gates.items, 0..) |*g, i| {
+                const files = parts.items[i].items;
+                g.for_files = if (files.len <= 3)
+                    try std.fmt.allocPrint(arena, " for {s}", .{try mem.join(arena, ", ", files)})
+                else
+                    try std.fmt.allocPrint(arena, " for {d} of the {d} files", .{ files.len, changed_tests.len });
+            }
+        }
+        if (gates.items.len == 0) {
             try report.missing("{s} on {s}: {s}", .{ kind_text, os_text, nearest orelse "no log of it in the evidence directory" });
             continue;
-        };
-        const decides: []const u8 = if (runs > 1) try std.fmt.allocPrint(arena, " (the newest of {d} runs whose tree stands: the newest decides)", .{runs}) else "";
-        if (it.problem) |p| {
-            try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
-            continue;
         }
-        // A run whose only failures are FLAKY verdicts: each needs a
-        // `flaky` ruling that holds (GitHub #210).
-        var flaky_lines: []const []const u8 = &.{};
-        if (it.flaky.len > 0) {
-            const fr = try ctx.flakyRuled(it);
-            if (fr.problem) |p| {
+        for (gates.items) |one| {
+            const it = one.it;
+            const gate_how = try std.fmt.allocPrint(arena, "{s}{s}", .{ one.how, one.for_files });
+            const decides: []const u8 = if (runs > 1) try std.fmt.allocPrint(arena, " (the newest of {d} runs whose tree stands: the newest decides)", .{runs}) else "";
+            if (it.problem) |p| {
                 try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
                 continue;
             }
-            flaky_lines = fr.lines;
-        }
-        var floor_line: ?[]const u8 = null;
-        if (need.kind == .test_all) if (need.os) |os| {
-            // Queue 284's per-suite floor, against what main's tree had run
-            // at this run's own merge base (queue 336). Where that base has
-            // no reference, or the run has no base, the tip's base decides
-            // as it always did ([ruling infra2-18]): the fallback refuses
-            // what it refused, and never passes a run unchecked.
-            const run_base = try floorBase(arena, git, it.tree, opts.main_ref, tip_base);
-            const run_ref = try floorReference(arena, git, run_base, ev.floor, os);
-            const reference = run_ref orelse if (!mem.eql(u8, run_base, tip_base)) try floorReference(arena, git, tip_base, ev.floor, os) else null;
-            if (reference) |ref| {
-                const fc = try floorProblem(&ctx, it, ref, run_base);
-                if (fc.problem) |p| {
+            // A run whose only failures are FLAKY verdicts: each needs a
+            // `flaky` ruling that holds (GitHub #210).
+            var flaky_lines: []const []const u8 = &.{};
+            if (it.flaky.len > 0) {
+                const fr = try ctx.flakyRuled(it, (try ctx.standingOf(it)).near);
+                if (fr.problem) |p| {
                     try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
                     continue;
                 }
-                floor_line = if (fc.moved.len == 0)
-                    try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}) all ran here, each within max(3, 5%) of its count", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)] })
-                else
-                    try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}): each ran here within max(3, 5%) of its count, or moved, left the build or retired tests{s}", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)], fc.moved });
-            } else try report.note("per-suite floor on {s}: no reference run (another lane's passing random-seed test run at an ancestor of {s}'s merge base {s}): not checked", .{ @tagName(os), it.file, run_base[0..@min(10, run_base.len)] });
-        };
-        try report.ok("{s} on {s}: {s}, {s}{s}", .{ kind_text, os_text, it.file, gate_how, decides });
-        for (it.shown) |sl| {
-            try report.ok("  {s}", .{sl});
-            try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
-        }
-        if (floor_line) |sl| {
-            try report.ok("  {s}", .{sl});
-            try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
-        }
-        for (flaky_lines) |sl| {
-            try report.ok("  {s}", .{sl});
-            try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+                flaky_lines = fr.lines;
+            }
+            var floor_line: ?[]const u8 = null;
+            if (need.kind == .test_all) if (need.os) |os| {
+                // Queue 284's per-suite floor, against what main's tree had run
+                // at this run's own merge base (queue 336). Where that base has
+                // no reference, or the run has no base, the tip's base decides
+                // as it always did ([ruling infra2-18]): the fallback refuses
+                // what it refused, and never passes a run unchecked.
+                const run_base = try floorBase(arena, git, it.tree, opts.main_ref, tip_base);
+                const run_ref = try floorReference(arena, git, run_base, ev.floor, os);
+                const reference = run_ref orelse if (!mem.eql(u8, run_base, tip_base)) try floorReference(arena, git, tip_base, ev.floor, os) else null;
+                if (reference) |ref| {
+                    const fc = try floorProblem(&ctx, it, ref, run_base);
+                    if (fc.problem) |p| {
+                        try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
+                        continue;
+                    }
+                    floor_line = if (fc.moved.len == 0)
+                        try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}) all ran here, each within max(3, 5%) of its count", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)] })
+                    else
+                        try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}): each ran here within max(3, 5%) of its count, or moved, left the build or retired tests{s}", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)], fc.moved });
+                } else try report.note("per-suite floor on {s}: no reference run (another lane's passing random-seed test run at an ancestor of {s}'s merge base {s}): not checked", .{ @tagName(os), it.file, run_base[0..@min(10, run_base.len)] });
+            };
+            try report.ok("{s} on {s}: {s}, {s}{s}", .{ kind_text, os_text, it.file, gate_how, decides });
+            for (it.shown) |sl| {
+                try report.ok("  {s}", .{sl});
+                try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+            }
+            if (floor_line) |sl| {
+                try report.ok("  {s}", .{sl});
+                try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+            }
+            for (flaky_lines) |sl| {
+                try report.ok("  {s}", .{sl});
+                try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+            }
         }
     }
 
@@ -7157,7 +7784,7 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // train2); then the lane's own.
     var ab_order: std.ArrayList(AbRun) = .empty;
     for ([_]bool{ true, false }) |want_train| for (ev.abs) |run| {
-        const at_train = if (try git.resolve(arena, run.compare.tip)) |t| if (try ctx.trainAt(t)) |tr| tr.problem == null else false else false;
+        const at_train = try ctx.atTrain(run.compare.tip);
         if (at_train == want_train) try ab_order.append(arena, run);
     };
     for (ab_order.items) |run| {
@@ -8055,7 +8682,12 @@ fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling
     const covered = try arena.alloc(bool, u.entries.len);
     @memset(covered, false);
     var all_ruled = true;
-    for (u.entries, 0..) |e, i| if (try decidedBy(arena, newer, e.path)) |by| {
+    // What a crash left unstable is asked for with it (`judgeCrashes`).
+    var crashed: std.StringHashMapUnmanaged(void) = .empty;
+    for (u.entries) |e| if (e.crashed()) try crashed.put(arena, try findingPath(arena, e.path), {});
+    for (u.entries, 0..) |e, i| if (e.crashed() or (e.unreported() and crashed.contains(try findingPath(arena, e.path)))) {
+        covered[i] = true;
+    } else if (try decidedBy(arena, newer, e.path)) |by| {
         covered[i] = true;
         try report.note("WPT verify entry decided by the newer {s}: {s}:{d}: {s}", .{ by, run.unstable_file, e.line.line_no, mem.trim(u8, e.line.line, " ")[0..@min(mem.trim(u8, e.line.line, " ").len, 300)] });
     } else if (try tb.explain(arena, e.path, e.subtest)) |why| {
@@ -8088,7 +8720,7 @@ fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling
         all_ruled = false;
         try report.refused("WPT verify unstable entry without a `verify` ruling for its file: {s}:{d}: {s}", .{ run.unstable_file, e.line.line_no, mem.trim(u8, e.line.line, " ")[0..@min(mem.trim(u8, e.line.line, " ").len, 300)] });
     };
-    if (all_ruled) try report.quote(try std.fmt.allocPrint(arena, "WPT verify: {s}; its {d} unstable entries each known timing-bound or covered by a `verify` ruling for its file", .{ v.line, u.entries.len }));
+    if (all_ruled) try report.quote(try std.fmt.allocPrint(arena, "WPT verify: {s}; its {d} unstable entries each known timing-bound, a crash's or covered by a `verify` ruling for its file", .{ v.line, u.entries.len }));
 }
 
 /// A log at a tree that stands for the tip showing a red's test passing.
@@ -8137,7 +8769,7 @@ fn findGreen(ctx: *Context, ev: Evidence, f: FailingTest) !union(enum) { green: 
             }
         }
         const line = shown orelse continue;
-        const st = try ctx.suiteStanding(g.tree, g.os);
+        const st = try ctx.suiteStanding(g.tree, g.os, f.name);
         if (st.problem) |p| {
             if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s} shows it passing, {s}", .{ g.file, p });
             continue;
@@ -8404,7 +9036,7 @@ const usage =
     \\       cost window must run, from the row map and the memory list at its merge base; --verify-plan
     \\       the files test-verify names and whether macOS runs it under ThreadSanitizer, from the
     \\       macOS list at its merge base)
-    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 8 members) lets
+    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 12 members) lets
     \\       every native gate and verify on both OSes, the release smoke and the A/B (its bug-finding
     \\       run, timers and WPT verify) run once at that tree count for each member; a finding goes to
     \\       the one member whose WPT area reaches it, else to the members whose own trees reproduce it
@@ -9616,7 +10248,7 @@ test "the check: everything at the lane's last tree before a docs commit and mai
     try testing.expectEqual(@as(u32, 0), report.problems);
     try testing.expect(reportHas(&report, "OK zig build test on linux", "1 docs, 0 test files, 0 gate data files and 1 files of main's"));
     try testing.expect(reportHas(&report, "OK ruling lane1-1", "/css/p.html :: b"));
-    try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost, newly blocking or crashing; 2 subtest(s)"));
+    try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost or newly blocking; 2 subtest(s)"));
     try testing.expect(reportHas(&report, "OK cost pair", "src/dom/a.zig"));
 }
 
@@ -13783,7 +14415,15 @@ test "the check: a member's macOS native gate, its macOS plain verify and the sm
     try testing.expect(reportHas(&r5, "MISSING release smoke on macos", "train-3333333333/smoke.log: the job exited 1"));
 }
 
-test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, eight at most, holding this tip (lane gate2)" {
+/// `train_text` with members lane3 to lane`count` more.
+fn trainOf(ar: Allocator, count: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(ar, train_text);
+    for (3..count + 1) |i| try out.print(ar, "member lane{d} {s}\n", .{ i, sha_m });
+    return out.items;
+}
+
+test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, twelve at most, holding this tip (lane gate2)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -13791,7 +14431,7 @@ test "the check: a train counts for a member only when git shows it is main plus
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
         .{ .train = "train " ++ sha_t ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\nmember lane7 " ++ sha_m ++ "\nmember lane8 " ++ sha_a ++ "\nmember lane9 " ++ sha_t ++ "\n", .needle = "9 members: a train holds at most 8" },
+        .{ .train = try trainOf(ar, 13), .needle = "13 members: a train holds at most 12" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .drop = "merge-base --is-ancestor " ++ sha_c ++ " " ++ sha_t, .needle = "lane2's tip cccccccccc is not in the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
@@ -13810,9 +14450,13 @@ test "the check: a train counts for a member only when git shows it is main plus
             return error.TestUnexpectedResult;
         }
     }
-    // A train file that does not read is refused.
+    // Twelve are not too many (GitHub #863): what refuses these is that git holds no such members.
     var g: FakeGit = .{};
     try trainRepo(ar, &g);
+    const twelve = try check(ar, g.git(), train_opts, try trainEvidence(ar, try trainOf(ar, 12), &.{}), held_text, train_policy);
+    try testing.expect(reportHas(&twelve, "NOTE train 3333333333", "counts for no gate of lane1"));
+    try testing.expect(!reportHas(&twelve, "NOTE train 3333333333", "a train holds at most"));
+    // A train file that does not read is refused.
     const r = try check(ar, g.git(), train_opts, try trainEvidence(ar, "train x\n", &.{}), held_text, train_policy);
     try testing.expect(reportHas(&r, "REFUSED train file train-3333333333/train.txt", "line 1"));
     // Its runs are then read as the lane's own, and lane2's files refuse them.
@@ -14200,14 +14844,14 @@ test "train5: a train of five stands for each of its members, as a train of thre
     }
 }
 
-test "train2: a train A/B refuses exactly as a train does - a member is not a member, files overlap, the tree is not main plus its members, main moved past it, six members" {
+test "train2: a train A/B refuses exactly as a train does - a member is not a member, files overlap, the tree is not main plus its members, main moved past it, thirteen members" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
     const Case = struct { train: []const u8 = train_text, put: []const [2][]const u8 = &.{}, drop: ?[]const u8 = null, map: ?[]const u8 = null, needle: []const u8 };
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\nmember lane7 " ++ sha_m ++ "\nmember lane8 " ++ sha_a ++ "\nmember lane9 " ++ sha_t ++ "\n", .needle = "9 members: a train holds at most 8" },
+        .{ .train = try trainOf(ar, 13), .needle = "13 members: a train holds at most 12" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig is changed by both lane1 and lane2" },
@@ -14358,7 +15002,7 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(reportHas(&r1, "OK ruling lane1-1 (wpt-loss url/a.html)", ""));
     try testing.expect(reportHas(&r1, "NOTE A/B loss in lane2's css, not lane1's: " ++ cmp, "css/p.html: OK 5 -> OK 4"));
     try testing.expect(reportHas(&r1, "NOTE A/B subtest loss in lane2's css, not lane1's: " ++ cmp, "/css/p.html :: b"));
-    try testing.expect(reportHas(&r1, "NOTE bug-finding gate: CRASH css/q.html is in lane2's css, not lane1's", ""));
+    try testing.expect(reportHas(&r1, "NOTE crash of css/q.html in lane2's css, not lane1's", ""));
     try testing.expect(reportHas(&r1, "REFUSED bug-finding gate: NEW difference /url/n.html\tsub without a ruling", ""));
     try testing.expect(!reportHas(&r1, "REFUSED A/B loss without a ruling", "css/p.html"));
     // html/z.html and /html/k.html wait for a targeted run at each member's
@@ -14392,7 +15036,7 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(!reportHas(&r3, "REFUSED A/B loss without a ruling", "html/z.html"));
     try testing.expect(reportHas(&r3, "REFUSED A/B loss without a ruling: " ++ cmp, "css/p.html: OK 5 -> OK 4"));
     try testing.expect(reportHas(&r3, "OK ruling lane1-1 (wpt-loss /css/p.html :: b)", ""));
-    try testing.expect(reportHas(&r3, "REFUSED bug-finding gate: CRASH css/q.html without a ruling", ""));
+    try testing.expect(reportHas(&r3, "REFUSED crash of css/q.html without an owner", ""));
     try testing.expect(reportHas(&r3, "NOTE bug-finding gate: NEW difference /url/n.html\tsub is in lane1's url, not lane2's", ""));
     try testing.expect(reportHas(&r3, "REFUSED bug-finding gate: NEW difference /html/k.html\tk without a ruling", ""));
 
@@ -14402,14 +15046,16 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     wide.ab_dirs = "src/dom/**\t*\twhy\nsrc/css/**\t*\twhy\n";
     const r4 = try check(ar, g.git(), train_opts, try readEvidence(ar, base_files), held_text, wide);
     try testing.expect(reportHas(&r4, "OK A/B: train-3333333333/ab/ab.log", train2_how));
-    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 9 finding(s)", "at lane1's own tree bbbbbbbbbb"));
-    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 9 finding(s)", "url/a.html, css/p.html, html/z.html, css/q.html, url/n.html, html/k.html"));
+    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 8 finding(s)", "at lane1's own tree bbbbbbbbbb"));
+    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 8 finding(s)", "url/a.html, css/p.html, html/z.html, url/n.html, html/k.html"));
+    // But the crash: no run of the file it is charged to clears a member.
+    try testing.expect(reportHas(&r4, "REFUSED crash of css/q.html without an owner", ""));
 
     // No A/B map at the merge base: no areas, every finding ruled here as
     // before trains.
     const r5 = try check(ar, g.git(), train_opts, try readEvidence(ar, base_files), held_text, train_policy);
     try testing.expect(reportHas(&r5, "REFUSED A/B loss without a ruling: " ++ cmp, "css/p.html: OK 5 -> OK 4"));
-    try testing.expect(reportHas(&r5, "REFUSED bug-finding gate: CRASH css/q.html without a ruling", ""));
+    try testing.expect(reportHas(&r5, "REFUSED crash of css/q.html without an owner", ""));
     try testing.expect(!reportHas(&r5, "MISSING A/B attribution", ""));
 }
 
@@ -14494,11 +15140,171 @@ test "rerun1: a train A/B's finding that the train's own tree passes in all thre
     const s = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, swap_files, good, good)), held_text, wide);
     try testing.expect(reportHas(&s, "MISSING A/B attribution", "html/z.html"));
 
-    // A crash is never chance.
+    // A crash is never chance (GitHub #853), in the bug-finding run or the production run.
     const crash_files = try withFile(ar, base_files, "train-3333333333/ab/bug-compare.txt", train2_attrib_bug);
     const q = good ++ comptime rerunRecord("css/q.html", "OK", "1", "0", "production");
     const x = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, crash_files, q, q)), held_text, wide);
-    try testing.expect(reportHas(&x, "MISSING A/B attribution", "css/q.html"));
+    try testing.expect(reportHas(&x, "REFUSED crash of css/q.html without an owner", ""));
+    const died = try mem.replaceOwned(u8, ar, train2_attrib_compare, "  LOST  html/z.html: OK 3 -> OK 2\n", "  LOST NEWLY-BLOCKING html/z.html: OK 3 -> CRASH 0\n");
+    const production = try withFile(ar, base_files, "train-3333333333/ab/ab-compare.txt", try mem.replaceOwned(u8, ar, died, "/html/z.html :: q  PASS -> FAIL", "/html/z.html :: q  PASS -> MISSING"));
+    const y = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, production, good, good)), held_text, wide);
+    try testing.expect(reportHas(&y, "REFUSED crash of html/z.html without an owner", "html/z.html: OK 3 -> CRASH 0"));
+}
+
+/// Train 11's comparison of 2026-12-22 as wpt_ab writes it now: the tip crashed on has-sibling.html, which passes alone,
+/// and lost a subtest of another file.
+const mg853_compare =
+    "==== THE A/B 7:36 PM ET: base 1111111111 against tip aaaaaaaaaa\n" ++
+    "  files whose record changed: 2 (2 lost subtests, 1 newly blocking, 1 new crashes); tests and subtests that differ: 4; changed files: 2\n" ++
+    "  LOST NEWLY-BLOCKING css/has-sibling.html: OK 71 -> CRASH 0\n" ++
+    "  LOST  url/a.html: OK 5 -> OK 4\n" ++
+    "    /css/has-sibling.html :: <test>  OK -> MISSING\n" ++
+    "    /css/has-sibling.html :: initial_color  PASS -> MISSING\n" ++
+    "    /css/has-sibling.html :: add .test  PASS -> MISSING\n" ++
+    "    /url/a.html :: x  PASS -> FAIL\n" ++
+    "==== CRASHES in the ab step: 1 of the tip, 1 of the base. A crash is never chance (GitHub #853): each is run again in one process after the files that its runner ran before it\n" ++
+    "  CRASHED tip production ab-tip css/has-sibling.html: again in 3 of 3 re-runs of the tip, in 0 of 3 re-runs of the base; 1 files before it on its runner\n" ++
+    "    before it: css/has-css-nesting-shared.html\n" ++
+    "  CRASHED base production ab-base dom/old.html: again in 0 of 3 re-runs of the tip, in 3 of 3 re-runs of the base; 0 files before it on its runner\n";
+
+test "mg853: a file that crashed the tip needs the open issue that owns it, and no ruling on its losses, its re-runs or its bug-finding entry stands in for that (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    var fi: FakeIssues = .{ .open = &.{853}, .closed = &.{50} };
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .issues = fi.issues() };
+    const policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n" };
+    const held = held_text ++ "- 8:00 PM ET main: [ruling lane1-30] the crash of has-sibling.html is GitHub #853's\n";
+    // The production run's crash is a NEW difference of the bug-finding run, which passed the file.
+    const bug = try newDifferences(ar, &.{"css/has-sibling.html\t*\tCRASH\tOK"}, null, false);
+    const files = [_]EvidenceFile{ .{ .path = "ab/ab-compare.txt", .text = mg853_compare }, .{ .path = "ab/bug-compare.txt", .text = bug } };
+
+    // One line asks for the owner and says what the re-runs did; what the crash took with it is not asked for again.
+    const r1 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text), held, policy);
+    try testing.expect(reportHas(&r1, "REFUSED crash of css/has-sibling.html without an owner", "ab/ab-compare.txt:10: production build, ab-tip: again in 3 of 3 re-runs of the tip, in 0 of 3 re-runs of the base"));
+    try testing.expect(reportHas(&r1, "REFUSED crash of css/has-sibling.html without an owner", "ask main for <id>\\tcrash\\tcss/has-sibling.html\\t#<issue>"));
+    try testing.expect(reportHas(&r1, "NOTE crashes of the tip: 1 file(s)", "2 subtest(s) have no result for it"));
+    try testing.expect(reportHas(&r1, "NOTE the A/B's base crashed too", "dom/old.html: again in 0 of 3 re-runs of the tip"));
+    try testing.expectEqual(@as(u32, 1), r1.problems);
+    // Rulings on its losses and on its bug-finding entry are not an owner.
+    const losses = "lane1-30\twpt-loss\tcss/has-sibling.html\nlane1-30\tbug-gate\tcss/has-sibling.html\t*\nlane1-30\tbug-gate\tcss/has-sibling.html\n";
+    const r2 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text ++ losses), held, policy);
+    try testing.expect(reportHas(&r2, "REFUSED crash of css/has-sibling.html without an owner", ""));
+
+    // Main's ruling that names the open issue: accepted, and quoted for the merge message.
+    const r3 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text ++ "lane1-30\tcrash\tcss/has-sibling.html\t#853\n"), held, policy);
+    try testing.expect(reportHas(&r3, "OK crash of css/has-sibling.html, owned by the open issue #853 ([ruling lane1-30])", "again in 3 of 3"));
+    try testing.expect(reportQuoted(&r3, "crash of css/has-sibling.html: owned by #853 [ruling lane1-30]"));
+    try testing.expectEqual(@as(u32, 0), r3.problems);
+
+    // A closed issue, one that cannot be read, a ruling that main never wrote, and a line that names no issue.
+    const Case = struct { line: []const u8, prefix: []const u8, needle: []const u8 };
+    for ([_]Case{
+        .{ .line = "lane1-30\tcrash\tcss/has-sibling.html\t#50\n", .prefix = "REFUSED crash of css/has-sibling.html", .needle = "issue #50 is closed" },
+        .{ .line = "lane1-30\tcrash\tcss/has-sibling.html\t#7\n", .prefix = "REFUSED crash of css/has-sibling.html", .needle = "the state of issue #7 cannot be read" },
+        .{ .line = "lane1-31\tcrash\tcss/has-sibling.html\t#853\n", .prefix = "REFUSED ruling lane1-31", .needle = "no `[ruling lane1-31]` line" },
+        .{ .line = "lane1-30\tcrash\tcss/has-sibling.html\n", .prefix = "REFUSED rulings.txt:4: crash wants", .needle = "#<the issue that owns the crash>" },
+    }) |cs| {
+        const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, try mem.concat(ar, u8, &.{ rulings_text, cs.line })), held, policy);
+        if (!reportHas(&r, cs.prefix, cs.needle)) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg853: a crash is found wherever the A/B's evidence shows one: an added file, a re-run, the verify, a runner that died after its last file (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    const policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n" };
+    const compare = "==== THE A/B 3:14 PM ET: base 1111111111 against tip aaaaaaaaaa\n" ++ ab_compare_text["==== THE A/B 3:14 PM ET: base 2894bf80f against tip 178b7dfaa\n".len..];
+    const Case = struct { files: []const EvidenceFile, path: []const u8, needle: []const u8, others: u32 = 0 };
+    for ([_]Case{
+        // The tip alone ran it: no line of THE A/B block names it.
+        .{ .files = &.{.{ .path = "ab/ab-compare.txt", .text = compare ++ "==== ADDED: 1 listed files that the base main-x's worklist does not hold, run by the tip alone (no base to compare)\n  added files: OK 0, ERROR 0, TIMEOUT 0, CRASH 1; blocking 1; passed subtests 0\n  ADDED-CRASH crane/c.html: CRASH 0 passed, 0 failed\n" }}, .path = "crane/c.html", .needle = "ab-tip: CRASH 0 passed" },
+        // It finished in the A/B, where it lost a subtest, and crashed in a re-run: that one passed nothing that main passed, so
+        // the file's loss and the subtest's came back too, and each is refused beside the crash.
+        .{ .files = &.{.{ .path = "ab/rerun2-tip/journal.jsonl", .text = comptime rerunRecord("url/a.html", "CRASH", "0", "0", "production") }}, .path = "url/a.html", .needle = "rerun2-tip", .others = 2 },
+        // One repetition of ten: the file's entry and the subtest it took with it are the crash's.
+        .{ .files = &.{
+            .{ .path = "ab/ab.log", .text = "A/B START 2:56 PM ET 2026-11-28: 3 files; steps ab bug rerun timers verify; out /x\n-- verify END 3:30 PM ET rc=1 over 2 files: NOT STABLE (its log has the unstable entries)\nA/B END 3:31 PM ET 2026-11-28 -> /x: exit 1 (findings)\n" },
+            .{ .path = "ab/verify/repeat-tally.txt", .text = "verify: UNSTABLE - 2 with a status that differs between the 10 runs:\n  file url/a.html: OK 9, CRASH 1; its subtest counts differ: 5 passed, 0 failed, 0 timed out, 0 not run in 9 runs; 0 passed, 0 failed, 0 timed out, 0 not run in 1 run\n  subtest /url/a.html | y: PASS 9, (not reported) 1\n" },
+        }, .path = "url/a.html", .needle = "OK 9, CRASH 1" },
+        // The bug-finding runner panicked after its last file: the count alone says so, and the gate as a whole fails too.
+        .{ .files = &.{.{ .path = "ab/bug-compare.txt", .text = try mem.replaceOwned(u8, ar, try mem.replaceOwned(u8, ar, try mem.replaceOwned(u8, ar, bug_text, "panics 0", "panics 1"), "gate: PASS", "gate: FAIL"), "build compare: PASS", "build compare: FAIL") }}, .path = "panics", .needle = "no file is blamed", .others = 1 },
+    }) |cs| {
+        var files: []const EvidenceFile = try evidenceFiles(ar, sha_a);
+        for (cs.files) |f| files = try withFile(ar, files, f.path, f.text);
+        files = try withFile(ar, files, "rulings.txt", rulings_text);
+        // rerun1 has to be there for rerun2 to be read.
+        if (mem.eql(u8, cs.needle, "rerun2-tip")) files = try withFile(ar, files, "ab/rerun1-tip/journal.jsonl", comptime rerunRecord("url/a.html", "OK", "5", "0", "production"));
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+        const prefix = try std.fmt.allocPrint(ar, "REFUSED crash of {s} without an owner", .{cs.path});
+        if (!reportHas(&r, prefix, cs.needle) or r.problems != 1 + cs.others) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg853: a loss that was lost again in a re-run is ruled only with the open issue that owns it, by the LOST AGAIN section or the re-runs' journals (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    var fi: FakeIssues = .{ .open = &.{853}, .closed = &.{50} };
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .issues = fi.issues() };
+    const policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n" };
+    // The standing evidence: url/a.html lost its subtest x, and css/p.html, which gained, its subtest b; all three ruled.
+    const compare = "==== THE A/B 3:14 PM ET: base 1111111111 against tip aaaaaaaaaa\n" ++ ab_compare_text["==== THE A/B 3:14 PM ET: base 2894bf80f against tip 178b7dfaa\n".len..];
+    const by_section = [_]EvidenceFile{.{ .path = "ab/ab-compare.txt", .text = compare ++
+        "==== LOST AGAIN: 2 of the A/B's 3 lost files and subtests were lost again in a re-run (of 3), and are no chance (GitHub #853)\n" ++
+        "  LOST-AGAIN 3/3 url/a.html\n    LOST-AGAIN 2/3 /url/a.html :: x\n    LOST-AGAIN 0/3 /css/p.html :: b\n" }};
+    const r1 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, rulings_text), held_text, policy);
+    try testing.expect(reportHas(&r1, "REFUSED A/B loss: ab/ab-compare.txt:6", "lost again in 3 of 3 re-runs, so no chance failure, and [ruling lane1-1] names no issue"));
+    try testing.expect(reportHas(&r1, "REFUSED A/B subtest loss: ab/ab-compare.txt:8", "lost again in 2 of 3 re-runs"));
+    // One that never came back is ruled as before.
+    try testing.expect(reportHas(&r1, "OK ruling lane1-1 (wpt-loss /css/p.html :: b)", ""));
+    try testing.expectEqual(@as(u32, 2), r1.problems);
+    // Unruled, the refusal says what the line wants.
+    const bare = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, "lane1-1\twpt-loss\t/css/p.html :: b\n"), held_text, policy);
+    try testing.expect(reportHas(&bare, "REFUSED A/B loss without a ruling: ab/ab-compare.txt:6", "<id>\\twpt-loss\\turl/a.html\\t#<issue>"));
+
+    // The open issue beside each: accepted, and quoted for the merge message.
+    const rest = "lane1-1\twpt-loss\t/css/p.html :: b\n";
+    const owned = "lane1-1\twpt-loss\turl/a.html\t#853\nlane1-1\twpt-loss\t/url/a.html :: x\t#853\n" ++ rest;
+    const r2 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, owned), held_text, policy);
+    try testing.expect(reportHas(&r2, "OK ruling lane1-1 (wpt-loss url/a.html), owned by the open issue #853", "lost again in 3 of 3"));
+    try testing.expect(reportQuoted(&r2, "owned by #853 [ruling lane1-1]"));
+    try testing.expectEqual(@as(u32, 0), r2.problems);
+    // A closed one owns nothing.
+    const closed = try mem.replaceOwned(u8, ar, owned, "#853", "#50");
+    const r3 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, closed), held_text, policy);
+    try testing.expect(reportHas(&r3, "REFUSED A/B loss: ab/ab-compare.txt:6", "issue #50 is closed"));
+    try testing.expectEqual(@as(u32, 2), r3.problems);
+
+    // An A/B from before the section, by its re-runs' journals: lost against the base's re-run beside it, in one of three.
+    const tips = [_][]const u8{ comptime rerunRecord("url/a.html", "OK", "5", "0", "production"), comptime rerunRecord("url/a.html", "OK", "4", "1", "production"), comptime rerunRecord("url/a.html", "OK", "4", "1", "production") };
+    const bases = [_][]const u8{ comptime rerunRecord("url/a.html", "OK", "5", "0", "production"), comptime rerunRecord("url/a.html", "OK", "5", "0", "production"), comptime rerunRecord("url/a.html", "OK", "4", "1", "production") };
+    var files: []const EvidenceFile = try evidenceFiles(ar, sha_a);
+    for (tips, bases, 1..) |t, b, i| {
+        files = try withFile(ar, files, try std.fmt.allocPrint(ar, "ab/rerun{d}-tip/journal.jsonl", .{i}), t);
+        files = try withFile(ar, files, try std.fmt.allocPrint(ar, "ab/rerun{d}-base/journal.jsonl", .{i}), b);
+    }
+    files = try withFile(ar, files, "rulings.txt", rulings_text);
+    const r4 = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+    try testing.expect(reportHas(&r4, "REFUSED A/B loss: ab/ab-compare.txt:6", "lost again in 1 of 3 re-runs"));
+    try testing.expect(reportHas(&r4, "REFUSED A/B subtest loss: ab/ab-compare.txt:8", "lost again in 1 of 3 re-runs"));
+    try testing.expectEqual(@as(u32, 2), r4.problems);
 }
 
 test "share2: a subtest the production run has no result for is that run's failure, and a file only the bug-finding run fails is chance when that build passes it three times (GitHub #810)" {
@@ -15565,7 +16371,7 @@ test "mg733: a NEW difference of a recorded test bug's subtest needs no ruling, 
         // A subtest the entry does not list; a listed one that did not fail; a crash.
         .{ .new = &.{"/url/uid.html\tthe default\tPASS\tFAIL"}, .refused = "NEW difference /url/uid.html\tthe default without a ruling", .problems = 2 },
         .{ .new = &.{"/url/uid.html\ta sends one\tPASS\tTIMEOUT"}, .refused = "NEW difference /url/uid.html\ta sends one without a ruling", .problems = 2 },
-        .{ .new = &.{}, .crash = "url/uid.html", .refused = "CRASH url/uid.html without a ruling", .problems = 2 },
+        .{ .new = &.{}, .crash = "url/uid.html", .refused = "crash of url/uid.html without an owner", .problems = 2 },
         // Two at once is no id drawn twice: both are refused.
         .{ .new = &.{ "/url/uid.html\ta sends one\tPASS\tFAIL", "/url/uid.html\tb sends two\tPASS\tFAIL" }, .refused = "NEW difference /url/uid.html\tb sends two without a ruling", .problems = 3 },
         // The report fails by more than the known difference.
@@ -15576,7 +16382,7 @@ test "mg733: a NEW difference of a recorded test bug's subtest needs no ruling, 
         const files = [_]EvidenceFile{ .{ .path = "ab/bug-compare.txt", .text = try newDifferences(ar, cs.new, cs.crash, cs.wrong_build) }, .{ .path = "ab/list.txt", .text = "url/a.html\n" } };
         const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, files[0..1], rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
         const ok = if (cs.ok) |k| reportHas(&r, "OK bug-finding gate: NEW difference", try std.fmt.allocPrint(ar, "{s}: known test bug (disposition 240, #375, https://github.com/web-platform-tests/wpt/issues/1; its corrected copy: crane/uid-unique.html)", .{k})) else true;
-        const refused = if (cs.refused) |k| reportHas(&r, "REFUSED bug-finding gate", k) else true;
+        const refused = if (cs.refused) |k| reportHas(&r, if (cs.crash == null) "REFUSED bug-finding gate" else "REFUSED", k) else true;
         if (!ok or !refused or r.problems != cs.problems) {
             reportPrint(&r);
             std.debug.print("case: {s}{s}\n", .{ cs.ok orelse "", cs.refused orelse "" });
@@ -15780,9 +16586,10 @@ test "mg733: the other A/B's bug-finding gate and WPT verify are judged as the f
         "differences: 0 (0 known, 0 NEW, 0 STALE)\n" ++
         "build compare: PASS\n";
     const r1 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{ .compare = nothing, .bug = crash }, two_ab_in), two_ab_held, two_ab_policy);
-    try testing.expect(reportHas(&r1, "REFUSED bug-finding gate: CRASH dom/nodes/b.html without a ruling", ""));
-    try testing.expect(reportHas(&r1, "NOTE bug-finding gate: CRASH url/e.html decided by the newer ab/ab.log", ""));
-    try testing.expectEqual(@as(u32, 1), r1.problems);
+    // Neither crash is one the newer A/B decides: it ran the file after other files (GitHub #853).
+    try testing.expect(reportHas(&r1, "REFUSED crash of dom/nodes/b.html without an owner", ""));
+    try testing.expect(reportHas(&r1, "REFUSED crash of url/e.html without an owner", ""));
+    try testing.expectEqual(@as(u32, 2), r1.problems);
 
     // It changed files and ran no verify.
     const no_verify = "A/B START 9:00 AM ET 2026-11-27: 7 files; steps ab bug rerun; out /f\nA/B END 9:56 AM ET 2026-11-27 -> /f: exit 1 (findings)\n";
@@ -16026,4 +16833,386 @@ test "#692: a lane's change to the tripwire's fences needs main's `fences` rulin
     const r2 = try check(ar, g.git(), opts, ruled_ev, held_text, policy);
     try testing.expect(!reportHas(&r2, "REFUSED tests/perf/fences.tsv", ""));
     try testing.expect(reportHas(&r2, "OK ruling lane1-1 (fences tests/perf/fences.tsv)", ""));
+}
+
+// ---------------------------------------------------------------------------
+// Lane mg825 (GitHub #825): a train's tree that changes by a test file keeps
+// what ran at the earlier one. On 2026-12-22 one corrected test of train 9
+// made every shared job run again, and the next day's train had one flaky.
+
+const sha_e = "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e";
+const mg825_tests = "tests/css/c_test.zig";
+
+/// trainRepo, where the train was sha_e before lane2 corrected its test: the
+/// two trees differ in `changed`, of which the train no longer has `gone`.
+fn earlierRepo(ar: Allocator, g: *FakeGit, changed: []const u8, gone: []const u8) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    for ([_][]const u8{ sha_e, sha_e[0..10] }) |r| try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{r}), sha_e);
+    try g.put(ar, "merge-base " ++ sha_e ++ " main", sha_n);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_e, train_paths);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_e ++ " " ++ sha_t, changed);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=D " ++ sha_e ++ " " ++ sha_t, gone);
+    for ([_][]const u8{ sha_b, sha_c }) |tip| try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z " ++ sha_e ++ " {s}", .{tip}), if (mem.eql(u8, tip, sha_b)) "src/css/c.zig\x00tests/css/c_test.zig\x00" else "src/dom/a.zig\x00tests/dom/a_test.zig\x00tests/css/c_test.zig\x00");
+    try g.put(ar, "show " ++ sha_e ++ ":tools/merge_gate_ab_dirs.txt", "");
+    try g.put(ar, "show " ++ sha_e ++ ":tests/wpt_0_1_worklist.txt", "");
+    try g.put(ar, "ls-tree -r --name-only -z " ++ sha_t, "src/dom/a.zig\x00src/css/c.zig\x00tests/dom/a_test.zig\x00tests/css/c_test.zig\x00tests/devtools/cdpt2_target_lifecycle_test.zig\x00");
+}
+
+/// test-verify over `tests` at `tree` on `os`, plain and under
+/// ThreadSanitizer, and nothing else: what a corrected test file needs.
+fn verifyOnly(comptime tree: []const u8, comptime os: []const u8, comptime tests: []const u8) []const u8 {
+    return remoteLogAt("20261222T220000", "tree " ++ tree ++ " clean", os, "zig build test-verify -Dverify-files=" ++ tests ++ " --summary line && zig build test-verify -Dverify-files=" ++ tests ++ " -Dsanitize-thread --summary line", "test_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 21 processes\nBuild Summary: 60/60 steps succeeded\ntest_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 1 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
+}
+
+/// Every shared job at sha_e, the corrected test's own runs at the train's
+/// tree sha_t (unless `own` says otherwise) and each member's cost pair.
+fn earlierEvidence(ar: Allocator, own: []const EvidenceFile) ![]const EvidenceFile {
+    var files = try trainShared(ar, "train-earlier", sha_e, train2_tests, train_text, abCompareAt(sha_n, sha_e), bug_text);
+    files = try withOwnCost(ar, files);
+    for (own) |f| files = try withFile(ar, files, f.path, f.text);
+    return files;
+}
+
+const mg825_own = [_]EvidenceFile{
+    .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) },
+    .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) },
+};
+
+test "mg825: a train rebuilt over one corrected test keeps every run it had, and the test has its own at the new tree, for each member" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, "docs/lessons/l.md\x00" ++ mg825_tests ++ "\x00", "");
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+        const from = "run at 7e7e7e7e7e, an earlier tree of the train";
+        for ([_][]const u8{
+            "OK zig build test on linux: train-earlier/gate-linux.log",
+            "OK zig build test on macos: train-earlier/gate-mac.log",
+            "OK zig build test-browser on linux: train-earlier/gate-linux.log",
+            "OK zig build wpt-runner on macos: train-earlier/gate-mac.log",
+            "OK release smoke on macos: train-earlier/smoke.log",
+            "OK A/B: train-earlier/ab/ab.log, tip the train 3333333333",
+        }) |line| if (!reportHas(&r, line, from)) {
+            reportPrint(&r);
+            std.debug.print("{s}: no line {s}\n", .{ opts.lane, line });
+            return error.TestUnexpectedResult;
+        };
+        try testing.expect(reportHas(&r, "OK zig build test on linux: train-earlier/gate-linux.log", "tests/css/c_test.zig, verified at the train's tree on linux (train-earlier/verify-linux.log)"));
+    }
+    // The member whose test it is: its own run answers for it. The other
+    // member's test did not change: the earlier run still answers.
+    const theirs = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+    try testing.expect(reportHas(&theirs, "OK test-verify (plain) on linux: train-earlier/verify-linux.log", "the tree that merges"));
+    const other = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+    try testing.expect(reportHas(&other, "OK test-verify (-Dsanitize-thread) on linux: train-earlier/gate-linux.log", "which this run does not cover: tests/css/c_test.zig"));
+}
+
+test "mg825: a member with a corrected test and others has a verify file by file: each from the newest run that covers it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const second = "tests/css/d_test.zig";
+    const both = "src/css/c.zig\x00" ++ mg825_tests ++ "\x00" ++ second ++ "\x00";
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, both);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, both);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ second ++ "\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, both);
+    const three = train2_tests ++ "," ++ second;
+    var files = try trainShared(ar, "train-earlier", sha_e, three, train_text, abCompareAt(sha_n, sha_e), bug_text);
+    files = try withOwnCost(ar, files);
+    const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files), held_text, train_policy);
+    try testing.expect(reportHas(&without, "MISSING test-verify (plain) on linux", "tests/css/c_test.zig changed since"));
+    for (mg825_own) |f| files = try withFile(ar, files, f.path, f.text);
+    const r = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files), held_text, train_policy);
+    if (r.problems != 0) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on linux: train-earlier/verify-linux.log", "for tests/css/c_test.zig"));
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on linux: train-earlier/gate-linux.log", "for tests/css/d_test.zig"));
+    // A newer run of the second file that fails decides for it.
+    const fails = remoteLogAt("20261222T230000", "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ second ++ " --summary line", "VERIFY FAIL css.d_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+    const red = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try withFile(ar, files, "train-earlier/verify-again.log", fails)), held_text, train_policy);
+    try testing.expect(reportHas(&red, "MISSING test-verify (plain) on linux", "train-earlier/verify-again.log"));
+}
+
+test "mg825: a corrected test with no run of its own at the train's tree, or one that fails there, leaves the whole test run standing for nothing" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    // On macOS alone: Linux has none, and the smoke and the A/B need none.
+    const mac_only = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, mg825_own[0..1])), held_text, train_policy);
+    try testing.expect(reportHas(&mac_only, "MISSING zig build test on linux", "tests/css/c_test.zig changed since: a changed test file needs its own run, and no plain test-verify at the train's tree names it on linux"));
+    try testing.expect(reportHas(&mac_only, "MISSING zig build test-browser on linux", "tests/css/c_test.zig changed since"));
+    try testing.expect(reportHas(&mac_only, "MISSING test-verify (plain) on linux", "tests/css/c_test.zig changed since"));
+    try testing.expect(reportHas(&mac_only, "OK zig build test on macos", "an earlier tree of the train"));
+    try testing.expect(reportHas(&mac_only, "OK zig build wpt-runner on linux", "an earlier tree of the train"));
+    try testing.expect(reportHas(&mac_only, "OK release smoke on macos", "an earlier tree of the train"));
+    // A failing one decides, though the earlier tree's run passed.
+    const fails = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " --summary line", "VERIFY FAIL css.c_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+    const red = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{ mg825_own[0], .{ .path = "train-earlier/verify-linux.log", .text = fails } })), held_text, train_policy);
+    try testing.expect(reportHas(&red, "MISSING zig build test on linux", "its test-verify at the train's tree does not pass"));
+    try testing.expect(reportHas(&red, "MISSING test-verify (plain) on linux", "train-earlier/verify-linux.log"));
+}
+
+test "mg825: a tree that differs from the train in product code, in the comparison's lists or by a test file taken out is no earlier tree of it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    {
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "src/css/c.zig\x00" ++ mg825_tests ++ "\x00", "");
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&r, l, ""));
+        try testing.expect(!reportHas(&r, "OK zig build wpt-runner on linux", ""));
+    }
+    {
+        // A test file that is gone has no run of its own to show.
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "tests/css/old_test.zig\x00", "tests/css/old_test.zig\x00");
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        try testing.expect(reportHas(&r, "MISSING zig build test on linux", ""));
+        try testing.expect(reportHas(&r, "MISSING release smoke on macos", ""));
+    }
+    {
+        // The worklist: the runners and a suite read it, the smoke does not.
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "tests/wpt_0_1_worklist.txt\x00", "");
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        try testing.expect(reportHas(&r, "OK release smoke on macos", "1 gate data file(s)"));
+        try testing.expect(reportHas(&r, "MISSING A/B", "tests/wpt_0_1_worklist.txt (a gate data file the WPT runners read"));
+        try testing.expect(reportHas(&r, "MISSING zig build test on linux", "tests/wpt_0_1_worklist.txt, a gate data file a test suite opens"));
+    }
+}
+
+test "mg846: two versions of a source are the same but for their tests when every token outside its top-level test blocks is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const code = "const std = @import(\"std\");\n\n/// Twice `x`.\npub fn twice(x: u32) u32 {\n    return x + x;\n}\n\nconst helper: u32 = 3;\n\n";
+    const old = code ++ "test \"twice\" {\n    try std.testing.expect(twice(helper) == 5);\n}\n";
+    const same = [_][]const u8{
+        old,
+        // Its lines, a name, a test more, a test less; and a comment, which is no token.
+        code ++ "test \"twice\" {\n    // it was wrong\n    try std.testing.expect(twice(helper) == 6);\n    try std.testing.expect(twice(0) == 0);\n}\n",
+        code ++ "test \"twice of three\" {\n    try std.testing.expect(twice(helper) == 6);\n}\n\ntest twice {}\n",
+        code,
+        "test {\n    _ = twice;\n}\n// what the tests share\n" ++ code,
+    };
+    for (same) |text| try testing.expect(try sameButTests(ar, old, text) and try sameButTests(ar, text, old));
+    const other = [_][]const u8{
+        // The function, a helper that only a test reads, a documentation comment, a test inside a type.
+        "const std = @import(\"std\");\n\n/// Twice `x`.\npub fn twice(x: u32) u32 {\n    return x * 2;\n}\n\nconst helper: u32 = 3;\n",
+        "const std = @import(\"std\");\n\n/// Twice `x`.\npub fn twice(x: u32) u32 {\n    return x + x;\n}\n\nconst helper: u32 = 4;\n",
+        "const std = @import(\"std\");\n\n/// Two of `x`.\npub fn twice(x: u32) u32 {\n    return x + x;\n}\n\nconst helper: u32 = 3;\n",
+        code ++ "const T = struct {\n    test \"in a type\" {}\n};\n",
+        // No Zig, and nothing.
+        code ++ "test \"twice\" {\n",
+        "",
+    };
+    for (other) |text| try testing.expect(!try sameButTests(ar, old, text) and !try sameButTests(ar, text, old));
+}
+
+test "mg846: a train rebuilt over a correction inside a source file's test block keeps every run it had, and the file has its own at the new tree" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const file = "src/css/c.zig";
+    const code = "pub fn answer() u32 {\n    return 42;\n}\n\n";
+    const own = [_]EvidenceFile{
+        .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", file) },
+        .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", file) },
+    };
+    const wrong = code ++ "test \"answer\" {\n    try @import(\"std\").testing.expect(answer() == 41);\n}\n";
+    const right = code ++ "test \"answer\" {\n    try @import(\"std\").testing.expect(answer() == 42);\n}\n";
+    {
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "docs/lessons/l.md\x00" ++ file ++ "\x00", "");
+        try g.put(ar, "show " ++ sha_e ++ ":" ++ file, wrong);
+        try g.put(ar, "show " ++ sha_t ++ ":" ++ file, right);
+        for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+            const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &own)), held_text, train_policy);
+            if (r.problems != 0) {
+                reportPrint(&r);
+                return error.TestUnexpectedResult;
+            }
+            try testing.expect(reportHas(&r, "OK A/B: train-earlier/ab/ab.log, tip the train 3333333333", "run at 7e7e7e7e7e, an earlier tree of the train"));
+            try testing.expect(reportHas(&r, "OK zig build test on linux: train-earlier/gate-linux.log", "src/css/c.zig, verified at the train's tree on linux (train-earlier/verify-linux.log)"));
+        }
+        // With no run of its own, no whole test run stands; what holds no test does.
+        const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{})), held_text, train_policy);
+        try testing.expect(reportHas(&without, "MISSING zig build test on linux", "src/css/c.zig changed since: a changed test file needs its own run"));
+        try testing.expect(reportHas(&without, "OK release smoke on macos", "an earlier tree of the train"));
+    }
+    // A token of the code: the runs read another product. So does a file that one of the trees does not have.
+    for ([_]?[]const u8{ "pub fn answer() u32 {\n    return 43;\n}\n", null }) |before| {
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, file ++ "\x00", "");
+        if (before) |text| try g.put(ar, "show " ++ sha_e ++ ":" ++ file, text);
+        try g.put(ar, "show " ++ sha_t ++ ":" ++ file, right);
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &own)), held_text, train_policy);
+        for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&r, l, ""));
+    }
+}
+
+test "mg849: a product file that a member repaired after the train's runs stands by main's evidence-stands ruling for the earlier tree, for the kinds it names" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const file = "src/css/c.zig";
+    const why = "a tool of the MCP server, which no page and no other suite runs";
+    const own = [_]EvidenceFile{
+        .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) },
+        .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) },
+    };
+    const held = held_text ++ "- 3:05 PM ET main: [ruling lane1-6] evidence-stands: " ++ why ++ "\n";
+    const both = file ++ "\x00" ++ mg825_tests ++ "\x00";
+    const ruling = struct {
+        fn line(a: Allocator, id: []const u8, tree: []const u8, kinds: []const u8) !EvidenceFile {
+            return .{ .path = "rulings.txt", .text = try std.fmt.allocPrint(a, "{s}{s}\tevidence-stands\t{s}\t{s}\t{s}\t{s}\n", .{ rulings_text, id, file, tree, why, kinds }) };
+        }
+    }.line;
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, both, "");
+    try g.put(ar, "show " ++ sha_e ++ ":" ++ file, "pub fn answer() u32 {\n    return 41;\n}\n");
+    try g.put(ar, "show " ++ sha_t ++ ":" ++ file, "pub fn answer() u32 {\n    return 42;\n}\n");
+    const run = struct {
+        fn gate(a: Allocator, git: Git, opts: Options, files: []const EvidenceFile, log: []const u8, rulings: []const EvidenceFile) !Report {
+            return check(a, git, opts, try readEvidence(a, try earlierEvidence(a, try std.mem.concat(a, EvidenceFile, &.{ files, rulings }))), log, train_policy);
+        }
+    }.gate;
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try run(ar, g.git(), opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,native,smoke")});
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+        const by = "src/css/c.zig stands by [ruling lane1-6]";
+        for ([_][]const u8{ "OK zig build test on linux", "OK zig build test-browser on macos", "OK zig build wpt-runner on linux", "OK release smoke on macos", "OK A/B: train-earlier/ab/ab.log, tip the train 3333333333" }) |line| if (!reportHas(&r, line, by)) {
+            reportPrint(&r);
+            std.debug.print("{s}: no line {s}\n", .{ opts.lane, line });
+            return error.TestUnexpectedResult;
+        };
+    }
+    // For the comparison alone: the rest has no run of the repaired product.
+    const ab = try run(ar, g.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab")});
+    try testing.expect(reportHas(&ab, "OK A/B: train-earlier/ab/ab.log", "stands by [ruling lane1-6]"));
+    for ([_][]const u8{ "MISSING zig build test on linux", "MISSING zig build wpt-runner on macos", "MISSING release smoke on macos" }) |l| try testing.expect(reportHas(&ab, l, "lets src/css/c.zig stand at 7e7e7e7e7e for ab only"));
+    // One OS.
+    const linux = try run(ar, g.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,smoke,native:linux")});
+    try testing.expect(reportHas(&linux, "OK zig build test on linux", "stands by [ruling lane1-6]"));
+    try testing.expect(reportHas(&linux, "MISSING zig build test on macos", "not for native:macos"));
+    // Another tree; an id that main's log does not hold.
+    for ([_]EvidenceFile{ try ruling(ar, "lane1-6", sha_a[0..10], "ab,native,smoke"), try ruling(ar, "lane1-7", sha_e[0..10], "ab,native,smoke") }) |line| {
+        const r = try run(ar, g.git(), train_opts, &own, held, &.{line});
+        for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&r, l, ""));
+    }
+    // A second file that no ruling names.
+    var g2: FakeGit = .{};
+    try earlierRepo(ar, &g2, both ++ "src/dom/a.zig\x00", "");
+    try g2.put(ar, "diff --name-only --no-renames -z " ++ sha_e ++ " " ++ sha_b, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00");
+    const two = try run(ar, g2.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,native,smoke")});
+    for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&two, l, ""));
+}
+
+test "mg852: a verify at the earlier tree that failed by tests of files corrected since stands for the files that did not change" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    const Log = struct {
+        /// A verify of both members' files at `tree` on macOS, newer than the gate's own.
+        fn of(comptime tree: []const u8, comptime out: []const u8) EvidenceFile {
+            return .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T210000", "tree " ++ tree ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ train2_tests ++ " --summary line", out, "1") };
+        }
+    };
+    const dom_pass = "VERIFY PASS a_test.test.x: batched 10/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 1 of 1 tests PASS, 0 FAIL; 6 processes\n";
+    const css_fail = "VERIFY PASS c_test.test.y: batched 10/10 in one process, alone 5/5\nVERIFY FAIL c_test.test.z: batched 9/10 in one process, alone 5/5\n  first failure: batched run 9: fail\ntest_launcher: tests-css: verify: 1 of 2 tests PASS, 1 FAIL; 11 processes\ntest\n+- test-verify tests-css failure\nerror: process exited with code 1\n";
+    const summary = "Build Summary: 58/60 steps succeeded (1 failed)\n";
+    // The failing test's file is another one now, with a run of its own there.
+    const fails = Log.of(sha_e, dom_pass ++ css_fail ++ summary);
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{fails}))), held_text, train_policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+    }
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{fails}))), held_text, train_policy);
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "c_test.test.z failed there, of tests/css/c_test.zig, which changed since"));
+    // The corrected file without its own run: missing for its member, as before.
+    const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{fails})), held_text, train_policy);
+    try testing.expect(reportHas(&without, "MISSING test-verify (plain) on macos", "tests/css/c_test.zig changed since"));
+    // A test of a file that did not change; a test with no line; a second failed step; at the train's own tree.
+    const dom_fail = "VERIFY FAIL a_test.test.x: batched 9/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 0 of 1 tests PASS, 1 FAIL; 6 processes\n";
+    for ([_]EvidenceFile{
+        Log.of(sha_e, dom_fail ++ css_fail ++ "Build Summary: 57/60 steps succeeded (2 failed)\n"),
+        Log.of(sha_e, "test_launcher: tests-dom: verify: 1 of 1 tests PASS, 0 FAIL; 6 processes\n" ++ css_fail ++ summary),
+        Log.of(sha_e, dom_pass ++ css_fail ++ "Build Summary: 57/60 steps succeeded (2 failed)\n"),
+        Log.of(sha_t, dom_pass ++ css_fail ++ summary),
+    }, 0..) |log, i| {
+        const red = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{log}))), held_text, train_policy);
+        if (!reportHas(&red, "MISSING test-verify (plain) on macos", "train-earlier/verify-all.log")) {
+            reportPrint(&red);
+            std.debug.print("case {d}\n", .{i});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg825: a flake at the earlier tree is answered by its test's corrected file, and only where that file changed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const devtools = "tests/devtools/cdpt2_target_lifecycle_test.zig";
+    const flaky_log = remoteLog("tree " ++ sha_e ++ " clean", "linux", "zig build test -Dlaunch-seed=random --summary line;", flaky_body, "1");
+    const own = verifyOnly(sha_t, "linux", devtools ++ "," ++ mg825_tests);
+    const own_mac = verifyOnly(sha_t, "macos", devtools ++ "," ++ mg825_tests);
+    const files = try earlierEvidence(ar, &.{
+        .{ .path = "train-earlier/gate-linux-unit.log", .text = flaky_log },
+        .{ .path = "train-earlier/verify-linux.log", .text = own },
+        .{ .path = "train-earlier/verify-mac.log", .text = own_mac },
+    });
+    // The unit run decides by its own log: take the whole gate's away.
+    const lone = try withFile(ar, files, "train-earlier/gate-linux.log", null);
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, devtools ++ "\x00" ++ mg825_tests ++ "\x00", "");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, lone), held_text, train_policy);
+    if (!reportHas(&r, "OK zig build test on linux: train-earlier/gate-linux-unit.log", "an earlier tree of the train")) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    try testing.expect(reportHas(&r, "OK   FLAKY tests-devtools", devtools ++ " changed since, and passes test-verify at the train's tree"));
+    // Its file is as it was: the flake needs main's ruling, as ever.
+    var g2: FakeGit = .{};
+    try earlierRepo(ar, &g2, mg825_tests ++ "\x00", "");
+    const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, lone), held_text, train_policy);
+    try testing.expect(reportHas(&r2, "MISSING zig build test on linux", "no `flaky` ruling names it"));
+}
+
+test "mg825: a red's test passes at an earlier tree only when its file is the one the train has" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    const t: TrainStanding = .{ .file = "train.txt", .tree = sha_t, .problem = null, .how = train2_how };
+    var ctx: Context = .{ .arena = ar, .git = g.git(), .tip = sha_b, .main_ref = "main", .tip_base = sha_n, .lane_at_tip = .empty, .trains = &.{t} };
+    const same = try ctx.suiteStanding(sha_e, .linux, "dom.a_test.test.x");
+    try testing.expectEqual(@as(?[]const u8, null), same.problem);
+    try testing.expect(mem.indexOf(u8, same.how, "an earlier tree of the train") != null);
+    const other = try ctx.suiteStanding(sha_e, .linux, "css.c_test.test.y");
+    try testing.expect(mem.indexOf(u8, other.problem.?, "tests/css/c_test.zig, the test's file, changed since") != null);
 }

@@ -303,12 +303,15 @@ pub const DocumentFragment = struct {
 
     pub const call_append = mixins.ParentNode.call_append;
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
+    pub const direct_prepend = mixins.ParentNode.direct_prepend;
+    pub const direct_append = mixins.ParentNode.direct_append;
+    pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 
     /// WebIDL interface types: the interface each interface-typed argument

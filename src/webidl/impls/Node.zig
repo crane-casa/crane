@@ -365,10 +365,9 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 /// `dom.node_creation.destroyUninserted` (and `destroyRoot`): the creator
 /// drops `instance` neither wrapped nor inserted, so its born reference ends
-/// first (refcount7's hand-on point H4; shadow mode frees it now, as before -
-/// step 7 makes the release the free's cause), then the node is torn down.
+/// first (refcount7's hand-on point H4), then the node is torn down.
 fn destroyUninsertedHook(instance: *runtime.Instance) void {
-    if (instance_bridge.getNodeBase(instance)) |base| dom_module.refcount.releaseCreatorReference(base);
+    if (instance_bridge.getNodeBase(instance)) |base| dom_module.refcount.endCreatorReferenceForTeardown(base);
     deinitNodeByType(instance);
 }
 
@@ -612,6 +611,61 @@ pub fn direct_isSameNode(node: *const NodeBase, other: ?*const NodeBase) bool {
 /// this; otherwise false (including when other is null)".
 pub fn direct_contains(node: *const NodeBase, other: ?*const NodeBase) bool {
     return node.contains(other);
+}
+
+// The tree's direct writers (lane ins653, GitHub #653): a node, with a few under it at most, where nobody is told
+// (dom.mutation insertDirectly, removeDirectly and replaceDirectly, which ask).
+
+/// DOM 4.4 appendChild(node): "append node to this".
+pub fn direct_appendChild(parent: *NodeBase, node: *NodeBase) error{AskGeneric}!*NodeBase {
+    try dom_module.mutation.insertDirectly(node, parent, null);
+    return node;
+}
+
+/// DOM 4.4 insertBefore(node, child): "pre-insert node into this before child".
+pub fn direct_insertBefore(parent: *NodeBase, node: *NodeBase, child: ?*NodeBase) error{AskGeneric}!*NodeBase {
+    try dom_module.mutation.insertDirectly(node, parent, child);
+    return node;
+}
+
+/// DOM 4.4 removeChild(child): "pre-remove child from this".
+pub fn direct_removeChild(parent: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase {
+    try dom_module.mutation.removeDirectly(child, parent);
+    return child;
+}
+
+/// DOM 4.4 replaceChild(node, child): "replace child with node within this".
+pub fn direct_replaceChild(parent: *NodeBase, node: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase {
+    try dom_module.mutation.replaceDirectly(child, node, parent);
+    return child;
+}
+
+/// `set_nodeValue` of a Text or a Comment, whose data it is, where nobody is told; any other node's is the setter's.
+pub fn direct_set_nodeValue(node: *NodeBase, value: *dom_module.CallText) error{AskGeneric}!void {
+    return dom_module.mutation.setDataDirectly(node, value.bytes());
+}
+
+/// `set_textContent` of an element or a fragment that has no child or one Text, where nobody is told: "string replace all"
+/// with a string that is not empty. And of a Text or a Comment: its data.
+pub fn direct_set_textContent(parent: *NodeBase, value: *dom_module.CallText) error{AskGeneric}!void {
+    const string = value.bytes();
+    if (parent.child_facts.leaf) return dom_module.mutation.setDataDirectly(parent, string);
+    if (string.len == 0) return error.AskGeneric;
+    const place = try dom_module.mutation.textPlace(parent);
+    if (place.takes != null) return dom_module.mutation.putString(parent, &place, string);
+    // Step 2, with nothing of the tree changed yet: a failed allocation is a no. Its document is named as it is linked.
+    const instance = parent.instance();
+    const text = interfaces.Text.initWith(instance.ctx.allocator, instance.ctx, .{ .data = string }) catch return error.AskGeneric;
+    dom_module.mutation.putText(parent, &place, dom_module.node_base.ofState(text.state));
+}
+
+/// A new Text node whose data is `string` and whose node document is `parent`'s.
+fn newText(parent: *runtime.Instance, string: []const u8) !*NodeBase {
+    const text = try interfaces.Text.initWith(parent.ctx.allocator, parent.ctx, .{ .data = string });
+    errdefer interfaces.Text.deinit(text);
+    const base = instance_bridge.getNodeBase(text) orelse return error.InvalidStateError;
+    if (instance_bridge.getNodeBase(parent)) |node| if (node.documentInstance()) |document| try setOwnerDocument(text, document);
+    return base;
 }
 
 /// The Instance a direct member's node is: null for none, and for one its
@@ -950,6 +1004,31 @@ pub fn get_textContent(instance: *runtime.Instance) anyerror!?runtime.DOMString 
     };
 }
 
+/// `get_nodeValue`, a direct member (codegen/direct_members.zig): the data of a node that has some, null of any other but an
+/// Attr, whose value its element keeps.
+pub fn direct_nodeValue(node: *const NodeBase) error{AskGeneric}!?[]const u8 {
+    if (!node.child_facts.leaf) return if (node.node_type == NodeType.ATTRIBUTE_NODE) error.AskGeneric else null;
+    const data = leafDataOf(@constCast(node)) orelse return error.AskGeneric;
+    return if (data.len <= longest_direct_text) data else error.AskGeneric;
+}
+
+/// `get_textContent`, a direct member (codegen/direct_members.zig; lane sel667, GitHub #595, [ruling sel667-51]), where the
+/// answer is one Text's own data: of a Text, and of an element whose only child it is - a list item, a cell, a label. Any
+/// other node's, a text put together of several nodes and a very long one are the getter's.
+pub fn direct_textContent(node: *const NodeBase) error{AskGeneric}!?[]const u8 {
+    const text = if (node.node_type == NodeType.TEXT_NODE) node else only: {
+        if (node.node_type != NodeType.ELEMENT_NODE) return error.AskGeneric;
+        const child = node.firstChild() orelse return "";
+        if (child.next_sibling != null or child.node_type != NodeType.TEXT_NODE) return error.AskGeneric;
+        break :only child;
+    };
+    const data = leafDataOf(@constCast(text)) orelse return error.AskGeneric;
+    if (data.len > longest_direct_text) return error.AskGeneric;
+    return data;
+}
+
+const longest_direct_text = 1 << 16;
+
 // =============================================================================
 // Setters
 // =============================================================================
@@ -1017,19 +1096,7 @@ pub fn set_textContent(instance: *runtime.Instance, value: ?runtime.DOMString) a
             const slice = if (value) |v| v.asSlice() else "";
             // Where the Text it has cannot be told from the new one: that one, with the new data.
             if (slice.len > 0 and try dom_module.mutation.replaceOnlyText(node_base, slice)) return;
-            var text_base: ?*NodeBase = null;
-            if (slice.len > 0) {
-                const text_node = try interfaces.Text.initWith(
-                    instance.ctx.allocator,
-                    instance.ctx,
-                    .{ .data = slice },
-                );
-                errdefer interfaces.Text.deinit(text_node);
-                if (internal.base.documentInstance()) |owner_doc| {
-                    try setOwnerDocument(text_node, owner_doc);
-                }
-                text_base = instance_bridge.getNodeBase(@ptrCast(text_node)) orelse return error.InvalidStateError;
-            }
+            const text_base: ?*NodeBase = if (slice.len > 0) try newText(instance, slice) else null;
 
             // Step 3: "Replace all with node within parent." One tree
             // mutation record for the whole change: removing the children one

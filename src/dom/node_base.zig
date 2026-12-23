@@ -292,12 +292,42 @@ pub const NodeBase = extern struct {
         /// A childNodes list asks the parent's kept count
         /// (dom.child_index).
         elements_known: bool = false,
-        /// On a Document: it is an HTML document (DOM 4.5 "type"), what the
-        /// Document's state says (document_state doc_type), kept here for a
-        /// read of an element's node document (Element.tagName). False on
-        /// every other node.
-        html_document: bool = false,
-        _: u5 = 0,
+        /// One fact of the node's own type, which says what it is a fact of;
+        /// false on every node not named here.
+        of_type: packed union(u1) {
+            /// On a Document: it is an HTML document (DOM 4.5 "type"), what
+            /// the Document's state says (document_state doc_type), kept here
+            /// for a read of an element's node document (Element.tagName).
+            html_document: bool,
+            /// On a form: it holds, or held, a control or an image that is
+            /// not below it - one that named it, or one the parser gave it
+            /// (html.forms.held_elements; never cleared).
+            holds_outside: bool,
+        } = .{ .html_document = false },
+        /// On an element: its style state was made (dom.style.element_style.of), so its removal
+        /// has a style and transitions to end. `DocumentBits.element_styles_seen` says that some
+        /// element of the document has one. Never cleared, like the document's.
+        styled: bool = false,
+        /// On an element: a pointer state, the focused area, a pointer capture or the top layer
+        /// named it (dom.pointer_states.markDesignation, dom.top_layer), so it may be one still when
+        /// it is removed. `DocumentBits.designations_seen` and `top_layer_seen` say that some
+        /// element of the document was. Never cleared, like the document's.
+        designated: bool = false,
+        /// Where this node's `children` collection found the names script
+        /// asked it for is where they are now (HTMLCollection's
+        /// `namesKnown`): since then no child was given, lost or changed an
+        /// id or a name attribute (Element's attribute change). What a child
+        /// that comes or goes changes, `elements_known` says.
+        names_known: bool = false,
+        /// On an element whose names script reads as its properties, a form:
+        /// script gave a wrapper of it a property of its own, which may hide
+        /// a name (the engine adapter's, at each write; never cleared).
+        own_names: bool = false,
+        /// A live range started or ended in this node once
+        /// (range_boundaries.noteContainer). Never cleared. A change of the
+        /// children or the data of a node that no range ever did moves no
+        /// boundary point, and asks none of its document's ranges.
+        range_point: bool = false,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.elements_known = false;
@@ -585,6 +615,10 @@ pub const NodeBase = extern struct {
         /// wrapper, now or whenever it gets one, stays through
         /// young-generation collections (runtime.lifetime's `keeps_values`).
         values: bool = false,
+        /// Script read a live list of the node's own children, `childNodes` or
+        /// `children`, which its rare data names: the walk names each to the
+        /// collector (dom.same_object_cache, `keepByWalk`). Never cleared.
+        child_lists: bool = false,
         /// Something waits for this node's wrapper: a pending-activity keep
         /// (engine.keepPlatformObjectAlive), an edge or a value traced from
         /// the node before script saw it. The engine's wrap has it to find
@@ -597,11 +631,18 @@ pub const NodeBase = extern struct {
         /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
         /// noteObserved; never cleared.
         observed: bool = false,
-        _: u4 = 0,
+        /// The node keeps an object for script that the engine alone has
+        /// (node_rare_data's `style_object`), traced from it
+        /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
+        /// the node's wrapper, so this asks nothing of a young collection: a
+        /// wrapper one takes had no object that anything could tell from the
+        /// next.
+        objects: bool = false,
+        _: u2 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
-            return self.by_type or self.values;
+            return @as(u8, @bitCast(self)) != 0;
         }
     };
 
@@ -742,6 +783,14 @@ pub const NodeBase = extern struct {
         self.document_generation = runtime.SlabAllocator.generationOf(named);
     }
 
+    /// Name the node document that `other`, no Document, names: a node just made for its place under it, which the caller
+    /// counts (refcount.copiesMade).
+    pub inline fn nameDocumentOf(self: *NodeBase, other: *const NodeBase) void {
+        invariant.assert(self.node_type != DOCUMENT_NODE and other.node_type != DOCUMENT_NODE and self.document_word == 0, @src());
+        self.document_word = other.document_word;
+        self.document_generation = other.document_generation;
+    }
+
     // ========================================================================
     // The owner word (lane perf2 batch 6; one meaning since lane wb1)
     // ========================================================================
@@ -786,7 +835,7 @@ pub const NodeBase = extern struct {
     /// of it before they read it, in every build ([ruling lean1-5]).
     pub inline fn ownerIsAddress(self: *const NodeBase) bool {
         self.checkBlockNotFreed();
-        return self.owner -% 1 < (1 << 48) - 1;
+        return (self.owner -% 1) >> 48 == 0;
     }
 
     // ========================================================================
@@ -969,9 +1018,27 @@ pub const NodeBase = extern struct {
     /// one young collections leave alone, and nothing waits for one. False is
     /// the safe answer: the long way finds out what there is to do.
     pub inline fn wrapsPlainly(self: *const NodeBase) bool {
-        return self.stands() and !self.traces_held.values and !self.traces_held.waits and
-            !self.rc_flags.destroying and self.wrapper.isEmpty();
+        self.checkBlockNotFreed();
+        // The flags are bytes of one word: one read and one comparison.
+        const word: u64 = @bitCast(@as(*const [8]u8, @ptrCast(&self.node_type)).*);
+        const plainly = word & wraps_plainly.asked == wraps_plainly.answer and self.wrapper.isEmpty();
+        if (comptime builtin.mode == .debug) invariant.assert(plainly == (self.stands() and !self.traces_held.values and
+            !self.traces_held.waits and !self.rc_flags.destroying and self.wrapper.isEmpty()), @src());
+        return plainly;
     }
+
+    /// `wrapsPlainly`'s flags in the word that starts at `node_type`: the bits it asks, and what they are for yes.
+    const wraps_plainly = flags: {
+        var asked: [8]u8 = @splat(0);
+        var answer: [8]u8 = @splat(0);
+        const start = @offsetOf(NodeBase, "node_type");
+        answer[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
+        asked[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
+        asked[@offsetOf(NodeBase, "traces_held") - start] = @bitCast(TracesHeld{ .values = true, .waits = true });
+        // A new node's `creator` is set by default: it is not asked.
+        asked[@offsetOf(NodeBase, "rc_flags") - start] = @bitCast(RcFlags{ .destroying = true, .creator = false });
+        break :flags .{ .asked = @as(u64, @bitCast(asked)), .answer = @as(u64, @bitCast(answer)) };
+    };
 
     /// DOM 2.7: the node's event listener list, BY VALUE - the list is the
     /// address of its one block (dom.event_listener_list.List), kept in a

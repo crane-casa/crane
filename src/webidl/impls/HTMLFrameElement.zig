@@ -39,7 +39,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The frame element's post-connection and removing steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
     /// An html_core IFrameIntegration from the runtime arena, as every
@@ -79,7 +79,7 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 pub fn installHooks() void {
     // "Whenever a frame element with a non-null content navigable has its
     // src attribute set, changed, or removed".
-    dom.attribute_change_steps.install("frame", &attributeChangeSteps);
+    dom.attribute_change_steps.install("frame", InternalState.node_steps.attribute_changed.?);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -164,19 +164,13 @@ fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     return true;
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { src };
+
 /// "Whenever a frame element with a non-null content navigable has its src
 /// attribute set, changed, or removed, the user agent must process the
 /// frame attributes."
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    _ = old_value;
-    _ = value;
-    if (namespace != null or !std.mem.eql(u8, local_name, "src")) return;
+fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
     const integration = internal.integration orelse return;
     if (integration.state == .discarded or integration.browsing_context == null) return;

@@ -90,21 +90,19 @@ fn isOmitted(node: *dom.NodeBase) bool {
     return false;
 }
 
-/// Clone steps 3: the omitted elements among `parent`'s shadow-including
+/// Clone steps 3: the omitted elements among `fragment`'s shadow-including
 /// descendants, in shadow-including tree order. An omitted element's own
 /// descendants are not listed: step 4 removes it with them, and removing a
 /// node from a subtree already taken out of the fragment changes nothing
 /// anything can observe (no observer, no wrapper, nothing connected).
-fn collectOmitted(allocator: std.mem.Allocator, parent: *dom.NodeBase, out: *std.ArrayListUnmanaged(*dom.NodeBase)) !void {
-    var child = parent.firstChild();
-    while (child) |node| : (child = node.next_sibling) {
-        if (isOmitted(node)) {
-            try out.append(allocator, node);
-            continue;
-        }
-        // Shadow-including tree order: a host's shadow tree before its children.
-        if (dom.tree_helpers.shadowRootForHost(node)) |shadow| try collectOmitted(allocator, shadow, out);
-        try collectOmitted(allocator, node, out);
+/// One loop, no frame a level: an option is as deep as a page's script makes
+/// it (GitHub #796).
+fn collectOmitted(allocator: std.mem.Allocator, fragment: *dom.NodeBase, out: *std.ArrayListUnmanaged(*dom.NodeBase)) !void {
+    var walk = dom.tree_helpers.ShadowIncludingWalk.init(fragment);
+    while (walk.next()) |node| {
+        if (!isOmitted(node)) continue;
+        try out.append(allocator, node);
+        walk.passOver(node);
     }
 }
 

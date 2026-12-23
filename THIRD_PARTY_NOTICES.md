@@ -226,9 +226,9 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### zlib
 
-- Version 1.3.2, from https://github.com/madler/zlib (tag `v1.3.2`, the archive allyourcodebase/zlib at `d3b5519d3b73616a6bfece0712f080029d2a9244` fetches; that package's `build.zig`, MIT, is a build script and is not compiled in), pinned in `build.zig.zon` and linked into libcurl for HTTP content decoding (gzip, deflate).
-- (C) 1995-2026 Jean-loup Gailly and Mark Adler
-- License: zlib's LICENSE (text Q below).
+- zlib 1.4 as Chromium carries it, https://chromium.googlesource.com/chromium/src/third_party/zlib at `2ca6c6d74020a2b02b80741c68843ff121490186`: the files Crane compiles, unchanged, in the package https://github.com/crane-casa/zlib (branch `crane/chromium-2ca6c6d7` at `9628bb5222ed9220290855ce90ab1a89a8f7f94d`), pinned in `build.zig.zon`. It decodes HTTP's gzip and deflate content codings, does WebSocket's permessage-deflate, and is linked into libcurl. V8 bundles a copy of its own, at another commit ("Chromium's zlib" below).
+- (C) 1995-2026 Jean-loup Gailly and Mark Adler (zlib); Copyright (C) 2013 Intel Corporation (`crc_folding.c`); Copyright 2017-2026 The Chromium Authors and Copyright (C) 2017 ARM, Inc. (Chromium's additions).
+- Licenses: zlib's LICENSE (text Q below) for zlib and `crc_folding.c`; BSD-3-Clause (The Chromium Authors), Chromium's `LICENSE` (text C below) for Chromium's own files.
 
 ### V8
 
@@ -2441,7 +2441,7 @@ that were granted to the IJG for code derived from their software.
 
 ### Q. zlib's LICENSE
 
-Source: `LICENSE` in zlib 1.3.2 (madler/zlib, tag `v1.3.2`); Chromium's `third_party/zlib/LICENSE` in V8's tree is the same file.
+Source: `LICENSE` in Chromium's zlib at `2ca6c6d74020a2b02b80741c68843ff121490186`; the one in V8's `third_party/zlib` is the same file.
 
 ```
 Copyright notice:

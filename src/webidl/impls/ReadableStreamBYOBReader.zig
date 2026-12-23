@@ -41,7 +41,7 @@ pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runti
     const reader = try srd.newReader(ctx, .byob);
     const generation = runtime.SlabAllocator.generationOf(reader);
     errdefer reader.releaseIfUnwrapped(generation);
-    try engine.bindConstructed(reader);
+    _ = try engine.bindConstructed(reader);
     try srd.setUpByobReader(reader, stream);
     return reader;
 }
@@ -72,15 +72,12 @@ pub fn call_read(instance: *runtime.Instance, view: typedefs.ArrayBufferView, op
     if (min > info.length) return rejectWith(realm, realm.rangeError("options.min must be no greater than the view's length"));
     // Step 7: a released reader.
     if (reader.stream == null) return rejectWith(realm, realm.typeError("The reader has been released"));
-    // Steps 8-9
-    const request = try srd.PromiseReadRequest.create(realm, reader.allocator);
-    // The request only settles it: handed out, held by nothing else while
-    // it waits (lane leak2).
-    const promise = request.takePromise();
-    // Step 10: Perform ! ReadableStreamBYOBReaderRead(this, view, options["min"], readIntoRequest).
-    srd.byobReaderRead(realm, reader, view_js, min, request.asReadIntoRequest());
+    // Steps 8-10: a promise, and Perform ! ReadableStreamBYOBReaderRead(this,
+    // view, options["min"], readIntoRequest) with the request that settles it.
+    var read: srd.Asked = .{};
+    srd.byobReaderRead(realm, reader, view_js, min, .{ .asked = &read });
     // Step 11
-    return sw.give(promise);
+    return sw.give(try read.promise);
 }
 
 /// `releaseLock()` - § 4.5.3.

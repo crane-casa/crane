@@ -132,14 +132,31 @@ pub const v8_layout = @import("v8_layout.zig");
 /// no handles.
 pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
+/// Whether the call runs in the realm whose context `context` holds (v8_layout.zig runsInContext).
+pub extern fn v8_FunctionCallbackInfo_RunsInContext(info: *const FunctionCallbackInfo, context: *const Context) bool;
 /// v8_layout.Nullish's values, then 4 for false and 5 for true.
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentKind(info: *const FunctionCallbackInfo, index: c_int) c_int;
+pub extern fn v8_FunctionCallbackInfo_DebugArgumentIs(info: *const FunctionCallbackInfo, index: c_int, handle: *Value) bool;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIs(info: *const FunctionCallbackInfo, kind: v8_layout.ReturnKind, integer: i64) bool;
 pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackInfo) usize;
 pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
 pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
 pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
+pub extern fn v8_Debug_HeldSlot(isolate: *Isolate, address: usize, kept: *bool) ?*anyopaque;
+/// Held objects (held_objects.zig): the call returns a copy of `prepared` that keeps its argument `argument`.
+pub extern fn v8_FunctionCallbackInfo_ReturnHeld(info: *const FunctionCallbackInfo, prepared: *Object, argument: c_int) void;
+/// `v8_FunctionCallbackInfo_ReturnHeld` for a call in `context` whose `this` is that context's global; false, and
+/// nothing returned, for any other.
+pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCallbackInfo, context: *Context, prepared: *Object, argument: c_int) bool;
+/// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
+/// or by a new one: the hold, the node's; null, and nothing returned, without memory.
+pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque) ?*anyopaque;
+/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
+pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
+/// The instance of the node that `object`, a held object, is of; null for any other object.
+pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
+pub extern fn v8_PropertyCallbackInfo_HolderHeldInstance(info: *const PropertyCallbackInfo) ?*anyopaque;
 pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
 
 /// string_caches.zig: the Strings an agent passes to DOM members and is given
@@ -157,15 +174,53 @@ pub extern fn v8_ResultStrings_New() ?*ResultStrings;
 pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
+pub extern fn v8_ResultStrings_KeepProperty(strings: *ResultStrings, slot: c_int, info: *const PropertyCallbackInfo) bool;
+/// The property's value: `length` bytes of UTF-8 as a new String, `one_byte` when all of them are ASCII.
+pub extern fn v8_PropertyCallbackInfo_SetReturnString(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int, one_byte: bool) void;
+/// Whether the interceptor's holder has an own property `name`, asked of V8 with no interceptor.
+pub extern fn v8_PropertyCallbackInfo_HolderHasOwn(info: *const PropertyCallbackInfo, name: *const Name) bool;
+pub extern fn v8_PropertyCallbackInfo_DebugReturnIsText(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 
 /// Record `entry` (context_manager.ContextEntry) as the context's realm, for
-/// v8_FunctionCallbackInfo_CurrentGlobalEntry. The registry keeps it alive for
-/// as long as the context can run script.
+/// v8_FunctionCallbackInfo_CurrentGlobalEntry and the reads below. The registry
+/// keeps it alive for as long as the context can run script.
 pub extern fn v8_Context_SetRealmEntry(context: *Context, entry: *anyopaque) void;
 /// Keep `origin`, any bytes, in a context whose realm ends
 /// (protocol_realms.keepOrigin); null: an origin every object's is the same as.
 pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8, len: usize) void;
+/// What the last calls that asked said of their contexts: one's context and the entry it names as its realm
+/// (context_manager.callRealm); one Window member's receiver, its context and the entry that names, when the receiver was
+/// that realm's own global (currentGlobal) - apart, as a Window member's context is its realm's own and another call's is
+/// often a function's. Objects by their compressed addresses, 0 for none. The isolate's; emptied as each collection begins,
+/// a young one too, and when a context of the isolate is given its realm, is detached from its global or takes over
+/// another's. Null for an isolate createAgent did not make.
+pub const LastCall = extern struct {
+    context: u32 = 0,
+    global: u32 = 0,
+    entry: ?*anyopaque = null,
+    global_entry: ?*anyopaque = null,
+    global_context: u32 = 0,
+};
+pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;
+pub extern fn v8_FunctionCallbackInfo_DebugReceiver(info: *const FunctionCallbackInfo) usize;
+/// Whether `context` is V8's current context or one of a function of its realm. Debug comparisons only.
+pub extern fn v8_FunctionCallbackInfo_DebugIsInContext(info: *const FunctionCallbackInfo, context: usize) bool;
+/// The entry `context` names as its realm, the context script runs in now names, and the realm a script function was made in
+/// does; null for a context no realm was registered for, for no context, and for a value that is no script function.
+/// BORROWED, with no handle made; context_manager.zig reads them (`realmOf`, `currentRealm`, `scriptFunctionRealm`), as an
+/// entry outlives its realm. `isolate` must be current.
+pub extern fn v8_Context_RealmEntry(isolate: *Isolate, context: *Context) ?*anyopaque;
+pub extern fn v8_Isolate_CurrentRealmEntry(isolate: *Isolate) ?*anyopaque;
+pub extern fn v8_Isolate_IncumbentRealmEntry(isolate: *Isolate) ?*anyopaque;
+/// The key the realm of the context script runs in now has (v8_Context_GetRawAddress); 0 for no context.
+pub extern fn v8_Isolate_CurrentRealmKey(isolate: *Isolate) usize;
+pub extern fn v8_Value_ScriptFunctionRealmEntry(isolate: *Isolate, value: *Value) ?*anyopaque;
+/// v8_TracedHold_New for a callback value, and its v8_Value_ScriptFunctionRealmEntry, in one call.
+pub extern fn v8_TracedHold_NewCallback(isolate: *Isolate, source: *Value, script_realm: *?*anyopaque) ?*anyopaque;
+/// Argument `index`, which the call passed: whether it is an object, and whether it is callable.
+pub extern fn v8_FunctionCallbackInfo_ArgumentIsObject(info: *const FunctionCallbackInfo, index: c_int) bool;
+pub extern fn v8_FunctionCallbackInfo_ArgumentIsCallable(info: *const FunctionCallbackInfo, index: c_int) bool;
 
 // ---- end of lane bind621's block ----
 
@@ -1154,6 +1209,9 @@ pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one the adapter did not make.
 pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+/// The global handles V8 counts for `isolate` in a place of its own (GitHub
+/// #802): v8_wrapper.cpp countHandlesApart. For tests.
+pub extern fn v8_Debug_GlobalHandleCounter(isolate: *Isolate) c_int;
 /// B1b's engaged counts (lane str652): the reaction functions `isolate` made,
 /// the reactions that re-armed a pooled one, the pooled holders let go.
 pub extern fn v8_Debug_ReactionFunctionsMade(isolate: ?*Isolate) u64;
@@ -1186,12 +1244,24 @@ pub const DictionaryName = extern struct {
 /// index-like name) or the isolate keeps templates for 64 lists already -
 /// the caller's generic path then makes it.
 pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
-/// `resolver`'s promise resolved with a new dictionary object of `context`,
-/// its realm: `v8_Object_NewDictionary` and `v8_PromiseResolver_Resolve` with
-/// no handle between them. `.not_taken`, with nothing done, where the first
-/// would answer null.
-pub extern fn v8_PromiseResolver_ResolveWithDictionary(resolver: *PromiseResolver, context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ResolvedWithDictionary;
-pub const ResolvedWithDictionary = enum(u8) { resolved = 0, failed = 1, not_taken = 2 };
+/// A dictionary's names, made once from the binding's constant for them
+/// (engine.DictionaryShape; v8_wrapper.cpp CraneDictionaryShape).
+pub const DictionaryShape = @import("engine").DictionaryShape;
+/// A new promise of `context` in a cell of `isolate`'s hold slab
+/// (engine.HeldPromise), which is returned, and in `promise`, a Global the
+/// caller owns. Null when V8 could not make it (it is terminating).
+pub extern fn v8_HeldPromise_New(isolate: *Isolate, context: *Context, promise: *?*Value) ?*anyopaque;
+/// The promise in `hold` resolved with a new object of `context`, its realm:
+/// `shape`'s members with `values`. The hold is over as this begins, whatever
+/// it answers; false when V8 is terminating. A hold the collector emptied has
+/// nothing to resolve.
+pub extern fn v8_HeldPromise_ResolveWithDictionary(isolate: *Isolate, hold: *anyopaque, context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
+/// `hold`'s promise as a Global the caller owns, and the hold over; null when
+/// the collector had emptied it.
+pub extern fn v8_HeldPromise_Take(isolate: *Isolate, hold: *anyopaque) ?*PromiseResolver;
+/// A new promise of `context` resolved with such an object, a Global the
+/// caller owns; null when V8 is terminating.
+pub extern fn v8_Promise_ResolvedWithDictionary(isolate: *Isolate, context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
@@ -1345,6 +1415,12 @@ pub extern fn v8_Isolate_RequestGarbageCollection(isolate: *Isolate) void;
 /// oweRequestedCollection; `v8_Isolate_RunEveryQueuedFinalizer`). On the
 /// isolate's thread.
 pub extern fn v8_Isolate_RequestGarbageCollectionOwing(isolate: *Isolate) void;
+/// An agent's last finalizers: those queued run now, and the heap is collected
+/// - as v8_Isolate_RequestGarbageCollection collects it - only while one is
+/// still armed. A Debug build collects with none armed too, and stops the
+/// process where that finds a finalizer. For the agent's end
+/// (protocol_agents.endAgent), on the isolate's thread, the isolate entered.
+pub extern fn v8_Isolate_RunLastFinalizers(isolate: *Isolate) void;
 
 // Context management
 pub extern fn v8_Context_New(isolate: *Isolate) ?*Context;
@@ -1431,6 +1507,11 @@ pub extern fn v8_String_Empty(isolate: *Isolate) ?*String;
 
 // Value operations
 pub extern fn v8_Value_IsUndefined(value: *Value) bool;
+/// What an `any` is to the rest of Crane (runtime.JSValue's kinds); v8_wrapper.cpp
+/// answers with these numbers.
+pub const AnyKind = enum(c_int) { by_handle = 0, undefined = 1, null = 2, false = 3, true = 4, number = 5, string = 6 };
+/// `value`'s kind, asked in one call; `number` is it, for a number.
+pub extern fn v8_Value_AnyKind(isolate: *Isolate, value: *Value, number: *f64) AnyKind;
 pub extern fn v8_Value_IsNull(value: *Value) bool;
 pub extern fn v8_Value_IsNullOrUndefined(value: *Value) bool;
 pub extern fn v8_Value_IsBoolean(value: *Value) bool;
@@ -1576,7 +1657,8 @@ pub extern fn v8_Value_SerializeWithTransfer_CrossIsolate(
 /// object throws DataCloneError.
 ///
 /// `options`: forStorage (a WebAssembly.Module then throws DataCloneError),
-/// and the current realm's agent cluster, which a module's record keeps.
+/// and who says the current realm's agent cluster, which a module's record
+/// keeps.
 pub extern fn v8_Value_StructuredSerializeWithTransfer(
     value: *Value,
     transfer_list: [*]*Value,
@@ -1588,13 +1670,28 @@ pub extern fn v8_Value_StructuredSerializeWithTransfer(
     options: *const StructuredSerializeOptions,
 ) ?[*]u8;
 
+/// What a realm says of its memory's sharing: its agent cluster (the host's
+/// HostHooks.agentClusterOf; 0 when the host keeps none), and whether its
+/// settings object has the cross-origin isolated capability.
+pub const RealmSharing = extern struct {
+    agent_cluster: u64,
+    cross_origin_isolated: bool,
+};
+
+/// Who answers it, called when a value of the message is a SharedArrayBuffer
+/// or a WebAssembly.Module - once a message at the most, and not at all for
+/// any other (GitHub #851). `ask` runs no script. `data` is BORROWED for the
+/// call the options are given to. None: nothing is known.
+pub const RealmSharingAsk = extern struct {
+    ask: ?*const fn (data: ?*const anyopaque, sharing: *RealmSharing) callconv(.c) void = null,
+    data: ?*const anyopaque = null,
+};
+
 /// What a structured serialization needs beyond the value: HTML's
-/// forStorage, and the current realm's agent cluster (the host's
-/// HostHooks.agentClusterOf; 0 when the host keeps none).
+/// forStorage, and what the current realm shares.
 pub const StructuredSerializeOptions = extern struct {
     for_storage: bool,
-    agent_cluster: u64,
-    cross_origin_isolated: bool = false,
+    sharing: RealmSharingAsk = .{},
 };
 
 /// Adapter-owned shared_ptr<BackingStore> sidecar. Never a V8 handle.
@@ -1618,7 +1715,8 @@ pub extern fn v8_Value_StructuredSerializeWithSharedMemory(
 ) ?[*]u8;
 
 /// The sidecar is BORROWED for deserialization; the resulting objects take
-/// their own backing-store references. Target isolation and cluster are checked.
+/// their own backing-store references. Target isolation and cluster are
+/// checked, as `sharing` says them.
 pub extern fn v8_Value_DeserializeWithSharedMemory(
     serialized_data: [*]const u8,
     serialized_size: usize,
@@ -1626,9 +1724,8 @@ pub extern fn v8_Value_DeserializeWithSharedMemory(
     arraybuffer_count: usize,
     error_code: *c_int,
     host: ?*const HostObjectSteps,
-    agent_cluster: u64,
+    sharing: *const RealmSharingAsk,
     shared_memory: ?*const SharedMemory,
-    cross_origin_isolated: bool,
 ) ?*Value;
 
 /// Deserialize V8 structured clone data with ArrayBuffer transfer.
@@ -1642,8 +1739,8 @@ pub extern fn v8_Value_DeserializeWithSharedMemory(
 ///   host: nullable - how a platform object is deserialized (its interface's
 ///         deserialization steps, HostObjectSteps.read); with none, a
 ///         serialized platform object fails
-///   agent_cluster: the target realm's agent cluster (0: none known), which a
-///         WebAssembly.Module's record must name
+/// Nothing is asked of the target realm's agent cluster: a stored record holds
+/// no module and no shared memory.
 /// Returns: Global<Value>* to the deserialized value in current isolate
 pub extern fn v8_Value_DeserializeWithTransfer_CrossIsolate(
     serialized_data: [*]const u8,
@@ -1652,7 +1749,6 @@ pub extern fn v8_Value_DeserializeWithTransfer_CrossIsolate(
     arraybuffer_count: usize,
     error_code: *c_int,
     host: ?*const HostObjectSteps,
-    agent_cluster: u64,
 ) ?*Value;
 
 /// Free serialized buffer from v8_Value_SerializeWithTransfer_CrossIsolate
@@ -1955,7 +2051,8 @@ pub const WrapperCell = opaque {};
 /// object has no platform anchor of its own instance to attach (a realm's
 /// global, a plain object) or the isolate has no weak processing for it: the
 /// cache then holds the wrapper by a weak Global.
-pub extern fn v8_WrapperCell_Attach(isolate: *Isolate, box: *Object, cell: *WrapperCell) bool;
+/// `main_world`: `cell` is a main world's record, no isolated world's.
+pub extern fn v8_WrapperCell_Attach(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
 /// The cache lets go of the wrapper `cell` holds, outside a collection: its
 /// handle is Reset - a traced reference, or an in-place weak Global with its
 /// arm - and the wrapper's anchor stops naming `cell` - it
@@ -1997,7 +2094,7 @@ pub extern fn v8_Isolate_SetUnwrappedTracedHook(
 /// of the wrapper, in place and armed weak at once (`box` still holds the
 /// wrapper), and the wrapper's anchor names `cell`. False, with nothing
 /// changed, as v8_WrapperCell_Attach.
-pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell) bool;
+pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
 /// place: the binding changed the wrapper. Armed weak at once when `arm`,
 /// strong otherwise. False for an empty reference.
@@ -2474,11 +2571,17 @@ pub extern fn v8_Global_Clone(global: ?*Value) ?*Value;
 /// handle is made, and `global` is left empty, still its owner's to dispose.
 /// Null for null/empty. engine.keepCallbackFunction's (and
 /// keepCallbackInterface's) move.
-pub extern fn v8_Global_TakeOver(global: ?*Value) ?*Value;
+pub extern fn v8_Global_TakeOver(global: ?*CallbackGlobal) ?*Value;
+
+/// The Global the binding made for a borrowed callback value: a type of its own, so that a handle that is no Global - an
+/// argument's, whose word names the call's frame (v8_layout.argumentHandle) - can be given neither to
+/// v8_Global_TakeOver, which moves from it, nor to v8_Global_DisposeCallbackValue, which frees it.
+/// interface.callbackGlobal makes every one.
+pub const CallbackGlobal = opaque {};
 
 /// The binding's Global for a callback-function value, when its call is over:
 /// deleted at once when a take emptied it, disposed otherwise.
-pub extern fn v8_Global_DisposeCallbackValue(global: ?*Value) void;
+pub extern fn v8_Global_DisposeCallbackValue(global: ?*CallbackGlobal) void;
 
 /// Tests: how many Globals carry a realm tag, and whether `global` does.
 pub extern fn v8_Debug_RealmTaggedHandleCount() usize;
@@ -2582,14 +2685,21 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 /// receives the reaction's holder - the [[data]] of its one function, both
 /// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
 /// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
-/// realm alive). The steps run in `context`'s realm.
+/// realm alive). The steps run in `context`'s realm. `kept` (BORROWED), an
+/// object the steps run on: the holder keeps it until the steps have run.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
+    kept: ?*Value,
     callback: ZigReactionCallback,
     data: ?*anyopaque,
     holder_out: *?*Value,
 ) bool;
+
+/// PerformPromiseThen(`promise`, F, undefined, a new capability), F a native
+/// function that returns undefined: the capability's promise, a new Global the
+/// caller owns. Null when `promise` is no promise.
+pub extern fn v8_Promise_ThenUndefined(context: *Context, promise: *Value) ?*Value;
 
 /// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
 /// function - another realm's promise settling after the reaction's realm
@@ -2606,6 +2716,7 @@ pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 pub extern fn v8_Promise_ReactAgain(
     context: *Context,
     promise: *Value,
+    kept: ?*Value,
     holder: *Value,
     callback: ZigReactionCallback,
     data: ?*anyopaque,
@@ -3417,11 +3528,10 @@ pub const GlobalSlot = extern struct {
     }
 };
 extern fn v8_GlobalSlot_Reset(slot: *GlobalSlot) void;
-/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
-/// over - the binding's hold MOVED into it, `function` left empty - when it is
-/// a function of a script's code made in `realm`. Refused, and nothing was
-/// done, when it is not.
-pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, run: *HostMicrotaskRun, function: *Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) HostMicrotaskQueued;
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` gets a hold of its
+/// own of `function` (BORROWED), when it is a function of a script's code made
+/// in `realm`. Refused, and nothing was done, when it is not.
+pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, run: *HostMicrotaskRun, function: *const Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) HostMicrotaskQueued;
 pub extern fn v8_MicrotaskQueue_AddMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 pub extern fn v8_MicrotaskQueue_RemoveMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 /// The current context's queue; null with no context current, or one whose
@@ -3609,7 +3719,7 @@ pub extern fn v8_Global_SetWeak(
 /// DOM-algorithm depth zero (`v8_Isolate_RunQueuedFinalizers`) - where it
 /// may do any engine work, in the order V8's first pass found the objects
 /// dead. Disposing the handle before then cancels `finalize`; an agent's end
-/// runs what is queued in its last forced collections, and v8_Isolate_Dispose
+/// runs what is queued or armed (v8_Isolate_RunLastFinalizers), and v8_Isolate_Dispose
 /// drops the rest uncalled (v8_wrapper.cpp `runQueuedFinalizers`, "Why the
 /// first pass queues").
 pub extern fn v8_Global_SetWeakFinalizer(
@@ -3694,10 +3804,16 @@ pub const FinalizerSliceStats = extern struct {
     /// collection (v8_wrapper.cpp `IsolateData::cleared_epoch`; lane
     /// finpile1).
     cleared_in_callback: u64,
+    /// Weak records alive now: armed on a handle, or queued with their
+    /// finalizer still to run (v8_wrapper.cpp `IsolateData::weak_records`).
+    weak_records: u64,
+    /// The agent's last rounds that collected its heap, a finalizer still
+    /// armed (`v8_Isolate_RunLastFinalizers`).
+    last_collections: u64,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(FinalizerSliceStats) == 11 * @sizeOf(u64));
+    std.debug.assert(@sizeOf(FinalizerSliceStats) == 13 * @sizeOf(u64));
 }
 
 /// `isolate`'s FinalizerSliceStats now; all 0 for an isolate with no record.
@@ -3798,10 +3914,10 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// The isolate's record takes `registry` over, and its node anchors'
 /// registry is made on its C++ heap: `collected` is told the slot of each
 /// node wrapper whose anchor a collection found dead (in its atomic pause:
-/// it writes the slot empty and records the release), `dropped` first of each
-/// a young collection drops, its slot emptied (whether the wrapper's reference
-/// went there and then: `collected` hears of the others), `drain` releases what
-/// was recorded (after the collection), `end` is the registry's end at the
+/// it writes the slot empty and records the release), `dropped` of each a young
+/// collection drops, its slot emptied (whether the release was recorded there
+/// too, and did not go in place), `drain` releases what was recorded (after the
+/// collection), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
 /// record or no C++ heap.
@@ -3809,7 +3925,7 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     isolate: *Isolate,
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
-    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) bool,
+    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
     drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
@@ -3831,6 +3947,9 @@ pub extern fn v8_NodeWrapper_Attach(isolate: *Isolate, box: *Object, slot: *anyo
 /// by the slot alone when this returns - no Global is made. The isolate has
 /// wrapped a node before (its anchors' registry stands). It cannot fail.
 pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+/// `v8_NodeWrapper_MakePlain` in a callback V8 called, whose handle scope has
+/// the one handle it makes.
+pub extern fn v8_NodeWrapper_MakePlainInCallback(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
 /// The prepared object `context`'s realm keeps of the interface with
 /// registration index `interface_index`, by a WEAK handle: OWNED
 /// (v8_Object_Dispose), empty once the collector took the context. Null when
@@ -3910,6 +4029,11 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 /// TryResetRoot - from any thread - so far. It answers false and touches no
 /// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
+
+/// tests/v8: what the roots handler asks at every dropped wrapper, and stops
+/// the process on: whether the caller runs on `isolate`'s own thread. From any
+/// thread.
+pub extern fn v8_test_NodeWrappers_OnTheirThread(isolate: *Isolate) bool;
 
 /// A node's wrapper dropped as a young-generation collection drops one it
 /// found unreachable and unmodified, with no collection run
@@ -4601,8 +4725,9 @@ pub extern fn v8_RealmScope_Leave(scope: *RealmScope) void;
 /// The realm scopes `isolate` ever made, which is its deepest nesting: tests.
 pub extern fn v8_Debug_RealmScopesMade(isolate: *Isolate) u64;
 /// How many contexts the isolate's realm scopes entered: an entry into a realm
-/// that is the current and the entry one already enters none. Debug C++ only,
-/// 0 otherwise. For the tests.
+/// that is the current and the entry one already enters none. The builds that
+/// test count them (engine_build_protocol.zig `LinkRequest.for_tests`); 0 in
+/// Crane as it ships.
 pub extern fn v8_Debug_RealmContextsEntered(isolate: *Isolate) u64;
 
 // ============================================================================
@@ -4660,9 +4785,6 @@ pub extern fn v8_Proxy_IsRevoked(proxy: *Object) bool;
 /// (WebDriver BiDi "serialize as a remote value" step 6's order); 0 for none.
 pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 
-/// A strong edge, invisible to script, from `holder` to `value` (a private
-/// property keyed `key`): `value` lives as long as `holder`. Neither handle is
-/// taken over.
 /// `owner`'s internal field `field` - a place its interface's template gives
 /// for a traced edge (engine.TracedSlot.field) - holds `child`'s object from
 /// here, or nothing (undefined) for null. No context, no allocation, and the
@@ -4674,6 +4796,26 @@ pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field:
 pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
+/// A wrapper kept on the caller's frame while the caller makes another, which
+/// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
+/// local). Entered and left like a scope: what is entered inside is left first.
+pub const WrapperKeep = struct {
+    storage: [48]u8 align(8) = undefined,
+
+    pub fn enter(self: *WrapperKeep, isolate: *Isolate, wrapper: *Object) void {
+        v8_WrapperKeep_Enter(isolate, &self.storage, wrapper);
+    }
+
+    pub fn leave(self: *WrapperKeep) void {
+        v8_WrapperKeep_Leave(&self.storage);
+    }
+
+    extern fn v8_WrapperKeep_Enter(isolate: *Isolate, storage: *anyopaque, wrapper: *Object) void;
+    extern fn v8_WrapperKeep_Leave(storage: *anyopaque) void;
+};
+/// A strong edge, invisible to script, from `holder` to `value` (a private
+/// property keyed `key`): `value` lives as long as `holder`. Neither handle is
+/// taken over.
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
 /// Tie a [SameObject] child to its owner, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to
@@ -4688,6 +4830,10 @@ pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, owner_
 /// child's platform anchor); false for a node's wrapper, a primitive, or a
 /// wrapper linked to another owner last. Inside an API callback only.
 pub extern fn v8_Value_SameObjectLinkedTo(isolate: *Isolate, child: *Value, owner_instance: *const anyopaque) bool;
+/// `child`'s wrapper is kept by the walk of `owner_instance`'s tree
+/// (engine.TracedSlot.by_walk): it is noted as tied to that owner, and no edge
+/// is drawn. The handle is not taken over.
+pub extern fn v8_Value_NoteSameObjectOwner(isolate: *Isolate, child: *Value, owner_instance: *const anyopaque) void;
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
 /// each direction one. For tests.
 pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;
@@ -4808,12 +4954,15 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;
 /// Hand `isolate`'s promise jobs' own exceptions to the process's dispatcher,
-/// until v8_Isolate_RemoveProtocolPromiseJobExceptionListener; the isolate is
-/// entered.
-pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolate) void;
+/// until v8_Isolate_RemoveProtocolPromiseJobExceptionListener. `when_due`: V8
+/// gets the listener only before the first microtask runs, which an agent may
+/// never have, and prints nothing meanwhile; else now.
+pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolate, when_due: bool) void;
 /// Take that listener off: what a promise job ends with from here on is
 /// dropped, and V8 prints nothing of it. The isolate is entered.
 pub extern fn v8_Isolate_RemoveProtocolPromiseJobExceptionListener(isolate: *Isolate) void;
+/// Whether V8 has `isolate`'s message listener now: for tests.
+pub extern fn v8_Debug_HasMessageListener(isolate: *Isolate) bool;
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name` (null: ""), puts it at the 0-based `line_offset` /
@@ -4929,6 +5078,8 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
 pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
+/// Whether a value is exactly true, or exactly false.
+pub const ExactBoolean = enum(i32) { other = 0, true = 1, false = 2 };
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
 pub const CallbackCall = extern struct {
     isolate: *Isolate,
@@ -4945,7 +5096,8 @@ pub const CallbackCall = extern struct {
     /// 0: a normal return leaves nothing in `value`; 1: its Global; 2: a
     /// promise of the callback's realm, resolved with an object result or
     /// rejected with what was thrown, and null for a result that is no object
-    /// (status 0 for each).
+    /// (status 0 for each); 3: nothing there, and `returned` says whether it
+    /// is exactly true or false.
     want_result: i32 = 0,
     status: i32 = -1,
     value: ?*Value = null,
@@ -4971,6 +5123,7 @@ pub const CallbackCall = extern struct {
     sequence_at: i32 = -1,
     sequence_len: i32 = 0,
     sequence: ?[*]const *Value = null,
+    returned: ExactBoolean = .other,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
 /// realm entered (unless it is the entered and current one already),
@@ -4983,6 +5136,42 @@ pub extern fn v8_Callback_Call(call: *CallbackCall) void;
 /// operation to Get, and Long Animation Frames is the caller's. `clean_up`
 /// runs when it is given.
 pub extern fn v8_Callback_CallScriptFunction(call: *CallbackCall) void;
+
+/// `v8_Callback_CallKnownFunction`'s call (v8_wrapper.cpp CraneKnownCall):
+/// each handle BORROWED, read before anything runs.
+pub const KnownCall = extern struct {
+    isolate: *Isolate,
+    function: *Value,
+    context: *Context,
+    receiver: *Value,
+    /// Null for a call with none.
+    argument: ?*Value,
+    /// Written for status 1 alone: OWNED, and where it was thrown.
+    thrown: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+    context_was_entered: i32 = 0,
+    /// Written for status 0 by `v8_Callback_CallKnownHandler` alone: what the
+    /// function returned.
+    returned: ExactBoolean = .other,
+};
+/// `v8_Callback_CallKnownObserver`'s call: a sequence argument before
+/// `call`'s. `wrap(data, i)` answers the wrapper of its value at `i`, BORROWED
+/// until the next thing that allocates on V8's heap, and null ends the call
+/// with -1; then `record(data)` runs, if given. Both with the context entered.
+pub const KnownObserverCall = extern struct {
+    call: KnownCall,
+    sequence_len: i32,
+    wrap: *const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value,
+    record: ?*const fn (data: ?*anyopaque) callconv(.c) void,
+    data: ?*anyopaque,
+};
+/// `v8_Callback_CallScriptFunction` below other script or in a microtask
+/// checkpoint, with these arguments and a callback that returns nothing: 0 a
+/// normal return, 1 thrown, 2 ended by the host's abort, -1 nothing ran.
+pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
+/// The same for an event handler: `returned` says what its caller looks at.
+pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
+pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
@@ -5062,6 +5251,10 @@ pub extern fn v8_Global_TagRealm(global: *Value, realm_key: usize) void;
 /// `holder`, its retained store (an array in private `key`), and made weak.
 /// Returns how many.
 pub extern fn v8_Object_WeakenTaggedHandles(holder: *Value, realm_key: usize, key: [*]const u8, key_len: c_int) c_int;
+/// The same for `count` handles the caller knows to be the realm's, which carry
+/// no tag: each is made weak, its value kept by an edge from `holder`. They stay
+/// their owner's to dispose.
+pub extern fn v8_Object_KeepWeakly(holder: *Value, handles: [*]const *Value, count: c_int, key: [*]const u8, key_len: c_int) void;
 /// Zig's reference to a realm global's GlobalAnchor (v8_wrapper.cpp): a
 /// cppgc::WeakPersistent, which cppgc clears in the collection that finds the
 /// anchor - and the global object holding it - dead. Disposed at the realm's
@@ -5375,8 +5568,9 @@ pub extern fn v8_WasmResponseCompilation_Abort(compilation: *WasmResponseCompila
 pub const Inspector = opaque {};
 /// One host session of the agent's inspector (CraneInspectorSession).
 pub const InspectorSession = opaque {};
-/// A UTF-8 message out of the inspector, BORROWED for the call.
-pub const InspectorSend = *const fn (host: ?*anyopaque, utf8: [*]const u8, length: usize) callconv(.c) void;
+/// Bytes out of the inspector, BORROWED for the call: a session's message in V8's
+/// binary form, or text in UTF-8.
+pub const InspectorSend = *const fn (host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void;
 /// CraneInspectorHooks, field for field.
 pub const InspectorHooks = extern struct {
     host: ?*anyopaque,
@@ -5391,6 +5585,10 @@ pub const InspectorHooks = extern struct {
     /// descriptionForValueSubtype: UTF-8 written into `buffer` (at most
     /// `capacity` bytes); its length, 0 for none.
     description: ?*const fn (host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity: usize) callconv(.c) usize,
+    /// Whether `asks`, called with `data` and the BORROWED constructor
+    /// template of each interface the inspector's isolate has registered,
+    /// said yes to one: the others are not asked.
+    any_interface: ?*const fn (host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *FunctionTemplate) callconv(.c) bool) callconv(.c) bool,
 };
 pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;
@@ -5417,17 +5615,18 @@ pub extern fn v8_InspectorStack_Delete(stack: ?*InspectorStack) void;
 pub extern fn v8_Inspector_ExceptionRevoked(inspector: *Inspector, context: *Context, exception_id: c_uint, message: [*]const u8, length: usize) void;
 /// The current stack as CDP's Runtime.StackTrace JSON, to `sink`; false outside script.
 pub extern fn v8_Inspector_StackTrace(inspector: *Inspector, max_frames: c_uint, sink: InspectorSend, sink_host: ?*anyopaque) bool;
-pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque) ?*InspectorSession;
+/// A session whose messages go to `send` in V8's binary form (inspector_json).
+/// `state` (BORROWED for the call): V8Inspector::connect's savedState,
+/// inspector_json.session_state or one of v8_InspectorSession_State.
+pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
 pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;
-/// A session made from a saved state (V8Inspector::connect's savedState: CBOR
-/// bytes, BORROWED for the call).
-pub extern fn v8_InspectorSession_NewWithState(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
 /// The session's state (V8InspectorSession::state()), handed to `sink`
 /// (BORROWED for the call).
 pub extern fn v8_InspectorSession_State(session: *InspectorSession, sink: *const fn (host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void, host: ?*anyopaque) void;
 pub extern fn v8_InspectorSession_Dispatch(session: *InspectorSession, json: [*]const u8, length: usize) void;
-/// `value` (BORROWED) of context `context_id` as the session's RemoteObject:
-/// the Runtime.evaluate response's JSON to `sink`.
+/// `value` (BORROWED) of context `context_id` as the session's RemoteObject: the
+/// Runtime.evaluate response, a message like any other of the session's, to
+/// `sink`.
 pub extern fn v8_InspectorSession_Wrap(session: *InspectorSession, context_id: c_int, value: *Value, group: [*]const u8, group_length: usize, sink: InspectorSend, sink_host: ?*anyopaque) bool;
 /// The value the object id names (a new Global the caller owns), and its
 /// context's Crane id in `context_key`; null when it names nothing.

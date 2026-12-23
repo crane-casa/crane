@@ -20,7 +20,24 @@ fn realmIsLive(realm: u32) bool {
     return realm != 99;
 }
 const Returns = @import("html_core").custom_element_returns.PendingReturns(u32, Root);
-const State = AgentState(u32, u32, Payload, Root, Root, Returns, realmIsLive);
+/// What the agent asks to be kept while it has a record: from the first one's element to the last one's end.
+const Waiting = struct {
+    begun: usize = 0,
+    ended: usize = 0,
+    first: u32 = 0,
+
+    pub fn begin(self: *Waiting, element: u32) void {
+        std.debug.assert(self.begun == self.ended);
+        self.begun += 1;
+        self.first = element;
+    }
+
+    pub fn end(self: *Waiting) void {
+        self.ended += 1;
+        std.debug.assert(self.begun == self.ended);
+    }
+};
+const State = AgentState(u32, u32, Payload, Root, Root, Waiting, Returns, realmIsLive);
 fn acquire(counts: *Counts, _: u32) !Root {
     counts.held += 1;
     return .{ .counts = counts };
@@ -230,4 +247,102 @@ fn allocationFailures(allocator: std.mem.Allocator) !void {
 
 test "CE agent: failed enqueue releases acquired roots and leaves payload with caller" {
     try testing.checkAllAllocationFailures(testing.allocator, allocationFailures, .{});
+}
+
+test "CE agent: the engine is asked to keep what waits from the first record until none is left, once" {
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var counts = Counts{};
+    var log = Log{ .state = &state, .counts = &counts };
+    try testing.expectEqual(@as(usize, 0), state.waiting.begun);
+    state.begin();
+    _ = try state.enqueue(&counts, 7, 10, .{ .value = 1, .counts = &counts }, acquire);
+    _ = try state.enqueue(&counts, 8, 10, .{ .value = 2, .counts = &counts }, acquire);
+    try testing.expectEqual(@as(usize, 1), state.waiting.begun);
+    try testing.expectEqual(@as(u32, 7), state.waiting.first);
+    try testing.expectEqual(@as(usize, 0), state.waiting.ended);
+    state.end(&log, Log.invoke);
+    try testing.expectEqual(@as(usize, 1), state.waiting.ended);
+    // Nothing waits: an empty scope asks nothing.
+    state.begin();
+    state.end(&log, Log.invoke);
+    try testing.expectEqual(@as(usize, 1), state.waiting.begun);
+    // One whose element is cancelled still ends it.
+    try testing.expect(try state.enqueue(&counts, 9, 10, .{ .value = 3, .counts = &counts }, acquire));
+    state.cancelElement(9);
+    state.invokeBackup(&log, Log.invoke);
+    try testing.expectEqual(@as(usize, 2), state.waiting.begun);
+    try testing.expectEqual(@as(usize, 2), state.waiting.ended);
+}
+
+/// Counts what each element was handed, for scopes of more elements than a `Log` has room for.
+const Tally = struct {
+    of: [200]u32 = @splat(0),
+
+    fn invoke(self: *Tally, element: u32, _: *Payload) void {
+        self.of[element] += 1;
+    }
+};
+
+test "CE agent: each element has one record, whether few wait or many, and an ended one is used again" {
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var counts = Counts{};
+    for ([_]u32{ 1, 8, 9, 10, 40, 150, 3 }) |n| {
+        var tally: Tally = .{};
+        const held = counts.held;
+        state.begin();
+        // Every element twice, the second time once all of them have a record.
+        for (0..2) |_| for (0..n) |element| {
+            _ = try state.enqueue(&counts, @intCast(element), 10, .{ .value = 0, .counts = &counts }, acquire);
+        };
+        try testing.expectEqual(n, counts.held - held);
+        try testing.expectEqual(@as(usize, n), state.record_count);
+        state.end(&tally, Tally.invoke);
+        for (tally.of[0..n]) |times| try testing.expectEqual(@as(u32, 2), times);
+        try testing.expectEqual(counts.held, counts.released);
+        try testing.expectEqual(@as(usize, 0), state.record_count);
+        try testing.expect(state.spare_count <= 32);
+    }
+}
+
+test "CE agent: a cancelled element's address is a new element's among many too" {
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var counts = Counts{};
+    var tally: Tally = .{};
+    state.begin();
+    for (0..20) |element| _ = try state.enqueue(&counts, @intCast(element), 10, .{ .value = 0, .counts = &counts }, acquire);
+    state.cancelElement(5);
+    try testing.expectEqual(@as(usize, 1), counts.released);
+    try testing.expectEqual(@as(usize, 1), counts.dropped);
+    _ = try state.enqueue(&counts, 5, 10, .{ .value = 0, .counts = &counts }, acquire);
+    _ = try state.enqueue(&counts, 5, 10, .{ .value = 0, .counts = &counts }, acquire);
+    try testing.expectEqual(@as(usize, 21), counts.held);
+    state.end(&tally, Tally.invoke);
+    for (tally.of[0..20], 0..) |times, element| try testing.expectEqual(@as(u32, if (element == 5) 2 else 1), times);
+    try testing.expectEqual(counts.held, counts.released);
+}
+
+test "CE agent: a scope like the last one makes no block" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var state = State.init(failing.allocator());
+    defer state.deinit();
+    var counts = Counts{};
+    var tally: Tally = .{};
+    const Scope = struct {
+        fn run(of: *State, roots: *Counts, to: *Tally) !void {
+            of.begin();
+            for (0..12) |element| {
+                _ = try of.enqueue(roots, @intCast(element), 10, .{ .value = 0, .counts = roots }, acquire);
+                _ = try of.enqueue(roots, @intCast(element), 10, .{ .value = 0, .counts = roots }, acquire);
+            }
+            of.end(to, Tally.invoke);
+        }
+    };
+    try Scope.run(&state, &counts, &tally);
+    const made = failing.allocations;
+    for (0..50) |_| try Scope.run(&state, &counts, &tally);
+    try testing.expectEqual(made, failing.allocations);
+    try testing.expectEqual(counts.held, counts.released);
 }

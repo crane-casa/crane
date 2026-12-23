@@ -334,7 +334,7 @@ test "an asynchronous iterator alive at its realm's end is finalized once, outsi
     const w = try windowRealm();
     var iterated: Iterated = .{ .realm = w };
     {
-        const iterator = try protocol.createAsyncIterator(w, &Iterated.steps, &iterated);
+        const iterator = try protocol.createAsyncIterator(w, &Iterated.steps, &iterated, null);
         defer iterator.release();
         // Script holds it: the collector will not take it before the end.
         try setGlobal(w, "held", iterator.value);
@@ -356,7 +356,7 @@ test "an asynchronous iterator of an ended realm never calls its steps again" {
     const frame = try frameRealm(page);
     var iterated: Iterated = .{ .realm = frame };
     {
-        const iterator = try protocol.createAsyncIterator(frame, &Iterated.steps, &iterated);
+        const iterator = try protocol.createAsyncIterator(frame, &Iterated.steps, &iterated, null);
         defer iterator.release();
         // The page holds the frame's iterator past the frame's end.
         try setGlobal(page, "fromFrame", iterator.value);

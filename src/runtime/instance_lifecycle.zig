@@ -227,12 +227,12 @@ pub fn clearGCWeakCallbackPending(instance: *const Instance) void {
 /// The adapter calls it where it writes the instance into the object, before
 /// any step that can fail: a mark on an instance whose wrapper was then
 /// discarded only keeps its storage, which is the safe answer.
-pub fn markWrapped(instance: *const Instance) void {
-    var flags = read(instance);
-    flags.wrapped = true;
-    flags.wrapper_gone = false;
-    flags.wrapper_collected = false;
-    write(instance, flags);
+pub inline fn markWrapped(instance: *const Instance) void {
+    SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapped = true }), comptime bits(.{ .wrapper_gone = true, .wrapper_collected = true }));
+}
+
+fn bits(flags: LifecycleFlags) u8 {
+    return @bitCast(flags);
 }
 
 /// The collector took `instance`'s wrapper in its relevant realm, and the
@@ -264,16 +264,32 @@ pub fn isCleanedUpOrCollected(instance: *const Instance) bool {
     return flags.cleanup_complete or flags.wrapper_collected;
 }
 
+/// `generationOf(instance) == generation` and not `isCleanupStarted`, in one read of the slot's stamp: a node its holder
+/// took at `generation` is there and its teardown has not begun.
+pub inline fn isStillLive(instance: *const Instance, generation: u64) bool {
+    return SlabAllocator.isStill(instance, generation, comptime @bitCast(LifecycleFlags{ .cleanup_started = true }));
+}
+
+/// `generationOf(instance) == generation` and not `isCleanedUpOrCollected`, in one read of the slot's stamp.
+pub inline fn isStillOffered(instance: *const Instance, generation: u64) bool {
+    return SlabAllocator.isStill(instance, generation, comptime @bitCast(LifecycleFlags{ .cleanup_complete = true, .wrapper_collected = true }));
+}
+
 /// The adapter finalized the last engine object bound to `instance`, which
 /// the host keeps (see `LifecycleFlags.wrapper_gone`). Only an adapter with
 /// `wrap_tracking` calls it, and only when no other realm's wrapper and no
 /// global object is bound to the instance; the next `markWrapped` undoes it.
 /// On an instance never marked wrapped it changes nothing anyone reads.
 pub fn markWrapperGone(instance: *const Instance) void {
-    var flags = read(instance);
-    if (!flags.wrapped) return;
-    flags.wrapper_gone = true;
-    write(instance, flags);
+    if (!read(instance).wrapped) return;
+    markLastWrapperGone(instance);
+}
+
+/// `markWrapperGone` of an instance whose wrapper just went: it had one, so it
+/// was marked.
+pub inline fn markLastWrapperGone(instance: *const Instance) void {
+    if (@import("builtin").mode == .debug) @import("invariant").assert(read(instance).wrapped, @src());
+    SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapper_gone = true }), 0);
 }
 
 /// `instance`'s teardown handed its storage to a cleanup coordinator that

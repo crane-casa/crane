@@ -353,7 +353,7 @@ pub const shipped_zlib_sanitize_c: std.zig.SanitizeC = .off;
 /// curl, mbedTLS or zlib with the same target and mode is given the SAME
 /// artifact, and whatever one graph writes onto it is every graph's. None of
 /// the three packages declares an option for the C sanitizer (allyourcodebase/
-/// mbedtls 3.6.6 declares `threading`, zlib 1.3.2 `pie`, curl none for it), so
+/// mbedtls 3.6.6 declares `threading`, zlib and curl none for it), so
 /// no honest argument tells two instances apart. The dependency's artifact is
 /// therefore a recipe that is only read - never built, never written: the copy
 /// takes its root module whole (its C sources and their flags, its macros,

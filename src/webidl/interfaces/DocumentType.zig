@@ -243,6 +243,13 @@ pub const DocumentType = struct {
 
     pub const call_after = mixins.ChildNode.call_after;
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_before = mixins.ChildNode.direct_before;
+    pub const direct_after = mixins.ChildNode.direct_after;
+    pub const direct_replaceWith = mixins.ChildNode.direct_replaceWith;
+    pub const direct_remove = mixins.ChildNode.direct_remove;
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

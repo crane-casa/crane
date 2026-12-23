@@ -75,15 +75,18 @@ pub fn get(document: *runtime.Instance, state: State) ?*runtime.Instance {
 /// document's designations_seen ([ruling ins653-16]; never cleared).
 pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instance) void {
     const impl = implementation.get() orelse return;
-    if (element != null) markDesignationsSeen(document);
+    if (element) |e| markDesignation(document, e);
     impl.set(document, state, element);
 }
 
-/// NodeBase.DocumentBits.designations_seen on `document`: what dom.focused_area
-/// sets too.
-pub fn markDesignationsSeen(document: *runtime.Instance) void {
+/// `element` is named by a designation of `document`, or by a pointer capture: what dom.focused_area
+/// and dom.pointer_capture say too. NodeBase.DocumentBits.designations_seen on the document and
+/// NodeBase.ChildFacts.designated on the element, neither ever cleared: the removal of a node with
+/// neither bit, that holds no other, ends no designation (dom.node_steps).
+pub fn markDesignation(document: *runtime.Instance, element: *runtime.Instance) void {
     const base = @import("node_base.zig").ofState(document.state);
     if (base.node_type == NodeBase.DOCUMENT_NODE) base.documentBits().designations_seen = true;
+    if (instance_bridge.getNodeBase(element)) |node| node.child_facts.designated = true;
 }
 
 /// Whether a pointer state or the focused area ever named an element of
@@ -111,14 +114,16 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     // One read of the three states: removal is a hot path, and nearly
     // always nothing is designated.
     const designations = impl.get_all(document);
+    var acted = false;
     for (designations, [_]State{ .hovered, .pointed, .activated }) |maybe, state| {
         const element = maybe orelse continue;
         const designated = instance_bridge.getNodeBase(element) orelse continue;
         if (!isShadowIncludingInclusiveDescendant(designated, node)) continue;
         set(document, state, successor(parent));
+        acted = true;
     }
-    @import("pointer_capture.zig").removingSteps(document, node);
-    return true;
+    if (@import("pointer_capture.zig").removingSteps(document, node)) acted = true;
+    return acted;
 }
 
 /// DOM moving steps (Document registers them), for the moved subtree's root:

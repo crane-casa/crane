@@ -32,6 +32,7 @@
 //!   callee-s-realm.md).
 
 const std = @import("std");
+const runtime = @import("runtime");
 const engine = @import("engine");
 
 const ffi = @import("ffi.zig");
@@ -50,6 +51,11 @@ pub const Reaction = struct {
     isolate: *ffi.Isolate,
     steps: *const engine.PromiseReactionSteps,
     data: ?*anyopaque,
+    /// The object the steps run on, which the holder keeps
+    /// (`reactToPromiseFor`), and its slot's generation when the reaction was
+    /// made: read to know whether it is still there.
+    object: ?*engine.Instance = null,
+    object_generation: u64 = 0,
     /// The reaction function's holder, WEAK: empty once the collector took
     /// it, with the function. Disposed when the reaction ends.
     holder: ?*ffi.Value = null,
@@ -58,13 +64,25 @@ pub const Reaction = struct {
     /// Intrusive link while parked on `AgentRecord.free_reactions`.
     next_free: ?*Reaction = null,
 
+    /// What the host's step needs once its record has ended.
+    const Host = struct {
+        steps: *const engine.PromiseReactionSteps,
+        data: ?*anyopaque,
+        object: ?*engine.Instance,
+        object_generation: u64,
+
+        /// Whether the object the steps run on is gone: its own realm's end
+        /// frees it whoever keeps its wrapper.
+        fn gone(self: Host) bool {
+            const object = self.object orelse return false;
+            return runtime.SlabAllocator.generationOf(object) != self.object_generation;
+        }
+    };
+
     /// Release what the record holds - its place on the realm's list, its
     /// holder handle (disposing it cancels a finalizer still to come) -
     /// and return it to the agent's L1-hot freelist (or destroy it).
     /// Returns what the host's step needs.
-    /// What the host's step needs once its record has ended.
-    const Host = struct { steps: *const engine.PromiseReactionSteps, data: ?*anyopaque };
-
     fn end(self: *Reaction) Host {
         return self.endHow(.dispose);
     }
@@ -76,8 +94,7 @@ pub const Reaction = struct {
     /// pooled: another realm's promise may still run it, and it must find
     /// nothing.
     fn endHow(self: *Reaction, how: enum { dispose, pool }) Host {
-        const steps = self.steps;
-        const data = self.data;
+        const host: Host = .{ .steps = self.steps, .data = self.data, .object = self.object, .object_generation = self.object_generation };
         const list = self.node.list;
         self.node.unlink();
         if (self.holder) |holder| {
@@ -87,7 +104,7 @@ pub const Reaction = struct {
             } else ffi.v8_Global_Dispose(holder);
         }
         protocol_agents.releaseReaction(self);
-        return .{ .steps = steps, .data = data };
+        return host;
     }
 
     /// Exactly once, when the promise settles (and the reaction was not
@@ -119,7 +136,8 @@ pub const Reaction = struct {
         runSteps(host, argument, rejected);
     }
 
-    fn runSteps(host: anytype, argument: JSValue, rejected: bool) void {
+    fn runSteps(host: Host, argument: JSValue, rejected: bool) void {
+        if (host.gone()) return if (host.steps.dropped) |dropped| dropped(host.data);
         if (rejected) {
             // onRejectedSteps: 1. Let reason be R converted to `any`.
             // 2. If there is a set of steps to be run if the promise was
@@ -165,6 +183,15 @@ pub const Reaction = struct {
 /// in `realm`. `steps` and `data` are BORROWED until one of the steps runs
 /// (engine.PromiseReactionSteps); on an error none ever does.
 pub fn reactToPromise(realm: Context, promise: JSValue, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
+    return react(realm, promise, steps, data, null);
+}
+
+/// engine.reactToPromiseFor: the reaction's holder keeps `object`'s wrapper.
+pub fn reactToPromiseFor(realm: Context, promise: JSValue, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque, object: *engine.Instance) Error!void {
+    return react(realm, promise, steps, data, object);
+}
+
+fn react(realm: Context, promise: JSValue, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque, object: ?*engine.Instance) Error!void {
     const entered = try support.enter(realm);
     defer entered.leave();
     const target = support.handleOf(promise) orelse return error.TypeError;
@@ -179,7 +206,16 @@ pub fn reactToPromise(realm: Context, promise: JSValue, steps: *const engine.Pro
         .isolate = entered.isolate,
         .steps = steps,
         .data = data,
+        .object = object,
+        .object_generation = if (object) |o| runtime.SlabAllocator.generationOf(o) else 0,
     };
+    // Read by the calls below before they make anything.
+    const linked: ?@import("protocol_tracing.zig").LinkedWrapper = if (object) |o| @import("protocol_tracing.zig").wrapperForLink(entered.isolate, o) catch |err| {
+        protocol_agents.releaseReaction(reaction);
+        return err;
+    } else null;
+    defer if (linked) |l| l.deinit();
+    const kept: ?*ffi.Value = if (linked) |l| l.wrapper else null;
     // 1-4. onFulfilled and onRejected: CreateBuiltinFunction over the steps -
     //      one function serving as both (v8_Promise_React).
     // 5-6. Let newCapability be ? NewPromiseCapability(%Promise% of the
@@ -190,14 +226,14 @@ pub fn reactToPromise(realm: Context, promise: JSValue, steps: *const engine.Pro
     var holder: ?*ffi.Value = null;
     if (list) |l| {
         while (l.reaction_pool.take()) |pooled| {
-            if (ffi.v8_Promise_ReactAgain(entered.context(), target, pooled, Reaction.settled, reaction)) {
+            if (ffi.v8_Promise_ReactAgain(entered.context(), target, kept, pooled, Reaction.settled, reaction)) {
                 holder = pooled;
                 break;
             }
             ffi.v8_Reaction_PoolRelease(pooled);
         }
     }
-    if (holder == null and !ffi.v8_Promise_React(entered.context(), target, Reaction.settled, reaction, &holder)) {
+    if (holder == null and !ffi.v8_Promise_React(entered.context(), target, kept, Reaction.settled, reaction, &holder)) {
         protocol_agents.releaseReaction(reaction);
         return error.OperationFailed;
     }

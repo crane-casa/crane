@@ -560,6 +560,26 @@ pub fn crashedAnswer(method: []const u8) ?CrashedAnswer {
     return crashed_answers.get(method);
 }
 
+/// Whether a command to a page whose renderer crashed waits for the tab's
+/// reload, by the server's own order (server.zig handleCrashed): the browser
+/// has no answer for it, and it does not bring the tab back.
+pub fn waitsForReload(method: []const u8) bool {
+    if (crashedAnswer(method)) |answer| return switch (answer) {
+        .never => true,
+        else => false,
+    };
+    return !answeredInBrowser(method) and !answered_after_crash.has(method);
+}
+
+/// What the server answers for a crashed tab though Chrome's browser hands it
+/// to a live one's renderer: device metrics, set on the tab all the same, and
+/// Page.reload, which makes the tab again.
+const answered_after_crash = setOf(&.{
+    "Emulation.clearDeviceMetricsOverride",
+    "Emulation.setDeviceMetricsOverride",
+    "Page.reload",
+});
+
 const crashed_answers = std.StaticStringMap(CrashedAnswer).initComptime(.{
     // PageHandler::Crash: "if (web_contents->IsCrashed()) return
     // Response::ServerError(...)" before it lets the command through
@@ -791,4 +811,6 @@ test "a crashed page's browser answers: each one Chrome's browser gives at once 
     for (crashed_answers.keys()) |method| try testing.expect(answeredInBrowser(method) or std.mem.eql(u8, method, "Page.crash"));
     try testing.expect(crashedAnswer("Runtime.evaluate") == null);
     try testing.expectEqual(CrashedAnswer.never, crashedAnswer("Input.insertText").?);
+    for ([_][]const u8{ "Runtime.evaluate", "Runtime.terminateExecution", "Accessibility.getFullAXTree", "DOM.getDocument", "Input.insertText", "Foo.bar" }) |method| try testing.expect(waitsForReload(method));
+    for ([_][]const u8{ "Page.reload", "Page.navigate", "Page.navigateToHistoryEntry", "Page.getNavigationHistory", "Inspector.enable", "Target.closeTarget", "Input.dispatchMouseEvent", "Emulation.setDeviceMetricsOverride" }) |method| try testing.expect(!waitsForReload(method));
 }

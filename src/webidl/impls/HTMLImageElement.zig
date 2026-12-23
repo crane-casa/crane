@@ -138,7 +138,8 @@ pub const InternalState = struct {
         .insertion = &imgInsertionSteps,
         .removing = &imgRemovingSteps,
         .moving = &imgMovingSteps,
-        .attribute_changed = &attributeChangeSteps,
+        .adopting = &adoptingSteps,
+        .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
 
     /// Generation counter for load cancellation
@@ -693,8 +694,7 @@ pub fn installHooks() void {
     // HTML 4.8.4.3.2's relevant mutations of an img element's attributes run
     // "update the image data" - however the attribute is set: the IDL
     // setters reflect into the content attributes, and setAttribute.
-    @import("dom").attribute_change_steps.install("img", &attributeChangeSteps);
-    @import("dom").adopting_steps.install(&adoptingSteps);
+    @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
     dom.image_sources.installImageElement(imageUsability, updateTheImageData);
@@ -719,17 +719,17 @@ fn dimensionAttribute(instance: *runtime.Instance, name: []const u8) ?u32 {
 }
 
 /// The img's box, when it is being rendered: the box the platform's
-/// renderer gives (layoutBox, docs/platform-protocol.md 6.9) - Crane never
+/// renderer gives (boxSize, docs/platform-protocol.md 6.9) - Crane never
 /// computes one itself (D3, the user 2026-11-09 22:21 UTC). HTML's width and
 /// height return the rendered size only when the image is being rendered;
-/// null when it is not - or with no layout at all.
+/// null when it is not - or with no layout at all. Read through
+/// html.layout_reads, as every geometry read: from the first one on the
+/// layout is told what the page changes (GitHub #862).
 fn renderedSize(instance: *runtime.Instance) ?struct { u32, u32 } {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser = @import("html").platform_state.of(instance.ctx) orelse return null;
-        const document = interfaces.Node.get_ownerDocument(instance) catch null;
-        const box = platform.layoutBox(browser, dom.image_sources.layoutNode(document), dom.image_sources.layoutNode(instance)) orelse return null;
+        const box = @import("html").layout_reads.boxSize(instance) orelse return null;
         return .{ roundedCss(box.client.width), roundedCss(box.client.height) };
     }
 }
@@ -819,6 +819,9 @@ fn discardRealm(realm: runtime.Context) void {
     }
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { loading, src, srcset, width, sizes, crossorigin, referrerpolicy };
+
 /// The img element's attribute change steps: its relevant mutations - the
 /// src, srcset, width or sizes attributes set, changed or removed (src set
 /// to its own value included: that restarts animations, which nothing here
@@ -827,31 +830,24 @@ fn discardRealm(realm: runtime.Context) void {
 /// Picture-tree mutations are below; source attributes call the image-sources
 /// hook. Auto-sizes rendering changes remain unmodelled. The adopting steps
 /// are `adoptingSteps`.
-fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null) return;
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // HTML 2.5.7: the lazy load resumption steps "are run ... when their
     // lazy loading attribute is set to the Eager state" - from Lazy to
     // Eager (missing and invalid are Eager). Not a relevant mutation: the
     // deferred update goes on from "fetch the image".
-    if (std.mem.eql(u8, local_name, "loading")) {
+    if (name == .loading) {
         if (isLazyValue(old_value) and !isLazyValue(value)) {
             if (interfaces.Node.get_ownerDocument(element) catch null) |document| dom.lazy_load_observer.stopObserving(document, element);
             resumeLazyFetch(element);
         }
         return;
     }
-    const always = [_][]const u8{ "src", "srcset", "width", "sizes" };
-    const on_state_change = [_][]const u8{ "crossorigin", "referrerpolicy" };
-    for (always) |name| {
-        if (std.mem.eql(u8, local_name, name)) return updateTheImageData(element);
-    }
-    for (on_state_change) |name| {
-        if (!std.mem.eql(u8, local_name, name)) continue;
+    if (name == .crossorigin or name == .referrerpolicy) {
         // An enumerated attribute's state: the same value is the same state.
         const same = if (old_value) |o| (if (value) |v| std.ascii.eqlIgnoreCase(o, v) else false) else value == null;
-        if (!same) updateTheImageData(element);
-        return;
+        if (same) return;
     }
+    updateTheImageData(element);
 }
 
 /// The img `node` is, when it is an HTML img element. Allocation-free:
@@ -1040,7 +1036,6 @@ fn waitForFullyActive(instance: *runtime.Instance) void {
 /// document. An img parsed into an inert document loads once it is adopted
 /// into one that has a browsing context.
 fn adoptingSteps(node: *runtime.Instance, _: ?*runtime.Instance) void {
-    if (node.stateAs(State) == null) return;
     updateTheImageData(node);
 }
 

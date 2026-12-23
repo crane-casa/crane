@@ -85,6 +85,11 @@ pub const LinkRequest = struct {
     /// Compile in the engine's live-handle accounting: for the one binary
     /// that reports it, never a product.
     handle_accounting: bool = false,
+    /// Compile in the engine's counts of live object and context handles: for
+    /// the test executables, whose runner compares them before and after
+    /// every test, and the bug-finding WPT runner, whose handle gate does for
+    /// every file. Never a product, which reads none of them.
+    live_handle_counts: bool = false,
     /// The artifact is one of many that link the engine in this one
     /// configuration (the test executables), so what the adapter compiles of
     /// its own is the same for every one of them: compiled once and shared
@@ -103,6 +108,14 @@ pub const LinkRequest = struct {
     /// own C++, which keeps its checks in every build: leaving those out, or
     /// any other library's, is another decision for the user.
     engine_headers_checked: bool = true,
+    /// Whether the artifact tests Crane: the test executables, the memory
+    /// benchmark, the bug-finding runner - every build but Crane as it ships,
+    /// the production runner and the embeddable library among those. The
+    /// adapter then compiles in what only such a build reads: its counts of
+    /// what one path of its own did. Never a check whose failure would mean
+    /// memory corruption or another realm's data: those stop the process in
+    /// every build (GitHub #650).
+    for_tests: bool = true,
 };
 
 /// A build whose C sanitizer the adapter's own tests check

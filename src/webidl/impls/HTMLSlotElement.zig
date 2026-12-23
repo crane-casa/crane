@@ -29,7 +29,7 @@ pub const ImplError = error{
 /// nodes.
 pub const InternalState = struct {
     /// The slot's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
@@ -37,8 +37,8 @@ pub const InternalState = struct {
 
     slot: dom.slot_helpers.SlotState,
 
-    pub fn init(allocator: std.mem.Allocator, satellite: std.mem.Allocator) InternalState {
-        return .{ .slot = dom.slot_helpers.SlotState.initWithSatellite(allocator, satellite) };
+    pub fn init(satellite: std.mem.Allocator) InternalState {
+        return .{ .slot = .init(satellite) };
     }
 
     pub fn deinit(self: *InternalState) void {
@@ -60,10 +60,10 @@ pub fn installHooks() void {
     dom.slot_helpers.install(.{ .slot_state = &slotStateOf });
     // DOM 4.2.2.1: "Use these attribute change steps to update a slot's
     // name" - for an HTML slot element, the steps Element runs for its type.
-    dom.attribute_change_steps.install("slot", &attributeChangeSteps);
+    dom.attribute_change_steps.install("slot", InternalState.node_steps.attribute_changed.?);
     // A slot removed from its tree while script held no wrapper of it is an
     // orphan nothing deinits before the browser ends, and its SlotState owns
-    // memory of its own (the name and both node lists).
+    // memory of its own (both node lists).
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -79,47 +79,33 @@ fn slotStateOf(instance: *runtime.Instance) ?*dom.slot_helpers.SlotState {
     return &internal.slot;
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { name };
+
 /// DOM 4.2.2.1: the attribute change steps that update a slot's name, "if
 /// element is a slot, localName is name, and namespace is null".
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    if (namespace != null or !std.mem.eql(u8, local_name, "name")) return;
-    dom.shadow_dom_algorithms.slotNameChanged(element, old_value, value);
+fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
+    dom.shadow_dom_algorithms.slotNameChanged(element);
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // Chain to parent class (HTMLElement), through its interface.
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer interfaces.HTMLElement.deinit(instance);
-
-    // The block is the arena's, and `Registry.remove` returns it to the
-    // arena.
-    const internal = try Registry.create(instance);
-    internal.* = InternalState.init(allocator, runtime.satelliteAllocatorOf(instance));
-    return instance;
+/// HTMLSlotElement's own construction steps: the generated chain runs
+/// HTMLElement's first. "Clone a node" makes a slot's copy from it too
+/// (dom.node_copy): with a state of its own, whose name comes with the `name`
+/// attribute's change steps.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
+    _ = args;
+    Registry.createFor(StateType, instance).* = .init(runtime.satelliteAllocatorOf(instance));
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
+/// HTMLSlotElement's own teardown: the generated chain runs HTMLElement's after
+/// it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
     // A slot whose slotchange is still pending leaves the agent's signal
     // slots, so that notify cannot reach a freed slot.
     dom.mutation_observer_algorithms.forgetSlot(instance);
     if (Registry.get(instance)) |internal| internal.deinit();
     Registry.remove(instance);
-    // Chain to parent class, through its interface.
-    interfaces.HTMLElement.deinit(instance);
 }
 
 /// Constructor implementation

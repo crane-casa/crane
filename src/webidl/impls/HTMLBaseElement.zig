@@ -23,12 +23,12 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The base element's insertion, removing and moving steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .moving = &moved, .attribute_changed = &attributeChanged };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .moving = &moved, .attribute_changed = .of(Stepped, attributeChanged) };
 };
 
 /// Installed at process start through this type's generated interface.
 pub fn installHooks() void {
-    dom.attribute_change_steps.install("base", attributeChanged);
+    dom.attribute_change_steps.install("base", InternalState.node_steps.attribute_changed.?);
 }
 
 fn baseInstance(node: *dom.NodeBase) ?*runtime.Instance {
@@ -77,10 +77,11 @@ fn moved(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
     return true;
 }
 
-fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {
+/// The attributes `attributeChanged` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { href, target };
+
+fn attributeChanged(instance: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     if (instance.stateAs(State) == null) return;
-    if (namespace != null) return;
-    if (!std.mem.eql(u8, name, "href") and !std.mem.eql(u8, name, "target")) return;
     const node = dom.instance_bridge.getNodeBase(instance) orelse return;
     refreshBaseURL(documentRoot(node) orelse return);
 }

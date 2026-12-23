@@ -590,21 +590,20 @@ const LineSide = enum { block_boundary, content };
 /// left by deleting only a br or a line feed is the empty line the
 /// browsers' join removes (deleteEmptyLineBeforeBlock), not one to pad.
 fn holdsLineContent(node: *Instance) !bool {
-    if (common.isText(node)) {
-        var data = try common.textData(node);
-        defer data.deinit(node.ctx.allocator);
-        for (data.asSlice()) |byte| switch (byte) {
-            ' ', '\t', '\n', '\r', '\x0c' => {},
-            else => return true,
-        };
-        return false;
-    }
-    if (!common.isElement(node)) return false;
-    if (try isBr(node)) return false;
-    if (!try common.isHtmlElement(node) or try common.isHtmlElementIn(node, &replaced_inline_names)) return true;
-    var child = try common.firstChild(node);
-    while (child) |c| : (child = try common.nextSibling(c)) {
-        if (try holdsLineContent(c)) return true;
+    var at: ?*Instance = node;
+    while (at) |c| {
+        const line_break = try isBr(c);
+        if (common.isText(c)) {
+            var data = try common.textData(c);
+            defer data.deinit(c.ctx.allocator);
+            for (data.asSlice()) |byte| switch (byte) {
+                ' ', '\t', '\n', '\r', '\x0c' => {},
+                else => return true,
+            };
+        } else if (common.isElement(c) and !line_break) {
+            if (!try common.isHtmlElement(c) or try common.isHtmlElementIn(c, &replaced_inline_names)) return true;
+        }
+        at = try common.nextWithin(node, c, if (line_break) .past else .into);
     }
     return false;
 }
@@ -782,13 +781,26 @@ const LineStart = union(enum) {
 
 /// What, if anything, makes `point` a line start, looking back past
 /// nothing visible.
-fn lineStartKind(point: Point) anyerror!LineStart {
+fn lineStartKind(point: Point) !LineStart {
+    return switch (try lineStartAt(point)) {
+        .none => .none,
+        .block => .block,
+        // Whether the line break starts a line is only whether anything makes
+        // the point before it one: a run of line breaks is not walked back
+        // (GitHub #796).
+        .after => |before| .{ .line_break = (try lineStartAt(before)) != .none },
+    };
+}
+
+/// `lineStartKind`, with the point before the line break in the place of what
+/// that is.
+fn lineStartAt(point: Point) !union(enum) { none, block, after: Point } {
     var node = point.node;
     var offset = point.offset;
     if (common.isText(node)) {
         if (offset > 0) {
             if (!try isPreservedLineFeedBefore(node, offset)) return .none;
-            return .{ .line_break = (try lineStartKind(.{ .node = node, .offset = offset - 1 })) != .none };
+            return .{ .after = .{ .node = node, .offset = offset - 1 } };
         }
         offset = try common.indexOf(node);
         node = (try common.parent(node)) orelse return .block;
@@ -804,7 +816,7 @@ fn lineStartKind(point: Point) anyerror!LineStart {
         const before = (try common.childAt(node, offset - 1)) orelse return .none;
         if (common.isBlockNode(before)) return .block;
         if (try isBr(before)) {
-            return .{ .line_break = (try lineStartKind(try common.pointBefore(before, node))) != .none };
+            return .{ .after = try common.pointBefore(before, node) };
         }
         if (common.isText(before)) {
             const length = try common.nodeLength(before);
@@ -813,7 +825,7 @@ fn lineStartKind(point: Point) anyerror!LineStart {
                 continue;
             }
             if (!try isPreservedLineFeedBefore(before, length)) return .none;
-            return .{ .line_break = (try lineStartKind(.{ .node = before, .offset = length - 1 })) != .none };
+            return .{ .after = .{ .node = before, .offset = length - 1 } };
         }
         // An inline element: what ends it.
         if (common.isElement(before) and try common.hasChildren(before)) {

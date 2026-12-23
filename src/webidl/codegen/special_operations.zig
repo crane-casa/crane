@@ -98,6 +98,19 @@ pub fn anonymousFunctions(allocator: std.mem.Allocator, operations: []const type
     return list.toOwnedSlice(allocator);
 }
 
+/// The `<k>` of `operations[at]`, an anonymous operation, as `anonymousFunctions` numbers them: 0 for the first of its keyword.
+/// Null for a repeated declaration, which has no delegate of its own.
+pub fn anonymousNumber(operations: []const types.Operation, at: usize) ?usize {
+    const op = operations[at];
+    var number: usize = 0;
+    for (operations[0..at], 0..) |seen, i| {
+        if (!isAnonymous(seen) or seen.special.? != op.special.?) continue;
+        if (sameArgumentTypes(seen, op)) return null;
+        if (anonymousNumber(operations, i) != null) number += 1;
+    }
+    return number;
+}
+
 pub fn freeAnonymous(allocator: std.mem.Allocator, list: []const Anonymous) void {
     for (list) |a| allocator.free(a.function);
     allocator.free(list);

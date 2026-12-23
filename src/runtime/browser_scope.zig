@@ -297,7 +297,6 @@ pub const BrowserScope = struct {
         html_video_element,
         canvas_rendering_context_2d,
         css_style_declaration,
-        dom_string_map,
         svg_image_element,
         svg_use_element,
         // dom.smil.document_animations (lane dnd1): an animation element's
@@ -342,11 +341,15 @@ pub const BrowserScope = struct {
         /// Window has Event Timing work pending, which "update the
         /// rendering" dispatches (dom.event_timing; lane bindfix2).
         event_timings,
+        /// dom.query_index.Kept: the query indexes of the Browser's
+        /// documents, which an idle loop and a system short of memory free
+        /// ([ruling sel667-49]).
+        query_indexes,
     };
     const table_count = @typeInfo(Table).@"enum".field_names.len;
 
-    /// The supplements read on every style and geometry read, one slot each
-    /// (GitHub #598): a supplement type that declares `pub const scope_slot:
+    /// The supplements read on a path as hot as every style and geometry
+    /// read, one slot each (GitHub #598): a supplement type that declares `pub const scope_slot:
     /// BrowserScope.Slot = .<tag>;` is found by `existing` with one acquire
     /// load - no lock, no search - and stays a supplement in every other
     /// respect: made on first use by `of`, ended with the scope in the order
@@ -354,6 +357,9 @@ pub const BrowserScope = struct {
     pub const Slot = enum(u8) {
         /// html.platform_state.PlatformState: the Browser's platform.
         platform_state,
+        /// dom.document_state.PendingLifecycleTasks: asked for at the end of each reference on a document, so by every range
+        /// and node iterator that is collected (lane bind621, GitHub #827).
+        pending_lifecycle_tasks,
     };
     const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 
@@ -615,8 +621,8 @@ pub const BrowserScope = struct {
 
     /// The final sweep's nodes (dom.teardown_sweeps: the nodes held past
     /// every realm's end, refcount decision D9) - their side tables freed,
-    /// their deinit chains run or never needed - have their State block and
-    /// slot released explicitly: the final sweep is their reviewed owner (the
+    /// their deinit chains run or never needed - have their blocks released
+    /// explicitly: the final sweep is their reviewed owner (the
     /// integrator, 2026-11-23 6:18 AM ET), and the arena that used to free
     /// them wholesale is gone. Every other live Instance is left for the
     /// leak report. On the scope's thread, after its agent ended and its
@@ -628,7 +634,6 @@ pub const BrowserScope = struct {
             const instance: *Instance = @ptrCast(@alignCast(bytes));
             if (SlabAllocator.generationOf(instance) == SlabAllocator.dead_generation) continue;
             if (instance.vtable.counted == null) continue;
-            if (instance.vtable.state_size != 0) self.arena.destroyRaw(@ptrCast(instance.state), instance.vtable.state_size, instance.vtable.state_align);
             self.slab.free(instance);
             released += 1;
         }

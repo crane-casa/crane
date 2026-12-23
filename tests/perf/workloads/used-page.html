@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DOM changes in a page somebody has used</title>
+<!-- The insertion and text rows of tree.html and the attribute rows of attributes.html, in a page that has what a page
+     gets as a person or an agent uses it, all of it away from the nodes the rows change: an element that was focused, a
+     popover and a dialog that were shown, styles that were read, a style sheet with a url(), a mutation observer on another
+     subtree and an icon drawn by a <use>. Each is a fact a document keeps for good, and none is a reason for these changes
+     to cost more. The bar is the clean rows': at or below the browsers, and close to what the same change costs in a clean
+     page (lane ins653, GitHub #653). A page cannot move the pointer; the focus stands for the hover too, since an engine
+     that asks "was an element ever designated?" asks it of both. -->
+<script src="../harness.js"></script>
+<script src="used-page.js"></script>
+<body>
+<div id="host"></div>
+<script>
+perf.add('dom.insert-remove-used', {
+  ops: 20000,
+  setup() {
+    usePage();
+    this.list = document.createElement('ul');
+    for (let i = 0; i < 100; i++) this.list.appendChild(document.createElement('li'));
+    document.getElementById('host').appendChild(this.list);
+  },
+  run(n) {
+    const list = this.list;
+    for (let i = 0; i < n; i++) {
+      const child = list.lastChild;
+      list.removeChild(child);
+      list.insertBefore(child, list.childNodes[(i * 7) % 99]);
+    }
+  },
+  teardown() { this.list.remove(); },
+});
+perf.add('dom.text-content-used', {
+  ops: 5000,
+  setup() {
+    usePage();
+    this.box = document.createElement('div');
+    for (let i = 0; i < 20; i++) this.box.appendChild(document.createElement('span')).textContent = 'word ' + i;
+    document.getElementById('host').appendChild(this.box);
+  },
+  run(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      k += this.box.textContent.length;
+      this.box.firstChild.textContent = 'w' + (i & 15);
+    }
+    this.sink = k;
+  },
+  teardown() { this.box.remove(); },
+});
+perf.add('dom.setter-loop-used', {
+  ops: 200000,
+  setup() { usePage(); this.el = document.getElementById('host').appendChild(document.createElement('div')); },
+  run(n) { const el = this.el; for (let i = 0; i < n; i++) el.id = (i & 1) ? 'x' : 'y'; this.sink = el.id; },
+  teardown() { this.el.remove(); },
+});
+perf.add('dom.set-get-attribute-used', {
+  ops: 50000,
+  setup() { usePage(); this.el = document.getElementById('host').appendChild(document.createElement('div')); },
+  run(n) { const el = this.el; let k = 0; for (let i = 0; i < n; i++) { el.setAttribute('data-k', 'v' + (i & 7)); k += el.getAttribute('data-k').length; } this.sink = k; },
+  teardown() { this.el.remove(); },
+});
+</script>

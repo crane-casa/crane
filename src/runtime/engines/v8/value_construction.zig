@@ -12,6 +12,8 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
+const invariant = @import("invariant");
 const EngineError = runtime.EngineError;
 const JSValue = runtime.JSValue;
 
@@ -142,6 +144,40 @@ fn fromTemplate(context: *ffi.Context, members: []const runtime.DictionaryMember
     return ffi.v8_Object_NewDictionary(context, &made.names, members.len, &made.values);
 }
 
+/// `value` as the calls that make a dictionary's object from a template take
+/// it, BORROWED; null for one they do not - a string, a platform object -
+/// which is a JavaScript value only once a realm has made it one.
+fn templateValue(value: JSValue) ?ffi.DictionaryValue {
+    return switch (value) {
+        .undefined => .{ .kind = 0 },
+        .null => .{ .kind = 1 },
+        .boolean => |b| .{ .kind = 2, .boolean = @intFromBool(b) },
+        .number => |n| .{ .kind = 3, .number = n },
+        .handle => |h| .{ .kind = 4, .handle = @ptrCast(@alignCast(h.ptr)) },
+        else => null,
+    };
+}
+
+/// The values of a dictionary's shape, one for each of its members, as those
+/// calls take them. BORROWED.
+pub const ShapeValues = struct {
+    values: [engine.DictionaryShape.max_members]ffi.DictionaryValue,
+
+    /// False when the calls do not take one of `values`.
+    pub fn of(self: *ShapeValues, values: []const JSValue) bool {
+        for (values, 0..) |value, i| self.values[i] = templateValue(value) orelse return false;
+        return true;
+    }
+};
+
+/// `createDictionaryObject` of a shape's members with `values`.
+pub fn createShapedObject(realm: runtime.Context, shape: *const engine.DictionaryShape, values: []const JSValue) EngineError!JSValue {
+    invariant.assert(values.len == shape.count, @src());
+    var members: [engine.DictionaryShape.max_members]runtime.DictionaryMember = undefined;
+    for (values, 0..) |value, i| members[i] = .{ .name = shape.names[i].slice(), .value = value };
+    return createDictionaryObject(realm, members[0..values.len]);
+}
+
 /// A dictionary's present members as the calls that make its object from the
 /// isolate's template take them. BORROWED from the members.
 pub const TemplateMembers = struct {
@@ -156,14 +192,7 @@ pub const TemplateMembers = struct {
         if (members.len == 0 or members.len > max) return false;
         for (members, 0..) |member, i| {
             self.names[i] = .{ .ptr = member.name.ptr, .len = member.name.len };
-            self.values[i] = switch (member.value) {
-                .undefined => .{ .kind = 0 },
-                .null => .{ .kind = 1 },
-                .boolean => |b| .{ .kind = 2, .boolean = @intFromBool(b) },
-                .number => |n| .{ .kind = 3, .number = n },
-                .handle => |h| .{ .kind = 4, .handle = @ptrCast(@alignCast(h.ptr)) },
-                else => return false,
-            };
+            self.values[i] = templateValue(member.value) orelse return false;
         }
         return true;
     }

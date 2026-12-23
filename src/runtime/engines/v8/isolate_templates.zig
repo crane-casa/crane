@@ -394,6 +394,10 @@ pub const IsolateTemplates = struct {
     /// The short Strings the agent passes to DOM members and is given back
     /// (string_caches.zig): made at the first.
     strings: ?*@import("string_caches.zig").StringCaches = null,
+    /// Where the isolate keeps the last call's context, realm and global
+    /// (context_manager.callRealm, currentGlobal): the bridge's own record of
+    /// the isolate, which outlives this storage. Null before the first asks.
+    last_call: ?*v8.LastCall = null,
     /// The names a collection's enumerator listed behind its indices, while
     /// V8 goes over them (listed_names.zig).
     listed_names: @import("listed_names.zig").ListedNames = .{},
@@ -495,9 +499,11 @@ pub fn storageFor(isolate: *v8.Isolate) ?*IsolateTemplates {
 }
 
 /// Get template storage for an isolate (returns null if not initialized)
-pub fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
-    const data_ptr = v8.v8_layout.isolateData(isolate, TEMPLATE_SLOT) orelse return null;
-    return @ptrCast(@alignCast(data_ptr));
+pub inline fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
+    // The word read as what it is (this file alone writes it): a cast of its
+    // value would test its alignment at every call.
+    const word: ?*anyopaque = v8.v8_layout.isolateData(isolate, TEMPLATE_SLOT);
+    return @as(*const ?*IsolateTemplates, @ptrCast(&word)).*;
 }
 
 /// End the isolate's template storage: its registered templates disposed,

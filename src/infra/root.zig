@@ -22,6 +22,7 @@ pub const infra_struct = @import("struct.zig");
 pub const tuple = @import("tuple.zig");
 pub const json = @import("json.zig");
 pub const base64 = @import("base64.zig");
+pub const number = @import("number.zig");
 pub const namespaces = @import("namespaces.zig");
 pub const time = @import("time.zig");
 pub const ancestor_bloom_filter = @import("ancestor_bloom_filter.zig");

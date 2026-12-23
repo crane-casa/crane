@@ -11,8 +11,9 @@
 //! property, the collector traces it like any other, and it is no root - the
 //! difference from the strong Global a `same_object.Pin` holds, which keeps
 //! the child (and through its map, its realm) alive whatever becomes of the
-//! owner. The binding already draws this edge for the generated [SameObject]
-//! caches (interface.zig, `recordSameObjectEdge`).
+//! owner. The binding draws this edge for every [SameObject] attribute script
+//! reads (interface.zig, `recordSameObjectEdge`), and so does the owner whose
+//! generated cache keeps the child it made (`drawEdge`), once for both.
 //!
 //! The edge needs the owner's wrapper to live as long as the owner. A Window's
 //! wrapper is its realm's global object, and a Window's edges hang from what
@@ -45,6 +46,7 @@ const protocol_realms = @import("protocol_realms.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
+const template_registry = @import("template_registry.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 
 const Instance = engine.Instance;
@@ -52,11 +54,33 @@ const Context = engine.Context;
 const Tracer = @import("node_wrappers.zig").Tracer;
 const TracedSlot = engine.TracedSlot;
 
-/// The private key of `slot`: one namespace, apart from the binding's
-/// "crane:SameObject:" edges. Null when the name does not fit (no edge rather
+/// The private key of `slot`: a namespace of these edges' own - but a
+/// [SameObject] attribute's is the binding's key for it
+/// (v8_Object_LinkSameObject). Null when the name does not fit (no edge rather
 /// than a truncated key two slots could share).
 fn keyOf(buffer: []u8, slot: TracedSlot) ?[]const u8 {
+    if (slot.same_object) return std.fmt.bufPrint(buffer, "crane:SameObject:{s}", .{slot.name}) catch null;
     return std.fmt.bufPrint(buffer, "crane:traced:{s}", .{slot.name}) catch null;
+}
+
+/// Draw `slot`'s edge, under its `key` or in its field (`fieldOf`), from
+/// `object` - what `owner`'s edges hang from (`holderOf`) - to `child_wrapper`.
+///
+/// A [SameObject] attribute's is the binding's own link, both ways, which the
+/// child's wrapper remembers: the script's read the child was made for finds
+/// the pair linked. It linked them again (GitHub #767), under keys of its own.
+/// A Window's edges hang from its realm's retained store, no wrapper of the
+/// Window's: the edge back to the Window is the binding's to draw.
+fn drawEdge(isolate: *ffi.Isolate, owner: *Instance, object: *ffi.Value, slot: TracedSlot, key: []const u8, child_wrapper: *ffi.Value) void {
+    if (slot.same_object and !protocol_realms.isRealmWindow(owner)) {
+        protocol_agents.countReadPath(isolate, "same_object_links");
+        return ffi.v8_Object_LinkSameObject(isolate, @ptrCast(object), owner, slot.name.ptr, slot.name.len, child_wrapper);
+    }
+    if (fieldOf(owner, slot)) |field| {
+        invariant.assert(ffi.v8_Object_SetTracedField(isolate, @ptrCast(object), field, child_wrapper), @src());
+        return;
+    }
+    ffi.v8_Object_SetPrivateRef(@ptrCast(object), key.ptr, @intCast(key.len), child_wrapper);
 }
 
 /// The internal field `owner`'s wrapper keeps `slot`'s edge in, or null for
@@ -87,17 +111,45 @@ fn drawInField(owner: *Instance, field: u8, child: *Instance) engine.Error!bool 
     const owner_cache = soleCacheOf(isolate, owner) orelse return false;
     const child_cache = soleCacheOf(isolate, child) orelse return false;
     const wrapper = owner_cache.get(owner) orelse return false;
-    if (child_cache.get(child)) |made| return ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made));
-    // Making the child's wrapper may collect the owner's: held meanwhile.
-    const held = ffi.v8_Global_Clone(@ptrCast(wrapper)) orelse return false;
-    defer ffi.v8_Global_Dispose(held);
-    const made = support.relevantWrapper(isolate, child) catch |err| {
-        try onlyMemory(err);
-        return false;
+    const made = child_cache.get(child) orelse try makeWrapper(isolate, child, wrapper) orelse return false;
+    return ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made));
+}
+
+/// `instance`'s wrapper, for a link the caller draws at once: BORROWED from its
+/// realm's cache as `makeWrapper`'s, or a handle of the caller's own (`owned`)
+/// where only the way that asks more finds it.
+pub const LinkedWrapper = struct {
+    wrapper: *ffi.Value,
+    owned: bool,
+
+    pub fn deinit(self: LinkedWrapper) void {
+        if (self.owned) ffi.v8_Global_Dispose(self.wrapper);
+    }
+};
+
+pub fn wrapperForLink(isolate: *ffi.Isolate, instance: *Instance) engine.Error!LinkedWrapper {
+    if (soleCacheOf(isolate, instance)) |cache| {
+        if (cache.get(instance) orelse try makeWrapper(isolate, instance, null)) |wrapper| return .{ .wrapper = @ptrCast(wrapper), .owned = false };
+    }
+    const wrapper: LinkedWrapper = .{ .wrapper = try support.relevantWrapper(isolate, instance), .owned = true };
+    if (ffi.v8_Value_IsObject(wrapper.wrapper)) return wrapper;
+    wrapper.deinit();
+    return error.OperationFailed;
+}
+
+/// `instance`'s wrapper, in its own realm, for one that has none there
+/// (`soleCacheOf`): BORROWED from the realm's cache, which holds it weakly, so
+/// good until the engine next allocates. Making it may collect `other`, a
+/// wrapper its caller has the same way: kept meanwhile. Null when there is
+/// nothing to make it from - an interface with no template.
+fn makeWrapper(isolate: *ffi.Isolate, instance: *Instance, other: ?*ffi.Object) engine.Error!?*ffi.Object {
+    var keep: ffi.WrapperKeep = .{};
+    if (other) |wrapper| keep.enter(isolate, wrapper);
+    defer if (other != null) keep.leave();
+    const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx.?));
+    return template_registry.wrapInstanceAsV8Object(instance, template_registry.getInstanceInterfaceName(instance), isolate, context) catch |err| {
+        return if (err == error.OutOfMemory) error.OutOfMemory else null;
     };
-    defer ffi.v8_Global_Dispose(made);
-    if (!ffi.v8_Value_IsObject(made)) return false;
-    return ffi.v8_Object_SetTracedField(isolate, @ptrCast(held), field, made);
 }
 
 /// engine.traceEachOther: both edges in one call into V8 when each object has
@@ -116,22 +168,10 @@ fn drawInFields(a: *Instance, a_field: u8, b: *Instance, b_field: u8) engine.Err
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
     const a_cache = soleCacheOf(isolate, a) orelse return false;
     const b_cache = soleCacheOf(isolate, b) orelse return false;
-    if (a_cache.get(a)) |a_wrapper| if (b_cache.get(b)) |b_wrapper| {
-        return ffi.v8_Object_TraceEachOther(isolate, a_wrapper, a_field, b_wrapper, b_field);
-    };
-    // Making one's wrapper may collect the other's: each is held meanwhile.
-    const a_held = support.relevantWrapper(isolate, a) catch |err| {
-        try onlyMemory(err);
-        return false;
-    };
-    defer ffi.v8_Global_Dispose(a_held);
-    const b_held = support.relevantWrapper(isolate, b) catch |err| {
-        try onlyMemory(err);
-        return false;
-    };
-    defer ffi.v8_Global_Dispose(b_held);
-    if (!ffi.v8_Value_IsObject(a_held) or !ffi.v8_Value_IsObject(b_held)) return false;
-    return ffi.v8_Object_TraceEachOther(isolate, @ptrCast(a_held), a_field, @ptrCast(b_held), b_field);
+    const b_found = b_cache.get(b);
+    const a_wrapper = a_cache.get(a) orelse try makeWrapper(isolate, a, b_found) orelse return false;
+    const b_wrapper = b_found orelse try makeWrapper(isolate, b, a_wrapper) orelse return false;
+    return ffi.v8_Object_TraceEachOther(isolate, a_wrapper, a_field, b_wrapper, b_field);
 }
 
 /// What an owner's edges hang from.
@@ -267,11 +307,7 @@ pub fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) e
     switch (holder) {
         .object => |object| {
             defer ffi.v8_Global_Dispose(child_wrapper);
-            if (field) |f| {
-                invariant.assert(ffi.v8_Object_SetTracedField(entered.isolate, @ptrCast(object), f, child_wrapper), @src());
-                return;
-            }
-            ffi.v8_Object_SetPrivateRef(@ptrCast(object), key.ptr, @intCast(key.len), child_wrapper);
+            drawEdge(entered.isolate, owner, object, slot, key, child_wrapper);
         },
         // The cache takes the child's Global over, on failure too.
         .unwrapped => |cache| try cache.fillDeferredEdge(owner, key, child_wrapper),
@@ -297,9 +333,6 @@ pub fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) e
 /// owner some wrapper of which can hold it: its failure changes nothing.
 pub fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) engine.Error!engine.TracedFrom {
     invariant.assert(slot.field == null, @src());
-    var buffer: [128]u8 = undefined;
-    // A slot name too long for a key is a caller's bug, never memory.
-    const key = keyOf(&buffer, slot) orelse return error.OperationFailed;
     if (owner.ctx.engine_ctx == null) return .none;
     const entered = support.enter(owner.ctx) catch |err| {
         try onlyMemory(err);
@@ -323,10 +356,25 @@ pub fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSl
     };
     defer ffi.v8_Global_Dispose(child_wrapper);
     if (!ffi.v8_Value_IsObject(child_wrapper)) return .none;
-    if (own) ffi.v8_Object_SetPrivateRef(@ptrCast(holder.object), key.ptr, @intCast(key.len), child_wrapper);
+    // The walk visits the owner from any wrapper of its tree and names the
+    // child's. An owner that only isolated worlds have wrapped keeps the child by
+    // their wrappers' edges, as every child: the binding ties the world's own
+    // wrapper of it to them.
+    if (slot.by_walk and own and @import("wrapper_cache.zig").keepByWalk(child)) {
+        ffi.v8_Value_NoteSameObjectOwner(entered.isolate, child_wrapper, owner);
+        return .relevant_realm;
+    }
+    var buffer: [128]u8 = undefined;
+    // A slot name too long for a key is a caller's bug, never memory.
+    const key = keyOf(&buffer, slot) orelse return error.OperationFailed;
+    if (own) drawEdge(entered.isolate, owner, holder.object, slot, key, child_wrapper);
     // Each other realm's wrapper read now: making the child's wrapper may
-    // have collected one.
-    const drawn = if (others) protocol_worlds.setPrivateOnOtherWorldWrappers(owner, key, child_wrapper) else 0;
+    // have collected one. Always in these edges' own namespace: a world's
+    // binding keeps the world's own wrapper of the child under the attribute's
+    // key.
+    var world_buffer: [128]u8 = undefined;
+    const world_key = keyOf(&world_buffer, .{ .name = slot.name }) orelse return error.OperationFailed;
+    const drawn = if (others) protocol_worlds.setPrivateOnOtherWorldWrappers(owner, world_key, child_wrapper) else 0;
     if (own) return .relevant_realm;
     return if (drawn > 0) .other_worlds else .none;
 }
@@ -619,7 +667,9 @@ pub fn traceWrapperOf(tracer: *Tracer, instance: *Instance) void {
 /// engine.forgetTracedChild: the edge waiting for `owner`'s wrapper, if any,
 /// is dropped - no engine call, only a handle released - and then, for an
 /// owner that has a wrapper, the private property `traceChild` set in `slot`
-/// is deleted, or its field emptied. Never makes a wrapper.
+/// is deleted, or its field emptied. Never makes a wrapper. Only for an owner that is done with the
+/// child: a [SameObject] child's wrapper goes on naming the owner it was
+/// linked to, so the owner's next read of that child would draw nothing.
 ///
 /// An owner that may be freed unwrapped calls this from its teardown. That
 /// teardown can run while the collector does (the owner's own wrapper was

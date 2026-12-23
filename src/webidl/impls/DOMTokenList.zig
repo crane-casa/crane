@@ -49,6 +49,9 @@ pub const InternalState = struct {
     /// Associated attribute name (e.g., "class")
     attr_name: ?runtime.DOMString = null,
 
+    /// It is "class".
+    of_class: bool = false,
+
     /// Supported tokens (for supports() method)
     supported_tokens: ?[]const []const u8 = null,
 
@@ -243,10 +246,91 @@ pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
 }
 
 /// `call_contains`, a direct member.
-pub fn direct_contains(state: *const State, token: dom.CallText) error{AskGeneric}!bool {
+pub fn direct_contains(state: *const State, token: *dom.CallText) error{AskGeneric}!bool {
     var set: TokenSet = .{};
     try readForDirect(state, &set);
-    return set.indexOf(token.bytes) != null;
+    return set.indexOf(token.bytes()) != null;
+}
+
+// `add`, `remove` and `toggle` with one String, direct writers (lane ins653, GitHub #653): of an element's class list, where
+// nobody is told of the attribute's change (dom.element_attributes.setValueDirectly, which asks). A page changes its classes
+// one at a time: classList.add('on'), classList.toggle('on', isOn). Blink's DOMTokenList does the three through one `Update`,
+// whose serialized set is an AtomicString set as the attribute's value; so is this one, with the tokens compared by number.
+
+/// `call_add`, a direct member.
+pub fn direct_add(state: *State, token: *dom.CallText) error{AskGeneric}!void {
+    _ = try writeToken(state, token, .in, .always);
+}
+
+/// `call_remove`, a direct member.
+pub fn direct_remove(state: *State, token: *dom.CallText) error{AskGeneric}!void {
+    _ = try writeToken(state, token, .out, .always);
+}
+
+/// `call_toggle`, a direct member.
+pub fn direct_toggle(state: *State, token: *dom.CallText, force: ?bool) error{AskGeneric}!bool {
+    // Steps 3 to 5: with a force, there is something to do where the token is not where it says; without one, always.
+    return writeToken(state, token, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
+}
+
+/// The longest class attribute that is written directly.
+const direct_capacity = 512;
+
+/// Whether the token is in the set at the end. This function declares the new value's stack buffer and nothing else, unfilled:
+/// ReleaseSafe's 0xAA fill would write 512 bytes for every change of a class (the user's approval, 2026-11-06 18:04 UTC: "ok to
+/// turn off ReleaseSafe's safety around the buffer"). writeTokenWith, which uses it, keeps every check, and reads the part it
+/// has just written, whole.
+fn writeToken(state: *State, token: *dom.CallText, place: enum { in, out, other_way }, steps: enum { always, on_change }) error{AskGeneric}!bool {
+    @setRuntimeSafety(false);
+    var buffer: [direct_capacity]u8 = undefined;
+    return writeTokenWith(&buffer, state, token, if (place == .other_way) null else place == .in, steps == .always);
+}
+
+fn writeTokenWith(buffer: *[direct_capacity]u8, state: *State, token: *dom.CallText, place: ?bool, always: bool) error{AskGeneric}!bool {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (!internal.of_class) return error.AskGeneric;
+    const element = dom.instance_bridge.getNodeBase(internal.element orelse return error.AskGeneric) orelse return error.AskGeneric;
+    const attributes = dom.element_data.ofElement(element);
+    const scope = attributes.scope;
+    // Steps 1 and 2 throw for a text that is empty or has whitespace in it: for one that is no token.
+    const id = attribute_values.internText(scope, token) catch return error.AskGeneric;
+    defer attribute_values.release(scope, id);
+    if (!id.isOneToken()) return error.AskGeneric;
+    var set: TokenSet = .{};
+    set.readValue(attributes.classId(), scope) catch return error.AskGeneric;
+    const at = std.mem.indexOfScalar(attribute_values.ValueId, set.ids, id);
+    const in = place orelse (at == null);
+    if (!always and in == (at != null)) return in;
+
+    // The update steps. Step 1: "If get an attribute by namespace and local name given null, set's attribute name, and set's
+    // element returns null and set's token set is empty, then return."
+    const class = comptime dom.attribute_names.comptimeLocalId("class");
+    if (!in and set.ids.len == 0 and attributes.indexOfStatic(class) == null) return false;
+    // Step 2, the ordered set serializer: the tokens joined by a space.
+    var len: usize = 0;
+    for (set.ids, 0..) |each, i| {
+        if (!in and i == at) continue;
+        len = join(buffer, len, set.table.?.bytesOf(each)) orelse return error.AskGeneric;
+    }
+    if (in and at == null) len = join(buffer, len, token.bytes()) orelse return error.AskGeneric;
+    const value = attribute_values.intern(scope, buffer[0..len]) catch return error.AskGeneric;
+    dom.element_attributes.setValueDirectly(element, class, value) catch {
+        attribute_values.release(scope, value);
+        return error.AskGeneric;
+    };
+    return in;
+}
+
+/// `token` after the `len` bytes that `buffer` has, behind a space if there are any: how many it has then, or null for no room.
+inline fn join(buffer: *[direct_capacity]u8, len: usize, token: []const u8) ?usize {
+    var at = len;
+    if (at + 1 + token.len > buffer.len) return null;
+    if (at != 0) {
+        buffer[at] = ' ';
+        at += 1;
+    }
+    @memcpy(buffer[at..][0..token.len], token);
+    return at + token.len;
 }
 
 /// Operation: add(tokens...)
@@ -390,9 +474,10 @@ const TokenSet = struct {
     /// `read` for the list of `element`'s attribute.
     fn readElement(self: *TokenSet, internal: *const InternalState, element: *runtime.Instance) !void {
         const data = dom.element_data.of(element) orelse return;
-        const name = (internal.attr_name orelse return).asSlice();
         // The class attribute through its header index (lane nd2 N3).
-        return self.readValue(if (std.mem.eql(u8, name, "class")) data.classId() else (data.findValueId(null, name) orelse .empty), data.scope);
+        if (internal.of_class) return self.readValue(data.classId(), data.scope);
+        const name = (internal.attr_name orelse return).asSlice();
+        return self.readValue(data.findValueId(null, name) orelse .empty, data.scope);
     }
 
     fn readValue(self: *TokenSet, value: attribute_values.ValueId, scope: *runtime.BrowserScope) !void {
@@ -537,6 +622,7 @@ fn setElement(instance: *runtime.Instance, element: ?*runtime.Instance, attr_nam
     const internal = getInternal(instance) orelse return;
     internal.element = element;
     internal.attr_name = attr_name;
+    internal.of_class = if (attr_name) |name| std.mem.eql(u8, name.asSlice(), "class") else false;
     // The set is the element's attribute's from now on.
     if (element != null) {
         attribute_values.release(runtime.BrowserScope.ofInstance(instance), internal.own_value);

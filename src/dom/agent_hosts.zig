@@ -52,6 +52,12 @@ pub fn of(realm: runtime.Context) ?*AgentHost {
     return null;
 }
 
+/// The counter of the stamps things of `realm`'s own agent take (AgentHost.last_stamp); null where `ofOwnAgent` is: nothing
+/// is kept there.
+pub fn stampsOf(realm: runtime.Context) ?*u64 {
+    return &(ofOwnAgent(realm) orelse return null).last_stamp;
+}
+
 /// The host of `realm`'s own agent (`realm.agent`, no principal realm
 /// followed): the host state the adapter cached on the realm when it made
 /// it (runtime.ContextData.host_state) - one load, no lookup, as Blink's

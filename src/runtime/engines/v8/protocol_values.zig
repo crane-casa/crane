@@ -10,12 +10,15 @@
 //! TypeError for the caller to throw.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const engine = @import("engine");
 
 const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
 const conversions = @import("conversions.zig");
 const interface = @import("interface.zig");
+const held_objects = @import("held_objects.zig");
 const realm_entry = @import("realm_entry.zig");
 const value_operations = @import("value_operations.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -309,6 +312,27 @@ pub fn sameValue(realm: Context, a: JSValue, b: JSValue) bool {
     return ffi.v8_Value_StrictEquals(x, y);
 }
 
+/// engine.sameObject: what each handle's slot holds, compared
+/// (v8_layout.sameObject).
+///
+/// Blink (RegisteredEventListener::Matches), WebKit (JSEventListener::
+/// operator==) and Gecko (CallbackObject::operator==) compare a listener's
+/// callback the same way.
+pub fn sameObject(a: JSValue, b: JSValue) bool {
+    const x = support.handleOf(a) orelse return false;
+    const y = support.handleOf(b) orelse return false;
+    const same = ffi.v8_layout.sameObject(x, y);
+    if (comptime builtin.mode == .debug) {
+        const isolate = ffi.v8_Isolate_GetCurrent().?;
+        const answer = ffi.v8_Value_SameObject(isolate, x, y);
+        // -1: a hold the collector or its agent's end emptied, which is no
+        // object, so never the same one.
+        invariant.assert((answer == 1) == same, @src());
+        protocol_agents.countReadPath(isolate, "object_identity_compares");
+    }
+    return same;
+}
+
 /// `sameValue`'s object arm (lane evt657, GitHub #657): for two handles that
 /// both hold objects, whether they hold the same one - SameValue's answer,
 /// since an object is the same value only as itself. One call, on the agent's
@@ -404,7 +428,9 @@ pub fn objectKind(realm: Context, value: JSValue) engine.ObjectKind {
     // internal slot - the predicate Error.isError reads for an API wrapper.
     if (conversions.platformObjectOf(handle)) |instance| {
         if (conversions.isDOMExceptionInstance(instance)) return .@"error";
+        return .other;
     }
+    if (held_objects.isHeld(entered.isolate, handle)) return .platform_object;
     return .other;
 }
 

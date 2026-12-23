@@ -15,10 +15,6 @@ const interfaces = @import("interfaces");
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 
-/// A shadow root chain is a handful deep; the bound only stops a corrupt
-/// tree (a host inside its own shadow tree) from looping.
-const max_shadow_depth: usize = 256;
-
 /// `instance`'s node, or null when it is not a node.
 pub fn nodeOf(instance: *runtime.Instance) ?*NodeBase {
     return instance_bridge.getNodeBase(instance);
@@ -59,40 +55,67 @@ pub fn isClosed(shadow: *NodeBase) bool {
     return mode == ._closed_;
 }
 
-/// DOM: "An object A is a shadow-including inclusive ancestor of an object
-/// B, if and only if A is B or A is a shadow-including ancestor of B", for
-/// `root`, a root: it is B's root, or the root of the host of the shadow
-/// root at the top of each tree B's tree hangs from.
-pub fn isShadowIncludingInclusiveAncestorOf(root: *NodeBase, b: *NodeBase) bool {
-    var current = rootOf(b);
-    var depth: usize = 0;
-    while (depth < max_shadow_depth) : (depth += 1) {
-        if (current == root) return true;
-        if (!isShadowRoot(current)) return false;
-        const host = hostOf(current) orelse return false;
-        current = rootOf(host);
-    }
-    return false;
+/// The host `root` is the shadow root of; null for a root that is none, and
+/// for one whose host is gone.
+fn hostAbove(root: *NodeBase) ?*NodeBase {
+    return if (isShadowRoot(root)) hostOf(root) else null;
+}
+
+/// DOM: a node's shadow-including root - its root, or its root's host's
+/// shadow-including root when that is a shadow root.
+pub fn shadowIncludingRootOf(node: *NodeBase) *NodeBase {
+    var root = rootOf(node);
+    while (hostAbove(root)) |host| root = rootOf(host);
+    return root;
+}
+
+/// How many trees `root`'s tree is in: 0 for a document's.
+fn treesAround(root: *NodeBase) usize {
+    var trees: usize = 0;
+    var at = root;
+    while (hostAbove(at)) |host| : (trees += 1) at = rootOf(host);
+    return trees;
 }
 
 /// DOM "retarget A against B" on nodes: `a` a node, `b` a node or null for an
-/// object that is not one. Repeat: if A's root is not a shadow root, or B is
-/// a node and A's root is a shadow-including inclusive ancestor of B, return
-/// A; otherwise set A to A's root's host.
+/// object that is not one. "Repeat: if one of the following is true - A's root
+/// is not a shadow root; B is a node and A's root is a shadow-including
+/// inclusive ancestor of B - then return A; set A to A's root's host."
+///
+/// A tree is a shadow-including ancestor of B when it is one of the trees B is
+/// in, and that one is in as many trees as it is itself. So the answer is
+/// found by going up from both, the deeper one first, to the first tree they
+/// share: each tree is climbed twice at most. Asking for each of A's trees
+/// whether B is in it climbed B's every time, the square of how many shadow
+/// trees a page puts in one another, for each step of an event's path.
 pub fn retargetNode(a_given: *NodeBase, b: ?*NodeBase) *NodeBase {
     var a = a_given;
-    var depth: usize = 0;
-    while (depth < max_shadow_depth) : (depth += 1) {
-        // Step 1: "If one of the following is true - A's root is not a
-        // shadow root; B is a node and A's root is a shadow-including
-        // inclusive ancestor of B - then return A."
-        const root = rootOf(a);
-        if (!isShadowRoot(root)) return a;
-        if (b) |target| {
-            if (isShadowIncludingInclusiveAncestorOf(root, target)) return a;
+    var a_root = rootOf(a);
+    // Nearly every node's.
+    if (!isShadowRoot(a_root)) return a;
+    const target = b orelse {
+        while (hostAbove(a_root)) |host| {
+            a = host;
+            a_root = rootOf(a);
         }
-        // Step 2: "Set A to A's root's host."
-        a = hostOf(root) orelse return a;
+        return a;
+    };
+    var b_root = rootOf(target);
+    if (a_root == b_root) return a;
+    var a_trees = treesAround(a_root);
+    var b_trees = treesAround(b_root);
+    while (b_trees > a_trees) : (b_trees -= 1) b_root = rootOf(hostAbove(b_root).?);
+    // A tree in none is the end of the way up, and is asked nothing: its root
+    // is not looked for.
+    while (a_trees > 0) : (a_trees -= 1) {
+        if (a_trees == b_trees) {
+            if (a_root == b_root) break;
+            const host = hostAbove(b_root).?;
+            if (b_trees > 1) b_root = rootOf(host);
+            b_trees -= 1;
+        }
+        a = hostAbove(a_root).?;
+        if (a_trees > 1) a_root = rootOf(a);
     }
     return a;
 }

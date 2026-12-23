@@ -177,6 +177,10 @@ pub const HTMLFormControlsCollection = struct {
         return try HTMLFormControlsCollectionImpl.call_namedItem(instance, name);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_namedItem = HTMLFormControlsCollectionImpl.direct_namedItem;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

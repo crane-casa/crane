@@ -222,7 +222,7 @@ pub fn readFile(path: [*:0]const u8, buf: []u8) ?[]u8 {
 
 /// Every name in a directory, each handed to `each`; false when the
 /// directory cannot be opened.
-fn eachEntry(path: [*:0]const u8, context: anytype, comptime each: fn (@TypeOf(context), []const u8) void) bool {
+pub fn eachEntry(path: [*:0]const u8, context: anytype, comptime each: fn (@TypeOf(context), []const u8) void) bool {
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (linux.errno(rc) != .SUCCESS) return false;
     const fd: linux.fd_t = @intCast(rc);

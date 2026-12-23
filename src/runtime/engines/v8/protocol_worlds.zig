@@ -670,7 +670,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
         // rule), so a listener closing over the world does not keep it.
         if (realm_global.retainedStore(realm)) |store| {
             defer ffi.v8_Global_Dispose(store);
-            _ = ffi.v8_Object_WeakenTaggedHandles(store, w.key, retained_key.ptr, retained_key.len);
+            if (isolate) |iso| protocol_agents.weakenHandlesOf(iso, store, w.key, retained_key);
         }
         // The global names the Window no more: a world function script
         // still holds finds no Window, not one the main realm freed.
@@ -754,7 +754,8 @@ fn jsNull(isolate: *ffi.Isolate) *ffi.Value {
 /// - a primitive is every world's: kept;
 /// - an object made in the target realm's world: kept;
 /// - a platform object of another world: the target world's wrapper of the
-///   same instance (one object, a wrapper per world);
+///   same instance (one object, a wrapper per world), or - for one with no
+///   instance - a new one there, of the same node (held_objects.zig);
 /// - a promise of another world: the target world's promise for it, settled
 ///   with the value across worlds (`mirrorPromise`: Blink's
 ///   ScriptPromiseProperty keeps a promise per world);
@@ -789,6 +790,10 @@ pub fn acrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context: *ffi.Cont
         if (ffi.v8_Value_IsUndefined(wrapper)) return wrapper;
         return ffi.v8_Global_Clone(wrapper) orelse jsNull(isolate);
     }
+
+    // A platform object with no instance (held_objects.zig): the target
+    // world's own, of the same node.
+    if (try @import("held_objects.zig").inWorld(isolate, @ptrCast(value), context, target_world)) |held| return @ptrCast(held);
 
     // A promise: the target world's own promise for it (`mirrorPromise`) -
     // a structured clone cannot carry one.

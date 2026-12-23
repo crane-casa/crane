@@ -380,7 +380,12 @@ pub const DeferredTeardown = struct {
     /// memory used longest ago. The work is the same, and the script that dropped
     /// the trees pays for it, as in WebKit, which frees a tree inside the removal
     /// that drops its last reference (ContainerNode::removeDetachedChildren). A tree
-    /// larger than the cache gains nothing so: it waits as before.
+    /// larger than the cache gains nothing so: it waits as before. And so does one
+    /// whose nodes take their whole destruction chains (`Steps.at_return`): shadow
+    /// hosts and slots cost 4,000 instructions a node, which no memory still in the
+    /// cache gives back, and idle time takes them for nothing. A hundred thousand of
+    /// them, dead since one collection, were 420 M instructions of the script that
+    /// ran next (perf_bench dom.slot-assignment, 1.195).
     pub const small_floor: usize = 64 * 1024;
     pub const small_tree: usize = 512 * 1024;
     /// What one safe point spends on small trees at most, in frees of a plain
@@ -417,6 +422,10 @@ pub const DeferredTeardown = struct {
         /// wrapper alone held, freed at the safe point that let the wrapper's
         /// reference go (dom.refcount_teardown.releaseDead).
         freed_lone: u64 = 0,
+        /// Of those, the ones freed in one loop as the same element of the
+        /// same name as the one before them (dom.plain_teardown.Slice.
+        /// freeAlike).
+        freed_alike: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).
         freed_plain: u64 = 0,
@@ -773,6 +782,10 @@ pub const DeferredTeardown = struct {
         /// Free at most `budget` nodes of `item` (at least one unless done);
         /// re-check first that it is still the queue's to free.
         run: *const fn (item: *Item, budget: usize) Progress,
+        /// Whether a small tree of these steps goes at the next return to script
+        /// (`small_tree`): its nodes' frees cost what a plain node's does. Any other
+        /// waits for its slices, as a large one.
+        at_return: bool = true,
     };
 
     pub fn init(allocator: std.mem.Allocator) DeferredTeardown {
@@ -872,10 +885,17 @@ pub const DeferredTeardown = struct {
     /// and paid its prologue with nothing owed; measured, lane v8up b6c.)
     pub inline fn leaveAlgorithmToScript(self: *DeferredTeardown) void {
         self.algorithm_depth -|= 1;
+        self.returnToScript();
+    }
+
+    /// A binding returns to script that entered no algorithm (the adapter's
+    /// direct writers): the exit of any other, but for the depth, which is
+    /// script's own already.
+    pub inline fn returnToScript(self: *DeferredTeardown) void {
         if (self.owed.any()) self.leaveOwing();
     }
 
-    /// `leaveAlgorithmToScript` with something owed.
+    /// `returnToScript` with something owed.
     noinline fn leaveOwing(self: *DeferredTeardown) void {
         if (self.algorithm_depth == 0) {
             self.runOwed();
@@ -886,6 +906,38 @@ pub const DeferredTeardown = struct {
             // left.
             if (self.owed.report) self.runReportInCallback();
         }
+    }
+
+    /// Whether a binding that returned to script where it is now would run
+    /// something owed (`leaveAlgorithmToScript`, which finds the depth as it
+    /// is here): asked, once, by a call that is no bracket of its own, which
+    /// then either leaves the return to one that is, or is itself the return
+    /// this one passes.
+    ///
+    /// Never true for long: what is owed runs at the next bracketed return.
+    /// Finalizers alone stay owed while more wait than one slice runs, and
+    /// between two slices no return runs any (`finalizer_skip`): each lets
+    /// that many pass, and this counts as one of them.
+    pub inline fn owesHere(self: *DeferredTeardown) bool {
+        return self.owed.any() and self.runsHere();
+    }
+
+    /// What `leaveOwing` would do, asked.
+    noinline fn runsHere(self: *DeferredTeardown) bool {
+        const owed = self.owed;
+        if (self.algorithm_depth == 0) {
+            if (self.slicing) return false;
+            if (owed.relief or owed.drain or owed.report or owed.whole) return true;
+            if (!owed.finalizers) return false;
+        } else {
+            if (self.algorithm_depth != self.callback.depth) return false;
+            if (owed.relief or owed.report) return true;
+            if (!owed.fresh) return false;
+        }
+        // The pacing of `runFinalizers` and `runFresh`.
+        if (self.finalizer_skip == 0 or owed.batch) return true;
+        self.finalizer_skip -= 1;
+        return false;
     }
 
     /// A callback returns to the native algorithm that invoked it: nothing
@@ -1118,10 +1170,10 @@ pub const DeferredTeardown = struct {
         return self.small_waiting > small_floor;
     }
 
-    /// Whether what is left of `item`'s tree is a small one: measured, and at
-    /// most `small_tree`.
+    /// Whether what is left of `item`'s tree is a small one: measured, at most
+    /// `small_tree`, and cheap to free (`Steps.at_return`).
     fn isSmall(item: *const Item) bool {
-        return item.dying != 0 and item.dying <= small_tree;
+        return item.dying != 0 and item.dying <= small_tree and item.steps.at_return;
     }
 
     /// Past a memory bound: `high_water` queued nodes, or the byte bound.
@@ -1438,7 +1490,7 @@ pub const DeferredTeardown = struct {
     pub fn withdraw(self: *DeferredTeardown, instance: *const Instance, generation: u64, steps: *const Steps) bool {
         var at = self.head;
         while (at) |item| : (at = item.next) {
-            if (item.instance != instance or item.generation != generation or item.steps != steps) continue;
+            if (item.instance != instance or item.generation != generation or item.steps.run != steps.run) continue;
             self.unlink(item);
             self.finish(item);
             return true;

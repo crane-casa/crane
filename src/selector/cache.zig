@@ -88,11 +88,11 @@ pub const SelectorQueryCache = struct {
     /// (`evictSmallest`).
     by_hash: std.ArrayListUnmanaged(*Entry) = .empty,
     /// What a caller that keeps an entry beside its text checks before it
-    /// reads the entry again (dom.CallText.Known): no other cache of the
+    /// reads the entry again (dom.CallText): no other cache of the
     /// Browser ever has this number, and the cache draws a new one when it
-    /// frees an entry. 0, the stamp of none, with no `stamps` to draw from:
+    /// frees an entry. `no_stamp`, which no text has, with no `stamps` to draw from:
     /// nobody may keep an entry then.
-    stamp: u64 = 0,
+    stamp: u64 = no_stamp,
     stamps: ?*Stamps = null,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
@@ -149,21 +149,14 @@ pub const SelectorQueryCache = struct {
         max_probe: usize = 0,
     };
 
-    /// The stamps of a Browser's caches (`stamp`), each given once.
-    pub const Stamps = struct {
-        // atomic: documents of one Browser are made on its window agent's thread, but a supplement is any thread's to ask (runtime.BrowserScope)
-        last: std.atomic.Value(u64) = .init(0),
+    /// The last stamp an agent gave (dom.agent_hosts.stampsOf): this module knows no agent.
+    pub const Stamps = u64;
+    pub const no_stamp: u64 = std.math.maxInt(u64);
 
-        pub fn init(_: Allocator) Stamps {
-            return .{};
-        }
-
-        pub fn deinit(_: *Stamps) void {}
-
-        fn draw(self: *Stamps) u64 {
-            return self.last.fetchAdd(1, .monotonic) + 1;
-        }
-    };
+    fn draw(stamps: *Stamps) u64 {
+        stamps.* += 1;
+        return stamps.*;
+    }
 
     pub fn init(allocator: Allocator) SelectorQueryCache {
         return .{ .allocator = allocator };
@@ -171,8 +164,8 @@ pub const SelectorQueryCache = struct {
 
     /// `init` for a cache whose callers may keep an entry beside its text,
     /// checked by `stamp`. `stamps` outlives the cache's queries.
-    pub fn initStamped(allocator: Allocator, stamps: *Stamps) SelectorQueryCache {
-        return .{ .allocator = allocator, .stamps = stamps, .stamp = stamps.draw() };
+    pub fn initStamped(allocator: Allocator, stamps: ?*Stamps) SelectorQueryCache {
+        return .{ .allocator = allocator, .stamps = stamps, .stamp = if (stamps) |own| draw(own) else no_stamp };
     }
 
     pub fn deinit(self: *SelectorQueryCache) void {
@@ -351,7 +344,7 @@ pub const SelectorQueryCache = struct {
     fn removeAt(self: *SelectorQueryCache, i: usize) void {
         const entry = self.slots[i].entry.?;
         if (self.recent == entry) self.recent = null;
-        if (self.stamps) |stamps| self.stamp = stamps.draw();
+        if (self.stamps) |stamps| self.stamp = draw(stamps);
         const mask = self.slots.len - 1;
         self.slots[i] = .{};
         var gap = i;
@@ -532,7 +525,7 @@ pub const QueryPlan = struct {
 
     /// What narrows a query of `list`, this plan's: kept, or worked out into
     /// `in_quirks` for a quirks mode document.
-    pub inline fn narrowingIn(self: *const QueryPlan, quirks: bool, list: *const SelectorList, in_quirks: *Narrowing) *const Narrowing {
+    pub inline fn narrowingIn(self: *QueryPlan, quirks: bool, list: *const SelectorList, in_quirks: *Narrowing) *Narrowing {
         if (!quirks) return &self.narrowing;
         in_quirks.* = .of(list, self.fast, true);
         return in_quirks;
@@ -559,8 +552,10 @@ pub const Narrowing = struct {
     /// The ID of the compound nearest the subject that has one, null in
     /// quirks mode (IDs match ASCII case-insensitively there).
     id: ?[]const u8 = null,
-    /// `id`'s hash, as a std.StringHashMap keys it.
-    id_hash: u64 = 0,
+    /// The number of the attribute value `id` is (dom.attribute_values), as it was found last: a guess its reader checks
+    /// (Table.recall). Written by dom.selector_matching alone, on the thread of the document that keeps the list; 0 for
+    /// none yet.
+    id_value: u32 = 0,
     /// `id` is the subject compound's own.
     id_subject: bool = false,
     /// The combinator right of `id`'s compound is a sibling combinator.
@@ -638,7 +633,6 @@ pub const Narrowing = struct {
             if (out.id_above) out.below_id = .ofCompound(&complex.compound);
             break;
         };
-        if (out.id) |id| out.id_hash = std.hash_map.hashString(id);
         return out;
     }
 

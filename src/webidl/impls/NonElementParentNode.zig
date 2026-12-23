@@ -84,9 +84,9 @@ pub fn call_getElementById(instance: *runtime.Instance, elementId: runtime.DOMSt
 
 /// `getElementById` as a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): what the tree scope's
 /// ID map answers. An ID it has not looked up yet, and a plain DocumentFragment, are call_getElementById's.
-pub fn direct_getElementById(root: *const dom.NodeBase, elementId: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+pub inline fn direct_getElementById(root: *const dom.NodeBase, elementId: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
     // "The empty string is no ID" (DOM 4.9: an element's ID is set only by a value that is not the empty string).
-    if (elementId.bytes.len == 0) return null;
+    if (elementId.len == 0) return null;
     return tree_ordered_map.knownElementById(root, elementId);
 }
 

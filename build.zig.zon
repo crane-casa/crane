@@ -130,11 +130,15 @@
             .hash = "N-V-__8AAIAUxgDw-ekdWkSyn-UlfnooAhAFgfPfuwjTrMp-",
             .lazy = true,
         },
-        // zlib - libcurl's HTTP content decoding (gzip, deflate). Like mbedTLS,
-        // linked into libcurl in place of the curl package's own pin (1.3.1).
+        // zlib - Fetch's gzip and deflate content codings (kit/inflate) and
+        // WebSocket's permessage-deflate (kit/curl). Chromium's, at the commit
+        // of its repository the package names: zlib 1.4 with the same API and
+        // format, whose inflate takes two thirds of zlib 1.3.2's instructions
+        // and half its cycles for a 1 MiB HTML body (GitHub #791). Linked into
+        // libcurl too, in place of the curl package's own pin (1.3.1).
         .zlib = .{
-            .url = "git+https://github.com/allyourcodebase/zlib#d3b5519d3b73616a6bfece0712f080029d2a9244",
-            .hash = "zlib-1.3.2-ZZQ7lc8NAAAHm9MDfplvwoesXvk4tVm6VCsiI8KnIbT0",
+            .url = "git+https://github.com/crane-casa/zlib#9628bb5222ed9220290855ce90ab1a89a8f7f94d",
+            .hash = "zlib-1.4.0-6J53rsHHEQDbOmflAhgPR6ehpubV1HQK3v5jdPcEFjDb",
             .lazy = true,
         },
     },

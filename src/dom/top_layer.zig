@@ -319,7 +319,14 @@ pub const State = struct {
         try self.entries.append(self.allocator, entry);
         self.revision +%= 1;
         entry.element.take(self.owner, node, entry.nodeSlot());
+        markNamed(node);
         return entry;
+    }
+
+    /// `node` is one this state names: from now on its removal asks what there is to end here
+    /// (NodeBase.ChildFacts.designated; dom.node_steps).
+    fn markNamed(node: *runtime.Instance) void {
+        if (@import("instance_bridge.zig").getNodeBase(node)) |base| base.child_facts.designated = true;
     }
 
     pub fn remove(self: *State, id: usize) void {
@@ -342,7 +349,9 @@ pub const State = struct {
     pub fn setPointerdownTarget(self: *State, node: ?*runtime.Instance) void {
         const slot: engine.TracedSlot = .{ .name = "top_layer:pointerdown" };
         self.pointerdown_target.release(self.owner, slot);
-        if (node) |value| self.pointerdown_target.take(self.owner, value, slot);
+        const value = node orelse return;
+        self.pointerdown_target.take(self.owner, value, slot);
+        markNamed(value);
     }
 
     pub fn setHintParent(self: *State, node: ?*runtime.Instance) void {

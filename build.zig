@@ -21,6 +21,7 @@ const kit_build = platform_build.kit;
 
 /// The Zig that builds Crane, std-only and pinned by `zig build test`.
 const zig_toolchain = @import("tools/zig_toolchain.zig");
+const lint_steps = @import("tools/lint_steps.zig");
 const configure_absence = @import("tools/configure_absence.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
@@ -244,6 +245,53 @@ fn checkEveryTestDirectoryIsASuite(b: *std.Build, suite_dirs: []const []const u8
         "build.zig: {d} tests/ director{s} with test files never compiled (listed above): make each a suite with addTestFilesFromDir, or record its hand-made root with recordSuiteDir",
         .{ missing.len, if (missing.len == 1) "y" else "ies" },
     );
+}
+
+/// Fails `lints` when a lint or generated-file check is not under it, or
+/// when `test` runs one beside it (GitHub #744). A lint's own step may take
+/// arguments (`-- --update`), so it runs its program apart from the check
+/// `lints` runs: what the two must share is the program. The steps are found
+/// by name (tools/lint_steps.zig), so a lint added later is
+/// held to this without being listed anywhere.
+fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step) void {
+    const gpa = b.allocator;
+    var beside: std.ArrayList(*std.Build.Step) = .empty;
+    for (test_step.dependencies.items) |step| {
+        if (step != lints) beside.append(gpa, step) catch @panic("OOM");
+    }
+    const under = programsRun(gpa, &.{lints});
+    const apart = programsRun(gpa, beside.items);
+    for (b.top_level_steps.keys(), b.top_level_steps.values()) |name, top| {
+        if (!lint_steps.isLintStep(name)) continue;
+        // A step of the lints' own runs, or one whose programs they run.
+        const its = programsRun(gpa, &.{&top.step});
+        const covered = runsStep(lints, &top.step) or (its.count() > 0 and for (its.keys()) |program| {
+            if (!under.contains(program)) break false;
+        } else true);
+        if (!covered) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` does not run what `{s}` runs: make its check a dependency of lints_step where the step is defined", .{name})).step);
+        for (its.keys()) |program| if (apart.contains(program)) {
+            lints.dependOn(&b.addFail(b.fmt("build.zig: `test` runs {s}'s program ({s}) beside `lints`: make the check a dependency of lints_step, not of test_step", .{ name, program.name })).step);
+        };
+    }
+}
+
+/// The programs the Run steps among `steps` run - a named step stands for
+/// its dependencies - but for the launcher, whose runs are test suites. What
+/// a Run needs made first (a snapshot, a list of tests) is not looked at:
+/// other steps need it as well.
+fn programsRun(gpa: std.mem.Allocator, steps: []const *std.Build.Step) std.array_hash_map.Auto(*std.Build.Step.Compile, void) {
+    var programs: std.array_hash_map.Auto(*std.Build.Step.Compile, void) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.appendSlice(gpa, steps) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(gpa, step) catch @panic("OOM")).found_existing) continue;
+        if (step.tag == .top_level) stack.appendSlice(gpa, step.dependencies.items) catch @panic("OOM");
+        const run = step.cast(std.Build.Step.Run) orelse continue;
+        const program = run.producer orelse continue;
+        if (!std.mem.eql(u8, program.name, "test_launcher")) programs.put(gpa, program, {}) catch @panic("OOM");
+    }
+    return programs;
 }
 
 /// Make each of `steps`, the steps that run test suites, fail when
@@ -722,11 +770,11 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
 /// not the imports': every executable `addSuiteRun` was given whose root is
 /// in src/ lists its tests (`test_launcher <exe> --list`, cached with the
 /// executable), and the tool fails on any src/ file whose blocks none lists,
-/// but for tools/src_test_reach_baseline.txt's. Part of `test` where it makes
+/// but for tools/src_test_reach_baseline.txt's. Part of `lints` where `test` makes
 /// every suite (`full`, no -Dtest-file); `check-src-tests` runs it alone, and
 /// `check-src-tests -- --update` lowers the baseline. `not_built`: src/
 /// directories this configuration compiles nothing of.
-fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, full: bool, whole: bool, not_built: []const []const u8) void {
+fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, lints_step: *std.Build.Step, full: bool, whole: bool, not_built: []const []const u8) void {
     const module = b.createModule(.{
         .root_source_file = b.path("tools/src_test_reach.zig"),
         // Build-time tool: runs on the host, as codegen does.
@@ -776,7 +824,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     }
     by_hand.addPassthruArgs();
     check_step.dependOn(&by_hand.step);
-    test_step.dependOn(&check.step);
+    lints_step.dependOn(&check.step);
 }
 
 /// The launcher arguments of the member suites of a one-binary executable
@@ -2818,7 +2866,7 @@ pub fn build(b: *std.Build) void {
     // configuration, whose engine sources are compiled once (GitHub #445).
     // Never the production artifacts' way (wpt_runner, the release crane,
     // gc_bench: checkLinkedC holds every C library they link to their modes).
-    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = .{ .thread_sanitized = sanitize_thread_option, .one_of_many = true } };
+    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = .{ .thread_sanitized = sanitize_thread_option, .one_of_many = true, .live_handle_counts = true } };
 
     // ========================================================================
     // BUILD OPTIONS
@@ -3286,6 +3334,13 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
 
     const test_step = b.step("test", "Run WHATWG spec tests (use -Dspec=<name> to filter)");
+    // Every lint and generated-file check, and no test suite (GitHub #744):
+    // `test` reaches them through this step alone, so what a lane runs in
+    // minutes before a long gate is what the gate runs. Each adds itself
+    // where it is defined; checkLints, at the end of build(), fails the step
+    // when one did not.
+    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-src-tests, check-impls-boundary - and no test suite");
+    test_step.dependOn(lints_step);
     // The storage engines' test executables, compiled and not run (lane
     // prof1, the integrator 2026-11-21 9:03 PM ET: a compile break in a test
     // hides where no step builds it): src/storage, tests/storage,
@@ -5004,7 +5059,7 @@ pub fn build(b: *std.Build) void {
     // The library follows the release crane's one setting for the engine's own
     // header code (GitHub #748; the user, 2026-12-22). It is not optimized at
     // link time: an archive goes to the embedder's linker.
-    engine.link(b, crane_lib_release.root_module, .{ .engine_headers_checked = crane_lib_release_modes.engine_headers_checked });
+    engine.link(b, crane_lib_release.root_module, engineRequest(crane_lib_release_modes));
     platform_build.linkArtifact(crane_lib_release.root_module, target);
     // A C program linking it with any toolchain needs the runtimes Zig's own
     // linker would add (compiler-rt; the UBSan runtime when the C code is
@@ -5343,7 +5398,7 @@ pub fn build(b: *std.Build) void {
     codegen_check_step.dependOn(&codegen_check.step);
     // ~45 s on chat (a full regeneration and a byte compare of ~2,900 files).
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "codegen")) {
-        test_step.dependOn(&codegen_check.step);
+        lints_step.dependOn(&codegen_check.step);
     }
 
     // The Chrome DevTools Protocol types (src/devtools/protocol/), generated
@@ -5374,7 +5429,7 @@ pub fn build(b: *std.Build) void {
     codegen_check_step.dependOn(&devtools_gen_check.step);
     b.step("devtools-protocol", "Regenerate src/devtools/protocol/ from specs/devtools-protocol/ (zig build codegen also does)").dependOn(&run_devtools_gen.step);
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "codegen")) {
-        test_step.dependOn(&devtools_gen_check.step);
+        lints_step.dependOn(&devtools_gen_check.step);
         const devtools_gen_tests = b.addTest(.{ .root_module = devtools_gen_module });
         test_step.dependOn(&addSuiteRun(b, launch, devtools_gen_tests, "tools-devtools_protocol_gen", null).step);
     }
@@ -5559,7 +5614,7 @@ pub fn build(b: *std.Build) void {
     // build_mode.zig `linkTimeOptimization` (addWptRunner reads it too, and
     // checkLinkedC holds both to it).
     crane_release_exe.lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result));
-    engine.link(b, crane_release_exe.root_module, .{ .engine_headers_checked = crane_release_modes.engine_headers_checked });
+    engine.link(b, crane_release_exe.root_module, engineRequest(crane_release_modes));
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
     const install_crane_release = b.addInstallArtifact(crane_release_exe, .{});
@@ -5661,7 +5716,7 @@ pub fn build(b: *std.Build) void {
     lint_workflows.has_side_effects = true;
     lint_workflows.setCwd(b.path("."));
     b.step("lint-workflows", "Fail when a workflow on the self-hosted runner can start from a pull request (tools/release/workflows.zig)").dependOn(&lint_workflows.step);
-    if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "release")) test_step.dependOn(&lint_workflows.step);
+    if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "release")) lints_step.dependOn(&lint_workflows.step);
 
     // The console-parity step: WPT parity through the shipped browser
     // (tools/console_parity.zig) - each test file of a list opened in a
@@ -5900,8 +5955,9 @@ pub fn build(b: *std.Build) void {
     });
 
     // Only this binary pays for the engine's live-handle accounting. It runs
-    // on every handle creation, so a browser should not carry it.
-    engine.link(b, gc_bench_exe.root_module, .{ .handle_accounting = true, .engine_headers_checked = gc_bench_modes.engine_headers_checked });
+    // on every handle creation, so a browser should not carry it. And it reads
+    // the adapter's counts in a release build too.
+    engine.link(b, gc_bench_exe.root_module, .{ .handle_accounting = true, .engine_headers_checked = gc_bench_modes.engine_headers_checked, .for_tests = true });
     // As the runner's: the full C sanitizer, and its runtime bundled for the
     // C libraries a release root links when they are built with the full
     // sanitizer (the shared graph's: -Doptimize's mode; see addWptRunner).
@@ -6545,6 +6601,13 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, test_suites_tests, "tools-test_suites", null).step);
 
+    // tools/lint_steps.zig: which steps `lints` must run (checkLints), std-only.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_steps.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-lint_steps", null).step);
+
     // tools/zig_toolchain.zig: the configure's refusal of every Zig but the
     // pinned 0.17 (the comptime block at the top of this file), std-only.
     const zig_toolchain_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -6672,7 +6735,7 @@ pub fn build(b: *std.Build) void {
     const lint_impls_check = b.addRunArtifact(lint_impls_exe);
     lint_impls_check.has_side_effects = true;
     lint_impls_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_impls_check.step);
+    lints_step.dependOn(&lint_impls_check.step);
     const lint_impls_tests = b.addTest(.{ .root_module = lint_impls_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_impls_tests, "tools-lint_impls", null).step);
 
@@ -6686,7 +6749,7 @@ pub fn build(b: *std.Build) void {
     // fails this step on any other importer, are added once every step and
     // import exists (near the end of build()).
     const impls_boundary_step = b.step("check-impls-boundary", "Check that only the generated layer can import the impls (the compiler rejects any other import)");
-    test_step.dependOn(impls_boundary_step);
+    lints_step.dependOn(impls_boundary_step);
 
     // ========================================================================
     // LINT: the engine boundary, as a ratchet
@@ -6723,7 +6786,7 @@ pub fn build(b: *std.Build) void {
     const lint_engine_check = b.addRunArtifact(lint_engine_exe);
     lint_engine_check.has_side_effects = true;
     lint_engine_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_engine_check.step);
+    lints_step.dependOn(&lint_engine_check.step);
     const lint_engine_tests = b.addTest(.{ .root_module = lint_engine_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_engine_tests, "tools-lint_engine", null).step);
 
@@ -6761,7 +6824,7 @@ pub fn build(b: *std.Build) void {
     const lint_platform_check = b.addRunArtifact(lint_platform_exe);
     lint_platform_check.has_side_effects = true;
     lint_platform_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_platform_check.step);
+    lints_step.dependOn(&lint_platform_check.step);
     const lint_platform_tests = b.addTest(.{ .root_module = lint_platform_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_platform_tests, "tools-lint_platform", null).step);
 
@@ -6813,7 +6876,7 @@ pub fn build(b: *std.Build) void {
     lint_build_check.has_side_effects = true;
     lint_build_check.setCwd(b.path("."));
     lint_build_check.addArgs(&lint_build_words);
-    test_step.dependOn(&lint_build_check.step);
+    lints_step.dependOn(&lint_build_check.step);
     const lint_build_tests = b.addTest(.{ .root_module = lint_build_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_build_tests, "tools-lint_build", null).step);
 
@@ -6821,10 +6884,10 @@ pub fn build(b: *std.Build) void {
     // configure step itself: under any other engine, each option this build's
     // engine adapter declared is one nothing declared, and is refused. Part
     // of this lint's step and of the test step.
-    engine.addOptionOwnershipChecks(b, &.{ lint_build_step, test_step });
+    engine.addOptionOwnershipChecks(b, &.{ lint_build_step, lints_step });
     // The same rule for the options of the platform adapter that answers for
     // the target's OS (platform_build.chooseOs).
-    platform_build.addOptionOwnershipChecks(b, os_side, &.{ lint_build_step, test_step });
+    platform_build.addOptionOwnershipChecks(b, os_side, &.{ lint_build_step, lints_step });
 
     // ========================================================================
     // CHECK: what a test executable is told about the engine depends on no flag
@@ -7001,7 +7064,7 @@ pub fn build(b: *std.Build) void {
     const lint_global_state_check = b.addRunArtifact(lint_global_state_exe);
     lint_global_state_check.has_side_effects = true;
     lint_global_state_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_global_state_check.step);
+    lints_step.dependOn(&lint_global_state_check.step);
 
     // The merge gate (tools/merge_gate.zig, lane mergegate1, 2026-11-28): main
     // runs it before every merge - `zig build merge-gate -- --lane=<l>
@@ -7130,7 +7193,7 @@ pub fn build(b: *std.Build) void {
     const lint_refcount_check = b.addRunArtifact(lint_refcount_exe);
     lint_refcount_check.has_side_effects = true;
     lint_refcount_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_refcount_check.step);
+    lints_step.dependOn(&lint_refcount_check.step);
     const lint_refcount_tests = b.addTest(.{ .root_module = lint_refcount_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_refcount_tests, "tools-lint_refcount", null).step);
 
@@ -7169,7 +7232,7 @@ pub fn build(b: *std.Build) void {
     const lint_tombstones_check = b.addRunArtifact(lint_tombstones_exe);
     lint_tombstones_check.has_side_effects = true;
     lint_tombstones_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_tombstones_check.step);
+    lints_step.dependOn(&lint_tombstones_check.step);
     const lint_tombstones_tests = b.addTest(.{ .root_module = lint_tombstones_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_tombstones_tests, "tools-lint_tombstones", null).step);
 
@@ -7207,7 +7270,7 @@ pub fn build(b: *std.Build) void {
     const lint_traced_edges_check = b.addRunArtifact(lint_traced_edges_exe);
     lint_traced_edges_check.has_side_effects = true;
     lint_traced_edges_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_traced_edges_check.step);
+    lints_step.dependOn(&lint_traced_edges_check.step);
     const lint_traced_edges_tests = b.addTest(.{ .root_module = lint_traced_edges_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_traced_edges_tests, "tools-lint_traced_edges", null).step);
 
@@ -7244,7 +7307,7 @@ pub fn build(b: *std.Build) void {
     const lint_invariants_check = b.addRunArtifact(lint_invariants_exe);
     lint_invariants_check.has_side_effects = true;
     lint_invariants_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_invariants_check.step);
+    lints_step.dependOn(&lint_invariants_check.step);
     const lint_invariants_tests = b.addTest(.{ .root_module = lint_invariants_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_invariants_tests, "tools-lint_invariants", null).step);
 
@@ -7278,7 +7341,7 @@ pub fn build(b: *std.Build) void {
     const lint_test_clocks_check = b.addRunArtifact(lint_test_clocks_exe);
     lint_test_clocks_check.has_side_effects = true;
     lint_test_clocks_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_test_clocks_check.step);
+    lints_step.dependOn(&lint_test_clocks_check.step);
     const lint_test_clocks_tests = b.addTest(.{ .root_module = lint_test_clocks_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_test_clocks_tests, "tools-lint_test_clocks", null).step);
 
@@ -7319,7 +7382,7 @@ pub fn build(b: *std.Build) void {
     const lint_hasdecl_check = b.addRunArtifact(lint_hasdecl_exe);
     lint_hasdecl_check.has_side_effects = true;
     lint_hasdecl_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_hasdecl_check.step);
+    lints_step.dependOn(&lint_hasdecl_check.step);
     const lint_hasdecl_tests = b.addTest(.{ .root_module = lint_hasdecl_module });
     test_step.dependOn(&addSuiteRun(b, launch, lint_hasdecl_tests, "tools-lint_hasdecl", null).step);
 
@@ -7350,7 +7413,7 @@ pub fn build(b: *std.Build) void {
     lint_css.has_side_effects = true;
     lint_css.setCwd(b.path("."));
     lint_css_step.dependOn(&lint_css.step);
-    test_step.dependOn(&lint_css.step);
+    lints_step.dependOn(&lint_css.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_css_module }), "tools-lint_css", null).step);
 
     // ========================================================================
@@ -7375,7 +7438,7 @@ pub fn build(b: *std.Build) void {
     lint_sorts.has_side_effects = true;
     lint_sorts.setCwd(b.path("."));
     lint_sorts_step.dependOn(&lint_sorts.step);
-    test_step.dependOn(&lint_sorts.step);
+    lints_step.dependOn(&lint_sorts.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
 
     // ========================================================================
@@ -7404,7 +7467,7 @@ pub fn build(b: *std.Build) void {
     lint_page_allocator.has_side_effects = true;
     lint_page_allocator.setCwd(b.path("."));
     lint_page_allocator_step.dependOn(&lint_page_allocator.step);
-    test_step.dependOn(&lint_page_allocator.step);
+    lints_step.dependOn(&lint_page_allocator.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_page_allocator_module }), "tools-lint_page_allocator", null).step);
 
     // ========================================================================
@@ -7442,7 +7505,7 @@ pub fn build(b: *std.Build) void {
     const lint_product_names_check = b.addRunArtifact(lint_product_names_exe);
     lint_product_names_check.has_side_effects = true;
     lint_product_names_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_product_names_check.step);
+    lints_step.dependOn(&lint_product_names_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_product_names_module }), "tools-lint_product_names", null).step);
 
     // ========================================================================
@@ -7472,7 +7535,7 @@ pub fn build(b: *std.Build) void {
     lint_callbacks.has_side_effects = true;
     lint_callbacks.setCwd(b.path("."));
     lint_callbacks_step.dependOn(&lint_callbacks.step);
-    test_step.dependOn(&lint_callbacks.step);
+    lints_step.dependOn(&lint_callbacks.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_callbacks_module }), "tools-lint_callback_invocations", null).step);
 
     // ========================================================================
@@ -7503,7 +7566,7 @@ pub fn build(b: *std.Build) void {
     lint_version.setCwd(b.path("."));
     lint_version.addArg("--version=" ++ package_version);
     lint_version_step.dependOn(&lint_version.step);
-    test_step.dependOn(&lint_version.step);
+    lints_step.dependOn(&lint_version.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_version_module }), "tools-lint_version_literals", null).step);
 
     // ========================================================================
@@ -7532,7 +7595,7 @@ pub fn build(b: *std.Build) void {
     lint_held_style.has_side_effects = true;
     lint_held_style.setCwd(b.path("."));
     lint_held_style_step.dependOn(&lint_held_style.step);
-    test_step.dependOn(&lint_held_style.step);
+    lints_step.dependOn(&lint_held_style.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_held_style_module }), "tools-lint_held_style", null).step);
 
     // ========================================================================
@@ -7569,7 +7632,7 @@ pub fn build(b: *std.Build) void {
     const lint_constructors_check = b.addRunArtifact(lint_constructors_exe);
     lint_constructors_check.has_side_effects = true;
     lint_constructors_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_constructors_check.step);
+    lints_step.dependOn(&lint_constructors_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_constructors_module }), "tools-lint_constructors", null).step);
 
     // ========================================================================
@@ -7608,7 +7671,7 @@ pub fn build(b: *std.Build) void {
     const lint_stack_arrays_check = b.addRunArtifact(lint_stack_arrays_exe);
     lint_stack_arrays_check.has_side_effects = true;
     lint_stack_arrays_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_stack_arrays_check.step);
+    lints_step.dependOn(&lint_stack_arrays_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_stack_arrays_module }), "tools-lint_stack_arrays", null).step);
 
     // ========================================================================
@@ -7638,7 +7701,7 @@ pub fn build(b: *std.Build) void {
     const lint_direct_allocator_check = b.addRunArtifact(lint_direct_allocator_exe);
     lint_direct_allocator_check.has_side_effects = true;
     lint_direct_allocator_check.setCwd(b.path("."));
-    test_step.dependOn(&lint_direct_allocator_check.step);
+    lints_step.dependOn(&lint_direct_allocator_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_direct_allocator_module }), "tools-lint_direct_allocator", null).step);
 
     // ========================================================================
@@ -7664,7 +7727,7 @@ pub fn build(b: *std.Build) void {
     lint_pointer_align.has_side_effects = true;
     lint_pointer_align.setCwd(b.path("."));
     lint_pointer_align_step.dependOn(&lint_pointer_align.step);
-    test_step.dependOn(&lint_pointer_align.step);
+    lints_step.dependOn(&lint_pointer_align.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_pointer_align_module }), "tools-lint_pointer_align", null).step);
 
     // ========================================================================
@@ -7684,7 +7747,7 @@ pub fn build(b: *std.Build) void {
     lint_test_inputs.has_side_effects = true;
     lint_test_inputs.setCwd(b.path("."));
     lint_test_inputs_step.dependOn(&lint_test_inputs.step);
-    test_step.dependOn(&lint_test_inputs.step);
+    lints_step.dependOn(&lint_test_inputs.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_test_inputs_module }), "tools-lint_test_inputs", null).step);
 
     // lint-objects-bytes (allocator-hardening design §3.1): raw byte/scalar
@@ -7704,7 +7767,7 @@ pub fn build(b: *std.Build) void {
     lint_objects_bytes.has_side_effects = true;
     lint_objects_bytes.setCwd(b.path("."));
     lint_objects_bytes_step.dependOn(&lint_objects_bytes.step);
-    test_step.dependOn(&lint_objects_bytes.step);
+    lints_step.dependOn(&lint_objects_bytes.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_objects_bytes_module }), "tools-lint_objects_bytes", null).step);
     // The generated tables' tools (`addGeneratedTables`): their own tests.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.reverse_index_tool }), "tools-reverse_index_table", null).step);
@@ -8212,7 +8275,7 @@ pub fn build(b: *std.Build) void {
     // Every src/ test block runs in some test step (tools/src_test_reach.zig):
     // known here, once every suite exists - and only where `test` makes every
     // suite. With -Dcdp=false nothing of src/devtools is compiled.
-    addSrcTestReach(b, launch, test_step, spec_filter == null or std.mem.eql(u8, spec_filter.?, "all"), test_selection.file == null, if (enable_cdp) &.{} else &.{"src/devtools"});
+    addSrcTestReach(b, launch, test_step, lints_step, spec_filter == null or std.mem.eql(u8, spec_filter.?, "all"), test_selection.file == null, if (enable_cdp) &.{} else &.{"src/devtools"});
 
     // Every test executable runs through the launcher; and `test-launch` is
     // the launcher runs `test` makes. Both known here, once every step exists.
@@ -8393,6 +8456,10 @@ pub fn build(b: *std.Build) void {
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
 
+    // Every lint is under `lints`, and `test` runs none of them but there:
+    // read here, once every step exists.
+    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step);
+
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
     checkCrossLinks(b, b.step("check-cross-links", "Fail when a program the release steps reach links an artifact built for another CPU architecture or OS: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release" });
@@ -8456,8 +8523,14 @@ fn sanitizedBuild(name: []const u8, target: std.Build.ResolvedTarget, modes: run
         .target = target,
         .optimize = modes.root,
         .sanitize_c = modes.sanitize_c,
-        .request = .{ .engine_headers_checked = modes.engine_headers_checked },
+        .request = engineRequest(modes),
     };
+}
+
+/// What a build of Crane asks of the engine it links: what its modes say of the
+/// engine adapter's C++.
+fn engineRequest(modes: runner_build_mode.RunnerModes) engine_build.LinkRequest {
+    return .{ .engine_headers_checked = modes.engine_headers_checked, .for_tests = modes.engine_for_tests };
 }
 
 /// Fails the configuration unless each of `builds` is what its modes say
@@ -8714,7 +8787,11 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
             .imports = imports,
         }),
     });
-    ctx.engine.link(b, exe.root_module, .{ .engine_headers_checked = config.modes.engine_headers_checked });
+    // The bug-finding run's handle gate reads the counts of live handles
+    // (tests/wpt_runner/handle_gate.zig); the production run has none, as the console.
+    var request = engineRequest(config.modes);
+    request.live_handle_counts = which == .bug_finding;
+    ctx.engine.link(b, exe.root_module, request);
     // The sanitizer of the engine adapter's C++ (build_mode.zig, RunnerModes.sanitize_c):
     // the production run's is its release mode's own (.trap), as the
     // console's; the bug-finding run's is `.full`, so a failed check names

@@ -68,19 +68,18 @@ fn nodeBaseInsideItsBlock() !void {
     const end = block + instance.vtable.state_size;
     const at = @intFromPtr(node_base);
     if (at < block or at + @sizeOf(dom.NodeBase) > end) {
-        std.debug.print("NodeBase at {x}, the div's State block {x}..{x}\n", .{ at, block, end });
+        std.debug.print("NodeBase at {x}, the div's State {x}..{x}\n", .{ at, block, end });
         return error.NodeBaseOutsideItsBlock;
     }
-    // Reported once: the slot and the block's class, nothing per level.
-    const expected = runtime.SlabAllocator.slot_bytes +
-        runtime.ArenaAllocator.heldBytes(instance.vtable.state_size, instance.vtable.state_align);
+    // Reported once: the block, which its Instance is the first of, nothing per level.
+    const expected = runtime.SlabAllocator.nodeBytes(instance.vtable.state_size, instance.vtable.state_align);
     const delta = page.browser.scope.dom_memory.live - before;
     if (delta != expected) {
-        std.debug.print("a div is reported as {d} B; its slot and block are {d} B\n", .{ delta, expected });
+        std.debug.print("a div is reported as {d} B; its block is {d} B\n", .{ delta, expected });
         return error.NotCountedOnce;
     }
 }
 
-test "a div's NodeBase lies inside its State block, and the engine is told the slot and the block, once" {
+test "a div's NodeBase lies inside its State, and the engine is told the node's one block, once" {
     try onFreshThread(nodeBaseInsideItsBlock);
 }

@@ -40,7 +40,7 @@ pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runti
     const writer = try sw.newWriter(ctx);
     const generation = runtime.SlabAllocator.generationOf(writer);
     errdefer writer.releaseIfUnwrapped(generation);
-    try engine.bindConstructed(writer);
+    _ = try engine.bindConstructed(writer);
     try sw.setUpWriter(writer, stream);
     return writer;
 }

@@ -230,4 +230,69 @@ pub const CSSStyleProperties = struct {
     pub fn setCssPropertyAttribute(instance: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
         return CSSStylePropertiesImpl.setCssPropertyAttribute(instance, index, value);
     }
+
+    /// This interface's members for an object with no native half (codegen
+    /// held_results.zig; engines/v8 held_objects.zig): functions of the
+    /// platform object it is of.
+    pub const held = struct {
+        pub const held_view = true;
+        pub const Meta = CSSStyleProperties.Meta;
+        pub const State = CSSStyleProperties.State;
+        pub const implemented = CSSStyleProperties.implemented;
+        pub const get_cssFloat = CSSStylePropertiesImpl.held_get_cssFloat;
+        pub const set_cssFloat = CSSStylePropertiesImpl.held_set_cssFloat;
+        pub const get_cssText = CSSStyleDeclaration.held.get_cssText;
+        pub const set_cssText = CSSStyleDeclaration.held.set_cssText;
+        pub const get_length = CSSStyleDeclaration.held.get_length;
+        pub const call_item = CSSStyleDeclaration.held.call_item;
+        pub const call_getPropertyValue = CSSStyleDeclaration.held.call_getPropertyValue;
+        pub const call_getPropertyPriority = CSSStyleDeclaration.held.call_getPropertyPriority;
+        pub const call_setProperty = CSSStyleDeclaration.held.call_setProperty;
+        pub const call_removeProperty = CSSStyleDeclaration.held.call_removeProperty;
+        pub const get_parentRule = CSSStyleDeclaration.held.get_parentRule;
+        pub const css_property_attributes = CSSStylePropertiesImpl.css_property_attributes;
+        pub const getCssPropertyAttribute = CSSStylePropertiesImpl.held_getCssPropertyAttribute;
+        pub const setCssPropertyAttribute = CSSStylePropertiesImpl.held_setCssPropertyAttribute;
+
+        /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
+        /// (bit i = argument i; an attribute setter's value is bit 0).
+        pub const legacy_null_to_empty = .{
+            .{ "set_cssFloat", 0b1 },
+        };
+    };
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept = struct {
+        pub const kept_view = true;
+        pub const Meta = CSSStyleProperties.Meta;
+        pub const State = CSSStyleProperties.State;
+        pub const implemented = CSSStyleProperties.implemented;
+        pub const get_cssFloat = CSSStylePropertiesImpl.kept_get_cssFloat;
+        pub const set_cssFloat = runtime.CEReactions.reacting(CSSStylePropertiesImpl.kept_set_cssFloat);
+        pub const get_cssText = CSSStyleDeclaration.kept.get_cssText;
+        pub const set_cssText = CSSStyleDeclaration.kept.set_cssText;
+        pub const get_length = CSSStyleDeclaration.kept.get_length;
+        pub const call_item = CSSStyleDeclaration.kept.call_item;
+        pub const call_getPropertyValue = CSSStyleDeclaration.kept.call_getPropertyValue;
+        pub const call_getPropertyPriority = CSSStyleDeclaration.kept.call_getPropertyPriority;
+        pub const call_setProperty = CSSStyleDeclaration.kept.call_setProperty;
+        pub const call_removeProperty = CSSStyleDeclaration.kept.call_removeProperty;
+        pub const get_parentRule = CSSStyleDeclaration.kept.get_parentRule;
+        pub const css_property_attributes = CSSStylePropertiesImpl.css_property_attributes;
+        pub const getCssPropertyAttribute = CSSStylePropertiesImpl.kept_getCssPropertyAttribute;
+        pub const setCssPropertyAttribute = CSSStylePropertiesImpl.kept_setCssPropertyAttribute;
+
+        /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
+        /// (bit i = argument i; an attribute setter's value is bit 0).
+        pub const legacy_null_to_empty = .{
+            .{ "set_cssFloat", 0b1 },
+        };
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "set_cssFloat",
+        };
+    };
 };

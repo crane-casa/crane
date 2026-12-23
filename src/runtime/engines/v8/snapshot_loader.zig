@@ -169,10 +169,33 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// tree's does). Pinned by tests/v8/wr8_young_generation_test.zig and
 /// tests/wpt/crane/wr11-finalization-registry-live-node.html.
 ///
+/// `--max-valid-polymorphic-map-count=10`: how many shapes of object a property
+/// read may meet and still be compiled for each of them; V8's own number is 4
+/// (15.7.112.43 src/flags/flag-definitions.h, DEFAULT_MAX_POLYMORPHIC_MAP_COUNT),
+/// and past it the read is a call to a builtin that looks the property up in a
+/// table (lane bind621, GitHub #621; [ruling bind621-26]). Every kind of element
+/// is a shape of its own - a <div>, a <span>, an <li>, an <a> - so a walk of a
+/// page's tree is past four at once: over eight kinds of elements `node.nodeType`
+/// was 254 instructions with four and is 162 with ten (123 over <div>s alone; the
+/// release crane, x86-64). A page's own classes gain more: a getter read over
+/// eight classes is 36 instructions in the place of 198. Not more than ten: V8
+/// asks for the shapes one after the other, and a read that meets twenty is as
+/// well served by the table.
+/// - Chrome: the feature V8MaxValidPolymorphicMapCount sets the same ten
+///   (gin/v8_initializer.cc); its default is off, and Chrome's field trial
+///   configuration has it on (Chrome 160.0.8195.19 prints it with
+///   --js-flags=--print-flag-values).
+/// - JavaScriptCore compiles a read for eight shapes (OptionsList.h
+///   maxAccessVariantListSize), SpiderMonkey for six (js/src/jit/ICState.h
+///   MaxOptimizedStubs).
+/// What it costs is code: a read that meets five to ten shapes has a compare for
+/// each. Pinned by its effect, tests/v8/bind621_polymorphic_reads_test.zig.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
+    " --max-valid-polymorphic-map-count=10" ++
     (if (adapter_options.jitless) " --jitless" else "") ++
     memory_pool.flag ++ // -Dv8-memory-pool-timeout-s (memory_pool.zig): empty unless the build gives it
     (if (measurement_v8_flags.len != 0) " " ++ measurement_v8_flags else "");

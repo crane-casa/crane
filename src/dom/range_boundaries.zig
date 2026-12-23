@@ -53,6 +53,11 @@ pub fn of(range: *runtime.Instance) ?Boundaries {
     return null;
 }
 
+/// `node` is where a live range starts or ends from here on (`NodeBase.ChildFacts.range_point`).
+pub inline fn noteContainer(node: *runtime.Instance) void {
+    @import("node_base.zig").ofState(node.state).child_facts.range_point = true;
+}
+
 /// A live range's boundary points as it keeps them. A container is null only
 /// before the range has boundary points.
 pub const LivePoints = struct {
@@ -60,6 +65,8 @@ pub const LivePoints = struct {
     start_offset: u32,
     end_container: ?*runtime.Instance,
     end_offset: u32,
+    /// The range is a Selection's, which is told of each change of these.
+    selected: bool,
 };
 
 /// What a live Range supplies beyond its boundary points: the step

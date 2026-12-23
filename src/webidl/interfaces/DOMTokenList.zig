@@ -278,10 +278,13 @@ pub const DOMTokenList = struct {
         return try DOMTokenListImpl.call_add(instance, tokens);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_length = DOMTokenListImpl.direct_length;
     pub const direct_contains = DOMTokenListImpl.direct_contains;
+    pub const direct_add = DOMTokenListImpl.direct_add;
+    pub const direct_remove = DOMTokenListImpl.direct_remove;
+    pub const direct_toggle = DOMTokenListImpl.direct_toggle;
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

@@ -155,10 +155,10 @@ test "a change step whose script grows the list and removes the attribute leaves
     const override = dom.attribute_change_steps.overrideForTest();
     defer override.restore();
     defer Steps.reset();
-    // The div's own type declares the two (dom.node_steps), as an img's does: a step for a name
-    // that is not static is only a type's (lane ins653 D16).
-    dom.attribute_change_steps.install("div", &Steps.both);
-    const own: dom.node_steps.Steps = .{ .attribute_changed = &Steps.both };
+    // The div's own type declares the two (dom.node_steps), as an animation element's does: a step for a
+    // name that is not static is only a type's that takes every attribute (lane ins653 D16).
+    dom.attribute_change_steps.install("div", .ofEvery(Steps.both));
+    const own: dom.node_steps.Steps = .{ .attribute_changed = .ofEvery(Steps.both) };
     const real = page.div.vtable;
     var vtable = real.*;
     vtable.node_steps = &own;

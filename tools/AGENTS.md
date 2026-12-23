@@ -29,6 +29,13 @@ with one exception, the existing WPT tools (below).
   `tools/update_impl_signatures.py`. Port it to Zig when you next need to change
   it; never add another.
 
+## lints: every lint and generated-file check in one step
+
+`zig build lints` runs what `zig build test` checks beside its suites: each `lint-*`, `codegen-check`,
+`check-src-tests` and `check-impls-boundary`. `test` reaches them through it alone. A new lint's check is a dependency
+of `lints_step` where build.zig defines it (its own tests stay a suite of `test`); a step named `lint-*` that `lints`
+does not run fails `lints` by name (build.zig `checkLints`, tools/lint_steps.zig; GitHub #744).
+
 ## lint-impls: the check of the impls boundary
 
 The rule itself: [src/webidl/AGENTS.md](../src/webidl/AGENTS.md), "The impls boundary".

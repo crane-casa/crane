@@ -7,8 +7,8 @@
 //!   for it visited, at one tree version, as many elements as making it does
 //!   (GitHub #743, [ruling sel667-33]: one rule for names, classes and
 //!   attributes) - one walk of the whole document, several of an ancestor's
-//!   subtrees, many that ended early; a changed tree and an element's own
-//!   query for a name make none. A querySelectorAll that walks for a list it
+//!   subtrees, many that ended early; an element's own query for a name
+//!   makes none. A querySelectorAll that walks for a list it
 //!   paid for collects it as it goes.
 //! - Of a tag list and the subtrees an ancestor compound names (R4), the
 //!   smaller one is read.
@@ -24,6 +24,12 @@ const Stats = dom.query_index.Stats;
 
 fn stats(page: helpers.Page) Stats {
     return dom.tree_ordered_map.queryIndexStats(page.browser.current_context.?.document_instance.?);
+}
+
+/// Lets go of every list, and of what the queries so far paid: a page's
+/// changes let go of none by themselves (GitHub #566, #743).
+fn drop(page: helpers.Page) void {
+    dom.tree_ordered_map.releaseQueryIndex(page.browser.current_context.?.document_instance.?);
 }
 
 fn expectStats(page: helpers.Page, wanted: Stats) !void {
@@ -103,10 +109,12 @@ fn asked() !void {
     try expectAnswer(page, "document.querySelectorAll('li.hot:first-child').length", "2");
     try expectAnswer(page, "document.querySelectorAll('li.hot:first-child').length", "2");
     try expectStats(page, .{ .lists = 3, .nodes = 60, .tag_reads = 6 });
-    // A change drops them all.
+    // A new one is noted on its name's list alone, which the next query reads
+    // with it (tests/dom/sel667_index_follows_test.zig).
     try page.run("document.body.append(document.createElement('li')); 0");
-    try expectAnswer(page, "document.querySelectorAll('li:first-child').length", "10");
-    try expectStats(page, .{});
+    try expectStats(page, .{ .lists = 3, .nodes = 60, .tag_reads = 6, .notes = 1 });
+    try expectAnswer(page, "document.querySelectorAll('li:nth-of-type(1)').length", "11");
+    try expectStats(page, .{ .lists = 3, .nodes = 61, .tag_reads = 7 });
 }
 
 test "a selector whose subject is a tag name alone reads the name's list, collected at the second ask" {
@@ -119,10 +127,8 @@ fn notAsked() !void {
     defer page.close();
     // A query that ends early walked little: it asks for nothing.
     try page.run("for (let i = 0; i < 5; i++) document.querySelector('li:first-child'); 0");
-    // A page that changes between its queries never asks twice.
-    try page.run("for (let i = 0; i < 5; i++) { document.body.className = 'c' + i; document.querySelectorAll('li:first-child'); } 0");
     // An element's own query asks for nothing.
-    try page.run("document.body.className = 'd'; for (let i = 0; i < 5; i++) document.querySelector('ul').querySelectorAll('li:first-child'); 0");
+    try page.run("for (let i = 0; i < 5; i++) document.querySelector('ul').querySelectorAll('li:first-child'); 0");
     // Nor does one of a class, however often: finding a list costs what
     // walking its ten elements does.
     try page.run("for (let i = 0; i < 300; i++) if (document.querySelector('ul').querySelectorAll('.hot').length !== 1) throw new Error('.hot'); 0");
@@ -137,7 +143,7 @@ fn notAsked() !void {
     try expectStats(page, .{ .lists = 2, .nodes = 50 + 120, .tag_reads = 1 });
 }
 
-test "a query that ends early, a changing page and an element's query make no tag list" {
+test "a query that ends early and an element's query make no tag list" {
     try helpers.onFreshThread(notAsked);
 }
 
@@ -154,7 +160,7 @@ fn paidFor() !void {
     }
     // .all is the 121st element: its list comes once a few such queries
     // visited as many as the document has nodes, and the last ones read it.
-    try page.run("document.body.title = 'u'; for (let i = 0; i < 2; i++) document.querySelector('.all'); 0");
+    try page.run("for (let i = 0; i < 2; i++) document.querySelector('.all'); 0");
     try expectStats(page, .{});
     try page.run("for (let i = 0; i < 5; i++) if (document.querySelector('.all').className !== 'all') throw new Error('all'); 0");
     try expectStats(page, .{ .lists = 1, .nodes = 1 });
@@ -167,17 +173,19 @@ fn paidFor() !void {
     // together, or for the one that is asked for first. (querySelector: a
     // querySelectorAll collects its list and needs no making; and with
     // selectors no query asked yet, `endsEarly`.)
-    try page.run("document.body.title = 'w'; for (let i = 0; i < 2; i++) document.querySelectorAll('.hot.item'); 0");
+    drop(page);
+    try page.run("for (let i = 0; i < 2; i++) document.querySelectorAll('.hot.item'); 0");
     try expectStats(page, .{ .lists = 2, .nodes = 10 + 50 });
-    try page.run("document.body.title = 'x'; document.querySelectorAll('.hot.item'); document.querySelector('li.hot'); document.querySelector('li.item'); 0");
+    drop(page);
+    try page.run("document.querySelectorAll('.hot.item'); document.querySelector('li.hot'); document.querySelector('li.item'); 0");
     try expectStats(page, .{ .lists = 1, .nodes = 10 });
     try page.run("document.querySelectorAll('.item'); 0");
     try expectStats(page, .{ .lists = 2, .nodes = 10 + 50 });
     // A shadow tree's queries pay for none of the document's lists, whose
     // elements are not theirs.
+    drop(page);
     try page.run(
         \\{
-        \\  document.body.title = 'v';
         \\  const root = document.querySelector('.side').attachShadow({ mode: 'open' });
         \\  root.innerHTML = '<ul>' + '<li class="hot"><b></b></li>'.repeat(40) + '</ul>';
         \\  for (let i = 0; i < 30; i++) for (const s of ['li:first-child', '.hot', '.hot > b', '[class]']) if (!root.querySelectorAll(s).length || !root.querySelector('ul').querySelectorAll(s).length) throw new Error(s);
@@ -205,23 +213,24 @@ fn atMostTwice() !void {
     const elements = 302;
     // What the queries must pay.
     const nodes = dom.refcount.documentCounts(document).?.referencing_nodes;
-    inline for (.{ 20, 60, 110, 121, 180, 260, 301 }) |place| {
+    inline for (.{ 8, 9, 20, 60, 110, 121, 180, 260, 301 }) |place| {
         // The element at `place` in tree order, 1 the first.
         try page.run(std.fmt.comptimePrint("document.querySelectorAll('.target').forEach((e) => e.classList.remove('target')); document.querySelectorAll('*')[{d} - 1].classList.add('target'); 0", .{place}));
+        drop(page);
         const before = dom.tree_ordered_map.queryStats(document);
         const asks = nodes / place + 3;
-        // The first query after one that ended early (at 60) tries that
+        // The first query after one that ended early (at 8) tries that
         // first, once.
-        const tried: usize = if (place == 110) 64 else 0;
+        const tried: usize = if (place == 9) 8 else 0;
         for (1..asks + 1) |count| {
             try page.run("if (!document.querySelector('.target')) throw new Error('target'); 0");
             const now = dom.tree_ordered_map.queryStats(document);
             const visited = now.visited - before.visited;
             const listed = now.listed - before.listed;
             try std.testing.expect(visited + listed <= 2 * place * count);
-            // Walked until paid, then read; a walk of 64 or fewer pays for
+            // Walked until paid, then read; a walk of 8 or fewer pays for
             // nothing.
-            const walks = if (place <= 64) count else std.math.divCeil(usize, nodes, place) catch unreachable;
+            const walks = if (place <= 8) count else std.math.divCeil(usize, nodes, place) catch unreachable;
             try std.testing.expectEqual(tried + place * @min(count, walks), visited);
             try std.testing.expectEqual(@as(usize, if (count > walks) elements else 0), listed);
         }
@@ -250,6 +259,7 @@ fn endsEarly() !void {
     }.of;
     // The first link is the 116th element; then one stands before the page.
     inline for (.{ "a", "a:first-child", "a[class], a", ".side a, a", ":root a" }) |selector| {
+        drop(page);
         const ask = "if (document.querySelector('" ++ selector ++ "') !== document.getElementsByTagName('a')[0]) throw new Error(`" ++ selector ++ "`); 0";
         var before = count(document);
         try page.run(ask);
@@ -266,14 +276,14 @@ fn endsEarly() !void {
         try page.run("document.body.title = 'e'; 0");
         for (0..3) |_| try page.run(ask);
         try std.testing.expectEqual(Counts{ .visited = before.visited + 4 * early, .first = before.first + 3 }, count(document));
-        // Gone again: one try of 64 elements, then the walk, and no other
+        // Gone again: one try of 8 elements, then the walk, and no other
         // try.
         try page.run("document.querySelector('a').remove(); 0");
         before = count(document);
         try page.run(ask);
         const missed = count(document);
         try std.testing.expectEqual(before.first + 1, missed.first);
-        try std.testing.expect(missed.visited == before.visited + 64 + 116);
+        try std.testing.expect(missed.visited == before.visited + 8 + 116);
         try page.run(ask);
         try std.testing.expectEqual(missed.first, count(document).first);
     }
@@ -292,8 +302,9 @@ fn endsEarly() !void {
     );
     const moved = count(document);
     for (0..3) |_| try page.run("if (document.querySelector('.moved') !== document.body.lastChild) throw new Error('.moved'); 0");
-    try std.testing.expectEqual(Counts{ .visited = moved.visited + 64, .first = moved.first + 1 }, count(document));
-    // An element with no more than those: the try is the whole answer.
+    try std.testing.expectEqual(Counts{ .visited = moved.visited + 8, .first = moved.first + 1 }, count(document));
+    // An element's own query tries 64 of its descendants, and one with no
+    // more than those is answered by the try.
     try page.run("for (let i = 0; i < 3; i++) if (document.querySelector('ul').querySelector('nav')) throw new Error('nav'); 0");
     const before = count(document);
     try page.run("if (document.querySelector('ul').querySelector('nav')) throw new Error('nav'); 0");
@@ -305,21 +316,21 @@ test "a querySelector whose text ended early walks a few elements before it look
     try helpers.onFreshThread(endsEarly);
 }
 
-/// A page that changes between every two querySelectorAlls visits what it
-/// would without lists, and no more: the walk that paid for a list collects
-/// it, by a class or a name, alone or with more to test, whatever stands
-/// left of it.
+/// The second querySelectorAll visits what it would without lists, and no
+/// more: the walk that paid for a list collects it, by a class or a name,
+/// alone or with more to test, whatever stands left of it.
 fn collected() !void {
     if (builtin.mode != .debug) return error.SkipZigTest;
     const page = try open();
     defer page.close();
     const document = page.browser.current_context.?.document_instance.?;
     const elements = 302;
-    inline for (.{ "li", "li:first-child", "ul > li:not(.hot)", ".hot", ".hot:first-child", "ul > .item", ".side a", "ul .item" }, 0..) |selector, i| {
+    inline for (.{ "li", "li:first-child", "ul > li:not(.hot)", ".hot", ".hot:first-child", "ul > .item", ".side a", "ul .item" }) |selector| {
         // An ancestor's class asks for its list as well, which only a walk of
         // the index's own makes.
         const own = comptime !std.mem.eql(u8, selector, ".side a");
-        try page.run(std.fmt.comptimePrint("document.body.title = 'c{d}'; document.querySelectorAll('{s}'); 0", .{ i, selector }));
+        drop(page);
+        try page.run("document.querySelectorAll('" ++ selector ++ "'); 0");
         const before = dom.tree_ordered_map.queryStats(document);
         const first = stats(page);
         try page.run("document.querySelectorAll('" ++ selector ++ "'); 0");
@@ -356,20 +367,23 @@ fn smaller() !void {
     try expectStats(page, .{ .lists = 3, .nodes = 65 + 1 + 1, .root_reads = 2, .tag_reads = 10 });
     // The other way round the shorter list comes too: .side's five links,
     // once queries that read all 65 paid for it.
-    try page.run("document.body.className = 'd'; for (let i = 0; i < 2; i++) document.querySelectorAll('a'); 0");
+    drop(page);
+    try page.run("for (let i = 0; i < 2; i++) document.querySelectorAll('a'); 0");
     inline for (0..9) |_| try expectAnswer(page, "document.querySelectorAll('.side a').length", "5");
     try expectStats(page, .{ .lists = 1, .nodes = 65, .tag_reads = 9 });
     inline for (0..2) |_| try expectAnswer(page, "document.querySelectorAll('.side a').length", "5");
     try expectStats(page, .{ .lists = 2, .nodes = 65 + 1, .tag_reads = 9, .root_reads = 2 });
     // What .all holds was counted as far as the 65 links are many; against
     // the 120 <i> it is counted again.
-    try page.run("document.body.className = 'g'; for (let i = 0; i < 2; i++) for (const s of ['.all', 'a', 'i']) document.querySelectorAll(s); 0");
+    drop(page);
+    try page.run("for (let i = 0; i < 2; i++) for (const s of ['.all', 'a', 'i']) document.querySelectorAll(s); 0");
     try expectStats(page, .{ .lists = 3, .nodes = 1 + 65 + 120 });
     try expectAnswer(page, "document.querySelectorAll('.all a').length", "60");
     try expectAnswer(page, "document.querySelectorAll('.all i').length", "120");
     try expectStats(page, .{ .lists = 3, .nodes = 1 + 65 + 120, .tag_reads = 2 });
     // And it is counted for each value of an attribute: 181 below one, 5
     // below the other.
+    drop(page);
     try page.run("document.querySelector('.all').dataset.k = 'all'; document.querySelector('.side').dataset.k = 'side'; for (let i = 0; i < 2; i++) for (const s of ['[data-k]', 'a']) document.querySelectorAll(s); document.querySelector('[data-k]'); 0");
     try expectStats(page, .{ .lists = 2, .nodes = 2 + 65 });
     try expectAnswer(page, "document.querySelectorAll('[data-k=all] a').length", "60");
@@ -378,7 +392,8 @@ fn smaller() !void {
     // No list of the name yet, but the class's: its subtrees until they
     // visited as many elements as the document has nodes (302 elements and
     // 235 texts, beside its doctype). 181 are under .all: three times.
-    try page.run("document.body.className = 'e'; for (let i = 0; i < 2; i++) document.querySelectorAll('.all'); 0");
+    drop(page);
+    try page.run("for (let i = 0; i < 2; i++) document.querySelectorAll('.all'); 0");
     try expectAnswer(page, "document.querySelectorAll('.all').length + document.querySelectorAll('*').length", "303");
     try expectStats(page, .{ .lists = 1, .nodes = 1 });
     inline for (0..2) |_| try expectAnswer(page, "document.querySelectorAll('.all a').length", "60");
@@ -386,7 +401,8 @@ fn smaller() !void {
     inline for (0..3) |_| try expectAnswer(page, "document.querySelectorAll('.all a').length", "60");
     try expectStats(page, .{ .lists = 2, .nodes = 1 + 65, .root_reads = 3, .tag_reads = 2 });
     // 5 under .side: a page that reads those alone makes no list of 65.
-    try page.run("document.body.className = 'f'; for (let i = 0; i < 2; i++) document.querySelectorAll('.side'); 0");
+    drop(page);
+    try page.run("for (let i = 0; i < 2; i++) document.querySelectorAll('.side'); 0");
     inline for (0..20) |_| try expectAnswer(page, "document.querySelectorAll('.side a').length", "5");
     try expectStats(page, .{ .lists = 1, .nodes = 1, .root_reads = 20 });
 }

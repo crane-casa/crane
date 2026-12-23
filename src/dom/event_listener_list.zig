@@ -321,6 +321,19 @@ pub const Key = struct {
         const id = static_ids.get(bytes, first) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first };
         return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
     }
+
+    /// Whether this is one of `types`, each a listed type: a compare of ids.
+    pub inline fn isOneOf(self: Key, comptime types: []const []const u8) bool {
+        inline for (types) |name| {
+            const bits = comptime listed: {
+                @setEvalBranchQuota(10_000);
+                for (static_types, 0..) |listed_name, i| if (std.mem.eql(u8, listed_name, name)) break :listed (i << 1) | 1;
+                @compileError(name ++ " is not a listed type");
+            };
+            if (self.static_bits == bits) return true;
+        }
+        return false;
+    }
 };
 
 /// A type's first 8 bytes as one little-endian word, zero past its end: two
@@ -371,8 +384,9 @@ pub const max_id = std.math.maxInt(Id);
 /// Whether a listener's callback is a script function of its callback
 /// context's realm: then the function's realm - which DOM inner invoke asks
 /// before every call - is `Listener.context`, with nothing looked up (lane
-/// evt657 round 4, GitHub #657). Found once, before the listener's first
-/// call. It cannot change: the callback is this one object for the
+/// evt657 round 4, GitHub #657). An engine that knows says so as the callback
+/// is kept (engine.keepCallbackInterface: `script_function`); else it is found
+/// once, before the listener's first call. It cannot change: the callback is this one object for the
 /// listener's life (an event handler's new value starts at `unknown`
 /// again), and a function's [[Realm]] and its code are fixed when it is
 /// made (ECMA-262 OrdinaryFunctionCreate).
@@ -417,7 +431,7 @@ pub const Bits = packed struct(u64) {
     /// walk's trace_held_nodes) - not a strong hold. A realm's global and a
     /// lazily made entry keep strong holds (EventTarget's `Kept`).
     traced: bool = false,
-    /// A listener's callback (`kind` listener only).
+    /// A listener's callback, or an event handler's compiled value.
     script: ScriptCallback = .unknown,
 };
 
@@ -442,6 +456,13 @@ pub const Listener = struct {
     /// The callback context (WebIDL 3.2.16, 3.2.19) of `object`'s value.
     context: ?runtime.Context,
     bits: Bits,
+
+    /// Whether an event of type `key` calls it in the capturing pass of its
+    /// path or, `capture` false, in the bubbling one: DOM inner invoke's
+    /// steps 2.1, 2.3 and 2.4. Neither its type nor its capture ever changes.
+    pub inline fn isCalled(self: *const Listener, key: Key, capture: bool) bool {
+        return self.type.matches(key) and self.bits.capture == capture;
+    }
 
     /// The raw uncompiled handler a `raw` event handler keeps.
     pub fn rawHandler(self: Listener) ?*RawHandler {
@@ -725,6 +746,43 @@ pub const List = struct {
         return .{ .limit = items[items.len - 1].bits.id };
     }
 
+    /// What of the clone an event of type `key` calls in one pass of its path
+    /// (`Listener.isCalled`), found before any of it runs: the first listener,
+    /// and a cursor at it whose limit is the last. A listener's type and
+    /// capture never change, so no callback can add one to them - it can only
+    /// remove one the walk has not reached, which `nextCalled` then does not
+    /// find. The scan runs from each end and reads no listener twice.
+    ///
+    /// The browsers clone or walk every listener of the type, both passes'
+    /// (`clone`), and Blink and WebKit choose by the pass inside the loop, as
+    /// Crane did: the published dispatch row's targets have one listener for
+    /// each pass, and each walk came back to the list for the other pass's
+    /// (lane evt657 round 9, GitHub #657).
+    pub fn calls(self: List, key: Key, capture: bool) Calls {
+        const items = self.view();
+        var of_type = false;
+        for (items, 0..) |*item, index| {
+            if (!item.type.matches(key)) continue;
+            of_type = true;
+            if (item.bits.capture != capture) continue;
+            var last = items.len - 1;
+            while (last > index and !items[last].isCalled(key, capture)) last -= 1;
+            return .{
+                .first = item,
+                .of_type = true,
+                .cursor = .{ .index = index + 1, .last = item.bits.id, .limit = items[last].bits.id },
+            };
+        }
+        return .{ .first = null, .of_type = of_type, .cursor = .{ .limit = 0 } };
+    }
+
+    /// The next listener to call of the walk `cursor` is on (`calls`), or
+    /// null for none. Reads the list as it is now, as `next`.
+    pub inline fn nextCalled(self: List, cursor: *Cursor, key: Key, capture: bool) ?*const Listener {
+        while (self.next(cursor)) |listener| if (listener.isCalled(key, capture)) return listener;
+        return null;
+    }
+
     /// The next listener of the clone `cursor` walks, or null at its end.
     /// Reads the list as it is now: the caller may have run script since the
     /// last call. BORROWED: in place, valid until the list next changes - the
@@ -767,9 +825,19 @@ pub const DispatchCounts = struct {
         /// Listeners whose owned type was told apart from the event's by its
         /// length and first word, with no byte compare.
         type_word_rejects: std.atomic.Value(u64) = .init(0),
+        /// Reads of a target's list by a dispatch: at the visit, and after a
+        /// callback.
+        list_reads: std.atomic.Value(u64) = .init(0),
+        /// Listener calls that asked Long Animation Frames for an entry point
+        /// (dom.script_timing.recordTimingInfoForEventListener): none that
+        /// script of the listener's realm made.
+        listener_entry_points: std.atomic.Value(u64) = .init(0),
+        /// Dispatches that asked whether script's own frame keeps the event's
+        /// wrapper (dom.event_dispatch.ActiveDispatch.event_kept).
+        keeper_questions: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads, listener_entry_points, keeper_questions };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};
@@ -817,12 +885,30 @@ pub const Cursor = struct {
     /// The clone's last listener's id.
     limit: Id,
 
+    /// Whether the listener visited last is the clone's last one: nothing is
+    /// left to walk, whatever the list holds now.
+    pub inline fn atEnd(self: Cursor) bool {
+        return self.last == self.limit;
+    }
+
     inline fn visit(self: *Cursor, items: []const Listener, index: usize) *const Listener {
         const listener = &items[index];
         self.index = index + 1;
         self.last = listener.bits.id;
         return listener;
     }
+};
+
+/// What of a target's clone an event calls in one pass (`List.calls`).
+pub const Calls = struct {
+    /// The first listener to call, BORROWED in place until the list next
+    /// changes; null when the pass calls none.
+    first: ?*const Listener,
+    /// Whether the clone holds a listener of the type, whatever its pass:
+    /// inner invoke's `found` (step 2.2), which "invoke" step 11 reads.
+    of_type: bool,
+    /// At `first`; its limit is the last listener to call.
+    cursor: Cursor,
 };
 
 comptime {
@@ -872,6 +958,13 @@ test "a listed type is an id and costs nothing; any other is an owned copy" {
     defer empty.deinit(testing.allocator);
     try testing.expect(empty.matches(Key.of("")));
     try testing.expectEqualStrings("", empty.slice());
+}
+
+test "a key is one of the listed types it is asked about, and of no other" {
+    try testing.expect(Key.of("wheel").isOneOf(&.{ "touchstart", "wheel" }));
+    try testing.expect(!Key.of("click").isOneOf(&.{ "touchstart", "wheel" }));
+    try testing.expect(!Key.of("Wheel").isOneOf(&.{ "touchstart", "wheel" }));
+    try testing.expect(!Key.of("").isOneOf(&.{ "touchstart", "wheel" }));
 }
 
 test "the legacy mixed-case types are listed as they are spelled" {
@@ -1050,6 +1143,45 @@ test "the clone ends when every listener is removed under it, and a list refille
     try testing.expect(list.next(&cursor) == null);
     try list.append(testing.allocator, testListener(8, try EventType.init(testing.allocator, "click")));
     try testing.expect(list.next(&cursor) == null);
+}
+
+test "what a pass calls is found from both ends: the first listener, the last one, and whether any is of the type" {
+    var list: List = .{};
+    defer list.deinit(testing.allocator);
+    const ping = try EventType.init(testing.allocator, "ping");
+    const pong = try EventType.init(testing.allocator, "pong");
+    defer ping.deinit(testing.allocator);
+    defer pong.deinit(testing.allocator);
+    const key: Key = .of("ping");
+    try testing.expectEqual(Calls{ .first = null, .of_type = false, .cursor = .{ .limit = 0 } }, list.calls(key, true));
+    // capture: 1 and 4; bubble: 2 and 5; another type: 3 and 6.
+    for ([_]struct { EventType, bool }{ .{ ping, true }, .{ ping, false }, .{ pong, true }, .{ ping, true }, .{ ping, false }, .{ pong, false } }, 1..) |listener, id| {
+        var added = testListener(@intCast(id), listener[0]);
+        added.bits.capture = listener[1];
+        try list.append(testing.allocator, added);
+    }
+    for ([_]struct { bool, Id, Id }{ .{ true, 1, 4 }, .{ false, 2, 5 } }) |pass| {
+        const found = list.calls(key, pass[0]);
+        var cursor = found.cursor;
+        try testing.expect(found.of_type);
+        try testing.expectEqual(pass[1], found.first.?.bits.id);
+        try testing.expect(!cursor.atEnd());
+        try testing.expectEqual(pass[2], list.nextCalled(&cursor, key, pass[0]).?.bits.id);
+        try testing.expect(cursor.atEnd());
+        try testing.expect(list.nextCalled(&cursor, key, pass[0]) == null);
+    }
+    // Of the type, but none for this pass.
+    _ = list.removeAt(list.indexOfId(4).?);
+    _ = list.removeAt(list.indexOfId(1).?);
+    try testing.expectEqual(Calls{ .first = null, .of_type = true, .cursor = .{ .limit = 0 } }, list.calls(key, true));
+    // The last one to call leaves before the walk reaches it: the walk ends
+    // without it, and does not go on to one added since.
+    const found = list.calls(key, false);
+    var cursor = found.cursor;
+    _ = list.removeAt(list.indexOfId(5).?);
+    try list.append(testing.allocator, testListener(7, ping));
+    try testing.expect(!cursor.atEnd());
+    try testing.expect(list.nextCalled(&cursor, key, false) == null);
 }
 
 test "an event handler's listener keeps its place and id when its value is replaced" {

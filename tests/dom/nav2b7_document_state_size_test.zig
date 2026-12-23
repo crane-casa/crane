@@ -78,12 +78,25 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // array holds one byte per reason, 1,608 -> 1,616 bytes - the same
 // 1,616-byte block (measured on macOS, Debug: the test above passed with
 // it), so no byte more per Document.
-test "Document's state is 1,616 bytes in a safe build (2,168 before its rare data; 1,704 before perf2 b8 kept its [SameObject] children once; 1,672 before the wrapper redesign's P6 listed its parsers on the native stack; 1,680 before lane core1 removed the stylesheet tracker nothing fed; 1,616 before lane keptchild1 dropped the DOMImplementation copy the generated cache already keeps; 1,608 before lane docfree1 counted a document's detached trees; 1,616 before lane small8 replaced a string nothing wrote with the parsed base URL; 1,608 before lane nrr2 added four service worker not restored reasons)" {
+// Lane bind621 (GitHub #621) added the version of what a document's forms hold
+// (refcount.DocumentCounts.forms: a form's controls and names stand while it
+// is the same): 1,616 -> 1,624 bytes. Then three lanes at once, each measured
+// against 1,624: sel667 made a hold of a node two words (dom.node_holds.Hold),
+// 8 bytes less; node650 (GitHub #650) added the pointer to what the document's
+// next elements are made from (dom.prepared_elements), 8 more and
+// bind621 (GitHub #827) linked the live ranges, the node iterators and the
+// media query lists to one another, 16 less.
+//
+// The pin has one line of its own, and what moved it is told above, not in
+// the test's name: two lanes that move it meet in that line alone.
+const pinned = 1608;
+
+test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;
     if (!std.debug.runtime_safety) return;
-    if (@sizeOf(T) != 1616) {
+    if (@sizeOf(T) != pinned) {
         printLayout(T);
-        std.debug.print("Document's state: {d} bytes, pinned 1616\n", .{@sizeOf(T)});
+        std.debug.print("Document's state: {d} bytes, pinned {d}\n", .{ @sizeOf(T), pinned });
         return error.SizePinMoved;
     }
 }

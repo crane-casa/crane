@@ -184,8 +184,8 @@ pub const NodeList = struct {
         return try NodeListImpl.call_item(instance, index);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_length = NodeListImpl.direct_length;
     pub const direct_item = NodeListImpl.direct_item;
 

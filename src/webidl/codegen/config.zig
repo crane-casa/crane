@@ -19,6 +19,12 @@ pub const CodegenConfig = struct {
     member_overrides: []const overrides_mod.Override = &overrides_mod.table,
     member_removals: []const removals_mod.Removal = &removals_mod.table,
 
+    /// Whether the sources given are all there are (pipeline.isEverySource,
+    /// asked by `processSources`): what a hand-written table names and the
+    /// model has not is stale then, and is of a source not given otherwise
+    /// (held_results.zig).
+    every_source: bool = false,
+
     /// Root destination directory for all generated code
     /// All subdirectories will be created under this root
     dest_root: ?[]const u8 = null,

@@ -447,7 +447,8 @@ fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const
 const unchecked_headers = "src/runtime/engines/v8/build/unchecked_headers.txt";
 
 /// The flags `request` adds to a compile of the adapter's C++:
-///   - `handle_accounting`: the live-handle counters;
+///   - `handle_accounting`: the live-handle counters, and `live_handle_counts`
+///     the two of them the tests read;
 ///   - `engine_headers_checked` false: clang puts no undefined-behaviour
 ///     check into a function that V8's own headers define (`unchecked_headers`).
 ///     clang decides it per function, by the file that defines the function,
@@ -458,11 +459,15 @@ const unchecked_headers = "src/runtime/engines/v8/build/unchecked_headers.txt";
 ///     lost its checks with them.) The path is relative to Crane's root, where
 ///     `zig build` runs for every build that asks: from another directory
 ///     clang stops at the missing file, never without the list. clang writes
-///     the list into the dependency file, so a change to it compiles again.
+///     the list into the dependency file, so a change to it compiles again;
+///   - `for_tests`: CRANE_FOR_TESTS, the counts that only a test or gc_bench
+///     reads (v8_wrapper.cpp says which, where it defines the default).
 fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []const u8 {
     var flags: std.ArrayList([]const u8) = .empty;
     if (request.handle_accounting) flags.append(b.allocator, "-DCRANE_TRACK_GLOBALS=1") catch @panic("OOM");
+    if (request.live_handle_counts) flags.append(b.allocator, "-DCRANE_COUNT_LIVE_HANDLES=1") catch @panic("OOM");
     if (!request.engine_headers_checked) flags.append(b.allocator, "-fsanitize-ignorelist=" ++ unchecked_headers) catch @panic("OOM");
+    if (request.for_tests) flags.append(b.allocator, "-DCRANE_FOR_TESTS=1") catch @panic("OOM");
     return flags.items;
 }
 
@@ -492,8 +497,13 @@ fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []cons
 ///   - `request.handle_accounting`: the wrapper counts live Global<T> handles
 ///     (-DCRANE_TRACK_GLOBALS=1). It runs on every handle creation, so only
 ///     the binary that reports the count pays for it, never a browser;
+///   - `request.live_handle_counts`: only those of objects and contexts
+///     (-DCRANE_COUNT_LIVE_HANDLES=1), for the same reason;
 ///   - `request.engine_headers_checked` false: V8's header code compiled into
 ///     the wrapper carries no C sanitizer check (`requestFlags`);
+///   - `request.for_tests`: the wrapper keeps the counts that only a test or
+///     gc_bench reads (-DCRANE_FOR_TESTS=1; `requestFlags`), which Crane as it
+///     ships does not;
 ///   - `request.link` false: the wrapper is compiled and nothing is linked -
 ///     no V8 archive, no system library is read;
 ///   - `request.one_of_many` (the test executables): the wrapper is compiled

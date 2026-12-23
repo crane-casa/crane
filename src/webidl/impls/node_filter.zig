@@ -27,7 +27,7 @@ const Filter = struct {
 pub fn store(allocator: std.mem.Allocator, owner: *runtime.Instance, given: ?runtime.BorrowedCallbackInterface) error{OutOfMemory}!?*anyopaque {
     const converted = given orelse return null;
     const filter = try allocator.create(Filter);
-    filter.* = .{ .callback = converted.keepTraced(), .allocator = allocator };
+    filter.* = .{ .callback = converted.keepTraced().callback, .allocator = allocator };
     // A registration that cannot be recorded would leave the filter traced by
     // nothing until the traverser is wrapped: the store fails instead.
     engine.noteUnwrappedTracedOwner(owner) catch {

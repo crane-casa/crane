@@ -36,6 +36,11 @@ const rare_data = dom.node_rare_data;
 /// declarations are the element's inline block (dom.style), not the
 /// object's, so they survive the object's wrapper being collected.
 ///
+/// The page's object is not made here where the engine can keep it with no
+/// instance, in the rare data's `style_object` (codegen's held_results.zig,
+/// "Kept objects"; GitHub #764): this answers an isolated world, and every
+/// reader in an engine that cannot.
+///
 /// Where the object is kept is the element family's, and differs only in
 /// storage (codegen/writer.zig `impl_kept_same_object` and
 /// `element_rare_caches`): an HTML element keeps it in its rare data's

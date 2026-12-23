@@ -114,12 +114,14 @@ test "the rare data keeps no prefix: it is the name record's" {
     try testing.expect(!@hasField(dom.node_rare_data.Field, "prefix"));
 }
 
-test "a name record is 88 bytes, its count (batch 1-fix) in what was padding" {
-    // Five slices (80), the namespace byte and the static flag (2), and a
-    // u32 count of the elements that name it (plan-v2 B2): 86, aligned 88.
+test "a name record is 96 bytes: its slices, its count and what the name says, a byte for each" {
+    // Five slices (80), a u32 count of the elements that name it (plan-v2 B2), and five bytes: the
+    // namespace, the static flag, what the name says to the style invalidation, to the tree scope's
+    // maps and to the forms: 89, aligned 96. Each is a byte read and compared for nearly every change
+    // of the tree, and the records are one a name: packed in fewer they would save a kilobyte a process.
     const ElementName = dom.element_name.ElementName;
     try testing.expect(@hasField(ElementName, "references"));
-    try expectSize(ElementName, 88);
+    try expectSize(ElementName, 96);
 }
 
 // Element's InternalState: 136 at main b1bd4eae568, less ElementData's 48: 88
@@ -515,8 +517,8 @@ test "a name record never takes a freed node block" {
     try page.open();
     defer page.close();
 
-    // Two divs' blocks go back to the state arena, and the divs made next take
-    // them (the premise: the arena reuses them) - once the blocks its bucket
+    // Two divs' blocks go back to the heap, and the divs made next take
+    // them (the premise: the heap reuses them) - once the blocks its bucket
     // had claimed are given back, and the free ones before them taken: divs
     // are made until both blocks have come, at most as many as the bucket has
     // blocks. The others stay for the rest of the test, so that the two are
@@ -524,9 +526,10 @@ test "a name record never takes a freed node block" {
     const heap = try page.scope.heapEngine();
     const first = try page.element("div");
     const second = try page.element("div");
-    const blocks = [2]usize{ @intFromPtr(first.state), @intFromPtr(second.state) };
-    const block_bytes = first.vtable.state_size;
-    const kind = heap.nodeKindOf(first.state).?;
+    // A node's block starts with its Instance, its State behind it.
+    const blocks = [2]usize{ @intFromPtr(first), @intFromPtr(second) };
+    const block_bytes = runtime.SlabAllocator.nodeBytes(first.vtable.state_size, first.vtable.state_align);
+    const kind = heap.nodeKindOf(first).?;
     dom.node_creation.destroyUninserted(first);
     dom.node_creation.destroyUninserted(second);
     heap.returnClaims();
@@ -539,7 +542,7 @@ test "a name record never takes a freed node block" {
     }
     for (0..heap.bucketSpans(.{ .node = kind }, block_bytes, 16) * (runtime.heap.span_bytes / block_bytes)) |_| {
         const div = try page.element("div");
-        if (std.mem.indexOfScalar(usize, &blocks, @intFromPtr(div.state)) != null) {
+        if (std.mem.indexOfScalar(usize, &blocks, @intFromPtr(div)) != null) {
             again[found] = div;
             found += 1;
             if (found == again.len) break;
@@ -552,18 +555,19 @@ test "a name record never takes a freed node block" {
     for (again) |div| dom.node_creation.destroyUninserted(div);
     heap.returnClaims();
     // An element whose record is the size of a div's block (the record, its
-    // local name and that name's uppercase: 264 bytes, the div's 272-byte
-    // class) - page-chosen bytes. Its own block takes one freed div block;
-    // its record never takes the other: records are not the state arena's
-    // (node-memory-architecture.md 3.2: a block whose bytes the page
-    // controls is never a former node block; appendix-nd2.md F3).
-    var name: [88]u8 = undefined;
+    // local name and that name's uppercase) - page-chosen bytes. Its own
+    // block takes one freed div block; its record never takes the other:
+    // records are not the node heap's (node-memory-architecture.md 3.2: a
+    // block whose bytes the page controls is never a former node block;
+    // appendix-nd2.md F3).
+    var name: [256]u8 = undefined;
+    const name_bytes = (block_bytes - @sizeOf(dom.element_data.ElementName)) / 2;
     @memcpy(name[0..2], "x-");
-    @memset(name[2..], 'a');
-    const el = try page.element(&name);
+    @memset(name[2..name_bytes], 'a');
+    const el = try page.element(name[0..name_bytes]);
     defer dom.node_creation.destroyUninserted(el);
     const record = @intFromPtr(dom.element_data.of(el).?.name);
-    for (blocks) |block| try testing.expect(record < block or record >= block + 272);
+    for (blocks) |block| try testing.expect(record < block or record >= block + block_bytes);
 }
 
 test "only an HTML record keeps an uppercase copy: nothing else reads one" {

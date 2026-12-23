@@ -70,10 +70,9 @@ pub const ArenaAllocator = struct {
         return scope.heapEngine() catch return error.OutOfMemory;
     }
 
-    /// The bytes a state of `size`/`alignment` holds once made: its class's
-    /// block, or its run of spans. What a Browser's DOM memory counts for a
-    /// node's state (dom.instance_bridge.storageBytes); unchanged by the
-    /// move to the heap (the arena's classes are the heap's).
+    /// The bytes a block of `size`/`alignment` holds once made: its class's,
+    /// or its run of spans. (A node's State is inside its node's block:
+    /// SlabAllocator.nodeBytes.)
     pub inline fn heldBytes(size: usize, alignment: usize) usize {
         if (size == 0) return 0;
         return heap.classes.blockBytesOf(size, alignment) orelse largeHeldBytes(size, alignment);
@@ -114,7 +113,12 @@ pub const ArenaAllocator = struct {
     /// InstanceRegistry.createIn) relies on the zero.
     ///
     ///   const state = try runtime.arenaOf(instance).create(FullState);
+    ///
+    /// A record lives past the call that makes it, so it cannot keep a callback
+    /// the binding lent for one: that does not compile (`keep` gives the value
+    /// a record keeps).
     pub fn create(self: *ArenaAllocator, comptime T: type) !*T {
+        comptime if (@import("engine_types.zig").holdsBorrowedCallback(T)) @compileError(@typeName(T) ++ " keeps a callback the binding lent for one call: keep a CallbackFunction, a CallbackInterface or a TracedCallback (BorrowedCallbackFunction.keep)");
         if (@sizeOf(T) == 0) return @ptrFromInt(@alignOf(T));
         const e = try self.engine();
         const target = comptime targetOf(T);
@@ -173,13 +177,15 @@ pub const ArenaAllocator = struct {
         const e = scope.existingHeapEngine() orelse return .{};
         const s = e.stats();
         const slots = e.instanceCounts();
+        // What is not State: the slots of the objects that are no nodes, and the head of each node's block.
         const slot_request = heap.instance_fill_bytes;
+        const head = heap.node_head_bytes;
         return .{
-            .total_allocations = s.node.total_allocations + s.objects.total_allocations - slots.issued,
-            .total_bytes_allocated = s.node.total_requested_bytes + s.objects.total_requested_bytes - slots.issued * slot_request,
-            .bytes_in_use = s.node.requested_bytes + s.objects.requested_bytes -| slots.live * slot_request,
+            .total_allocations = s.node.total_allocations + s.objects.total_allocations - slots.slots_issued,
+            .total_bytes_allocated = s.node.total_requested_bytes - s.node.total_allocations * head + s.objects.total_requested_bytes - slots.slots_issued * slot_request,
+            .bytes_in_use = (s.node.requested_bytes -| s.node.live_blocks * head) + s.objects.requested_bytes -| slots.slots_live * slot_request,
             .total_recycled = s.node.total_reissued + s.objects.total_reissued,
-            .live_blocks = s.node.live_blocks + s.objects.live_blocks - slots.live,
+            .live_blocks = s.node.live_blocks + s.objects.live_blocks - slots.slots_live,
         };
     }
 

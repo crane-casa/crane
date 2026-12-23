@@ -215,6 +215,11 @@ pub const EventTarget = struct {
         return try EventTargetImpl.call_addEventListener(instance, @"type", callback, options);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_addEventListener = EventTargetImpl.direct_addEventListener;
+    pub const direct_removeEventListener = EventTargetImpl.direct_removeEventListener;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

@@ -17,6 +17,7 @@
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
 CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)
 CRANE_V8_FRAME(return_value_index, 6, kReturnValueIndex)
+CRANE_V8_FRAME(context_index, 7, kContextIndex)
 CRANE_V8_FRAME(receiver_index, 9, kReceiverIndex)
 CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
 
@@ -76,6 +77,13 @@ CRANE_V8_LAYOUT(cpp_heap_pointer_tag_shift, 1, internal::kCppHeapPointerTagShift
 CRANE_V8_LAYOUT(cpp_heap_pointer_payload_shift, 16, internal::kCppHeapPointerPayloadShift)
 CRANE_V8_LAYOUT(cpp_heap_pointer_handle_size, 4, sizeof(internal::CppHeapPointerHandle))
 
+// v8-internal.h, Internals: an API object's internal fields (Object::GetInternalField), and the first byte of its map's
+// sizes, before the instance type: how many words its objects take. No header names that byte; every build with Debug
+// modules compares what is read of it with Object::InternalFieldCount (v8_Debug_HeldSlot; held_objects.zig).
+CRANE_V8_LAYOUT(map_object_words_offset, 4, internal::Internals::kMapInstanceTypeOffset - internal::kApiInt32Size)
+CRANE_V8_LAYOUT(internal_fields_offset, 16, internal::Internals::kJSAPIObjectWithEmbedderSlotsHeaderSize)
+CRANE_V8_LAYOUT(internal_field_size, 8, internal::Internals::kEmbedderDataSlotSize)
+
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
 CRANE_V8_LAYOUT(node_anchor_slot_offset, 8, kNodeAnchorSlotOffset)
@@ -87,5 +95,6 @@ CRANE_V8_LAYOUT(platform_anchor_first_tag, 0x80, static_cast<uint16_t>(crane_tag
 CRANE_V8_LAYOUT(platform_anchor_last_tag, 0x81, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.last))
 CRANE_V8_LAYOUT(platform_anchor_owner_offset, 8, kPlatformAnchorOwnerOffset)
 CRANE_V8_LAYOUT(platform_anchor_link_offset, 16, kPlatformAnchorLinkOffset)
-CRANE_V8_LAYOUT(platform_link_record_bit, 1, PlatformAnchor::kCellBit)
+CRANE_V8_LAYOUT(platform_link_main_record_bit, 1, PlatformAnchor::kMainCellBit)
+CRANE_V8_LAYOUT(platform_link_world_record_bit, 2, PlatformAnchor::kWorldCellBit)
 CRANE_V8_LAYOUT(wrapper_record_instance_offset, 8, offsetof(CraneWrapperCell, instance))

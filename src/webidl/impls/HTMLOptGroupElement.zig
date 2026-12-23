@@ -20,7 +20,7 @@ pub const ImplError = error{
 /// (dom.node_steps). The option's impl holds them, with the selection model
 /// they change.
 pub const InternalState = struct {
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &dom.form_controls.optgroupAttributeChanged };
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = dom.form_controls.optgroup_attribute_steps };
 };
 
 /// Constructor implementation

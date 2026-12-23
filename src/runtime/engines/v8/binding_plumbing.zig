@@ -330,15 +330,17 @@ pub const Construction = struct {
     /// becomes the instance's wrapper now, not once the steps have returned
     /// (engine.bindConstructed). Nothing when `instance` is not that call's:
     /// an algorithm made it with no construct call, or with another
-    /// interface's (a TransformStream's steps make its two streams).
-    pub fn bindOf(instance: *runtime.Instance) anyerror!void {
-        const isolate = v8.v8_Isolate_GetCurrent() orelse return;
-        const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
-        const self = storage.construction orelse return;
-        if (self.bound != null or self.frame != storage.call_roots.frames) return;
-        if (instance.ctx != self.instance_realm) return;
-        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return;
+    /// interface's (a TransformStream's steps make its two streams). Whether
+    /// the receiver is its wrapper now.
+    pub fn bindOf(instance: *runtime.Instance) anyerror!bool {
+        const isolate = v8.v8_Isolate_GetCurrent() orelse return false;
+        const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+        const self = storage.construction orelse return false;
+        if (self.bound != null or self.frame != storage.call_roots.frames) return false;
+        if (instance.ctx != self.instance_realm) return false;
+        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return false;
         try self.bind(instance);
+        return true;
     }
 
     /// The receiver as `instance`'s wrapper, from which the wrapper cache owns
@@ -1761,6 +1763,26 @@ fn makeReturnString(info: *const v8.FunctionCallbackInfo, bytes: []const u8) voi
     v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnString(info, bytes.ptr, @intCast(bytes.len), false);
 }
 
+/// `returnText` of an interceptor's call: the value of the named property is the text `bytes`, WTF-8.
+pub inline fn returnPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyCallbackInfo, bytes: []const u8) void {
+    if (!string_caches.returnKeptProperty(isolate, info, bytes)) returnOtherPropertyText(isolate, info, bytes);
+}
+
+/// As `returnOtherText`.
+noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyCallbackInfo, bytes: []const u8) void {
+    if (bytes.len == 0) return v8.v8_layout.returnEmptyPropertyString(isolate, info);
+    if (bytes.len > std.math.maxInt(c_int)) return info.setUndefined();
+    const ascii = allAscii(bytes);
+    if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) {
+        const made = conv.newStringFromWtf8(isolate, bytes) orelse return info.setUndefined();
+        info.setReturnValue(made);
+        v8.v8_Global_Dispose(made);
+    } else {
+        v8.v8_PropertyCallbackInfo_SetReturnString(info, bytes.ptr, @intCast(bytes.len), ascii);
+    }
+    string_caches.keepPropertyResult(isolate, info, bytes);
+}
+
 /// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
 fn allAscii(bytes: []const u8) bool {
     const Lanes = @Vector(16, u8);
@@ -2089,7 +2111,7 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     var value_handed_over = false;
     defer if (value.handle) |made| {
         if (self.value_is_copied or !value_handed_over) {
-            if (self.value_is_callback) v8.v8_Global_DisposeCallbackValue(made) else v8.v8_Value_Dispose(made);
+            v8.v8_Value_Dispose(made);
         }
     };
 
@@ -2772,6 +2794,57 @@ inline fn existingNodeWrapper(instance: *runtime.Instance) ?*v8.Value {
     return @ptrCast(node_wrappers.wrapperOfInstance(instance) orelse return null);
 }
 
+// A held object's members (held_objects.zig): the member's own steps, by the
+// descriptor its interface's `held` view has for it, with `of` - the platform
+// object that `this` is of - in the receiver's place. The brand check is made
+// (held_objects.receiver), so what is left is what a lean member runs: the DOM
+// algorithm's bracket, the steps, the result or the exception.
+
+pub fn heldGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter, of: *runtime.Instance) void {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate };
+    defer error_realm.release();
+    self.read.?(info, of, null, &error_realm);
+}
+
+pub fn heldOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation, of: *runtime.Instance) void {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    if (!self.ce_reactions) return receivedOperation(info, self, isolate, of);
+    // A [CEReactions] member is dispatched in a binding catch scope.
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    receivedOperation(info, self, isolate, of);
+}
+
+/// The value is converted before the setter's steps run, whatever they do
+/// (WebIDL attribute setter steps 4.6 and 4.7).
+pub fn heldSetter(info: *const v8.FunctionCallbackInfo, self: *const Setter, of: *runtime.Instance) void {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    if (!self.ce_reactions) return heldSetterBody(info, self, isolate, of);
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    heldSetterBody(info, self, isolate, of);
+}
+
+fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, isolate: *v8.Isolate, of: *runtime.Instance) void {
+    var frame = CallFrame.init(info, self.value_retains_context);
+    defer frame.release();
+    var value: SetterValue = .{ .info = info, .isolate = isolate, .null_to_empty = self.null_to_empty };
+    var value_handed_over = false;
+    defer if (value.handle) |made| {
+        if (self.value_is_copied or !value_handed_over) v8.v8_Value_Dispose(made);
+    };
+    self.write(info, of, &frame, &value, &value_handed_over);
+}
+
 /// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
 /// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
 /// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
@@ -2848,6 +2921,12 @@ pub fn leanOperation(info: *const v8.FunctionCallbackInfo, self: *const Operatio
     const instance = leanNodeReceiver(info, isolate, self.implements) orelse return operation(info, self);
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
+    receivedOperation(info, self, isolate, instance);
+}
+
+/// An operation's steps for a receiver that passed the brand check, in the DOM
+/// algorithm's bracket.
+inline fn receivedOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate, instance: *runtime.Instance) void {
     var frame: CallFrame = .{ .info = info, .isolate = isolate, .retain_current = self.params_retain_context };
     defer frame.release();
     const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch {
