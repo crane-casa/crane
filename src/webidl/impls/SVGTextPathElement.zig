@@ -20,7 +20,10 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// SVG 2 text.html 11.13.6: startOffset reflects the startOffset attribute, an SVGAnimatedLength (SVG 2 types.html
 /// 4.6; dom.svg_reflection.lengths_of.start_offset), one object per element kept by the generated [SameObject]

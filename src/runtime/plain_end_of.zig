@@ -19,8 +19,14 @@
 //!
 //!     pub fn letGo(state: anytype) void
 //!
-//! called once every level has said true, on the agent's thread and outside a collection. It runs no script, frees nothing
-//! of the heap's, and leaves the State as one that never held anything: the Debug build's chain comes after it.
+//! called once every level has said true, on the agent's thread and outside a collection. It runs no script and tells nobody
+//! anything. Of the heap's it may give back what is the object's alone and named by nothing else, a URL's one block of text
+//! (GitHub #829), and it leaves the State as one that never held anything: the Debug build's chain comes after it.
+//!
+//! Such a block is written once more as it goes back, long after the object was used, and the one that ends a run of objects asks the
+//! processor for it some objects ahead (`VTable.ends_ahead`), where the level says which it is:
+//!
+//!     pub fn askAhead(state: anytype) void
 //!
 //! A level that is given a field is asked about it by the compiler: an answer begins with the fields it was written for
 //! (`knowsFields`). And a Debug build runs the chain beside every plain end, and fails when that gives a block back.
@@ -53,6 +59,33 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance) bool {
             return true;
         }
     }.ends;
+}
+
+/// The VTable's `ends_ahead` for an interface whose generated State is `State`: null when its objects do not end so, or no level says
+/// `askAhead`.
+pub fn endsAheadOf(comptime State: type) ?*const fn (*const Instance) void {
+    if (comptime !everyLevelAnswers(State) or !anyLevelAsksAhead(State)) return null;
+    return &struct {
+        fn ask(instance: *const Instance) void {
+            const state: *const State = @ptrCast(@alignCast(instance.state));
+            levelsAskAhead(State, state);
+        }
+    }.ask;
+}
+
+inline fn levelsAskAhead(comptime State: type, state: *const State) void {
+    const Internal = State.internal_state.?;
+    // hasdecl: a level's impl InternalState (URL's) - one that gives a block back at a plain end declares askAhead pub, every other one has none
+    if (comptime @hasDecl(Internal, "askAhead")) Internal.askAhead(state);
+    if (comptime @FieldType(State, "base") != void) levelsAskAhead(@FieldType(State, "base"), &state.base);
+}
+
+fn anyLevelAsksAhead(comptime State: type) bool {
+    comptime {
+        // hasdecl: as in levelsAskAhead
+        if (@hasDecl(State.internal_state.?, "askAhead")) return true;
+        return @FieldType(State, "base") != void and anyLevelAsksAhead(@FieldType(State, "base"));
+    }
 }
 
 /// Base first, as the levels were made.

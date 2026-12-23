@@ -205,8 +205,7 @@ pub const DOMTokenList = struct {
 
     /// Extended attributes: [CEReactions], [Stringifier]
     pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_value) @compileError("DOMTokenListImpl declares no get_value: DOMTokenList.value is not implemented");
-        return try DOMTokenListImpl.get_value(instance);
+        return if (comptime @hasDecl(DOMTokenListImpl, "get_value")) try DOMTokenListImpl.get_value(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_value);
     }
 
     /// Extended attributes: [CEReactions], [Stringifier]
@@ -280,6 +279,7 @@ pub const DOMTokenList = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_length = DOMTokenListImpl.direct_length;
+    pub const direct_value = DOMTokenListImpl.direct_value;
     pub const direct_contains = DOMTokenListImpl.direct_contains;
     pub const direct_add = DOMTokenListImpl.direct_add;
     pub const direct_remove = DOMTokenListImpl.direct_remove;
@@ -304,7 +304,7 @@ pub const DOMTokenList = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_length = true,
-        .get_value = @hasDecl(DOMTokenListImpl, "get_value"),
+        .get_value = true,
         .set_value = @hasDecl(DOMTokenListImpl, "set_value"),
         .call_item = @hasDecl(DOMTokenListImpl, "call_item"),
         .call_toggle = @hasDecl(DOMTokenListImpl, "call_toggle"),

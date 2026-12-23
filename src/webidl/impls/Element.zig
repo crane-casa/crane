@@ -2247,13 +2247,17 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
 /// Element::InlineStyleChanged writes the text then), and a custom element's
 /// reaction. The steps after them ask what the element's declarations say, and
 /// `styleSetHook` asks those; a debugger is told that the inline style changed,
-/// and reads the attribute when it wants to. No element type has a step of its
-/// own for the style attribute, and no other owner has installed one for it
-/// (dom.attribute_change_steps): HTML, SVG and MathML give it none but CSSOM's.
+/// and reads the attribute when it wants to. No owner has installed a step for
+/// the style attribute (dom.attribute_change_steps): HTML, SVG and MathML give
+/// it none but CSSOM's. One element type is told of it: SVG's animation
+/// elements hear of every attribute by its name (`TypeSteps.ofEvery`).
 fn styleWriteHook(instance: *runtime.Instance) ?dom.element_attributes.StyleWrite {
     const internal = getInternal(instance) orelse return null;
     if (!isStyledNamespace(internal.data.name.namespace)) return null;
     if (internal.bits().customElementState() == .custom) return null;
+    if (internal.data.name.namespace == .svg) if (dom.node_steps.ofInstance(instance)) |steps| if (steps.attribute_changed) |*type_steps| {
+        if (type_steps.takes(comptime .inNoNamespace(dom.attribute_names.comptimeLocalId("style")))) return null;
+    };
     const node = internal.node();
     const document = node.getNodeDocument() orelse return null;
     if (document.documentBits().mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(node, .attributes, "style", null)) return null;

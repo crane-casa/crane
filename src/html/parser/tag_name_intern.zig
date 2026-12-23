@@ -280,8 +280,40 @@ pub fn htmlTagPlace(local_name: []const u8) ?u8 {
     return @intCast(html_element_names.index.get(local_name) orelse return null);
 }
 
+/// `record`'s place in `html_tag_names`, or null when it is none of the table's own records. Every element of one of those names in the HTML
+/// namespace, with no prefix, has the table's.
+pub inline fn htmlPlaceOf(record: *const ElementName) ?usize {
+    const at = @intFromPtr(record) -% @intFromPtr(&html_element_names.records);
+    return if (at < @sizeOf(@TypeOf(html_element_names.records))) at / @sizeOf(ElementName) else null;
+}
+
+/// Some of `html_tag_names`, each asked for by its place there.
+pub fn HtmlTags(comptime names: []const []const u8) type {
+    return struct {
+        const places = blk: {
+            var set: std.StaticBitSet(html_tag_names.len) = .empty;
+            for (names) |name| set.set(html_element_names.index.get(name) orelse @compileError(name ++ " is none of html_tag_names"));
+            break :blk set;
+        };
+
+        pub inline fn has(place: usize) bool {
+            return places.isSet(place);
+        }
+    };
+}
+
+/// The same of `svg_tag_names`, and of `mathml_tag_names`.
+pub fn svgTagPlace(local_name: []const u8) ?u8 {
+    return @intCast(svg_element_names.index.get(local_name) orelse return null);
+}
+pub fn mathmlTagPlace(local_name: []const u8) ?u8 {
+    return @intCast(mathml_element_names.index.get(local_name) orelse return null);
+}
+
 comptime {
-    if (html_tag_names.len > dom.CallText.max_tags) @compileError("html_tag_names: a tag's place no longer fits dom.CallText's byte");
+    for (.{ html_tag_names.len, svg_tag_names.len, mathml_tag_names.len }) |count| {
+        if (count > dom.CallText.max_tags) @compileError("a tag's place among its namespace's names no longer fits dom.CallText's byte");
+    }
 }
 
 /// The static record of exactly this element name, or null when no table

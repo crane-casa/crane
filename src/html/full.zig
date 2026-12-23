@@ -94,6 +94,8 @@ pub const form_past_names = @import("form_past_names.zig");
 pub const forms = @import("forms/root.zig");
 pub const custom_elements = @import("custom_elements.zig");
 pub const custom_element_creation = @import("custom_elements/creation.zig");
+/// Which interface an SVG element of a name implements (SVG 2's element index).
+pub const svg_element_interface = @import("svg_element_interface.zig");
 pub const custom_element_copying = @import("custom_elements/copying.zig");
 pub const custom_element_constructor = @import("custom_elements/constructor.zig");
 pub const custom_element_parser = @import("custom_elements/parser.zig");
@@ -260,6 +262,8 @@ pub const structure_commands = @import("structure_commands.zig");
 
 /// The worker host: the HTML half of "run a worker" (its event loop, timers,
 /// messages, errors and life); the engine half is behind the engine.
+/// A target object's map of animation frame callbacks (HTML 8.12), a Document's and a worker's.
+pub const animation_frame_callbacks = @import("animation_frame_callbacks.zig");
 pub const worker_host = @import("worker_host.zig");
 pub const WorkerHost = worker_host.WorkerHost;
 

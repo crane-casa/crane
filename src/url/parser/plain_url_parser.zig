@@ -1,11 +1,17 @@
 //! The basic URL parser's answer for what most pages write: an http(s), ws(s) or ftp URL or a reference to one, and a data:, blob:,
-//! about: or javascript: URL, or another whose path is opaque. It is read in one pass, by a table of what may stand where, and its record
-//! is made of stretches of the input and of the base URL.
+//! about: or javascript: URL, or another whose path is opaque. It is read in one pass, by a table of what may stand where, and what comes of
+//! it is made of stretches of the input and of the base URL.
 //!
 //! The state machine (basic_url_parser.zig) reads every input a byte at a time through the states of the standard, puts each component
 //! together in a list of its own, looks at the host as an encoded domain, and copies the components of the base URL one by one: 21,000
 //! instructions for 'https://example.test/a/b' and '../x?y=z' against it, where Chrome 160 makes the whole URL object of the two in
 //! 5,400 (lane bind621, GitHub #829).
+//!
+//! Most of what it reads is written as the serializer writes it. The URL is then its input, or the beginning of its base URL and an end of its
+//! input, to the byte: two texts are copied, and nothing is put together (`Reading.written`). A base URL given as such a text is read where it
+//! stands, and nothing of it is copied (`Borrowed`); whether a text is a URL asks for no memory (`isUrl`); and who wants the text of a URL alone
+//! has that made and no record (`textOf`). WebKit's URLParser copies nothing while nothing has to be changed (URLParser::syntaxViolation), and
+//! Blink's and Gecko's put each URL together in a buffer.
 //!
 //! Nothing is kept when it gives up: it has looked at the input alone. It gives up, and the state machine answers, where more has to be
 //! known than what each byte is:
@@ -28,6 +34,7 @@
 //! tests/url/bind621_plain_urls_test.zig over generated inputs and WPT's own.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const url_record = @import("url_record");
 const URLRecord = url_record.URLRecord;
 const path = @import("path");
@@ -44,8 +51,8 @@ const Class = packed struct(u8) {
     segment_encoded: bool,
     query_encoded: bool,
     fragment_encoded: bool,
-    /// In a domain that is its own ASCII form: domain to ASCII changes no letter, digit, "-" or ".".
-    domain: bool,
+    /// In a label of a domain that is its own ASCII form: domain to ASCII changes no letter, digit or "-".
+    label: bool,
     digit: bool,
 };
 
@@ -65,7 +72,7 @@ const classes: [256]Class = blk: {
             .segment_encoded = shouldEncode(byte, EncodeSet.path) and !ends_segment and !taken_out,
             .query_encoded = shouldEncode(byte, EncodeSet.special_query) and byte != '#' and !taken_out,
             .fragment_encoded = shouldEncode(byte, EncodeSet.fragment) and !taken_out,
-            .domain = lower or digit or byte == '-' or byte == '.',
+            .label = lower or digit or byte == '-',
             .digit = digit,
         };
     }
@@ -84,48 +91,112 @@ fn encodes(comptime place: url_record.Place, byte: u8) bool {
 /// A path of more segments is the state machine's.
 const most_segments = 32;
 
-/// The record of `given`, parsed against `base` if it names no scheme; null when it is the state machine's to answer. `utf8`: a query is
-/// encoded in UTF-8, as each is but one of a page in another encoding.
+/// The record of `given`, parsed against `base` if it names no scheme, to `out`. False, and nothing is there, when it is the state machine's to
+/// answer. `utf8`: a query is encoded in UTF-8, as each is but one of a page in another encoding.
+pub fn parseInto(out: *URLRecord, allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!bool {
+    // ReleaseSafe writes 0xAA over an `undefined` buffer where it is declared, 100 instructions for this one: runtime safety is off for the
+    // declaration only (the user's approval, 2026-11-06, as at engines/v8/interface.zig `supportedByList`). What uses it keeps every check.
+    @setRuntimeSafety(false);
+    var reading: Reading = undefined;
+    return parseIn(&reading, out, allocator, given, base, utf8);
+}
+
+/// `parseInto`, its record by value; null where that is false.
 pub fn parse(allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!?URLRecord {
-    // "Remove any leading and trailing C0 control or space from input."
-    var first: usize = 0;
-    var last = given.len;
-    while (first < last and given[first] <= ' ') first += 1;
-    while (first < last and given[last - 1] <= ' ') last -= 1;
-    const input = given[first..last];
-    switch (schemeOf(input)) {
-        .colon => |colon| {
-            const scheme = input[0..colon];
-            return switch (kindOf(scheme)) {
-                .special => |port| if (input.len > colon + 2 and input[colon + 1] == '/' and input[colon + 2] == '/')
-                    parseAuthority(allocator, input, colon + "://".len, scheme, port, utf8)
-                else
-                    null,
-                .file => null,
-                .other => parseOpaque(allocator, input, colon),
-            };
-        },
-        .capital => return null,
-        .none => {},
+    var record: URLRecord = undefined;
+    return if (try parseInto(&record, allocator, given, base, utf8)) record else null;
+}
+
+fn parseIn(reading: *Reading, out: *URLRecord, allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!bool {
+    const of = reading.read(given, base, utf8) orelse return false;
+    if (reading.written) try out.copy(allocator, reading.asWritten(of, base)) else try reading.join(of, out, allocator, base);
+    return true;
+}
+
+/// `given`, parsed against `base` as `parseInto` parses it, serialized: OWNED by `allocator`. Null when it is the state machine's.
+pub fn textOf(allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!?[]u8 {
+    // As in `parseInto`.
+    @setRuntimeSafety(false);
+    var reading: Reading = undefined;
+    return textIn(&reading, allocator, given, base, utf8);
+}
+
+fn textIn(reading: *Reading, allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!?[]u8 {
+    const of = reading.read(given, base, utf8) orelse return null;
+    if (reading.written) return try reading.asWritten(of, base).text(allocator);
+    var record: URLRecord = undefined;
+    try reading.join(of, &record, allocator, base);
+    defer record.deinit();
+    return try allocator.dupe(u8, record.text);
+}
+
+/// What the pathname, search and hash setters set.
+pub const Part = enum { path, query, fragment };
+
+/// `record` with `part` as `given` is, to `out`, for the setters' steps (basic_url_parser.zig `setPart`). False, and nothing is there, when it is
+/// the state machine's to answer: for a byte that has to be encoded or taken out, and for a path or a query of a URL that is not special.
+pub fn replaceInto(out: *URLRecord, record: *const URLRecord, comptime part: Part, given: []const u8) error{OutOfMemory}!bool {
+    if (part == .path) {
+        // As in `parseInto`.
+        @setRuntimeSafety(false);
+        var reading: Reading = undefined;
+        return replacePathIn(&reading, out, record, given);
     }
-    const from = base orelse return null;
-    const port = switch (kindOf(from.scheme())) {
-        .special => |port| port,
-        .file, .other => return null,
-    };
-    if (from.host == null or from.path == .opaque_path) return null;
-    const of_base = from.path.segments.items;
-    if (input.len == 0) return try make(allocator, from, .{ .before = of_base, .query = from.query() });
-    return switch (input[0]) {
-        // "Relative slash state": "if url is special and c is U+002F (/) or U+005C (\)", an authority follows.
-        '/', '\\' => if (input.len > 1 and (input[1] == '/' or input[1] == '\\'))
-            parseAuthority(allocator, input, "//".len, from.scheme(), port, utf8)
-        else
-            parseRest(allocator, input, 1, .path, from, &.{}, utf8),
-        '?', '#' => parseRest(allocator, input, 0, .no_path, from, of_base, utf8),
-        // "Shorten url's path": the reference takes the last segment's place.
-        else => parseRest(allocator, input, 0, .path, from, of_base[0..of_base.len -| 1], utf8),
-    };
+    const mark: u8 = if (part == .query) '?' else '#';
+    if (part == .query and defaultPort(record.scheme()) == null) return false;
+    for (given) |byte| if (!@field(classes[byte], @tagName(part))) return false;
+    const from = if (part == .query) record.at.query else record.at.fragment;
+    const end = if (part == .query) record.text[record.at.fragment..] else "";
+    var at = record.at;
+    // As long as its places can say, or `copy` refuses it.
+    at.fragment = std.math.lossyCast(u32, if (part == .query) from + 1 + given.len else from);
+    try out.copy(record.allocator, .{
+        .head = record.text[0..from],
+        .mark = mark,
+        .tail = given,
+        .end = end,
+        .at = at,
+        .host = record.host,
+        .port = record.port,
+        .path = if (record.path == .opaque_path) .opaque_path else .{ .segments = .{ .before = record.path.segments.items, .after = &.{} } },
+        .has_query = part == .query or record.has_query,
+        .has_fragment = part == .fragment or record.has_fragment,
+    });
+    return true;
+}
+
+fn replacePathIn(reading: *Reading, out: *URLRecord, record: *const URLRecord, given: []const u8) error{OutOfMemory}!bool {
+    if (record.host == null or defaultPort(record.scheme()) == null) return false;
+    // "Path start state": a "/" before the first segment is none of its own.
+    const first: usize = if (given.len != 0 and (given[0] == '/' or given[0] == '\\')) 1 else 0;
+    reading.input = given;
+    reading.before = &.{};
+    // A "?" and a "#" end no path here: they are encoded.
+    if (!reading.readPath(first, true) or reading.query != given.len or !reading.written) return false;
+    var at = record.at;
+    at.query = std.math.lossyCast(u32, at.path + 1 + (given.len - reading.tail));
+    at.fragment = at.query +| (record.at.fragment - record.at.query);
+    try out.copy(record.allocator, .{
+        .head = record.text[0..record.at.path],
+        .mark = '/',
+        .tail = given[reading.tail..],
+        .end = record.text[record.at.query..],
+        .at = at,
+        .host = record.host,
+        .port = record.port,
+        .path = .{ .segments = .{ .after = reading.list[0..reading.count] } },
+        .has_query = record.has_query,
+        .has_fragment = record.has_fragment,
+    });
+    return true;
+}
+
+/// Whether `given` is a URL, parsed against `base`; false when it is the state machine's to say too.
+pub fn isUrl(given: []const u8, base: ?*const URLRecord, utf8: bool) bool {
+    // As in `parseInto`.
+    @setRuntimeSafety(false);
+    var reading: Reading = undefined;
+    return reading.read(given, base, utf8) != null;
 }
 
 /// Whether `given` is parsed the same whatever the base URL is: it names a scheme, and has "//" behind a special one and "file". ("https:x"
@@ -136,63 +207,425 @@ pub fn needsNoBase(given: []const u8) bool {
     const input = given[first..];
     return switch (schemeOf(input)) {
         .none, .capital => false,
-        .colon => |colon| kindOf(input[0..colon]) == .other or std.mem.startsWith(u8, input[colon + 1 ..], "//"),
+        .special => |special| std.mem.startsWith(u8, input[special.colon + 1 ..], "//"),
+        .file => |colon| std.mem.startsWith(u8, input[colon + 1 ..], "//"),
+        .other => true,
     };
 }
 
-/// The scheme start state and the scheme state: where the ":" after a scheme is, or that `input` begins with none, or that it has a
-/// capital, which the parser makes small.
-fn schemeOf(input: []const u8) union(enum) { none, capital, colon: usize } {
-    if (input.len == 0 or !std.ascii.isAlphabetic(input[0])) return .none;
+/// A URL read off its own text: what a base URL is for the one call it is parsed for.
+pub const Borrowed = struct {
+    /// The URL: its text is the one it was read off, and the list of its segments is in `reading`.
+    record: URLRecord,
+    reading: Reading,
+
+    /// Whether `text` is a URL as the serializer writes it. `record` is it then, for as long as `text` and this are there.
+    pub fn read(self: *Borrowed, text: []const u8) bool {
+        const of = self.reading.read(text, null, true) orelse return false;
+        if (of == .authority or !self.reading.written) return false;
+        self.record.borrow(self.reading.asWritten(of, null));
+        return true;
+    }
+};
+
+/// What an input begins with: a special scheme with its default port, "file", which has none, another; one with a capital, which the parser
+/// makes small; or none. Each with the place of its ":".
+const Scheme = union(enum) { none, capital, special: Special, file: usize, other: usize };
+const Special = struct { colon: usize, port: u16 };
+
+/// The scheme start state and the scheme state.
+inline fn schemeOf(input: []const u8) Scheme {
+    // The two that nearly every URL begins with are looked at whole.
+    if (input.len >= "https://".len) {
+        const word = wordOf(input[0..8]);
+        if (word == https) return .{ .special = .{ .colon = "https".len, .port = 443 } };
+        if (word & seven_bytes == http) return .{ .special = .{ .colon = "http".len, .port = 80 } };
+    }
+    return if (input.len != 0 and std.ascii.isAlphabetic(input[0])) anyScheme(input) else .none;
+}
+
+const https = wordOf("https://");
+const http = wordOf("http://\x00");
+const seven_bytes = wordOf("\xff\xff\xff\xff\xff\xff\xff\x00");
+
+inline fn wordOf(bytes: *const [8]u8) u64 {
+    return @bitCast(bytes.*);
+}
+
+fn anyScheme(input: []const u8) Scheme {
     var capital = false;
     for (input, 0..) |byte, i| switch (byte) {
         'a'...'z', '0'...'9', '+', '-', '.' => {},
         'A'...'Z' => capital = true,
-        ':' => return if (capital) .capital else .{ .colon = i },
+        ':' => {
+            if (capital) return .capital;
+            if (std.mem.eql(u8, input[0..i], "file")) return .{ .file = i };
+            return if (defaultPort(input[0..i])) |port| .{ .special = .{ .colon = i, .port = port } } else .{ .other = i };
+        },
         else => return .none,
     };
     return .none;
 }
 
-/// A special scheme with its default port, "file", which has none, or another.
-fn kindOf(scheme: []const u8) union(enum) { special: u16, file, other } {
+/// A special scheme's default port; null of "file" and of one that is not special.
+fn defaultPort(scheme: []const u8) ?u16 {
     return switch (scheme.len) {
-        2 => if (std.mem.eql(u8, scheme, "ws")) .{ .special = 80 } else .other,
-        3 => if (std.mem.eql(u8, scheme, "wss")) .{ .special = 443 } else if (std.mem.eql(u8, scheme, "ftp")) .{ .special = 21 } else .other,
-        4 => if (std.mem.eql(u8, scheme, "http")) .{ .special = 80 } else if (std.mem.eql(u8, scheme, "file")) .file else .other,
-        5 => if (std.mem.eql(u8, scheme, "https")) .{ .special = 443 } else .other,
-        else => .other,
+        2 => if (std.mem.eql(u8, scheme, "ws")) 80 else null,
+        3 => if (std.mem.eql(u8, scheme, "wss")) 443 else if (std.mem.eql(u8, scheme, "ftp")) 21 else null,
+        4 => if (std.mem.eql(u8, scheme, "http")) 80 else null,
+        5 => if (std.mem.eql(u8, scheme, "https")) 443 else null,
+        else => null,
     };
 }
 
-/// The opaque path state, the query state and the fragment state, of a URL whose scheme ends at `colon` and is not special.
-fn parseOpaque(allocator: std.mem.Allocator, input: []const u8, colon: usize) error{OutOfMemory}!?URLRecord {
-    const start = colon + 1;
-    // "Otherwise, if remaining starts with U+002F (/)": a list of segments, and perhaps an authority.
-    if (start < input.len and input[start] == '/') return null;
-    var i = start + opaqueRun(input[start..]);
-    const opaque_path = input[start..i];
-    // "If c is U+0020 SPACE: if remaining starts with U+003F (?) or U+0023 (#), then append "%20" to url's path."
-    if (i > start and i < input.len and input[i - 1] == ' ') return null;
-    var query: ?[]const u8 = null;
-    if (i < input.len and input[i] == '?') {
-        const from = i + 1;
-        i = from;
-        // The query percent-encode set has no "'", which a special URL's has.
-        while (i < input.len and (classes[input[i]].query or input[i] == '\'')) i += 1;
-        query = input[from..i];
+/// What a URL is made of.
+const Of = enum {
+    /// The input, whole. It has a list of segments, or an opaque path.
+    whole,
+    opaque_path,
+    /// The base URL's scheme, and the input whole.
+    scheme,
+    /// A beginning of the base URL, and what the input says of a path, a query and a fragment.
+    base,
+    /// The input's own scheme or the base URL's, and an authority, one of them not written as the serializer writes it.
+    authority,
+};
+
+/// One pass over an input, and what it says of the URL. Every place is one in `input`.
+const Reading = struct {
+    /// The input, without the space around it.
+    input: []const u8,
+    /// The scheme, the input's or the base URL's, and the authority, where the input has one: from `domain` to `domain_end`, and its port to
+    /// `authority_end`.
+    scheme: []const u8,
+    domain: usize,
+    domain_end: usize,
+    authority_end: usize,
+    port: ?u16,
+
+    /// Whether the input has a path. Its segments are `before`, which are the base URL's, and then the first `count` of `list`: bit i of
+    /// `encoded` is set where the `i`th of those has a byte to percent-encode.
+    has_path: bool,
+    before: []const []const u8,
+    count: usize,
+    encoded: u32,
+    /// Where the "?" is, or the path's end; and the "#", or the input's end.
+    query: usize,
+    fragment: usize,
+    has_query: bool,
+    has_fragment: bool,
+    encodes_query: bool,
+    encodes_fragment: bool,
+
+    /// Whether the URL is, to the byte, what `asWritten` says: the input whole, or from `tail` on, and what the base URL's text has before it.
+    /// `tail` is where the first segment of `list` begins, or where a query or a fragment does.
+    written: bool,
+    tail: usize,
+
+    list: [most_segments][]const u8,
+
+    /// Null when the input is the state machine's.
+    fn read(self: *Reading, given: []const u8, base: ?*const URLRecord, utf8: bool) ?Of {
+        // "Remove any leading and trailing C0 control or space from input."
+        var first: usize = 0;
+        var last = given.len;
+        while (first < last and given[first] <= ' ') first += 1;
+        while (first < last and given[last - 1] <= ' ') last -= 1;
+        const input = given[first..last];
+        self.input = input;
+        switch (schemeOf(input)) {
+            .special => |special| {
+                const at = special.colon + "://".len;
+                if (input.len < at or input[at - 2] != '/' or input[at - 1] != '/') return null;
+                self.scheme = input[0..special.colon];
+                return self.readAuthority(at, special.port, utf8, .whole);
+            },
+            .other => |colon| return if (self.readOpaquePath(colon)) .opaque_path else null,
+            .file, .capital => return null,
+            .none => {},
+        }
+        const from = base orelse return null;
+        if (from.host == null or from.path == .opaque_path) return null;
+        const of_base = from.path.segments.items;
+        const starts = if (input.len != 0) input[0] else 0;
+        // "Relative slash state": "if url is special and c is U+002F (/) or U+005C (\)", an authority follows. ("file" has no default port.)
+        const port = defaultPort(from.scheme()) orelse return null;
+        const read_it = if (starts == '/' or starts == '\\') slash: {
+            if (input.len > 1 and (input[1] == '/' or input[1] == '\\')) {
+                self.scheme = from.scheme();
+                return self.readAuthority("//".len, port, utf8, .scheme);
+            }
+            self.before = &.{};
+            break :slash self.readPath(1, utf8);
+        } else if (starts == '?' or starts == '#' or input.len == 0) none: {
+            self.before = of_base;
+            break :none self.readNoPath(0, utf8);
+        } else segment: {
+            // "Shorten url's path": the reference takes the last segment's place.
+            self.before = of_base[0..of_base.len -| 1];
+            break :segment self.readPath(0, utf8);
+        };
+        return if (read_it) .base else null;
     }
-    var fragment: ?[]const u8 = null;
-    if (i < input.len) {
-        if (input[i] != '#') return null;
-        const from = i + 1;
-        i = from;
-        while (i < input.len and classes[input[i]].fragment) i += 1;
-        if (i < input.len) return null;
-        fragment = input[from..];
+
+    /// The opaque path state, the query state and the fragment state, of a URL whose scheme ends at `colon` and is not special. What it reads is
+    /// written as the serializer writes it.
+    fn readOpaquePath(self: *Reading, colon: usize) bool {
+        const input = self.input;
+        const start = colon + 1;
+        // "Otherwise, if remaining starts with U+002F (/)": a list of segments, and perhaps an authority.
+        if (start < input.len and input[start] == '/') return false;
+        var i = start + opaqueRun(input[start..]);
+        // "If c is U+0020 SPACE: if remaining starts with U+003F (?) or U+0023 (#), then append "%20" to url's path."
+        if (i > start and i < input.len and input[i - 1] == ' ') return false;
+        self.scheme = input[0..colon];
+        // With no host each place of one is where the path begins.
+        self.domain = start;
+        self.domain_end = start;
+        self.authority_end = start;
+        self.port = null;
+        self.query = i;
+        self.has_query = i < input.len and input[i] == '?';
+        if (self.has_query) {
+            i += 1;
+            // The query percent-encode set has no "'", which a special URL's has.
+            while (i < input.len and (classes[input[i]].query or input[i] == '\'')) i += 1;
+        }
+        self.fragment = i;
+        self.has_fragment = i < input.len;
+        if (self.has_fragment) {
+            if (input[i] != '#') return false;
+            i += 1;
+            while (i < input.len and classes[input[i]].fragment) i += 1;
+            if (i < input.len) return false;
+        }
+        self.written = true;
+        return true;
     }
-    return try URLRecord.make(allocator, .{ .scheme = input[0..colon], .path = .{ .opaque_path = opaque_path }, .query = query, .fragment = fragment });
-}
+
+    /// The authority state, the host state and the port state, of an authority that begins at `at`, and what follows it. The URL is `as_written` if
+    /// the serializer writes all of it so.
+    fn readAuthority(self: *Reading, at: usize, default_port: u16, utf8: bool, as_written: Of) ?Of {
+        const input = self.input;
+        var end = at;
+        var label = at;
+        while (end < input.len) : (end += 1) {
+            const byte = input[end];
+            if (classes[byte].label) continue;
+            if (byte != '.') break;
+            if (isEncodedLabel(input[label..end])) return null;
+            // A "." last of all begins no label.
+            if (end + 1 < input.len and (classes[input[end + 1]].label or input[end + 1] == '.')) label = end + 1;
+        }
+        // "If domain ends in a number": the last label, an IPv4 number, begins with a digit in each of its notations.
+        if (end == at or isEncodedLabel(input[label..end]) or classes[input[label]].digit) return null;
+        self.domain = at;
+        self.domain_end = end;
+        self.port = null;
+        var written = input[at - 1] == '/' and input[at - 2] == '/';
+        if (end < input.len and input[end] == ':') {
+            end += 1;
+            const digits = end;
+            var number: u32 = 0;
+            while (end < input.len and classes[input[end]].digit) : (end += 1) {
+                if (end - digits == 5) return null;
+                number = number * 10 + (input[end] - '0');
+            }
+            if (number > std.math.maxInt(u16)) return null;
+            // "Set url's port to null, if port is url's scheme's default port; otherwise to port." An empty one is none.
+            if (end != digits and number != default_port) self.port = @intCast(number);
+            // One with a "0" before it loses that.
+            if (self.port == null or input[digits] == '0' and end - digits != 1) written = false;
+        }
+        self.authority_end = end;
+        // "Path start state": of a special URL a path that is not there is « "" ».
+        if (end == input.len or input[end] == '?' or input[end] == '#') {
+            self.before = &.{""};
+            if (!self.readNoPath(end, utf8)) return null;
+            self.written = false;
+            return .authority;
+        }
+        self.before = &.{};
+        switch (input[end]) {
+            '/' => {},
+            '\\' => written = false,
+            // Credentials, or a byte that a host has not.
+            else => return null,
+        }
+        if (!self.readPath(end + 1, utf8)) return null;
+        // A segment that was taken out at its beginning is in the input still.
+        if (written and self.written and self.tail == end + 1) return as_written;
+        self.written = false;
+        return .authority;
+    }
+
+    /// No path is at `at`, but a query, a fragment or the end.
+    fn readNoPath(self: *Reading, at: usize, utf8: bool) bool {
+        self.has_path = false;
+        self.count = 0;
+        self.encoded = 0;
+        self.written = true;
+        self.tail = at;
+        return self.readQuery(at, false, utf8);
+    }
+
+    /// The path state, of the segments that begin at `at`, and what follows them.
+    fn readPath(self: *Reading, at: usize, utf8: bool) bool {
+        const input = self.input;
+        var count: usize = 0;
+        var encoded: u32 = 0;
+        var written = true;
+        var wide = false;
+        var i = at;
+        while (true) {
+            const start = i;
+            const is_encoded = pass(.segment, input, &i, &wide);
+            const more = i < input.len and (input[i] == '/' or input[i] == '\\');
+            if (!more and i < input.len and input[i] != '?' and input[i] != '#') return false;
+            var from = start;
+            const dots = dotsOf(input[start..i]);
+            if (dots != .none) {
+                // "If buffer is a double-dot URL path segment, then: shorten url's path." A single-dot one shortens nothing.
+                if (dots == .two) {
+                    if (count != 0) count -= 1 else self.before = self.before[0..self.before.len -| 1];
+                }
+                // It is in the input still, behind one that stays.
+                if (count != 0) written = false;
+                if (more) {
+                    i += 1;
+                    continue;
+                }
+                // "If neither c is U+002F (/) [...], append the empty string to url's path."
+                from = i;
+            }
+            if (count == most_segments) return false;
+            if (count == 0) {
+                self.tail = from;
+                written = true;
+            }
+            self.list[count] = input[from..i];
+            const bit = @as(u32, 1) << @intCast(count);
+            encoded = if (is_encoded) encoded | bit else encoded & ~bit;
+            if (is_encoded or more and input[i] == '\\') written = false;
+            count += 1;
+            if (!more) break;
+            i += 1;
+        }
+        self.has_path = true;
+        self.count = count;
+        self.encoded = encoded;
+        self.written = written;
+        return self.readQuery(i, wide, utf8);
+    }
+
+    /// The query state and the fragment state, from `at` on, which the path ends at. `wide`: a byte before it is not ASCII.
+    fn readQuery(self: *Reading, at: usize, before_is_wide: bool, utf8: bool) bool {
+        const input = self.input;
+        var wide = before_is_wide;
+        var i = at;
+        self.query = i;
+        self.has_query = i < input.len and input[i] == '?';
+        self.encodes_query = false;
+        if (self.has_query) {
+            i += 1;
+            var other = false;
+            self.encodes_query = pass(.query, input, &i, &other);
+            // The query is encoded in the page's encoding first. Each encoder leaves ASCII what it is but ISO-2022-JP's, which refuses the
+            // three bytes that shift it (Encoding 12.2.2).
+            if (!utf8 and (other or self.encodes_query and std.mem.indexOfAny(u8, input[at..i], "\x0e\x0f\x1b") != null)) return false;
+            wide = wide or other;
+        }
+        self.fragment = i;
+        self.has_fragment = i < input.len;
+        self.encodes_fragment = false;
+        if (self.has_fragment) {
+            if (input[i] != '#') return false;
+            i += 1;
+            self.encodes_fragment = pass(.fragment, input, &i, &wide);
+            if (i < input.len) return false;
+        }
+        if (self.encodes_query or self.encodes_fragment) self.written = false;
+        // "UTF-8 percent-encode" is byte by byte of UTF-8 alone.
+        return !wide or std.unicode.utf8ValidateSlice(input);
+    }
+
+    /// The URL, where it is `written`.
+    inline fn asWritten(self: *const Reading, of: Of, base: ?*const URLRecord) url_record.Written {
+        const input = self.input;
+        // `read` says `.base` and `.scheme` of what it had one for.
+        const no_base = "a URL was read against a base URL that nobody gave";
+        if (of == .base) {
+            const from = base orelse invariant.fail(@src(), no_base);
+            const kept = self.keptOf(from);
+            const past = kept + @intFromBool(self.has_path);
+            var at = from.at;
+            if (self.has_path or self.has_query) at.query = @intCast(past + (self.query - self.tail));
+            at.fragment = @intCast(past + (self.fragment - self.tail));
+            return .{
+                .head = from.text[0..kept],
+                .mark = if (self.has_path) '/' else null,
+                .tail = input[self.tail..],
+                .at = at,
+                .host = from.host,
+                .port = from.port,
+                .path = .{ .segments = .{ .before = self.before, .after = self.list[0..self.count] } },
+                .has_query = self.has_query or !self.has_path and from.has_query,
+                .has_fragment = self.has_fragment,
+            };
+        }
+        const after_scheme = self.scheme.len + 1;
+        const past = if (of == .scheme) after_scheme else 0;
+        const domain = past + self.domain;
+        const authority_end = past + self.authority_end;
+        return .{
+            .head = if (of == .scheme) (base orelse invariant.fail(@src(), no_base)).text[0..past] else "",
+            .tail = input,
+            .at = .{
+                .after_scheme = @intCast(after_scheme),
+                .authority = @intCast(domain),
+                .username_end = @intCast(domain),
+                .host = @intCast(domain),
+                .hostname_end = @intCast(past + self.domain_end),
+                .host_end = @intCast(authority_end),
+                .path = @intCast(authority_end),
+                .query = @intCast(past + self.query),
+                .fragment = @intCast(past + self.fragment),
+            },
+            .host = if (of == .opaque_path) null else .{ .domain = "" },
+            .port = self.port,
+            .path = if (of == .opaque_path) .opaque_path else .{ .segments = .{ .after = self.list[0..self.count] } },
+            .has_query = self.has_query,
+            .has_fragment = self.has_fragment,
+        };
+    }
+
+    /// How much of the text of its base URL the URL begins with.
+    inline fn keptOf(self: *const Reading, base: *const URLRecord) usize {
+        // "Otherwise, if c is U+0023 (#)": the base URL's query stays.
+        if (!self.has_path) return if (self.has_query) base.at.query else base.at.fragment;
+        if (self.before.len == 0) return base.at.path;
+        const last = self.before[self.before.len - 1];
+        return @intFromPtr(last.ptr) + last.len - @intFromPtr(base.text.ptr);
+    }
+
+    /// The URL's record, put together of its parts, to `out`.
+    fn join(self: *const Reading, of: Of, out: *URLRecord, allocator: std.mem.Allocator, base: ?*const URLRecord) error{OutOfMemory}!void {
+        const rest: url_record.Rest = .{
+            .before = self.before,
+            .after = self.list[0..self.count],
+            .encoded = self.encoded,
+            .query = if (self.has_query) self.input[self.query + 1 .. self.fragment] else if (of == .base and !self.has_path) base.?.query() else null,
+            .encodes_query = self.encodes_query,
+            .fragment = if (self.has_fragment) self.input[self.fragment + 1 ..] else null,
+            .encodes_fragment = self.encodes_fragment,
+        };
+        return out.join(allocator, if (of == .base) .{ .url = base.? } else .{ .authority = .{
+            .scheme = self.scheme,
+            .domain = self.input[self.domain..self.domain_end],
+            .port = self.port,
+        } }, rest, encodes);
+    }
+};
 
 /// How many bytes `text` begins with that an opaque path keeps, up to its end, a "?" or a "#": those from the space to "~", as every byte of
 /// a data: URL is, which can be long.
@@ -209,112 +642,8 @@ fn opaqueRun(text: []const u8) usize {
     return at;
 }
 
-/// The authority state, the host state and the port state, of an authority that begins at `at`.
-fn parseAuthority(allocator: std.mem.Allocator, input: []const u8, at: usize, scheme: []const u8, default_port: u16, utf8: bool) error{OutOfMemory}!?URLRecord {
-    var end = at;
-    var label = at;
-    while (end < input.len and classes[input[end]].domain) : (end += 1) {
-        if (input[end] != '.') continue;
-        if (isEncodedLabel(input[label..end])) return null;
-        // A "." last of all begins no label.
-        if (end + 1 < input.len and classes[input[end + 1]].domain) label = end + 1;
-    }
-    const domain = input[at..end];
-    if (domain.len == 0 or isEncodedLabel(input[label..end])) return null;
-    // "If domain ends in a number": the last label, an IPv4 number, begins with a digit in each of its notations.
-    if (classes[input[label]].digit) return null;
-    var port: ?u16 = null;
-    if (end < input.len and input[end] == ':') {
-        end += 1;
-        const digits = end;
-        var number: u32 = 0;
-        while (end < input.len and classes[input[end]].digit) : (end += 1) {
-            if (end - digits == 5) return null;
-            number = number * 10 + (input[end] - '0');
-        }
-        if (number > std.math.maxInt(u16)) return null;
-        // "Set url's port to null, if port is url's scheme's default port; otherwise to port." An empty one is none.
-        if (end != digits and number != default_port) port = @intCast(number);
-    }
-    const of: Beginning = .{ .scheme = scheme, .domain = domain, .port = port };
-    // "Path start state": of a special URL a path that is not there is « "" ».
-    if (end == input.len) return try make(allocator, of, .{ .before = &.{""} });
-    return switch (input[end]) {
-        '/', '\\' => parseRest(allocator, input, end + 1, .path, of, &.{}, utf8),
-        '?', '#' => parseRest(allocator, input, end, .no_path, of, &.{""}, utf8),
-        // Credentials, or a byte that a host has not.
-        else => null,
-    };
-}
-
 inline fn isEncodedLabel(label: []const u8) bool {
     return label.len >= 4 and std.mem.eql(u8, label[0..4], "xn--");
-}
-
-/// What stands before the path of an absolute URL.
-const Beginning = url_record.Authority;
-
-/// The path state, the query state and the fragment state of `input` from `at` on. The path's first segments are `before`, and all of
-/// them where the input has no path there.
-fn parseRest(allocator: std.mem.Allocator, input: []const u8, at: usize, comptime begins_with: enum { path, no_path }, of: anytype, before: []const []const u8, utf8: bool) error{OutOfMemory}!?URLRecord {
-    var list: [most_segments][]const u8 = undefined;
-    var count: usize = 0;
-    var rest: url_record.Rest = .{ .before = before };
-    // Whether a byte is not ASCII: the input has to be UTF-8 then.
-    var wide = false;
-    var i = at;
-    if (comptime begins_with == .path) while (true) {
-        const start = i;
-        const encoded = pass(.segment, input, &i, &wide);
-        const segment = input[start..i];
-        const more = i < input.len and (input[i] == '/' or input[i] == '\\');
-        if (!more and i < input.len and input[i] != '?' and input[i] != '#') return null;
-        const stays: ?[]const u8 = switch (dotsOf(segment)) {
-            .none => segment,
-            // "If buffer is a double-dot URL path segment, then: shorten url's path"; "if neither c is U+002F (/) [...], append the
-            // empty string to url's path". The same of a single-dot one, which shortens nothing.
-            .two => blk: {
-                if (count != 0) count -= 1 else rest.before = rest.before[0..rest.before.len -| 1];
-                break :blk if (more) null else "";
-            },
-            .one => if (more) null else "",
-        };
-        if (stays) |one| {
-            if (count == list.len) return null;
-            list[count] = one;
-            const bit = @as(u32, 1) << @intCast(count);
-            rest.encoded = if (encoded) rest.encoded | bit else rest.encoded & ~bit;
-            count += 1;
-        }
-        if (!more) break;
-        i += 1;
-    };
-    rest.after = list[0..count];
-    if (i < input.len and input[i] == '?') {
-        i += 1;
-        const start = i;
-        var other = false;
-        rest.encodes_query = pass(.query, input, &i, &other);
-        // The query is encoded in the page's encoding first. Each encoder leaves ASCII what it is but ISO-2022-JP's, which refuses the three
-        // bytes that shift it (Encoding 12.2.2).
-        if (!utf8 and (other or rest.encodes_query and std.mem.indexOfAny(u8, input[start..i], "\x0e\x0f\x1b") != null)) return null;
-        wide = wide or other;
-        if (i < input.len and input[i] != '#') return null;
-        rest.query = input[start..i];
-    } else if (comptime begins_with == .no_path and @TypeOf(of) == *const URLRecord) {
-        // "Otherwise, if c is U+0023 (#)": the base URL's query stays.
-        rest.query = of.query();
-    }
-    if (i < input.len) {
-        i += 1;
-        const start = i;
-        rest.encodes_fragment = pass(.fragment, input, &i, &wide);
-        if (i < input.len) return null;
-        rest.fragment = input[start..];
-    }
-    // "UTF-8 percent-encode" is byte by byte of UTF-8 alone.
-    if (wide and !std.unicode.utf8ValidateSlice(input)) return null;
-    return try make(allocator, of, rest);
 }
 
 /// Pass the bytes from `at` on that may stand in `place`: whether one of them is percent-encoded there.
@@ -331,11 +660,9 @@ inline fn pass(comptime place: url_record.Place, input: []const u8, at: *usize, 
 /// Whether `segment` is a single-dot or a double-dot URL path segment.
 inline fn dotsOf(segment: []const u8) enum { none, one, two } {
     if (segment.len == 0 or segment.len > "%2e%2e".len or (segment[0] != '.' and segment[0] != '%')) return .none;
+    // As nearly every one of them is written.
+    if (segment.len == 1) return if (segment[0] == '.') .one else .none;
+    if (segment.len == 2) return if (segment[0] == '.' and segment[1] == '.') .two else .none;
     if (path.isDoubleDotPathSegment(segment)) return .two;
     return if (path.isSingleDotPathSegment(segment)) .one else .none;
-}
-
-/// The record of `of`, an authority or a base URL's, and what follows it.
-fn make(allocator: std.mem.Allocator, of: anytype, rest: url_record.Rest) error{OutOfMemory}!URLRecord {
-    return URLRecord.join(allocator, if (comptime @TypeOf(of) == Beginning) .{ .authority = of } else .{ .url = of }, rest, encodes);
 }

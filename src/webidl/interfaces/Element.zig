@@ -2013,6 +2013,7 @@ pub const Element = struct {
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
     pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
+    pub const direct_assignedSlot = mixins.Slottable.direct_assignedSlot;
     pub const direct_hasAttributes = ElementImpl.direct_hasAttributes;
     pub const direct_getAttributeNames = ElementImpl.direct_getAttributeNames;
     pub const direct_getAttribute = ElementImpl.direct_getAttribute;

@@ -230,7 +230,6 @@ pub fn fromV8String(
     context: *v8.Context,
     value: *v8.String,
 ) ConversionError!runtime.DOMString {
-    _ = isolate;
     _ = context;
 
     // Get UTF-8 length (excludes null terminator)
@@ -245,6 +244,7 @@ pub fn fromV8String(
     }
 
     // Allocate buffer for UTF-8 data
+    @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
     const buffer = try allocator.alloc(u8, @intCast(length));
     errdefer allocator.free(buffer);
 
@@ -1678,11 +1678,9 @@ pub fn fromArgumentRead(
     // [LegacyNullToEmptyString]: null is "" before anything else, as the
     // binding's ArgView makes it (interface.nullToEmptyString).
     if (null_to_empty and read.kind == .null) {
-        const S = comptime if (type_info == .optional) type_info.optional.child else T;
-        if (comptime S == runtime.DOMString) return @as(T, runtime.DOMString.empty);
-        if (comptime S == []const u8) return @as(T, &[_]u8{});
-        // A non-string type under the attribute: the general conversion
-        // converts the "" nullToEmptyString makes.
+        if (comptime isText(T)) return comptime emptyText(T);
+        // A union with such a text: the general conversion converts the ""
+        // nullToEmptyString makes.
         return null;
     }
     if (comptime type_info == .optional) {
@@ -1879,6 +1877,60 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []u
         return @unionInit(T, arm, converted);
     }
     @compileError("borrowedArgument: not an argReadBorrows type: " ++ @typeName(T));
+}
+
+/// Whether `T` is a text and nothing else: a DOMString or a USVString, nullable or optional.
+pub fn isText(comptime T: type) bool {
+    comptime {
+        if (T == runtime.DOMString or T == []const u8) return true;
+        return switch (@typeInfo(T)) {
+            .optional => |info| isText(info.child),
+            // webidl.Opt here (`argReadBorrows`).
+            .@"struct" => @hasField(T, "was_passed") and isText(@FieldType(T, "value")),
+            else => false,
+        };
+    }
+}
+
+/// An argument of type `T` (`isText`) that is no String, from what `read` says of it: "the result of ToString(V)" (WebIDL 3.2.10 step 2,
+/// 3.2.12), read as a String's text is, into `buffer` where it fits - `borrowedArgument` then - and else into a block of its own. A URL
+/// object given for a url, and a number for an attribute's value, were a handle, a length, a copy on the heap and its release each
+/// (GitHub #829). Null, with nothing done, for a Symbol or a BigInt: the general conversion's. A null that is the empty string is not
+/// asked here: `fromArgumentRead` has answered it.
+pub fn textOfArgument(comptime T: type, allocator: std.mem.Allocator, info: *const v8.FunctionCallbackInfo, index: c_int, read: *ArgumentRead, buffer: []u8) ConversionError!?T {
+    switch (read.kind) {
+        .undefined, .null, .boolean, .number, .object => {},
+        else => return null,
+    }
+    const long = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgumentToString(info, index, read, buffer.ptr, @intCast(buffer.len));
+    // "Per WebIDL 3.2.1": what script threw stays pending, with its own throw site.
+    if (read.kind != .string) return ConversionError.ExceptionPending;
+    const string = long orelse return borrowedArgument(T, read, buffer);
+    defer v8.v8_String_Dispose(string);
+    @import("protocol_agents.zig").countReadPath(@import("v8_layout.zig").isolateOf(info), "argument_text_copies");
+    const bytes = try allocator.alloc(u8, @intCast(read.length));
+    errdefer allocator.free(bytes);
+    if (v8.v8_String_WriteUtf8(string, bytes.ptr, read.length) != read.length) return ConversionError.StringError;
+    return ownedText(T, bytes);
+}
+
+/// The empty string as a value of type `T` (`isText`): an optional argument that was passed, a nullable one that is not null.
+fn emptyText(comptime T: type) T {
+    if (T == runtime.DOMString) return runtime.DOMString.empty;
+    if (T == []const u8) return &[_]u8{};
+    if (@typeInfo(T) == .optional) return emptyText(@typeInfo(T).optional.child);
+    return T.passed(emptyText(@FieldType(T, "value")));
+}
+
+/// `bytes`, WTF-8 that is given over, as a value of type `T` (`isText`).
+fn ownedText(comptime T: type, bytes: []u8) T {
+    if (comptime T == runtime.DOMString) return runtime.DOMString.initOwned(bytes);
+    if (comptime T == []const u8) {
+        if (mayHoldSurrogate(bytes)) replaceLoneSurrogates(bytes);
+        return bytes;
+    }
+    if (comptime @typeInfo(T) == .optional) return ownedText(@typeInfo(T).optional.child, bytes);
+    return T.passed(ownedText(@FieldType(T, "value"), bytes));
 }
 
 /// Whether the WTF-8 `text` has the byte that a surrogate begins with, as few texts have: Hangul does too, and some more.
@@ -3188,6 +3240,7 @@ fn convertValueAs(
             if (length < 0) return ConversionError.StringError;
             if (length == 0) return &[_]u8{};
 
+            @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
             const buffer = try allocator.alloc(u8, @intCast(length));
             const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
             if (written != length) {

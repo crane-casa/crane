@@ -795,14 +795,16 @@ pub fn strippedAndCollapsed(text: []const u8) ?[]const u8 {
     const stripped = text[start..end];
     // Sixteen bytes and those behind each of them at once: no tab or line end (nor the vertical tab between them, which is none), and no
     // space with a space behind it. The loop below tells the rest.
-    const Block = @Vector(16, u8);
-    const space: Block = @splat(' ');
     var at: usize = 0;
-    while (at + 17 <= stripped.len) : (at += 16) {
-        const block: Block = stripped[at..][0..16].*;
-        const behind: Block = stripped[at + 1 ..][0..16].*;
-        if (@reduce(.Or, block -% @as(Block, @splat('\t')) < @as(Block, @splat('\r' - '\t' + 1)))) break;
-        if (@reduce(.Or, @select(u8, block == space, behind, block) == space)) break;
+    if (stripped.len < 17) {
+        // A short one as if letters stood behind it.
+        var padded: [17]u8 = @splat('x');
+        @memcpy(padded[0..stripped.len], stripped);
+        if (isCollapsed(&padded)) return stripped;
+    } else {
+        while (at + 17 <= stripped.len and isCollapsed(stripped[at..][0..17])) at += 16;
+        // The rest, fewer than seventeen, with some before it that were seen.
+        if (at + 17 > stripped.len and isCollapsed(stripped[stripped.len - 17 ..][0..17])) return stripped;
     }
     var after_space = false;
     for (stripped[at..]) |c| {
@@ -812,6 +814,17 @@ pub fn strippedAndCollapsed(text: []const u8) ?[]const u8 {
         after_space = c == ' ';
     }
     return stripped;
+}
+
+/// Whether the first sixteen of `bytes` have no tab, no line end and no vertical tab among them, and none of the seventeen is a space behind a
+/// space.
+inline fn isCollapsed(bytes: *const [17]u8) bool {
+    const Block = @Vector(16, u8);
+    const block: Block = bytes[0..16].*;
+    const behind: Block = bytes[1..17].*;
+    const space: Block = @splat(' ');
+    if (@reduce(.Or, block -% @as(Block, @splat('\t')) < @as(Block, @splat('\r' - '\t' + 1)))) return false;
+    return !@reduce(.Or, @select(u8, block == space, behind, block) == space);
 }
 
 /// Strip and collapse ASCII whitespace in a string.
