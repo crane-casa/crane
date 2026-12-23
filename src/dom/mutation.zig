@@ -357,14 +357,28 @@ fn insertedSubtree(node: *NodeBase, parent: *NodeBase, connected: bool, around: 
 /// `insertedInto` for a node with no child and no shadow root - its own only shadow-including
 /// inclusive descendant, and most of what is inserted: no walk and no list.
 inline fn insertedLeaf(node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around) bool {
-    var maps: tree_ordered_map.Subtree = .of(parent);
-    if (connected) node.is_connected = true;
     const attributes: element_data.Attributes = .of(node);
-    maps.joins(node, attributes);
+    leafJoins(node, parent, connected, attributes);
     // They change no tree and no attribute.
     stepsBeforeInsertion(node, parent, around);
     runCustomElementInsertionSteps(node);
     return node_steps.runInsertionFor(node, attributes, around.seen);
+}
+
+/// `node`, a leaf with `attributes` just linked under `parent`, takes its place in its new tree: its
+/// flag and its tree scope's maps.
+inline fn leafJoins(node: *NodeBase, parent: *NodeBase, connected: bool, attributes: element_data.Attributes) void {
+    if (connected) node.is_connected = true;
+    var maps: tree_ordered_map.Subtree = .of(parent);
+    maps.joins(node, attributes);
+}
+
+/// `node`, a leaf with `attributes` just unlinked from `parent`, gives up its place in the tree it
+/// left (`leafJoins`).
+inline fn leafLeaves(node: *NodeBase, parent: *NodeBase, attributes: element_data.Attributes) void {
+    node.is_connected = false;
+    var maps: tree_ordered_map.Subtree = .of(parent);
+    maps.leaves(node, attributes);
 }
 
 fn insertedSubtreeWith(
@@ -444,10 +458,8 @@ inline fn stepsBeforeInsertion(node: *NodeBase, parent: *NodeBase, around: *cons
 /// Returns whether a step may have acted: what `around` says stands only when none did.
 fn removedFrom(node: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) bool {
     if (isShadowIncludingLeaf(node)) {
-        var maps: tree_ordered_map.Subtree = .of(parent);
-        node.is_connected = false;
         const attributes: element_data.Attributes = .of(node);
-        maps.leaves(node, attributes);
+        leafLeaves(node, parent, attributes);
         // They change no tree and no attribute.
         stepsBeforeRemoving(node, parent, around);
         if (!runRemovingStepsFor(node, attributes, parent, parent_connected, around.seen)) return false;
@@ -1349,22 +1361,9 @@ fn insertWithBuffer(
             around = .of(parent_node);
         }
 
-        // Step 7.2-3: Insert node into parent's children: the links are the
-        // children (NodeBase.children), so this cannot fail.
-
-        // Before child, or after the last child.
-        parent.linkChildBefore(n, child);
-
-        // The parent write, and the holds it moves (refcount, step 3) - its
-        // remover's hold ends here; a wrapped root joins its new tree's
-        // opaque root (step 4).
-        if (around.shared()) |document| refcount.linkChildIn(n, parent_node, document) else refcount.linkChild(n, parent_node);
-        // The style invalidation's decision for this tree version move
-        // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
-        // was ever read.
-        if (around.seen.styles_read) style_engine.childListChanged(parent_node, n, n.previousSibling(), n.next_sibling, true);
+        // Step 7.2-3: Insert node into parent's children, before child or after the last child.
+        linkInserted(n, parent_node, child, &around);
         linked += 1;
-        joinedTree(n, @ptrCast(parent));
         // A node is connected if its shadow-including root is a Document:
         // the parent is a Document, or its flag says so - exact in shadow
         // trees too, which take their host's when attached
@@ -1417,6 +1416,21 @@ fn insertWithBuffer(
         refcount.checkAround(@ptrCast(parent));
         if (isDocumentFragment(node)) refcount.checkAround(@ptrCast(node));
     }
+}
+
+/// "Insert" steps 7.2 and 7.3 for `node`, a root: it is `parent`'s child, before `child` or, for
+/// null, after the last one. The links are the children (NodeBase.children), so this cannot fail.
+inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around) void {
+    parent.linkChildBefore(node, child);
+    // The parent write, and the holds it moves (refcount, step 3) - its
+    // remover's hold ends here; a wrapped root joins its new tree's
+    // opaque root (step 4).
+    if (around.shared()) |document| refcount.linkChildIn(node, parent, document) else refcount.linkChild(node, parent);
+    // The style invalidation's decision for this tree version move
+    // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
+    // was ever read.
+    if (around.seen.styles_read) style_engine.childListChanged(parent, node, node.previousSibling(), node.next_sibling, true);
+    joinedTree(node, parent);
 }
 
 /// DOM §4.2.5 - Append
@@ -1665,10 +1679,11 @@ fn replaceAllWith(
 ///
 /// - A holder: the wrapper, a range's boundary point, a record, a task (dom.refcount). Rare data:
 ///   event listeners, the assigned slot (dom.node_rare_data).
-/// - The records and boundary points of step 3's "replace all": the document never had a mutation
-///   observer, a live range or a NodeIterator (NodeBase.DocumentBits).
+/// - The records and boundary points of step 3's "replace all": an observer on `parent` or above it,
+///   a live range with a boundary point in it, a NodeIterator anywhere in the document.
 /// - The slots of a shadow host's child and of a slot's own children (slotchange).
-/// - A step for the Text or, by `parent`'s kind, for its children (node_steps.noStepForText).
+/// - A step for the Text or, by `parent`'s kind, for its children that reads more than their text
+///   (node_steps.noStepForText).
 /// - A CDP client, which is told of both nodes (dom.inspector_probes).
 ///
 /// What reads the tree or the text hears of it as "replace data": the document's tree version moves
@@ -1678,20 +1693,40 @@ pub fn replaceOnlyText(parent: *NodeBase, string: []const u8) error{OutOfMemory}
     invariant.assert(string.len > 0, @src());
     const text = parent.firstChild() orelse return false;
     if (text.node_type != TEXT_NODE or text.next_sibling != null) return false;
-    if (refcount.isHeld(text) or text.rare.block != null) return false;
-    const seen = (text.getNodeDocument() orelse return false).documentBits().*;
-    if (seen.mutation_observers_seen or seen.live_ranges_seen or seen.node_iterators_seen) return false;
-    if (parent.is_shadow_host or slot_helpers.isSlot(parent)) return false;
-    if (inspector_probes.active() or !node_steps.noStepForText(parent, text)) return false;
-    if (character_data.Data.ofLeaf(text).byteLength() == 0) return false;
+    if (!takesString(text)) return false;
+    const around: Around = .of(parent);
+    if (inspector_probes.active() or !textTellsNobody(parent, text, &around)) return false;
+    // The record of the two, and the observers that follow the Text that goes.
+    if (around.seen.mutation_observers_seen and mutation_observer.observesChildren(parent, true)) return false;
+    try writeOnlyText(parent, text, string);
+    return true;
+}
 
-    const instance = text.registeredInstance() orelse return false;
+/// Whether `text` itself can take the string of the Text that would replace it: nothing holds it or
+/// listens to it, and it is not empty.
+inline fn takesString(text: *NodeBase) bool {
+    return !refcount.isHeld(text) and text.rare.block == null and text.registeredInstance() != null and character_data.Data.ofLeaf(text).byteLength() != 0;
+}
+
+/// Whether nobody is told, on `parent`'s account or its document's, that `text`, its one child, goes or that another
+/// Text comes; with `text` null, that a first one comes. Not asked: the mutation observers, the form owners, which no Text
+/// has, CDP's agents, and the children changed steps, which the caller runs.
+inline fn textTellsNobody(parent: *NodeBase, text: ?*NodeBase, around: *const Around) bool {
+    const document = around.document orelse return false;
+    if (parent.is_shadow_host or slot_helpers.isSlot(parent) or !node_steps.noStepForText(parent, around.seen)) return false;
+    // A Text that comes last moves no boundary point, and no iterator.
+    const old = text orelse return true;
+    return !around.seen.node_iterators_seen and (!around.seen.live_ranges_seen or RangesOf.of(document, parent, old) == .elsewhere);
+}
+
+/// `replaceOnlyText`'s write. Out of memory changes nothing.
+fn writeOnlyText(parent: *NodeBase, text: *NodeBase, string: []const u8) error{OutOfMemory}!void {
+    const instance = text.instance();
     try character_data.setData(instance, string);
     refcount.characterDataChanged(instance);
     style_engine.characterDataChanged(text);
     // "Replace all" ends with insert's step 9: "Run the children changed steps for parent."
     _ = node_steps.runChildrenChanged(parent, .inserted);
-    return true;
 }
 
 /// `nodes` copied into `buffer` when it fits, or into a new allocation.
@@ -1902,20 +1937,10 @@ fn removeHeldMoving(
     // Step 6: Let oldNextSibling be node's next sibling
     const oldNextSibling: ?*NodeBase = node.next_sibling;
 
-    // Step 7: Remove node from its parent's children: unlink it (the links
-    // are the children, NodeBase.children)
-    parent.unlinkChild(node);
-
-    // The parent write, and the holds it moves (refcount, step 3), with the
-    // remover's hold (removeHeld); a wrapped root leaves its old tree's
-    // opaque root (step 4).
-    if (around.shared()) |document| refcount.unlinkChildHeldIn(removed, document) else refcount.unlinkChildHeld(removed);
+    // Step 7: Remove node from its parent's children, with the remover's
+    // hold (removeHeld).
+    unlinkRemoved(removed, parent_node, &around, .remover);
     errdefer refcount.endRemovalHold(removed);
-    // The style invalidation's decision for this tree version move
-    // (style/invalidation.zig childListChanged), with the siblings the node
-    // had: for a document whose style was ever read.
-    if (around.seen.styles_read) style_engine.childListChanged(parent_node, removed, oldPreviousSibling, oldNextSibling, false);
-    leftTree(removed, parent_node);
 
     // Step 11: "Let isParentConnected be parent's connected" - read before
     // any removing step runs.
@@ -1959,6 +1984,274 @@ fn removeHeldMoving(
     if (hold == .ended) {
         if (around.shared()) |document| refcount.endRemovalHoldIn(removed, document) else refcount.endRemovalHold(removed);
     }
+}
+
+/// "Remove" step 7 for `node`, `parent`'s child: unlink it (the links are the children,
+/// NodeBase.children). `hold`: whether a remover holds it from here on (refcount.unlinkChildHeld).
+inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Around, comptime hold: refcount.UnlinkHold) void {
+    // Its siblings, as steps 5 and 6 read them.
+    const previous = node.previousSibling();
+    const next = node.next_sibling;
+    parent.unlinkChild(node);
+    // The parent write, and the holds it moves (refcount, step 3); a wrapped
+    // root leaves its old tree's opaque root (step 4).
+    refcount.unlinkChildOf(node, around.shared(), hold);
+    // The style invalidation's decision for this tree version move
+    // (style/invalidation.zig childListChanged), with the siblings the node
+    // had: for a document whose style was ever read.
+    if (around.seen.styles_read) style_engine.childListChanged(parent, node, previous, next, false);
+    leftTree(node, parent);
+}
+
+// ============================================================================
+// A direct writer's insertion and removal (lane ins653, GitHub #653)
+// ============================================================================
+//
+// One node that has no child comes to an element, or goes from it, and nobody is told: there is no script to run, no
+// reaction and no record to queue, and nothing to free that script has - so there is nothing for the binding to set up or
+// put away around it (engines/v8/direct_members.zig). Each of the two asks every question before it writes, and a no,
+// error.AskGeneric, means that nothing was done: the generic member begins at its first step. What hangs from the change -
+// the counts, the tree's version with all that is kept against it, the style invalidation, the ID and name maps - follows
+// through the functions "insert" and "remove" call. A Debug build then runs the steps the questions left out and fails if
+// one acts, as "insert" and "remove" do for the ones they skip.
+//
+// Blink, WebKit and Gecko run every insertion through one path; a page's loop of appendChild and removeChild is mostly
+// this one: an element or a text at a time, in a document nothing watches.
+
+/// "Append" of `node` to `parent`, or "pre-insert" before `child`, `parent`'s, where nobody is told.
+pub fn insertDirectly(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase) error{AskGeneric}!void {
+    const around: Around = .of(parent);
+    if (!parentTellsNobody(parent, .insertion, &around)) return error.AskGeneric;
+    const children = node_steps.childrenChangedTelling(parent, around.seen);
+    if (children == .telling) return error.AskGeneric;
+
+    // "Ensure pre-insert validity" steps 2 to 5. A node that has no child, no shadow root and no template contents is an
+    // ancestor of nothing but itself.
+    switch (node.node_type) {
+        ELEMENT_NODE, TEXT_NODE, COMMENT_NODE => {},
+        else => return error.AskGeneric,
+    }
+    if (node == parent or !isShadowIncludingLeaf(node) or hostsTemplateContents(node)) return error.AskGeneric;
+    if (child) |reference| if (reference.parent_node != parent) return error.AskGeneric;
+
+    // "Insert" step 7.1, adopt: a node with no parent that names the document already.
+    if (node.parent_node != null or !around.isNamedBy(node)) return error.AskGeneric;
+
+    // Step 5, the live ranges with a boundary in parent.
+    const ranges: RangesOf = if (child != null and around.seen.live_ranges_seen) .of(around.document.?, parent, null) else .elsewhere;
+    if (ranges == .told) return error.AskGeneric;
+
+    // Steps 7.7.1 to 7.7.2, then 7.7.3 and 10 to 12.
+    const connected = parent.is_connected;
+    if (connected and customElementStepsDueConnected(node)) return error.AskGeneric;
+    const attributes: element_data.Attributes = .of(node);
+    if (!leafTellsNobody(node, parent, attributes, connected, &around)) return error.AskGeneric;
+    const own = node_steps.insertionTelling(node, parent, connected, attributes, around.seen);
+    if (own == .telling) return error.AskGeneric;
+
+    if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, 1);
+    linkInserted(node, parent, child, &around);
+    leafJoins(node, parent, connected, attributes);
+    // CDP's DOM agents hear of it where "insert" tells them (stepsBeforeInsertion): a probe runs no script and changes
+    // no tree (inspector_probes.VTable), and an agent that drives a page has one enabled for as long as it does.
+    if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
+    // Steps 7.7.3 and 9. An insertion step that acted may have given the document what a children changed step is for.
+    if (own == .quiet and node_steps.runInsertionFor(node, attributes, around.seen)) {
+        _ = node_steps.runChildrenChanged(parent, .inserted);
+    } else {
+        if (children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .inserted, around.seen);
+        if (node_steps.auditingNow()) auditInserted(node, parent, attributes, children, &around);
+    }
+    if (refcount.treeChecksOn()) refcount.checkAround(parent);
+}
+
+/// "Remove" `node`, `parent`'s child, where nobody is told.
+pub fn removeDirectly(node: *NodeBase, parent: *NodeBase) error{AskGeneric}!void {
+    if (node.parent_node != parent) return error.AskGeneric;
+    const around: Around = .of(parent);
+    if (!parentTellsNobody(parent, .removal, &around)) return error.AskGeneric;
+    const children = node_steps.childrenChangedTelling(parent, around.seen);
+    if (children == .telling or !isShadowIncludingLeaf(node)) return error.AskGeneric;
+    // Both trees are held when node is gone, and nothing is freed. Its own is node's, which script holds: it passed the
+    // wrapper. The one it leaves is held by its document, or by a holder of parent's own, as its wrapper is; one that was
+    // held by node alone is garbage from here on.
+    const connected = parent.is_connected;
+    if (!refcount.isHeld(node) or (!connected and !refcount.isHeld(parent))) return error.AskGeneric;
+
+    // Steps 3 and 4.
+    const ranges: RangesOf = if (around.seen.live_ranges_seen) .of(around.document.?, parent, node) else .elsewhere;
+    if (ranges == .told or around.seen.node_iterators_seen) return error.AskGeneric;
+    // Step 12, disconnectedCallback, and the form owner of a control that is a custom element.
+    if (isCustom(node)) return error.AskGeneric;
+    const attributes: element_data.Attributes = .of(node);
+    if (!leafTellsNobody(node, parent, attributes, connected, &around)) return error.AskGeneric;
+    const own = node_steps.removalTelling(node, parent, connected, attributes, around.seen);
+    if (own == .telling) return error.AskGeneric;
+
+    // CDP's DOM agents, while node still has its parent, as "remove" tells them.
+    if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
+    if (ranges == .counting) runLiveRangePreRemoveSteps(node);
+    unlinkRemoved(node, parent, &around, .none);
+    leafLeaves(node, parent, attributes);
+    // Steps 13 and 17.
+    if (own == .quiet) _ = runRemovingStepsFor(node, attributes, parent, connected, around.seen);
+    if (children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .removed, around.seen);
+    if (node_steps.auditingNow()) auditRemoved(node, parent, connected, attributes, own, children, &around);
+    if (refcount.treeChecksOn()) {
+        refcount.checkAround(parent);
+        refcount.checkAround(node);
+    }
+}
+
+/// "String replace all" within `parent` for a direct writer, before the new Text is made: every question, and nothing
+/// done. `parent` has no child, or one Text.
+pub const TextPlace = struct {
+    around: Around,
+    /// The Text that is there and that nobody holds: it takes the string, and no Text is made (`replaceOnlyText`).
+    takes: ?*NodeBase = null,
+    /// The Text that is there and that script holds: it goes.
+    old: ?*NodeBase = null,
+    children: node_steps.Telling,
+};
+
+pub fn textPlace(parent: *NodeBase) error{AskGeneric}!TextPlace {
+    const around: Around = .of(parent);
+    if (!parentTellsNobody(parent, .removal, &around)) return error.AskGeneric;
+    const children = node_steps.childrenChangedTelling(parent, around.seen);
+    if (children == .telling) return error.AskGeneric;
+    const text = parent.firstChild();
+    if (text) |old| if (old.node_type != TEXT_NODE or old.next_sibling != null) return error.AskGeneric;
+    if (!textTellsNobody(parent, text, &around)) return error.AskGeneric;
+    const old = text orelse return .{ .around = around, .children = children };
+    // An agent of a DevTools client is told of two nodes, each with an identity of its own, so it gets two.
+    if (takesString(old) and !inspector_probes.active()) return .{ .around = around, .takes = old, .children = children };
+    // One that nobody holds and that cannot take the string is freed, by the generic setter. And the tree that a held one
+    // leaves is held too, as it is for removeDirectly.
+    if (!refcount.isHeld(old) or (!parent.is_connected and !refcount.isHeld(parent))) return error.AskGeneric;
+    return .{ .around = around, .old = old, .children = children };
+}
+
+/// "Replace all" with `text`, new and in no tree, in the place that `textPlace` found within `parent`. Nothing has changed
+/// since.
+pub fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
+    const around = &place.around;
+    const connected = parent.is_connected;
+    if (place.old) |old| {
+        if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(old);
+        unlinkRemoved(old, parent, around, .none);
+        leafLeaves(old, parent, .none);
+        if (place.children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .removed, around.seen);
+        if (node_steps.auditingNow()) auditRemoved(old, parent, connected, .none, .none, place.children, around);
+        if (refcount.treeChecksOn()) refcount.checkAround(old);
+    }
+    invariant.assert(around.isNamedBy(text) and text.parent_node == null, @src());
+    linkInserted(text, parent, null, around);
+    leafJoins(text, parent, connected, .none);
+    if (inspector_probes.active()) inspector_probes.didInsertDOMNode(text);
+    if (place.children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .inserted, around.seen);
+    if (node_steps.auditingNow()) auditInserted(text, parent, .none, place.children, around);
+    if (refcount.treeChecksOn()) refcount.checkAround(parent);
+}
+
+/// "Replace data" for a direct writer: all the data of `node`, a Text or a Comment, by `string`.
+pub fn setDataDirectly(node: *NodeBase, string: []const u8) error{AskGeneric}!void {
+    if (node.node_type != TEXT_NODE and node.node_type != COMMENT_NODE) return error.AskGeneric;
+    const around: Around = .of(node);
+    const document = around.document orelse return error.AskGeneric;
+    const instance = node.registeredInstance() orelse return error.AskGeneric;
+    // Step 4, the record; steps 8 to 11, a range that starts or ends in node; step 13, the parent's steps.
+    if (around.seen.mutation_observers_seen and mutation_observer.isObserved(node, .character_data, null, null)) return error.AskGeneric;
+    if (around.seen.live_ranges_seen and RangesOf.of(document, node, null) != .elsewhere) return error.AskGeneric;
+    const children: node_steps.Telling = if (node.parent_node) |parent| node_steps.dataChangedTelling(parent, around.seen) else .none;
+    if (children == .telling) return error.AskGeneric;
+
+    // Steps 5 to 7. A failed allocation changes nothing, and is a no.
+    character_data.setData(instance, string) catch return error.AskGeneric;
+    refcount.characterDataChanged(instance);
+    style_engine.characterDataChanged(node);
+    if (children == .quiet) _ = node_steps.runChildrenChangedIn(node.parent_node.?, .replaced_data, around.seen);
+    // CDP's DOM agents, last, as the generic setter tells them.
+    if (inspector_probes.active()) inspector_probes.characterDataModified(instance);
+    if (node_steps.auditingNow()) {
+        if (node.parent_node) |parent| if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .replaced_data, around.seen), @src());
+        around.stands();
+    }
+}
+
+/// `string` for the Text that `textPlace` said takes it. Out of memory changes nothing.
+pub fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8) error{AskGeneric}!void {
+    writeOnlyText(parent, place.takes.?, string) catch return error.AskGeneric;
+}
+
+/// Whether a child of `parent` may come, or go, and nobody is told on `parent`'s account or its document's.
+inline fn parentTellsNobody(parent: *NodeBase, comptime change: enum { insertion, removal }, around: *const Around) bool {
+    switch (parent.node_type) {
+        ELEMENT_NODE => {},
+        // Not a shadow root nor a template's contents, which a host's tree goes on through.
+        DOCUMENT_FRAGMENT_NODE => if (parent.rc_flags.hosted or parent.fragmentBits().holds_unnotified_children) return false,
+        // A document's own children have rules of their own.
+        else => return false,
+    }
+    if (around.shared() == null) return false;
+    // A form-associated custom element whose form owner is kept.
+    if (around.seen.form_owners_seen) return false;
+    // The record of the change, and the observers that follow a node that goes.
+    return !around.seen.mutation_observers_seen or !mutation_observer.observesChildren(parent, change == .removal);
+}
+
+/// Whether `node`, a leaf that comes to `parent` or goes from it, tells nobody but its tree on its own account: no slot, and
+/// no named property of the document, which the engine keeps.
+inline fn leafTellsNobody(node: *NodeBase, parent: *NodeBase, attributes: element_data.Attributes, connected: bool, around: *const Around) bool {
+    if (around.seen.shadow_trees_seen and shadow_dom_algorithms.slotStepsApply(node, parent)) return false;
+    return !connected or attributes == .none or !tree_ordered_map.mayNameDocument(element_data.ofElement(node));
+}
+
+/// What the live range steps of a leaf's insertion or removal have to do with the ranges of its document.
+const RangesOf = enum {
+    /// Nothing: no range starts or ends in the leaf's parent or in the leaf.
+    elsewhere,
+    /// They count: a range with a boundary in the parent has its offsets changed, numbers of its own.
+    counting,
+    /// More: a boundary in the leaf goes to the parent, and what holds the boundary's node with it, or a Selection is told.
+    told,
+
+    /// Of `document`'s live ranges, for a child of `parent`: `leaf` for a removal, null for an insertion.
+    fn of(document: *NodeBase, parent: *const NodeBase, leaf: ?*const NodeBase) RangesOf {
+        var pass = RangePass.of(document.registeredInstance() orelse return .told) orelse return .elsewhere;
+        const container = parent.registeredInstance();
+        const child = if (leaf) |node| node.registeredInstance() else null;
+        var answer: RangesOf = .elsewhere;
+        while (pass.walk.nextEntry()) |range| {
+            const points = pass.live.points(range) orelse continue;
+            for ([_]?*runtime.Instance{ points.start_container, points.end_container }) |boundary| {
+                if (boundary == null) continue;
+                if (boundary == child) return .told;
+                if (boundary != container) continue;
+                if (points.selected) return .told;
+                answer = .counting;
+            }
+        }
+        return answer;
+    }
+};
+
+/// Debug: every step of "insert" that `insertDirectly` left out finds nothing to do.
+fn auditInserted(node: *NodeBase, parent: *NodeBase, attributes: element_data.Attributes, children: node_steps.Telling, around: *const Around) void {
+    // "Insert" steps 7.4 to 7.6. The agents were told.
+    insertionSlotSteps(node, parent, around);
+    invariant.assert(!customElementStepsDue(node), @src());
+    invariant.assert(!node_steps.runInsertionFor(node, attributes, around.seen), @src());
+    formSubtreeMovedIn(around.seen.form_owners_seen, node, null, parent);
+    if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
+    around.stands();
+}
+
+/// Debug: every step of "remove" that `removeDirectly` left out finds nothing to do.
+fn auditRemoved(node: *NodeBase, parent: *NodeBase, parent_connected: bool, attributes: element_data.Attributes, own: node_steps.Telling, children: node_steps.Telling, around: *const Around) void {
+    stepsBeforeRemoving(node, parent, around);
+    if (own == .none) invariant.assert(!runRemovingStepsFor(node, attributes, parent, parent_connected, around.seen), @src());
+    if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .removed, around.seen), @src());
+    around.stands();
 }
 
 // ============================================================================
@@ -2424,9 +2717,15 @@ const RangePass = struct {
         return .{ .document = document, .ranges = ranges, .live = range_boundaries.liveRange() orelse return null, .walk = ranges.unlistedWalk() };
     }
 
-    /// Before each boundary point that is moved.
+    /// Before each boundary point that goes to another node.
     inline fn moving(self: *RangePass) void {
         if (self.hold == null) self.join();
+    }
+
+    /// Before each boundary point of a range at `points` whose offset alone changes: a number of the range's own, unless
+    /// the range is a Selection's, which is told.
+    inline fn counting(self: *RangePass, points: *const range_boundaries.LivePoints) void {
+        if (points.selected) self.moving();
     }
 
     noinline fn join(self: *RangePass) void {
@@ -2492,7 +2791,7 @@ fn runLiveRangePreRemoveSteps(node: *NodeBase) void {
         } else if (points.start_container == container and points.start_offset > index.get()) {
             // Step 6: "For each live range whose start node is parent and start offset is greater than index, decrease its
             // start offset by 1."
-            pass.moving();
+            pass.counting(&points);
             pass.live.set_start_offset(range, points.start_offset - 1);
         }
 
@@ -2504,7 +2803,7 @@ fn runLiveRangePreRemoveSteps(node: *NodeBase) void {
         } else if (points.end_container == container and points.end_offset > index.get()) {
             // Step 7: "For each live range whose end node is parent and end offset is greater than index, decrease its end
             // offset by 1."
-            pass.moving();
+            pass.counting(&points);
             pass.live.set_end_offset(range, points.end_offset - 1);
         }
     }
@@ -2531,11 +2830,11 @@ fn runLiveRangeInsertSteps(parent: *NodeBase, child: *NodeBase, count: usize) vo
     while (pass.walk.nextEntry()) |range| {
         const points = pass.live.points(range) orelse continue;
         if (points.start_container == container and points.start_offset > index.get()) {
-            pass.moving();
+            pass.counting(&points);
             pass.live.set_start_offset(range, @intCast(points.start_offset + count));
         }
         if (points.end_container == container and points.end_offset > index.get()) {
-            pass.moving();
+            pass.counting(&points);
             pass.live.set_end_offset(range, @intCast(points.end_offset + count));
         }
     }
@@ -2939,7 +3238,11 @@ inline fn runCustomElementInsertionSteps(node: *NodeBase) void {
 }
 
 inline fn customElementStepsDue(node: *const NodeBase) bool {
-    if (!node.is_connected) return false;
+    return node.is_connected and customElementStepsDueConnected(node);
+}
+
+/// `customElementStepsDue` for `node` once it is connected.
+inline fn customElementStepsDueConnected(node: *const NodeBase) bool {
     switch (node.node_type) {
         // The element's own flags answer for nearly every element (lane ins653 D8): one in the
         // "uncustomized" state was made with neither a valid custom element name nor an is value

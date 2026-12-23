@@ -246,7 +246,7 @@ pub fn parserAssociate(element: *Instance, form: *Instance, intended_parent: *In
     if (nearestFormInclusive(intended_parent) == form) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     // The form holds an element that is not below it.
-    @import("dom").node_base.ofState(form.state).child_facts.holds_outside = true;
+    @import("dom").node_base.ofState(form.state).child_facts.of_type.holds_outside = true;
     try @import("dom").document_internals.addParserFormAssociation(document, .{
         .control = element,
         .control_generation = runtime.SlabAllocator.generationOf(element),

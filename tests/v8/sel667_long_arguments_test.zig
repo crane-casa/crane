@@ -236,7 +236,8 @@ test "more long selectors than places: each is its own, whichever had the place 
 test "the table of long texts is made by the first one a direct member is passed" {
     var page = try open();
     defer page.end();
-    try page_mod.ok(page.realm, "el.id = 'x'.repeat(100); el.setAttribute('data-n', 'y'.repeat(200)); el.matches('#' + 'x'.repeat(10)); el.getAttribute('data-n').length === 200 ? 'ok' : 'no'");
+    // A setter that is a direct member's too would be passed one: an Attr's value is not.
+    try page_mod.ok(page.realm, "for (const [name, value] of [['id', 'x'.repeat(100)], ['data-n', 'y'.repeat(200)]]) { const a = document.createAttribute(name); a.value = value; el.setAttributeNode(a); } el.matches('#' + 'x'.repeat(10)); el.getAttribute('data-n').length === 200 ? 'ok' : 'no'");
     try testing.expect(!try hasLongTexts(&page));
     try page_mod.ok(page.realm, "el.matches('#' + 'x'.repeat(100)) ? 'ok' : 'no'");
     try testing.expect(try hasLongTexts(&page));

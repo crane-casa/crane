@@ -115,6 +115,9 @@ const mathml_namespace = "http://www.w3.org/1998/Math/MathML";
 
 pub const Error = Allocator.Error;
 
+/// A document's MediaQueryLists (CSSOM View 4.2).
+pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
+
 /// A registered sheet owner: an element that may have a sheet.
 const Owner = struct {
     element: *runtime.Instance,
@@ -297,10 +300,10 @@ pub const StyleEngine = struct {
         face_counts: std.StringHashMapUnmanaged(u32) = .empty,
         face_counts_valid: bool = false,
         /// CSSOM View 4.2: the MediaQueryList objects whose document this
-        /// is, in the order they were created - raw back links each list
-        /// removes in its own teardown, the generation a teardown net. The
-        /// engine never keeps a list alive.
-        media_query_lists: std.ArrayList(Owner) = .empty,
+        /// is, in the order they were created - raw back links, by a link in
+        /// each list, which takes itself out in its own teardown. The engine
+        /// never keeps a list alive.
+        media_query_lists: MediaQueryLists = .empty,
         /// Shadow roots whose adoptedStyleSheets were set (a shadow tree with
         /// no style element is a scope only through them): raw back links
         /// with their generation, never holds.
@@ -534,7 +537,6 @@ pub const StyleEngine = struct {
             if (self.registered) |snapshot| snapshot.release();
             self.view_transitions.deinit(allocator);
             if (self.view_transition_sheet) |contents| contents.destroy();
-            self.media_query_lists.deinit(allocator);
             self.adopting_roots.deinit(allocator);
             clearFaceCounts(&self.face_counts, allocator);
             self.face_counts.deinit(allocator);
@@ -948,23 +950,15 @@ pub const StyleEngine = struct {
     }
 
     /// A MediaQueryList whose document this is was made (matchMedia).
-    pub fn addMediaQueryList(self: *StyleEngine, list: *runtime.Instance) Error!void {
+    pub fn addMediaQueryList(self: *StyleEngine, list: *runtime.Instance, link: *MediaQueryLists.Link) Error!void {
         const rare = try self.ensureRare();
-        try rare.media_query_lists.append(self.allocator, .{ .element = list, .generation = runtime.SlabAllocator.generationOf(list) });
+        rare.media_query_lists.add(link, list);
     }
 
-    /// The MediaQueryList `list` is going.
-    pub fn removeMediaQueryList(self: *StyleEngine, list: *runtime.Instance) void {
+    /// The MediaQueryList whose `link` this is is going.
+    pub fn removeMediaQueryList(self: *StyleEngine, link: *MediaQueryLists.Link) void {
         const rare = self.rare orelse return;
-        var i: usize = 0;
-        while (i < rare.media_query_lists.items.len) {
-            const entry = rare.media_query_lists.items[i];
-            if (entry.element == list or !entry.live()) {
-                _ = rare.media_query_lists.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
+        rare.media_query_lists.remove(link);
     }
 
     /// `element` (a style or link element of this document) may own a
@@ -7261,11 +7255,14 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
 /// for every attribute change, after the node document's tree version
-/// moved for it): the style invalidation's (invalidation.zig), and the
-/// transitions gate's (`styleAttributeChanged`).
-pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    invalidation.attributeChanged(element, local_name, old_value, value, namespace);
-    styleAttributeChanged(element, local_name, value, namespace);
+/// moved for it): the style invalidation's (invalidation.zig), in a document
+/// whose styles were read, and the transitions gate's
+/// (`styleAttributeChanged`). `node` is the element's, `name` the attribute's
+/// and `old` and `new` the values' numbers (`.none` for null), whose bytes
+/// `change` has.
+pub inline fn attributeChanged(node: *NodeBase, document: ?*NodeBase, name: @import("../attribute_names.zig").NameId, record: *const @import("../attribute_names.zig").QualifiedName, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId, change: anytype) void {
+    if (document) |known| if (known.documentBits().styles_read) invalidation.attributeChanged(node, known, name, record, old, new);
+    if (name == comptime @import("../attribute_names.zig").comptimeLocalId("style")) styleAttributeChanged(node.instance(), change.newValue());
 }
 
 /// DOM insert and remove steps, at each link and unlink of `node` under
@@ -7299,8 +7296,7 @@ pub fn characterDataChanged(node: *NodeBase) void {
 /// A style attribute whose value mentions a transition or an animation
 /// opens its node document's gate. One scan, of style attribute values
 /// only.
-fn styleAttributeChanged(element: *runtime.Instance, local_name: []const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null or !std.mem.eql(u8, local_name, "style")) return;
+fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
     const text = value orelse return;
     if (!textMentionsAnimation(text)) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
@@ -8495,9 +8491,14 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
 pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
-    if (rare.media_query_lists.items.len == 0) return;
-    const lists = engine.allocator.dupe(Owner, rare.media_query_lists.items) catch return;
+    if (rare.media_query_lists.isEmpty()) return;
+    const lists = engine.allocator.alloc(Owner, rare.media_query_lists.count()) catch return;
     defer engine.allocator.free(lists);
+    var taken = rare.media_query_lists.unlistedWalk();
+    for (lists) |*entry| {
+        const list = taken.nextEntry().?;
+        entry.* = .{ .element = list, .generation = runtime.SlabAllocator.generationOf(list) };
+    }
     for (lists) |entry| {
         if (!entry.live()) continue;
         hooks.reportMediaQueryList(entry.element);

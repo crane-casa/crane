@@ -192,8 +192,8 @@ pub const HTMLCollection = struct {
         return try HTMLCollectionImpl.call_item(instance, index);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_length = HTMLCollectionImpl.direct_length;
     pub const direct_item = HTMLCollectionImpl.direct_item;
     pub const direct_namedItem = HTMLCollectionImpl.direct_namedItem;

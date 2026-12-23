@@ -141,29 +141,12 @@ const Facts = struct {
     }
 };
 
-/// The HTML elements a name attribute can make a named element or object.
-const NamedType = enum { other, embed, form, iframe, img, object };
-
-fn namedTypeOf(data: element_data.View) NamedType {
-    if (!data.name.isHtml()) return .other;
-    const local = data.localName();
-    // Local names are case-sensitive: an HTML element made as "IMG" by
-    // createElementNS is no img element. By length first: every element
-    // inserted or removed asks, and nearly none is one of the five (lane
-    // ins653 D7: five compares a node were 30-50 instructions of each insert
-    // and remove).
-    const candidate: struct { []const u8, NamedType } = switch (local.len) {
-        3 => .{ "img", .img },
-        4 => .{ "form", .form },
-        5 => .{ "embed", .embed },
-        6 => if (local[0] == 'i') .{ "iframe", .iframe } else .{ "object", .object },
-        else => return .other,
-    };
-    return if (std.mem.eql(u8, local, candidate[0])) candidate[1] else .other;
-}
+/// The HTML elements a name attribute can make a named element or object. Every element that comes, goes or has its ID
+/// changed is asked, and nearly none is one: the name's record says so.
+const NamedType = @import("element_name.zig").NamedType;
 
 fn factsOfData(data: element_data.View) Facts {
-    const named_type = namedTypeOf(data);
+    const named_type = data.name.named_type;
     return .{ .named_type = named_type, .id = data.idValueId(), .name = if (named_type == .other) .empty else nameValueId(data) };
 }
 
@@ -200,7 +183,7 @@ fn factsOf(node: *NodeBase) ?Facts {
 fn isAllNamed(data: element_data.View) bool {
     if (!data.name.isHtml()) return false;
     const local = data.localName();
-    // Case-sensitive, as `namedTypeOf`'s.
+    // Case-sensitive, as element_name.NamedType's.
     inline for (.{ "a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea" }) |name| {
         if (std.mem.eql(u8, local, name)) return true;
     }
@@ -658,10 +641,9 @@ inline fn mapsOfDocument(document: *const runtime.Instance) ?*Maps {
 /// ShadowRoot's, else null (a tree rooted at an element or a plain
 /// DocumentFragment is no tree scope's).
 fn mapsOfRoot(root: *NodeBase) ?*Maps {
-    const instance = instanceOf(root) orelse return null;
     const maps = switch (root.node_type) {
-        NodeBase.DOCUMENT_NODE => (implementation.read().document orelse return null)(instance),
-        NodeBase.DOCUMENT_FRAGMENT_NODE => (implementation.read().shadow_root orelse return null)(instance),
+        NodeBase.DOCUMENT_NODE => return mapsOfDocument(instanceOf(root) orelse return null),
+        NodeBase.DOCUMENT_FRAGMENT_NODE => (implementation.read().shadow_root orelse return null)(instanceOf(root) orelse return null),
         else => return null,
     } orelse return null;
     return if (maps.ended) null else maps;
@@ -836,6 +818,12 @@ pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void 
 // =============================================================================
 // The engine's view of a document's named properties
 // =============================================================================
+
+/// Whether a change of an element's ID or name can make or end a name of its document's (HTML 3.1.7), of which
+/// the engine is told (`namedPropertyChanged`): it is an embed, form, iframe, img or object element.
+pub inline fn mayNameDocument(data: element_data.View) bool {
+    return data.name.named_type != .other;
+}
 
 /// `key` became, or stopped being, one of the supported property names of
 /// the document whose tree `root` is (HTML 3.1.7): its `document_named`

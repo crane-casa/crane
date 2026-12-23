@@ -139,6 +139,15 @@ pub fn get_data(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.getData());
 }
 
+/// `get_data`, a direct member (codegen/direct_members.zig): the node's own bytes, but for a very long text's.
+pub fn direct_data(node: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    if (!node.child_facts.leaf) return error.AskGeneric;
+    const data = Data.ofLeaf(@constCast(node)).getData();
+    return if (data.len <= longest_direct_text) data else error.AskGeneric;
+}
+
+const longest_direct_text = 1 << 16;
+
 /// Getter for length
 /// DOM §4.11 - Returns this's length (number of code units).
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
@@ -156,6 +165,11 @@ pub fn set_data(instance: *runtime.Instance, value: runtime.DOMString) anyerror!
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const new_value = value.asSlice();
     try replaceDataInternal(instance, internal, 0, internal.getLength(), new_value);
+}
+
+/// `set_data` where nobody is told (dom.mutation setDataDirectly, which asks): a direct writer.
+pub fn direct_set_data(node: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return dom.mutation.setDataDirectly(node, value.bytes());
 }
 
 // =============================================================================

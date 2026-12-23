@@ -1662,11 +1662,14 @@ fn headElementOf(document: *runtime.Instance) ?*runtime.Instance {
 /// keeps the element with its document (Document::title_element_) and looks
 /// for it in the same way when one comes or goes.
 fn titleElementOf(document: *runtime.Instance) ?*runtime.Instance {
-    const root = nodeOf(document) orelse return null;
+    return (titleNodeOf(nodeOf(document) orelse return null) orelse return null).registeredInstance();
+}
+
+fn titleNodeOf(root: *const NodeBase) ?*NodeBase {
     const reader = readerOf(root) orelse return null;
     var at = root.firstChild();
     while (at) |node| {
-        if (isHtmlElement(reader, node, "title")) return node.registeredInstance();
+        if (isHtmlElement(reader, node, "title")) return node;
         at = node.firstChild() orelse after: {
             var up: *const NodeBase = node;
             while (up.next_sibling == null) {
@@ -2353,6 +2356,14 @@ pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror
         if (try dom.mutation.replaceOnlyText(node, value.asSlice())) return;
     };
     try interfaces.Node.set_textContent(element, value);
+}
+
+/// `set_title` where the title element takes its text directly (Node's `textContent`), as every one with at most one Text
+/// does. The first title, an empty one and an SVG document's are the setter's.
+pub fn direct_set_title(document: *NodeBase, value: *@import("dom").CallText) error{AskGeneric}!void {
+    const root = direct_documentElement(document) orelse return error.AskGeneric;
+    if (!@import("dom").element_data.ofElement(root).name.isHtml()) return error.AskGeneric;
+    return interfaces.Node.direct_set_textContent(titleNodeOf(document) orelse return error.AskGeneric, value);
 }
 
 /// Whether the document element is in the HTML namespace.
@@ -6527,12 +6538,10 @@ pub fn call_createNodeIterator(instance: *runtime.Instance, root: *runtime.Insta
     const iterator = try interfaces.NodeIterator.init(internal.allocator, instance.ctx);
     errdefer interfaces.NodeIterator.deinit(iterator);
 
-    // Steps 2-6: the iterator's own state, set through dom.traversal.
+    // Steps 2-6: the iterator's own state, set through dom.traversal, and its
+    // place among the document's iterators.
     const what_to_show: u32 = if (whatToShow.was_passed) whatToShow.value else 0xFFFFFFFF;
     try traversal.setUpNodeIterator(iterator, root, what_to_show, filter_value, root_document);
-
-    // Register in the same document recorded for generation-safe teardown.
-    try @import("dom").document_internals.registerNodeIterator(root_document, iterator);
 
     // Step 7: Return iterator
     return iterator;

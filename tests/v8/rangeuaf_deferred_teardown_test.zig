@@ -74,8 +74,9 @@ const Teardowns = struct {
     /// Each torn-down instance, as it was.
     freed: std.ArrayListUnmanaged(Made) = .empty,
     /// The list a torn-down instance leaves, as a Range leaves its
-    /// document's live ranges.
+    /// document's live ranges, by the link it has on it.
     list: ?*List = null,
+    links: []const *List.Link = &.{},
     /// Start a full collection from inside the first teardown, once.
     collect_once: bool = false,
     page: ?*Page = null,
@@ -100,7 +101,7 @@ fn countingDeinit(instance: *runtime.Instance) void {
     if (current.page) |page| {
         if (v8.wrapper_cache_mod.teardownsHeldInRealm(page.realm)) current.under_guard = true;
     }
-    if (current.list) |list| list.remove(instance);
+    if (current.list) |list| for (current.links) |link| if (link.list == list and link.entry == instance) list.remove(link);
     if (current.collect_once) {
         current.collect_once = false;
         if (current.page) |page| page.collect();
@@ -252,13 +253,16 @@ test "a walk inside a hold sees no teardown, of the entries ahead of it or the o
     var page = try Page.open();
     defer page.close();
     var list: List = .empty;
-    defer list.deinit(std.testing.allocator);
     var made: [40]Made = undefined;
-    for (&made) |*m| {
+    var links: [40]List.Link = undefined;
+    var by_index: [40]*List.Link = undefined;
+    for (&made, &links, &by_index) |*m, *link, *pointer| {
         m.* = try page.wrapped();
-        try list.add(std.testing.allocator, m.instance);
+        list.add(link, m.instance);
+        pointer.* = link;
     }
     current.list = &list;
+    current.links = &by_index;
 
     var visited: usize = 0;
     {
