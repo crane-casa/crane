@@ -20,3 +20,11 @@ test "an XPath result is one State block, whatever type it has" {
     // One node is held in it, and a list in a block of its own.
     try std.testing.expect(@hasField(@FieldType(State, "_embedded"), "node"));
 }
+
+test "a walker, a range and an XPath result that let go of no node by themselves end without their destruction chain" {
+    inline for (.{ interfaces.TreeWalker, interfaces.NodeIterator, interfaces.Range, interfaces.XPathResult }) |Interface| {
+        errdefer std.debug.print("{s}\n", .{Interface.Meta.name});
+        try std.testing.expect(Interface.vtable.ends_plainly != null);
+    }
+    try std.testing.expect(!@hasField(@FieldType(interfaces.Range.State, "_embedded"), "allocator"));
+}
