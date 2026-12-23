@@ -48,7 +48,7 @@ test "generated non-promise callbacks emit Return, return_options, typed Args, i
         try testing.expect(contains(file, "pub const Args = struct {"));
         try testing.expect(contains(file, "input: runtime.DOMString,"));
         try testing.expect(contains(file, "arguments: []const runtime.JSValue = &.{},"));
-        try testing.expect(contains(file, "pub fn invoke("));
+        try testing.expect(contains(file, "pub inline fn invoke("));
         try testing.expect(contains(file, "engine.invokeCallbackFunctionAs(Return, return_options, realm, callback, this_arg, args, behavior, allocator)"));
         try testing.expect(contains(file, "pub fn construct("));
     }
@@ -117,12 +117,12 @@ test "generated callback interfaces emit typed invoke_<op> calling callUserObjec
 
     const filter = try out.fileIn("interfaces", "SampleFilter");
     defer testing.allocator.free(filter);
-    try testing.expect(contains(filter, "pub fn invoke_acceptNode("));
+    try testing.expect(contains(filter, "pub inline fn invoke_acceptNode("));
     try testing.expect(contains(filter, "engine.callUserObjectOperationAs(u16, .{ .identifier = \"SampleFilter\" }, realm, callback, \"acceptNode\", this_arg, .{node}, behavior, allocator)"));
 
     const resolver = try out.fileIn("interfaces", "SampleResolver");
     defer testing.allocator.free(resolver);
-    try testing.expect(contains(resolver, "pub fn invoke_lookupNamespaceURI("));
+    try testing.expect(contains(resolver, "pub inline fn invoke_lookupNamespaceURI("));
     try testing.expect(contains(resolver, "engine.callUserObjectOperationAs(?runtime.DOMString, .{ .identifier = \"SampleResolver\" }, realm, callback, \"lookupNamespaceURI\", this_arg, .{prefix}, behavior, allocator)"));
 }
 
