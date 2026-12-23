@@ -687,14 +687,18 @@ pub fn traceWrapperOf(tracer: *Tracer, instance: *Instance) void {
 /// collected); the wrapper cache removed the owner's entry before freeing it,
 /// so the owner reads as unwrapped then, and nothing past the first step runs.
 pub fn forgetTracedChild(owner: *Instance, slot: TracedSlot) void {
-    var buffer: [128]u8 = undefined;
-    const key = keyOf(&buffer, slot) orelse return;
     const storage = owner.ctx.getV8WrapperCacheStorage() orelse return;
     const cache: *WrapperCache = @ptrCast(@alignCast(storage));
     if (cache.is_tearing_down) return;
+    const found = cache.get(owner);
+    // What nearly every owner is that ends its edges here: the collector took
+    // its wrapper, and them with it, and no edge of anybody's waits for one.
+    if (found == null and cache.edges_before_wrap.count() == 0) return;
+    var buffer: [128]u8 = undefined;
+    const key = keyOf(&buffer, slot) orelse return;
     cache.forgetDeferredEdge(owner, key);
     // An owner with no wrapper has no edge on one.
-    const wrapper = cache.get(owner) orelse return;
+    const wrapper = found orelse return;
     if (owner.ctx.engine_ctx == null) return;
     if (fieldOf(owner, slot)) |field| {
         if (realm_entry.agentOf(owner.ctx)) |isolate| if (isolate == ffi.v8_Isolate_GetCurrent()) {
