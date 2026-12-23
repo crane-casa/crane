@@ -191,11 +191,12 @@ pub fn editProperty(edit: *const Edit, name: []const u8, value: []const u8, prio
 pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties.Property, value: []const u8) (Allocator.Error || element_attributes.Error)!void {
     const edit = try Edit.begin(element) orelse return;
     switch (property) {
-        .longhand => |l| if (try css.plain_values.readIn(edit.block.allocator, l, value)) |plain| {
-            if (try edit.block.setPlain(l, plain)) try edit.endOf(true);
+        .longhand => |l| if (try edit.block.setPlainText(l, value)) |changed| {
+            if (changed) try edit.endOf(true);
             return;
         },
-        .shorthand => |s| if (css.plain_values.readSet(s, value)) |set| {
+        .shorthand => |s| if (try css.plain_values.readSet(edit.block.allocator, s, value)) |set| {
+            defer set.release();
             if (try edit.block.setPlainSet(s, &set, false)) try edit.endOf(true);
             return;
         },
@@ -205,9 +206,25 @@ pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties
     const changed = if (value.len == 0) edit.block.removeSupportedProperty(property) else changed: {
         var context = try edit.parseContext(value);
         defer context.deinit();
+        if (context.look) |*look| look.left_to_grammar = true;
         break :changed try edit.block.setSupportedProperty(context.options(), property, value, false);
     };
     if (changed) try edit.end();
+}
+
+/// `setSupportedProperty` with the text of the script Number `number`, when that
+/// needs none (css.plain_values.ofNumber). False, and nothing is done, where the
+/// text has to say.
+pub fn setSupportedNumber(element: *runtime.Instance, property: css.properties.Property, number: f64) (Allocator.Error || element_attributes.Error)!bool {
+    if (property != .longhand) return false;
+    const value = css.plain_values.ofNumber(property.longhand, number) orelse return false;
+    if (builtin.mode == .debug) {
+        var room: [32]u8 = undefined;
+        css.properties.checkPlain(property.longhand, @import("infra").number.numberToString(&room, number), value);
+    }
+    const edit = try Edit.begin(element) orelse return true;
+    if (try edit.block.setPlain(property.longhand, value)) try edit.endOf(true);
+    return true;
 }
 
 /// The declarations replaced by the parse of `text` (CSSOM 6.6.1's cssText

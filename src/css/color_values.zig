@@ -26,12 +26,10 @@ const Function = enum {
     color,
 
     fn parse(name: []const u8) ?Function {
-        if (tokens.nameEql(name, "rgba")) return .rgb;
-        if (tokens.nameEql(name, "hsla")) return .hsl;
-        inline for (@typeInfo(Function).@"enum".field_names, @typeInfo(Function).@"enum".field_values) |field_name, field_value|
-            if (tokens.nameEql(name, field_name)) return @fromBackingInt(@intCast(field_value));
-        return null;
+        return names.get(name);
     }
+
+    const names = tokens.NameTable(Function, &(tokens.namesOf(Function) ++ .{ .{ "rgba", Function.rgb }, .{ "hsla", Function.hsl } }));
     fn space(self: Function) Space {
         return switch (self) {
             .rgb, .color => .srgb,
@@ -515,11 +513,10 @@ fn serializeMix(mix: Mix, out: *std.ArrayList(u8), allocator: Allocator) Allocat
 
 pub fn isFunction(token: tokens.Token) bool {
     if (token.token_type != .function) return false;
-    if (Function.parse(token.value) != null) return true;
-    inline for (.{ "color-mix", "light-dark", "contrast-color", "alpha" }) |name|
-        if (tokens.nameEql(token.value, name)) return true;
-    return false;
+    return Function.parse(token.value) != null or others.get(token.value) != null;
 }
+
+const others = tokens.NameTable(void, &.{ .{ "color-mix", {} }, .{ "light-dark", {} }, .{ "contrast-color", {} }, .{ "alpha", {} } });
 
 pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Allocator.Error!?Color {
     if (!isFunction(stream.peek())) return null;

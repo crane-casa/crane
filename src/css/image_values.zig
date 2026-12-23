@@ -9,6 +9,7 @@ const Scheme = @import("color_scheme.zig").Scheme;
 const tokenizer = @import("tokenizer.zig");
 const gradients = @import("gradient_values.zig");
 const math = @import("math_values.zig");
+const owned_room = @import("owned_room.zig");
 const image_values = @This();
 const Allocator = std.mem.Allocator;
 const Value = values.Value;
@@ -310,63 +311,73 @@ pub const Data = union(enum) {
         }
     }
 
+    /// Whether it is made of other images, which may name resources.
+    fn namesImages(self: Data) bool {
+        return switch (self) {
+            .gradient, .solid_color => false,
+            .image_set, .light_dark, .cross_fade, .standard_cross_fade => true,
+        };
+    }
+
+    /// Its text with where the URLs in it are; for one that `namesImages`.
     fn text(self: Data, allocator: Allocator) Allocator.Error!*values.SharedText {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         var urls = resources.Builder{ .allocator = allocator };
         defer urls.deinit();
+        try self.serialize(&out, &urls, allocator);
+        const result = try values.SharedText.create(allocator, out.items);
+        errdefer result.unref();
+        result.resource_urls = try urls.take();
+        return result;
+    }
+
+    fn serialize(self: Data, out: *std.ArrayList(u8), urls: *resources.Builder, allocator: Allocator) Allocator.Error!void {
         switch (self) {
-            .standard_cross_fade => |cross| try cross.serialize(&out, &urls, allocator),
-            .gradient => |gradient| {
-                try gradient.serialize(&out, allocator);
-                return values.SharedText.create(allocator, out.items);
-            },
+            .standard_cross_fade => |cross| try cross.serialize(out, urls, allocator),
+            .gradient => |gradient| return gradient.serialize(out, allocator),
             .image_set => |set| {
                 try out.appendSlice(allocator, "image-set(");
                 for (set.candidates, 0..) |candidate, i| {
                     if (i != 0) try out.appendSlice(allocator, ", ");
-                    try appendImage(candidate.image, &out, &urls, allocator);
+                    try appendImage(candidate.image, out, urls, allocator);
                     try out.append(allocator, ' ');
                     if (candidate.resolution_value) |value|
-                        try properties.serializeValue(.margin_left, value, &out, allocator)
+                        try properties.serializeValue(.margin_left, value, out, allocator)
                     else
-                        try candidate.resolution.serialize(&out, allocator);
+                        try candidate.resolution.serialize(out, allocator);
                     if (candidate.mime_type) |mime| {
                         try out.appendSlice(allocator, " type(");
-                        try values.appendString(mime, &out, allocator);
+                        try values.appendString(mime, out, allocator);
                         try out.append(allocator, ')');
                     }
                 }
             },
             .light_dark => |pair| {
                 try out.appendSlice(allocator, "light-dark(");
-                try appendImage(pair[0], &out, &urls, allocator);
+                try appendImage(pair[0], out, urls, allocator);
                 try out.appendSlice(allocator, ", ");
-                try appendImage(pair[1], &out, &urls, allocator);
+                try appendImage(pair[1], out, urls, allocator);
             },
             .cross_fade => |cross| {
                 try out.appendSlice(allocator, "-webkit-cross-fade(");
-                try appendImage(cross.inputs[0], &out, &urls, allocator);
+                try appendImage(cross.inputs[0], out, urls, allocator);
                 try out.appendSlice(allocator, ", ");
-                try appendImage(cross.inputs[1], &out, &urls, allocator);
+                try appendImage(cross.inputs[1], out, urls, allocator);
                 try out.appendSlice(allocator, ", ");
                 // Q148: specified math keeps calc; literals and computed
                 // progress use the normalized number (WebKit's spelling).
                 if (cross.weight_value) |value|
-                    try properties.serializeValue(.margin_left, value, &out, allocator)
+                    try properties.serializeValue(.margin_left, value, out, allocator)
                 else
-                    try values.appendNumber(cross.normalizedWeight().?, &out, allocator);
+                    try values.appendNumber(cross.normalizedWeight().?, out, allocator);
             },
             .solid_color => |color| {
                 try out.appendSlice(allocator, "image(");
-                try color.serializeSpecified(&out, allocator);
+                try color.serializeSpecified(out, allocator);
             },
         }
         try out.append(allocator, ')');
-        const result = try values.SharedText.create(allocator, out.items);
-        errdefer result.unref();
-        result.resource_urls = try urls.take();
-        return result;
     }
 };
 
@@ -379,31 +390,66 @@ pub const Image = struct {
     refs: std.atomic.Value(u32) = .init(1),
     allocator: Allocator,
     data: Data,
-    text: *values.SharedText,
+    /// The text of one that is made of other images, for the URLs in it. Null for a
+    /// gradient and a color: who reads one's text makes it, and a script that writes
+    /// one at each frame does not (GitHub #918).
+    text: ?*values.SharedText,
+    /// How many stops stand behind it in its own block: a gradient's that was read at
+    /// one look (`ofPlain`), and hold nothing.
+    behind: usize = 0,
+
+    const Block = owned_room.WithItems(Image, gradients.Stop);
+
+    /// The image of a gradient that was read at one look (gradients.readPlain), whose
+    /// stops are its caller's: one block of memory.
+    pub fn ofPlain(allocator: Allocator, gradient: gradients.Gradient) Allocator.Error!*Image {
+        const self, const stops = try Block.create(allocator, gradient.stops.len);
+        @memcpy(stops, gradient.stops);
+        self.* = .{ .allocator = allocator, .data = .{ .gradient = gradient }, .text = null, .behind = stops.len };
+        self.data.gradient.stops = stops;
+        return self;
+    }
 
     /// All arguments are borrowed. The new immutable image owns each copy.
     pub fn create(allocator: Allocator, data: Data) Allocator.Error!*Image {
         const owned = try data.clone(allocator);
         errdefer owned.release(allocator);
-        const text = try owned.text(allocator);
-        errdefer text.unref();
-        const self = try allocator.create(Image);
-        self.* = .{ .allocator = allocator, .data = owned, .text = text };
+        return of(allocator, owned);
+    }
+
+    /// The image of `data`, which it takes; on an error that stays the caller's.
+    fn of(allocator: Allocator, data: Data) Allocator.Error!*Image {
+        const text = if (data.namesImages()) try data.text(allocator) else null;
+        errdefer if (text) |made| made.unref();
+        const self, _ = try Block.create(allocator, 0);
+        self.* = .{ .allocator = allocator, .data = data, .text = text };
         return self;
     }
+
+    pub fn serialize(self: *const Image, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (self.text) |text| return out.appendSlice(allocator, text.bytes);
+        var none = resources.Builder{ .allocator = allocator };
+        defer none.deinit();
+        return self.data.serialize(out, &none, allocator);
+    }
+
+    pub fn resourceUrls(self: *const Image) []const resources.ResourceUrl {
+        return if (self.text) |text| text.resource_urls else &.{};
+    }
+
     pub fn ref(self: *Image) void {
         _ = self.refs.fetchAdd(1, .monotonic);
     }
     pub fn unref(self: *Image) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        self.data.release(self.allocator);
-        self.text.unref();
-        self.allocator.destroy(self);
+        if (self.behind == 0) self.data.release(self.allocator);
+        if (self.text) |text| text.unref();
+        Block.destroy(self.allocator, self, self.behind);
     }
     pub fn eql(self: *const Image, other: *const Image) bool {
         if (self == other) return true;
         if (std.meta.activeTag(self.data) != std.meta.activeTag(other.data)) return false;
-        if (!std.mem.eql(u8, self.text.bytes, other.text.bytes)) return false;
+        if (self.text) |text| if (!std.mem.eql(u8, text.bytes, other.text.?.bytes)) return false;
         // An omitted resolution and an explicit 1x serialize alike but have
         // different natural-resolution behavior (Images4 §2.4).
         switch (self.data) {
@@ -679,7 +725,7 @@ pub const View = union(enum) {
     cross_fade: *const CrossFade,
     standard_cross_fade: *const StandardCrossFade,
     solid_color: values.Color,
-    gradient: *const values.SharedText,
+    gradient: *const gradients.Gradient,
     other: *const values.SharedText,
 };
 
@@ -691,13 +737,12 @@ pub fn view(value: Value) ?View {
         .cross_fade => .{ .cross_fade = &value.image.data.cross_fade },
         .standard_cross_fade => .{ .standard_cross_fade = &value.image.data.standard_cross_fade },
         .solid_color => |color| .{ .solid_color = color },
-        .gradient => .{ .gradient = value.image.text },
+        .gradient => .{ .gradient = &value.image.data.gradient },
     };
     if (value == .text) return switch (value.text.image_kind) {
         .generic => null,
         .url => .{ .url = value.text.resource_urls[0] },
-        .gradient => .{ .gradient = value.text },
-        .other => .{ .other = value.text },
+        .gradient, .other => .{ .other = value.text },
     };
     return null;
 }
@@ -748,8 +793,8 @@ fn parseAtDepth(options: properties.ParseOptions, stream: *properties.Stream, po
         }
         if (policy.generated and gradients.function(token) != null) {
             const gradient = try gradients.parse(options, stream) orelse return null;
-            defer gradient.release(options.allocator);
-            return .{ .image = try Image.create(options.allocator, .{ .gradient = gradient }) };
+            errdefer gradient.release(options.allocator);
+            return .{ .image = try Image.of(options.allocator, .{ .gradient = gradient }) };
         }
         if (tokenizer.nameEql(token.value, "image-set") or tokenizer.nameEql(token.value, "-webkit-image-set")) {
             if (!policy.image_set or depth == 128) return null;

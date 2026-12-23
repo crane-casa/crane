@@ -1366,15 +1366,9 @@ fn makeImageRequest(instance: *runtime.Instance, internal: *InternalState, url: 
 /// available (or broken) - which no layout input revision sees: the
 /// renderer lays the document out again on its next read (protocol 6.9
 /// invalidateLayout, as Blink's LayoutImage::ImageChanged sets
-/// NeedsLayout; GitHub #511).
+/// NeedsLayout; GitHub #511), and an observer of the page hears of it.
 fn naturalSizeChanged(instance: *runtime.Instance) void {
-    if (platform.capabilities.layout == .unsupported) {
-        return;
-    } else {
-        const browser = @import("html").platform_state.of(instance.ctx) orelse return;
-        const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
-        platform.invalidateLayout(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(instance), .attribute, .none);
-    }
+    @import("html").layout_reads.invalidate(instance);
 }
 
 /// The task's first half, for update `generation`: apply `outcome` to the
