@@ -120,17 +120,23 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
     if (!longhands[@backingInt(l)]) return false;
     // No box: it, or an element around it, is not displayed.
     if (style.box_context == .suppressed) return false;
-    const box = style.display().box;
-    if (box == .none or box == .contents) return false;
+    const display = style.display();
+    if (display.box == .none or display.box == .contents) return false;
     const physical = style.physical(l);
     return switch (partOf(physical)) {
         .none => false,
-        .width, .height => true,
-        .margin, .padding => !isLength(style.get(physical)),
+        .width, .height => !isOfContainer(style.get(physical)),
+        .margin, .padding => margin: {
+            const value = style.get(physical);
+            break :margin !isLength(value) and !isOfContainer(value);
+        },
         .inset => inset: {
             const position = style.keyword(.position);
             const value = style.get(physical);
-            if (position == .static or isLength(value)) break :inset false;
+            if (position == .static or isLength(value) or isOfContainer(value)) break :inset false;
+            // CSS Position 3 2: `position` applies to all elements "except
+            // table-column-group and table-column".
+            if (display.box == .internal and (display.internal == .table_column or display.internal == .table_column_group)) break :inset false;
             // A sticky box's `auto` is that: the box sticks to no such side.
             if (position == .sticky and value.isKeyword(.auto)) break :inset false;
             // The other side's length, or none, answers.
@@ -153,6 +159,13 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
 
 fn isLength(value: values.Value) bool {
     return value == .length and value.length.unit == .px;
+}
+
+/// A length of a query container's size: the layout does not know which one the
+/// style found, and takes such a value for `auto`. What it was computed to says
+/// more than what is laid out for that.
+fn isOfContainer(value: values.Value) bool {
+    return value == .calculation and value.calculation.needsContainer();
 }
 
 /// The used value in px of `l` for an element of `style` whose box is `box`;

@@ -176,7 +176,7 @@ test "a transform and its origins are of the box: a percentage in them is px" {
 }
 
 test "a length without an end is the longest that a layout has, and what is no number is 0 (CSS Values 4 10.9)" {
-    // 2^25 px, as in Chrome and Safari; Firefox stops at 17,895,700. (What is given as a length is answered as it is given.)
+    // 2^25 px, as in Chrome and Safari; Firefox stops at 17,895,697. (What is given as a length is answered as it is given.)
     try expectValues(&.{
         .{ "<div id=t style='width:calc(infinity * 1px);height:calc(infinity * 1px)'></div>", "width height", "33554432px | 33554432px" },
         .{ "<div id=t style='width:calc(infinity * 1%)'></div>", "width", "33554432px" },
