@@ -150,7 +150,7 @@ pub const WEBGL_blend_func_extended = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_blend_func_extendedImpl, "init") and @hasDecl(WEBGL_blend_func_extendedImpl, "initOwn")) @compileError("WEBGL_blend_func_extendedImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_blend_func_extendedImpl, "init")) return WEBGL_blend_func_extendedImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_blend_func_extendedImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -118,7 +118,7 @@ pub const NotRestoredReasonDetails = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NotRestoredReasonDetailsImpl, "init") and @hasDecl(NotRestoredReasonDetailsImpl, "initOwn")) @compileError("NotRestoredReasonDetailsImpl defines both init and initOwn");
         if (comptime @hasDecl(NotRestoredReasonDetailsImpl, "init")) return NotRestoredReasonDetailsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NotRestoredReasonDetailsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

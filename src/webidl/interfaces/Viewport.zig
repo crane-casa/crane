@@ -114,7 +114,7 @@ pub const Viewport = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ViewportImpl, "init") and @hasDecl(ViewportImpl, "initOwn")) @compileError("ViewportImpl defines both init and initOwn");
         if (comptime @hasDecl(ViewportImpl, "init")) return ViewportImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ViewportImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

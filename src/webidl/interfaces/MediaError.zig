@@ -149,7 +149,7 @@ pub const MediaError = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaErrorImpl, "init") and @hasDecl(MediaErrorImpl, "initOwn")) @compileError("MediaErrorImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaErrorImpl, "init")) return MediaErrorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaErrorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

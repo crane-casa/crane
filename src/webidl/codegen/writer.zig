@@ -2852,7 +2852,7 @@ pub fn writeLifecycleFunctions(
     if (options.has_parent) {
         try writer.writeAll("        const instance = try Meta.ParentInterface.initChain(allocator, StateType, vtable_ptr, ctx, args);\n");
     } else {
-        try writer.writeAll("        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);\n");
+        try writer.writeAll("        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);\n");
     }
     try writer.print("        if (comptime @hasDecl({s}, \"initOwn\")) {{\n", .{impl_name});
     try writer.writeAll("            errdefer {\n");
@@ -5700,6 +5700,24 @@ fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8,
     }
 }
 
+/// The setter of each event handler IDL attribute as a direct member, `direct_set_<member>`: HTML's for every one of them, so no entry
+/// names it (dom.event_handlers.directSetter, which is void where the impl has a setter of its own). An includer has its mixin's.
+fn writeHandlerSetters(writer: anytype, impl_name: []const u8, own_attributes: []const types.Attribute) !void {
+    var any = false;
+    for (own_attributes) |attr| {
+        if (!isEventHandlerAttribute(attr)) continue;
+        if (!any) {
+            any = true;
+            try writer.writeAll("    /// The event handler setters as direct members (codegen writer.zig\n");
+            try writer.writeAll("    /// writeHandlerSetters).\n");
+        }
+        if (attr.mixin) |mixin| {
+            try writer.print("    pub const direct_set_{s} = mixins.{s}.direct_set_{s};\n", .{ attr.name, mixin, attr.name });
+        } else try writer.print("    pub const direct_set_{s} = event_handlers.directSetter(\"{s}\", @hasDecl({s}, \"set_{s}\"));\n", .{ attr.name, attr.name, impl_name, attr.name });
+    }
+    if (any) try writer.writeAll("\n");
+}
+
 /// The setter of each attribute that reflects a content attribute (reflect.zig) as a direct member, `direct_set_<member>`: what
 /// it does is HTML's and the same for all of one type, so no entry names it and no impl has it (dom.reflection.directSetter,
 /// which is void where the impl has a setter of its own). An includer has its mixin's.
@@ -6781,6 +6799,7 @@ pub fn writeDelegateFunctions(
     try field_attributes.check(options.definer, own_attributes, &field_attributes.entries, GetterReturnTypes{ .registry = type_registry });
     try writeDirectMembers(writer, impl_name, options.definer, own_attributes, own_operations, overload_ops, type_registry, &direct_members.entries);
     if (options.reflect_on_element) try writeReflectingSetters(allocator, writer, impl_name, options.definer, own_attributes, &direct_members.entries);
+    try writeHandlerSetters(writer, impl_name, own_attributes);
 
     // Which string arguments and attribute values null converts to "" for.
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);

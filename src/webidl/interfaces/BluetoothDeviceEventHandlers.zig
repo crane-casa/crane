@@ -92,6 +92,11 @@ pub const BluetoothDeviceEventHandlers = struct {
         try event_handlers.setValue(EventHandler, instance, "ongattserverdisconnected", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onadvertisementreceived = event_handlers.directSetter("onadvertisementreceived", @hasDecl(BluetoothDeviceEventHandlersImpl, "set_onadvertisementreceived"));
+    pub const direct_set_ongattserverdisconnected = event_handlers.directSetter("ongattserverdisconnected", @hasDecl(BluetoothDeviceEventHandlersImpl, "set_ongattserverdisconnected"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onadvertisementreceived", "set_ongattserverdisconnected" };
 

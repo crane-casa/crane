@@ -111,8 +111,11 @@ pub const CallText = extern struct {
     len: u16,
     case: Case = .unknown,
     attribute_name: AttributeName = .unknown,
-    /// The bytes' place among HTML's tag names (`htmlTag`), `no_tag` when they are none of them, `tag_unasked` until then.
+    /// The bytes' place among HTML's tag names (`tagOf`), among SVG's and among MathML's: `no_tag` when they are none of them,
+    /// `tag_unasked` until then.
     html_tag: u8 = tag_unasked,
+    svg_tag: u8 = tag_unasked,
+    mathml_tag: u8 = tag_unasked,
     /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
     words: Words = .{},
 
@@ -129,6 +132,11 @@ pub const CallText = extern struct {
     /// A place among HTML's tag names (html_core.tag_name_intern.html_tag_names): what a direct member that makes an element of
     /// a name is given of it.
     pub const HtmlTag = enum(u8) { _ };
+    /// A name of an element of HTML's, SVG's or MathML's (dom.prepared_elements.placeOf): what a direct member that makes an element
+    /// of a namespace and a name is given of the two.
+    pub const ElementPlace = enum(u16) { _ };
+    /// The namespaces whose element names have a table (html_core.tag_name_intern).
+    pub const Tabled = enum { html, svg, mathml };
 
     /// `text` with nothing known of it but what its bytes are.
     pub inline fn about(text: []const u8) CallText {
@@ -159,11 +167,12 @@ pub const CallText = extern struct {
         return (start + @sizeOf(CallText))[0..self.len];
     }
 
-    /// The bytes' place among HTML's tag names, or null when they are none of them, exactly as written. `placeOf` is the
-    /// table's (html_core.tag_name_intern.htmlTagPlace), asked once a text.
-    pub inline fn htmlTag(self: *CallText, comptime placeOf: fn (name: []const u8) ?u8) ?u8 {
-        if (self.html_tag == tag_unasked) self.html_tag = placeOf(self.bytes()) orelse no_tag;
-        return if (self.html_tag == no_tag) null else self.html_tag;
+    /// The bytes' place among the tag names of `namespace`, or null when they are none of them, exactly as written. `placeOf` is the
+    /// table's (html_core.tag_name_intern.htmlTagPlace and its likes), asked once a text.
+    pub inline fn tagOf(self: *CallText, comptime namespace: Tabled, comptime placeOf: fn (name: []const u8) ?u8) ?u8 {
+        const tag = &@field(self, @tagName(namespace) ++ "_tag");
+        if (tag.* == tag_unasked) tag.* = placeOf(self.bytes()) orelse no_tag;
+        return if (tag.* == no_tag) null else tag.*;
     }
 
     /// The bytes in ASCII lowercase are the bytes.
@@ -230,6 +239,11 @@ pub fn WithState(comptime State: type) type {
     return struct { instance: *const @import("runtime").Instance, state: *const State };
 }
 
+/// The same for a writer, which is given both to write.
+pub fn ToWrite(comptime State: type) type {
+    return struct { instance: *@import("runtime").Instance, state: *State };
+}
+
 /// The result of a direct member whose operation answers with a list of texts, which the member writes. Each is BORROWED, as a text
 /// result is: the binding makes a String of it before anything else runs.
 pub const TextList = struct {
@@ -281,10 +295,14 @@ test "a text's bytes are behind it, and its case is read once" {
             return 9;
         }
     };
-    try testing.expectEqual(@as(?u8, 7), text.htmlTag(tables.first));
-    try testing.expectEqual(@as(?u8, null), other.text.htmlTag(tables.first));
-    try testing.expectEqual(@as(?u8, 7), text.htmlTag(tables.second));
-    try testing.expectEqual(@as(?u8, null), other.text.htmlTag(tables.second));
+    try testing.expectEqual(@as(?u8, 7), text.tagOf(.html, tables.first));
+    try testing.expectEqual(@as(?u8, null), other.text.tagOf(.html, tables.first));
+    try testing.expectEqual(@as(?u8, 7), text.tagOf(.html, tables.second));
+    try testing.expectEqual(@as(?u8, null), other.text.tagOf(.html, tables.second));
+    // Each namespace's by itself: a title is an element of HTML's and of SVG's.
+    try testing.expectEqual(@as(?u8, 9), text.tagOf(.svg, tables.second));
+    try testing.expectEqual(@as(?u8, 9), other.text.tagOf(.mathml, tables.second));
+    try testing.expectEqual(@as(?u8, null), other.text.tagOf(.svg, tables.first));
     // ASCII lowercase leaves every other letter alone: E with an acute accent is its own.
     var accented: Kept = .of("\xc3\x89");
     try testing.expect(accented.text.isLowercase());
@@ -300,7 +318,7 @@ test "a text's bytes are behind it, and its case is read once" {
         try testing.expectEqual(CallText.AttributeName.other, kept_name.text.attribute_name);
     }
     try testing.expect(text.isPlainAttributeName() and accented.text.isPlainAttributeName());
-    // The adapter keeps one with each text it keeps: 40 bytes, and 8 for the place among the tag names.
+    // The adapter keeps one with each text it keeps: 40 bytes, and 8 for the places among the tag names.
     try testing.expectEqual(48, @sizeOf(CallText));
 }
 

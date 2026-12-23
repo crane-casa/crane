@@ -224,6 +224,11 @@ pub const SourceBufferList = struct {
         }
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onaddsourcebuffer = event_handlers.directSetter("onaddsourcebuffer", @hasDecl(SourceBufferListImpl, "set_onaddsourcebuffer"));
+    pub const direct_set_onremovesourcebuffer = event_handlers.directSetter("onremovesourcebuffer", @hasDecl(SourceBufferListImpl, "set_onremovesourcebuffer"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onaddsourcebuffer", "set_onremovesourcebuffer" };
 

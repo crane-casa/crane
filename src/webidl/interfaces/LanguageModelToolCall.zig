@@ -116,7 +116,7 @@ pub const LanguageModelToolCall = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LanguageModelToolCallImpl, "init") and @hasDecl(LanguageModelToolCallImpl, "initOwn")) @compileError("LanguageModelToolCallImpl defines both init and initOwn");
         if (comptime @hasDecl(LanguageModelToolCallImpl, "init")) return LanguageModelToolCallImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LanguageModelToolCallImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

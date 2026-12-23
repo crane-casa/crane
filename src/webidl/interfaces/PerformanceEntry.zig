@@ -142,7 +142,7 @@ pub const PerformanceEntry = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PerformanceEntryImpl, "init") and @hasDecl(PerformanceEntryImpl, "initOwn")) @compileError("PerformanceEntryImpl defines both init and initOwn");
         if (comptime @hasDecl(PerformanceEntryImpl, "init")) return PerformanceEntryImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PerformanceEntryImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

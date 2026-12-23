@@ -39,6 +39,7 @@ test "a URL that is written as the serializer writes it is answered once, outsid
         "if (framed.src === 'https://example.test/') k++;",
         "if (code.src === 'http://bind621.test/app.js') k++;",
         "if (region.href === 'http://bind621.test/map') k++;",
+        "if (up.src === 'http://bind621.test/up.png') k++;",
     }) |body| {
         errdefer std.debug.print("read: {s}\n", .{body});
         const direct = try fixture.counter("direct_member_calls");
@@ -47,7 +48,7 @@ test "a URL that is written as the serializer writes it is answered once, outsid
         try testing.expectEqual(direct + 100, try fixture.counter("direct_member_calls"));
         try testing.expectEqual(entries, try fixture.bindingEntries());
     }
-    inline for (.{ "if (odd.href === 'http://example.test/x%20y') k++;", "if (up.src === 'http://bind621.test/up.png') k++;" }) |body| {
+    inline for (.{"if (odd.href === 'http://example.test/x%20y') k++;"}) |body| {
         errdefer std.debug.print("read: {s}\n", .{body});
         const direct = try fixture.counter("direct_member_calls");
         try fixture.expectOk(comptime loopOf(body));

@@ -146,7 +146,7 @@ pub const Path2D = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(Path2DImpl, "init") and @hasDecl(Path2DImpl, "initOwn")) @compileError("Path2DImpl defines both init and initOwn");
         if (comptime @hasDecl(Path2DImpl, "init")) return Path2DImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(Path2DImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

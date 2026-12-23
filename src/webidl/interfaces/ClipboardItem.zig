@@ -133,7 +133,7 @@ pub const ClipboardItem = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ClipboardItemImpl, "init") and @hasDecl(ClipboardItemImpl, "initOwn")) @compileError("ClipboardItemImpl defines both init and initOwn");
         if (comptime @hasDecl(ClipboardItemImpl, "init")) return ClipboardItemImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ClipboardItemImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

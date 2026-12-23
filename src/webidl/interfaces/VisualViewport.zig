@@ -267,6 +267,12 @@ pub const VisualViewport = struct {
         try event_handlers.setValue(EventHandler, instance, "onscrollend", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onresize = event_handlers.directSetter("onresize", @hasDecl(VisualViewportImpl, "set_onresize"));
+    pub const direct_set_onscroll = event_handlers.directSetter("onscroll", @hasDecl(VisualViewportImpl, "set_onscroll"));
+    pub const direct_set_onscrollend = event_handlers.directSetter("onscrollend", @hasDecl(VisualViewportImpl, "set_onscrollend"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onresize", "set_onscroll", "set_onscrollend" };
 

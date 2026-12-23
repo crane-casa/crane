@@ -288,6 +288,10 @@ pub const AudioDecoder = struct {
         return try AudioDecoderImpl.call_static_isConfigSupported(instance, config);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ondequeue = event_handlers.directSetter("ondequeue", @hasDecl(AudioDecoderImpl, "set_ondequeue"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_ondequeue"};
 

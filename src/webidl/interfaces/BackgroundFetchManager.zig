@@ -120,7 +120,7 @@ pub const BackgroundFetchManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BackgroundFetchManagerImpl, "init") and @hasDecl(BackgroundFetchManagerImpl, "initOwn")) @compileError("BackgroundFetchManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(BackgroundFetchManagerImpl, "init")) return BackgroundFetchManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BackgroundFetchManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

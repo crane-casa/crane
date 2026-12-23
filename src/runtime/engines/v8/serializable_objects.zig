@@ -135,18 +135,27 @@ pub const Host = struct {
 
     /// The delegates' view of this host. BORROWED: valid while `self` is.
     pub fn hostObjectSteps(self: *Host) *const ffi.HostObjectSteps {
-        self.steps = .{ .write = &write, .read = &read, .data = self };
+        self.steps = .{ .write = &write, .read = &read, .data = self, .refuse = &refuse };
         return &self.steps;
     }
 };
 
-/// Throw a "DataCloneError" DOMException, its message formatted from
-/// `format` and `args` - while SERIALIZING (it runs the DOMException
-/// constructor).
+/// HostObjectSteps.refuse: HTML 2.7.4 StructuredSerializeInternal, steps 6 and
+/// 21 to 24, throws a "DataCloneError" DOMException, one of the current realm's own
+/// (conversions.throwDOMException) - while SERIALIZING, because it runs the
+/// DOMException constructor. The global object is not asked for the interface:
+/// a page may have put anything under its name, and the global object of a
+/// realm whose frame has gone on is not that realm's any more.
+fn refuse(_: ?*anyopaque, message: [*]const u8, length: usize) callconv(.c) void {
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
+    conversions.throwDOMException(isolate, "DataCloneError", message[0..length]);
+}
+
+/// `refuse`, its message formatted from `format` and `args`.
 fn throwDataCloneError(comptime format: []const u8, args: anytype) void {
     var buffer: [256]u8 = undefined;
     const message = std.fmt.bufPrint(&buffer, format, args) catch "A value could not be cloned.";
-    ffi.v8_ThrowDataCloneError(message.ptr, message.len);
+    refuse(null, message.ptr, message.len);
 }
 
 /// Abort a DESERIALIZATION: V8 forbids script there, so the exception is an

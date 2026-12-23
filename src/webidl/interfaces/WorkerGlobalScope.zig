@@ -515,6 +515,15 @@ pub const WorkerGlobalScope = struct {
     pub const direct_btoa = mixins.WindowOrWorkerGlobalScope.direct_btoa;
     pub const direct_atob = mixins.WindowOrWorkerGlobalScope.direct_atob;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(WorkerGlobalScopeImpl, "set_onerror"));
+    pub const direct_set_onlanguagechange = event_handlers.directSetter("onlanguagechange", @hasDecl(WorkerGlobalScopeImpl, "set_onlanguagechange"));
+    pub const direct_set_onoffline = event_handlers.directSetter("onoffline", @hasDecl(WorkerGlobalScopeImpl, "set_onoffline"));
+    pub const direct_set_ononline = event_handlers.directSetter("ononline", @hasDecl(WorkerGlobalScopeImpl, "set_ononline"));
+    pub const direct_set_onrejectionhandled = event_handlers.directSetter("onrejectionhandled", @hasDecl(WorkerGlobalScopeImpl, "set_onrejectionhandled"));
+    pub const direct_set_onunhandledrejection = event_handlers.directSetter("onunhandledrejection", @hasDecl(WorkerGlobalScopeImpl, "set_onunhandledrejection"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onerror", "set_onlanguagechange", "set_onoffline", "set_ononline", "set_onrejectionhandled", "set_onunhandledrejection" };
 

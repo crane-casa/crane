@@ -306,6 +306,12 @@ pub const DedicatedWorkerGlobalScope = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onrtctransform = event_handlers.directSetter("onrtctransform", @hasDecl(DedicatedWorkerGlobalScopeImpl, "set_onrtctransform"));
+    pub const direct_set_onmessage = mixins.MessageEventTarget.direct_set_onmessage;
+    pub const direct_set_onmessageerror = mixins.MessageEventTarget.direct_set_onmessageerror;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onrtctransform", "set_onmessage", "set_onmessageerror" };
 

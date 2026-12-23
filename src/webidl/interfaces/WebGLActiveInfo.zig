@@ -119,7 +119,7 @@ pub const WebGLActiveInfo = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WebGLActiveInfoImpl, "init") and @hasDecl(WebGLActiveInfoImpl, "initOwn")) @compileError("WebGLActiveInfoImpl defines both init and initOwn");
         if (comptime @hasDecl(WebGLActiveInfoImpl, "init")) return WebGLActiveInfoImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WebGLActiveInfoImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

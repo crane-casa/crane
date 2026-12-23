@@ -18,7 +18,10 @@ pub const ImplError = error{
 };
 
 /// Internal state for implementation-specific data. None.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 // No state of our own: use the generated Element/Node construction and
 // destruction chain, including when MathMLAnchorElement derives from us.

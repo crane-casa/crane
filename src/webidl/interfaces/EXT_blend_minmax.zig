@@ -129,7 +129,7 @@ pub const EXT_blend_minmax = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_blend_minmaxImpl, "init") and @hasDecl(EXT_blend_minmaxImpl, "initOwn")) @compileError("EXT_blend_minmaxImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_blend_minmaxImpl, "init")) return EXT_blend_minmaxImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_blend_minmaxImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

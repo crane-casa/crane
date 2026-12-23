@@ -55,7 +55,8 @@ still: a counted hold back is a cycle. Those are an Attr, a control's ValiditySt
 canvas's 2D context, an element's style map and a media element's source children. The slot of such
 an edge says so (`engine.TracedSlot.to_node`): Debug panics at one that does not, and `zig build
 lint-traced-edges` counts the ones that do. Collected trees are freed in slices from the event loop
-(`runtime.gc.DeferredTeardown`), never inside the collector.
+(`runtime.gc.DeferredTeardown`), or, small and with nothing to end, at the agent's safe point after the
+collection (`Slice.freeTree` in src/dom/plain_teardown.zig), never inside the collector.
 
 - **Checked by `zig build lint-refcount`** (part of `zig build test`; tools/lint_refcount.zig):
   no direct `.parent_node =` writes outside NodeBase's setter, and no counted reference stored in

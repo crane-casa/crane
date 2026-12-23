@@ -1,6 +1,6 @@
 //! Lane ins653 (GitHub #758): `cloneNode` and `importNode` where nobody is told of a copy - no custom element, no template, no
-//! control, no slot, no style attribute - are answered by the binding's direct path (engines/v8 direct_members.zig
-//! `tryAnswerMade`; Node's `clonePlain`): no exception text, no reaction scope, no arguments converted. The copy and its wrapper
+//! control, no style attribute - are answered by the binding's direct path (engines/v8 direct_members.zig
+//! `tryAnswerAfter`; Node's `clonePlain`): no exception text, no reaction scope, no arguments converted. The copy and its wrapper
 //! are the generic callback's own.
 //!
 //! The first test counts that it engaged, once a call but for the few that find something owed; the second that it did not
@@ -22,6 +22,7 @@ const page_start =
     \\globalThis.fragment = doc.createDocumentFragment(); fragment.append(doc.createElement('b')); fragment.append(doc.createTextNode('t'));
     \\globalThis.sheet = doc.createElement('div'); sheet.innerHTML = '<p><b>1</b>2</p>'.repeat(15) + '<i></i>';
     \\globalThis.foreign = doc.implementation.createHTMLDocument('');
+    \\globalThis.slotted = doc.createElement('div'); slotted.innerHTML = '<header><slot name=title></slot></header><main><slot>none</slot></main>';
     \\globalThis.busy = doc.createElement('p'); busy.className = 'a'; busy.classList.add('b'); busy.dataset.x = '1'; busy.append('t', doc.createElement('i')); busy.childNodes.length; busy.children.length; busy.onclick = () => {}; busy.addEventListener('x-y', () => {});
     \\sheet.querySelectorAll('*').length === 31 ? 'ok' : 'nodes'
 ;
@@ -46,6 +47,8 @@ const direct = [_]Case{
     .{ .make = "made[i] = foreign.importNode(item, true);", .is = "c.ownerDocument === foreign && c.firstChild.customElementRegistry === null && c.outerHTML === item.outerHTML" },
     // An element that script made lists, a dataset and listeners for: they are its own.
     .{ .make = "made[i] = busy.cloneNode(true);", .is = "c.className === 'a b' && c.dataset.x === '1' && c.classList !== busy.classList && c.childNodes.length === 2 && c.children[0] !== busy.children[0] && c.onclick === null" },
+    // A slot, whose copy is born with its name.
+    .{ .make = "made[i] = slotted.cloneNode(true);", .is = "c.innerHTML === slotted.innerHTML && c.querySelector('slot').name === 'title' && c.lastChild.firstChild.name === ''" },
     // As many nodes as are read: a div, fifteen times a p with a b, its text and a text, and three more.
     .{ .make = "made[i] = sheet.cloneNode(true);", .is = "c.outerHTML === sheet.outerHTML" },
 };
@@ -83,7 +86,7 @@ const generic = [_]Generic{
     .{ .what = "a document of its own", .make = "const c = foreign.cloneNode(true); if (c.body && c !== foreign) k++;" },
     .{ .what = "a doctype, an attribute and a processing instruction", .make = "const t = doc.doctype.cloneNode(), a = item.getAttributeNode('data-i').cloneNode(), p = doc.createProcessingInstruction('x', 'y').cloneNode(); if (t.name === 'html' && a.value === '7' && p.data === 'y') k++;" },
     .{ .what = "a custom element, one that waits for its definition, and one by `is`", .setup = "globalThis.heard = 0; customElements.define('x-c', class extends HTMLElement { constructor() { super(); heard++; } }); customElements.define('x-p', class extends HTMLParagraphElement { constructor() { super(); heard++; } }, { extends: 'p' }); globalThis.customs = doc.createElement('div'); customs.innerHTML = '<x-c></x-c>'; globalThis.waits = doc.createElement('div'); waits.innerHTML = '<x-waits></x-waits>'; globalThis.built = doc.createElement('p', { is: 'x-p' });", .make = "heard = 0; made[0] = customs.cloneNode(true); made[1] = waits.cloneNode(true); made[2] = built.cloneNode(); if (heard === 2) k++;" },
-    .{ .what = "a template, a script, an input, a textarea, a slot, an image and a style", .setup = "globalThis.kinds = ['<template><b></b></template>', '<script></script>', '<input value=v>', '<textarea>t</textarea>', '<slot name=s></slot>', '<img alt=i>', '<style>b {}</style>'].map((m) => { const d = doc.createElement('div'); d.innerHTML = m; return d; });", .make = "if (kinds.every((d) => { const c = d.cloneNode(true); return c.innerHTML === d.innerHTML; })) k++;" },
+    .{ .what = "a template, a script, an input, a textarea, an image and a style", .setup = "globalThis.kinds = ['<template><b></b></template>', '<script></script>', '<input value=v>', '<textarea>t</textarea>', '<img alt=i>', '<style>b {}</style>'].map((m) => { const d = doc.createElement('div'); d.innerHTML = m; return d; });", .make = "if (kinds.every((d) => { const c = d.cloneNode(true); return c.innerHTML === d.innerHTML; })) k++;" },
     .{ .what = "a style attribute and an event handler's", .setup = "globalThis.styled = doc.createElement('p'); styled.setAttribute('style', 'margin-left: 3px'); globalThis.handled = doc.createElement('p'); handled.setAttribute('onclick', 'this.told = true');", .make = "const s = styled.cloneNode(), h = handled.cloneNode(); h.click(); if (s.style.marginLeft === '3px' && h.told) k++;" },
     .{ .what = "a nonce, which is kept beside its attribute", .setup = "globalThis.guarded = doc.createElement('p'); guarded.setAttribute('nonce', 'abc');", .make = "if (guarded.cloneNode().nonce === 'abc') k++;" },
     .{ .what = "a shadow host whose shadow root may be cloned", .setup = "globalThis.hosts = doc.createElement('div'); hosts.setHTMLUnsafe('<p><template shadowrootmode=open shadowrootclonable><u></u></template></p>');", .make = "made[0] = hosts.cloneNode(true); if (made[0].querySelector('p').shadowRoot.innerHTML === '<u></u>') k++;" },

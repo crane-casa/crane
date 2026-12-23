@@ -210,6 +210,10 @@ pub const XRSystem = struct {
         return try XRSystemImpl.call_isSessionSupported(instance, mode);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ondevicechange = event_handlers.directSetter("ondevicechange", @hasDecl(XRSystemImpl, "set_ondevicechange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_ondevicechange"};
 

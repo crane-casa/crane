@@ -104,5 +104,5 @@ test "an iterator that a direct member made is told of what leaves its tree, and
         \\})()
     );
     try fixture.collect();
-    try fixture.expectOk("(() => { document.body.append(document.createElement('hr')); const it = document.createNodeIterator(document.body, 1); it.nextNode(); it.nextNode(); it.referenceNode.remove(); return it.referenceNode === document.body ? 'ok' : it.referenceNode.nodeName; })()");
+    try fixture.expectOk("(() => { document.body.append(document.createElement('hr')); const it = document.createNodeIterator(document.body, 1); it.nextNode(); const gone = it.nextNode(), before = gone.previousSibling ?? document.body; gone.remove(); return it.referenceNode === before && !before.firstElementChild ? 'ok' : it.referenceNode.nodeName; })()");
 }

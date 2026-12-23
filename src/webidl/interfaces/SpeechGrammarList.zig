@@ -128,7 +128,7 @@ pub const SpeechGrammarList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SpeechGrammarListImpl, "init") and @hasDecl(SpeechGrammarListImpl, "initOwn")) @compileError("SpeechGrammarListImpl defines both init and initOwn");
         if (comptime @hasDecl(SpeechGrammarListImpl, "init")) return SpeechGrammarListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SpeechGrammarListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

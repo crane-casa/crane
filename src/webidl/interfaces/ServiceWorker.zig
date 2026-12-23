@@ -247,6 +247,11 @@ pub const ServiceWorker = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstatechange = event_handlers.directSetter("onstatechange", @hasDecl(ServiceWorkerImpl, "set_onstatechange"));
+    pub const direct_set_onerror = mixins.AbstractWorker.direct_set_onerror;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstatechange", "set_onerror" };
 

@@ -361,6 +361,14 @@ pub const EditContext = struct {
         return try EditContextImpl.call_updateText(instance, rangeStart, rangeEnd, text);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ontextupdate = event_handlers.directSetter("ontextupdate", @hasDecl(EditContextImpl, "set_ontextupdate"));
+    pub const direct_set_ontextformatupdate = event_handlers.directSetter("ontextformatupdate", @hasDecl(EditContextImpl, "set_ontextformatupdate"));
+    pub const direct_set_oncharacterboundsupdate = event_handlers.directSetter("oncharacterboundsupdate", @hasDecl(EditContextImpl, "set_oncharacterboundsupdate"));
+    pub const direct_set_oncompositionstart = event_handlers.directSetter("oncompositionstart", @hasDecl(EditContextImpl, "set_oncompositionstart"));
+    pub const direct_set_oncompositionend = event_handlers.directSetter("oncompositionend", @hasDecl(EditContextImpl, "set_oncompositionend"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_ontextupdate", "set_ontextformatupdate", "set_oncharacterboundsupdate", "set_oncompositionstart", "set_oncompositionend" };
 

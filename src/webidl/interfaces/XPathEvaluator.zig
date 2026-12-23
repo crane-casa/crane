@@ -121,7 +121,7 @@ pub const XPathEvaluator = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XPathEvaluatorImpl, "init") and @hasDecl(XPathEvaluatorImpl, "initOwn")) @compileError("XPathEvaluatorImpl defines both init and initOwn");
         if (comptime @hasDecl(XPathEvaluatorImpl, "init")) return XPathEvaluatorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XPathEvaluatorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -284,6 +284,11 @@ pub const CaptureController = struct {
         return try CaptureControllerImpl.call_getSupportedZoomLevels(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncapturedmousechange = event_handlers.directSetter("oncapturedmousechange", @hasDecl(CaptureControllerImpl, "set_oncapturedmousechange"));
+    pub const direct_set_onzoomlevelchange = event_handlers.directSetter("onzoomlevelchange", @hasDecl(CaptureControllerImpl, "set_onzoomlevelchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_oncapturedmousechange", "set_onzoomlevelchange" };
 

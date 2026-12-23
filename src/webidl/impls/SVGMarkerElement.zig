@@ -20,7 +20,10 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// SVG 2 painting.html 13.12.1: refX reflects the refX attribute, an SVGAnimatedLength (SVG 2 types.html
 /// 4.6; dom.svg_reflection.lengths_of.ref_x), one object per element kept by the generated [SameObject]

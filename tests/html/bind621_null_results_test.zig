@@ -31,6 +31,41 @@ test "a null result is the root, whatever its type is of" {
     }
 }
 
+test "a node's slot, or that it has none, is answered with no bracket" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\globalThis.host = (mode, given = {}) => { const e = document.createElement('div'); e.append(document.createElement('b'), 'text', Object.assign(document.createElement('i'), { slot: 'named' })); globalThis.root = e.attachShadow({ mode, ...given }); root.innerHTML = '<p><slot></slot></p><slot name=named></slot><slot name=named></slot>'; return e; };
+        \\globalThis.shown = host('open'); globalThis.slots = [...root.querySelectorAll('slot')]; globalThis.shut = host('closed'); globalThis.slotted = shown.firstChild; globalThis.word = slotted.nextSibling; globalThis.named = shown.lastChild; globalThis.hidden = shut.firstChild; 'ok'
+    );
+    if (counts) inline for (.{
+        "if (el.assignedSlot === null) k++;",
+        "if (text.assignedSlot === null) k++;",
+        "if (slotted.assignedSlot === slots[0]) k++;",
+        "if (word.assignedSlot === slots[0]) k++;",
+        "if (named.assignedSlot === slots[1]) k++;",
+        "if (hidden.assignedSlot === null) k++;",
+    }) |body| {
+        errdefer std.debug.print("read: {s}\n", .{body});
+        const direct = try fixture.counter("direct_member_calls");
+        const entries = try fixture.bindingEntries();
+        try fixture.expectOk(comptime loopOf(body));
+        try testing.expectEqual(direct + 100, try fixture.counter("direct_member_calls"));
+        try testing.expectEqual(entries, try fixture.bindingEntries());
+    };
+    try fixture.expectOk(
+        \\(() => {
+        \\  const bad = [], is = (what, got, want) => { if (got !== want) bad.push(what + ': ' + got + ', not ' + want); };
+        \\  named.slot = 'other'; is('of no slot', named.assignedSlot, null); const late = document.createElement('slot'); late.name = 'other'; slots[0].parentNode.prepend(late); is('of one that came', named.assignedSlot, late); late.remove(); is('and went', named.assignedSlot, null);
+        \\  named.slot = ''; is('of the first', named.assignedSlot, slots[0]); slots[0].remove(); is('without it', word.assignedSlot, null); slotted.remove(); is('of no parent', slotted.assignedSlot, null);
+        \\  const by_hand = host('open', { slotAssignment: 'manual' }), [first] = root.querySelectorAll('slot'), child = by_hand.firstChild; is('assigned by nobody', child.assignedSlot, null); first.assign(child); is('assigned', child.assignedSlot, first); first.assign(); is('and no more', child.assignedSlot, null);
+        \\  const get = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot').get; is('of a text', Object.getOwnPropertyDescriptor(Text.prototype, 'assignedSlot').get.call(word), null);
+        \\  for (const wrong of [document, word, {}, null]) try { get.call(wrong); bad.push('asked of ' + wrong); } catch (e) { if (!(e instanceof TypeError)) bad.push(String(e)); }
+        \\  return bad.length ? bad.join('\n') : 'ok';
+        \\})()
+    );
+}
+
 test "an event handler attribute is what was set, and null before and after" {
     var fixture = try Fixture.start();
     defer fixture.stop();

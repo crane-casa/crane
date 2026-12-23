@@ -105,7 +105,7 @@ pub const EXT_shader_texture_lod = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_shader_texture_lodImpl, "init") and @hasDecl(EXT_shader_texture_lodImpl, "initOwn")) @compileError("EXT_shader_texture_lodImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_shader_texture_lodImpl, "init")) return EXT_shader_texture_lodImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_shader_texture_lodImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
