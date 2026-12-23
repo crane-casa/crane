@@ -2443,7 +2443,7 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
 pub fn flushSettledReady(set: *Set) !void {
     if (set.retired) return;
     const document = set.liveDocument() orelse {
-        // A worker's set, asked for the first time: it is as far as its faces are (`environmentChanged`).
+        // A worker's set, asked for the first time: it is as far as its faces are (`facesChanged`).
         if (set.environment_pending and !set.realm.isWindow()) set.environmentReady();
         return;
     };
@@ -2692,7 +2692,7 @@ pub const Set = struct {
         self.members.appendAssumeCapacity(.{ .face = InstanceLink.to(instance), .id = id, .css_connected = css_connected });
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
         if (face.status == .loading) self.faceStatusChanged(face);
-        self.environmentChanged();
+        self.facesChanged();
     }
     fn endMember(self: *Set, member: Member) void {
         if (member.face.isLive()) if (hooks.fontFaceOf(member.face.instance)) |face| {
@@ -2711,7 +2711,7 @@ pub const Set = struct {
         if (self.members.items[index].css_connected) return false;
         const member = self.members.orderedRemove(index);
         self.endMember(member);
-        self.environmentChanged();
+        self.facesChanged();
         return true;
     }
     fn removeCss(self: *Set, face: *runtime.Instance) bool {
@@ -2729,7 +2729,7 @@ pub const Set = struct {
             if (self.members.items[index].css_connected) continue;
             self.endMember(self.members.orderedRemove(index));
         }
-        self.environmentChanged();
+        self.facesChanged();
     }
 
     /// Font Loading 3 §§2.3/4.2: reconcile native CSS entries without
@@ -2837,21 +2837,14 @@ pub const Set = struct {
             }
             self.queueEvent(.loading);
         }
-        if (!self.anyLoading()) self.environmentChanged();
+        if (!self.anyLoading()) self.facesChanged();
     }
+    /// The document may have become busy with its fonts again: its style sheets,
+    /// its styles. A worker's set has no document.
     pub fn environmentChanged(self: *Set) void {
         if (self.retired) return;
         self.environment_pending = true;
-        const document = self.liveDocument() orelse {
-            // Font Loading 3 §3, "pending on the environment", asks of a document - it loads, its style sheets, its layout - so by
-            // the text no worker's set ever goes from pending to not pending, and its first [[ReadyPromise]] is fulfilled only once a
-            // font that is in the set has loaded: Chrome 160's and Firefox 162's `self.fonts.ready` never answers in a worker whose
-            // set is empty or got only faces that had loaded. §3.4 has it that a callback of `ready` "will always get called, even
-            // when no font loads occur because the fonts in question are already loaded", and a page's set does so. Golden rule 2:
-            // a worker's set is as far as its faces are (docs/deviations.md; GitHub #977).
-            if (!self.realm.isWindow()) self.environmentReady();
-            return;
-        };
+        const document = self.liveDocument() orelse return;
         const style = hooks.engineOf(document) orelse return;
         const resources = style.ensureResourceState(document) catch return;
         resources.font_set = self.owner;
@@ -2861,6 +2854,20 @@ pub const Set = struct {
         resources.pending = true;
         @import("../window_documents.zig").requestRendering(document);
     }
+
+    /// The set has other faces, or one of its faces is no longer on its way.
+    ///
+    /// Font Loading 3 §3, "pending on the environment", asks of a document - it loads, its style sheets, its layout - so by
+    /// the text no worker's set ever goes from pending to not pending, and its first [[ReadyPromise]] is fulfilled only once a
+    /// font that is in the set has loaded: Chrome 160's and Firefox 162's `self.fonts.ready` never answers in a worker whose
+    /// set is empty or got only faces that had loaded. §3.4 has it that a callback of `ready` "will always get called, even
+    /// when no font loads occur because the fonts in question are already loaded", and a page's set does so. Golden rule 2:
+    /// a worker's set is as far as its faces are (docs/deviations.md; GitHub #977).
+    fn facesChanged(self: *Set) void {
+        self.environmentChanged();
+        if (!self.realm.isWindow()) self.environmentReady();
+    }
+
     pub fn environmentReady(self: *Set) void {
         if (self.retired or self.anyLoading()) return;
         if (self.liveDocument()) |document| {
