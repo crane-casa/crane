@@ -13,7 +13,9 @@
 //! Nothing here holds a node: a computed style holds values only.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const css = @import("css");
 const hooks = @import("hooks.zig");
@@ -701,6 +703,16 @@ comptime {
 /// `element`'s style state if it has one already.
 pub fn existingOf(element: *runtime.Instance) ?*ElementStyle {
     const slot = hooks.elementStyleSlot(element) orelse return null;
+    return slot.*;
+}
+
+/// `existingOf` the element whose node is `node`: its slot is at one distance
+/// from the node in every element type (hooks.elementStyleOffset), so this is
+/// an addition and two loads.
+pub inline fn existingOfNode(node: *const @import("../node_base.zig").NodeBase) ?*ElementStyle {
+    const offset = hooks.elementStyleOffset() orelse return null;
+    const slot: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) +% offset);
+    if (builtin.mode == .debug) invariant.assert(node.registeredInstance() == null or slot.* == existingOf(node.registeredInstance().?), @src());
     return slot.*;
 }
 

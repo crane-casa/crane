@@ -311,7 +311,7 @@ pub fn installHooks() void {
         .set_parsed = &setParsedAttributesHook,
         .set_scanned = &setScannedAttributesHook,
         .clone_from = &cloneAttributesHook,
-        .style_may_wait = &styleMayWaitHook,
+        .style_write = &styleWriteHook,
         .style_set = &styleSetHook,
     });
     // The list, the ID and classes and the qualified name, read in place by
@@ -2076,8 +2076,8 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
     };
 }
 
-/// `dom.element_attributes.styleMayWait`: whether no step of "handle attribute
-/// changes" would be given the value of this element's style attribute if CSSOM
+/// `dom.element_attributes.styleWrite`: this element, when no step of "handle
+/// attribute changes" would be given the value of its style attribute if CSSOM
 /// set it now. Those that are given one, as `handleAttributeChanges` has them:
 /// the mutation record, when an observer asked for this attribute's (Blink's
 /// Element::InlineStyleChanged writes the text then), and a custom element's
@@ -2086,39 +2086,41 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
 /// and reads the attribute when it wants to. No element type has a step of its
 /// own for the style attribute, and no other owner has installed one for it
 /// (dom.attribute_change_steps): HTML, SVG and MathML give it none but CSSOM's.
-fn styleMayWaitHook(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
-    if (!isStyledNamespace(internal.data.name.namespace)) return false;
-    if (internal.bits().customElementState() == .custom) return false;
+fn styleWriteHook(instance: *runtime.Instance) ?dom.element_attributes.StyleWrite {
+    const internal = getInternal(instance) orelse return null;
+    if (!isStyledNamespace(internal.data.name.namespace)) return null;
+    if (internal.bits().customElementState() == .custom) return null;
     const node = internal.node();
-    const document = node.getNodeDocument() orelse return false;
-    return !document.documentBits().mutation_observers_seen or !dom.mutation_observer_algorithms.isObserved(node, .attributes, "style", null);
+    const document = node.getNodeDocument() orelse return null;
+    if (document.documentBits().mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(node, .attributes, "style", null)) return null;
+    return .{ .element = instance, .node = node, .document = document, .data = &internal.data, .style = &internal.style };
 }
 
 /// `dom.element_attributes.styleSet`: "set an attribute value" for this
 /// element's style attribute, its value the serialization of its declaration
 /// block - which is made when somebody reads it (dom.element_data
 /// `ElementData.writeOut`) - and the steps of "handle attribute changes" that
-/// read no value, in their order. `styleMayWaitHook` said that no other one has
+/// read no value, in their order. `styleWriteHook` said that no other one has
 /// anything to do.
 ///
 /// Spec: https://drafts.csswg.org/cssom-1/#update-style-attribute-for
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-set-value
-fn styleSetHook(instance: *runtime.Instance) dom.element_attributes.Error!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node = internal.node();
-    const document = node.getNodeDocument() orelse return error.InvalidStateError;
+fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) dom.element_attributes.Error!void {
+    const instance = write.element;
+    const node = write.node;
+    const document = write.document;
+    const data = write.data;
     const scope = runtime.BrowserScope.ofInstance(instance);
     const name = comptime dom.attribute_names.comptimeLocalId("style");
     var old = no_value;
-    if (internal.data.view(scope).indexOfLocal("style")) |index| {
+    if (data.view(scope).indexOfLocal("style")) |index| {
         // "Change an attribute" steps 1 and 2. A second change before anybody
         // reads the first writes nothing.
-        old = internal.data.storedAt(index).?.value;
-        if (old != .unwritten) old = try internal.data.setValueAt(scope, index, .unwritten);
+        old = data.storedAt(index).?.value;
+        if (old != .unwritten) old = try data.setValueAt(scope, index, .unwritten);
     } else {
         // "Append an attribute" step 1.
-        try internal.data.appendAttribute(scope, .{ .name = name, .value = .unwritten });
+        try data.appendAttribute(scope, .{ .name = name, .value = .unwritten });
     }
     // The record of the value it had, if it had one, is these steps' until
     // they are done.
@@ -2126,17 +2128,16 @@ fn styleSetHook(instance: *runtime.Instance) dom.element_attributes.Error!void {
     // Debug: every step the search by strings finds for this attribute of this
     // element is one of those below, or one with nothing to do.
     const key: dom.attribute_change_steps.Key = .inNoNamespace(name);
-    var audit = dom.attribute_change_steps.Audit.begin(internal.data.name, null, "style");
+    var audit = dom.attribute_change_steps.Audit.begin(data.name, null, "style");
     defer audit.end();
     audit.ran(.resource, null);
     audit.ran(.style, null);
-    if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), internal.data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
+    if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
     dom.refcount.attributeChanged(instance, document, name, if (old == no_value) null else old);
-    if (node.is_connected) dom.style.engine.resource_loading.inlineStyleChanged(instance, document);
-    dom.style.engine.inlineStyleChanged(node, document, old);
+    dom.style.engine.inlineStyleChanged(write, plain, old);
     if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
     // A value CSP blocked: its block is CSSOM's from here.
-    if (internal.style) |state| if (state.inline_state == .blocked) {
+    if (write.style.*) |state| if (state.inline_state == .blocked) {
         state.inline_state = .parsed;
     };
     if (dom.inspector_probes.active()) dom.inspector_probes.didInvalidateStyleAttr(instance);

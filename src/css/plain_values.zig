@@ -14,18 +14,169 @@
 //! for every longhand.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const properties = @import("properties.zig");
 const values = @import("style_values.zig");
+const color_mod = @import("values/color.zig");
 
 const Longhand = properties.Longhand;
 const Value = values.Value;
+const Keyword = values.Keyword;
+const Display = values.Display;
+const Color = values.Color;
+const Length = values.Length;
+const LengthUnit = values.LengthUnit;
+
+/// What a longhand's grammar (properties.parseLonghand) takes of such a text.
+const Takes = struct {
+    /// A number with a unit, and 0 alone.
+    lengths: enum(u8) { none, nonnegative, any } = .none,
+    /// With `%` as well.
+    percentages: bool = false,
+    /// A number alone, by what it is to the property.
+    numbers: enum(u8) { none, opacity, integer, weight, line_height } = .none,
+    colors: bool = false,
+    display: bool = false,
+    keywords: []const Keyword = &.{},
+
+    fn of(comptime l: Longhand) Takes {
+        const def = l.info();
+        return switch (def.grammar) {
+            .keywords => .{ .keywords = def.keywords },
+            .length_percentage_auto => .{ .lengths = .any, .percentages = true, .keywords = &.{.auto} },
+            .length_percentage_nonneg => .{ .lengths = .nonnegative, .percentages = true },
+            .size, .max_size => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ def.initial.keyword, .min_content, .max_content, .fit_content, .stretch } },
+            .flex_basis => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ def.initial.keyword, .content, .min_content, .max_content, .fit_content, .stretch } },
+            .line_width => .{ .lengths = .nonnegative, .keywords = &.{ .thin, .medium, .thick } },
+            .font_size => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .larger, .smaller } },
+            .font_weight => .{ .numbers = .weight, .keywords = &.{ .normal, .bold, .bolder, .lighter } },
+            .line_height => .{ .lengths = .nonnegative, .percentages = true, .numbers = .line_height, .keywords = &.{.normal} },
+            .letter_spacing => .{ .lengths = .any, .percentages = true, .keywords = &.{.normal} },
+            .scroll_padding => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{.auto} },
+            .gap => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{.normal} },
+            .opacity => .{ .numbers = .opacity },
+            .z_index => .{ .numbers = .integer, .keywords = &.{.auto} },
+            .color => .{ .colors = true },
+            .display => .{ .display = true },
+            else => .{},
+        };
+    }
+};
+
+const takes_of: [Longhand.count]Takes = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [Longhand.count]Takes = undefined;
+    for (&out, 0..) |*takes, i| takes.* = Takes.of(@fromBackingInt(@intCast(i)));
+    break :blk out;
+};
 
 /// The value `text` gives `l`, whichever way it is written: it holds nothing
 /// that is counted, and neither quirks mode nor a base URL changes it.
 pub fn read(l: Longhand, text: []const u8) ?Value {
-    _ = l;
-    _ = text;
+    if (text.len == 0) return null;
+    const takes = &takes_of[@backingInt(l)];
+    const value = switch (text[0]) {
+        '0'...'9', '.', '+', '-' => numeric(takes, text),
+        '#' => if (takes.colors) hexColor(text[1..]) else null,
+        'a'...'z' => word(takes, text),
+        else => null,
+    } orelse return null;
+    if (builtin.mode == .debug) properties.checkPlain(l, text, value);
+    return value;
+}
+
+fn numeric(takes: *const Takes, text: []const u8) ?Value {
+    var at: usize = @intFromBool(text[0] == '-' or text[0] == '+');
+    var digits: u64 = 0;
+    const whole = at;
+    while (at < text.len and text[at] -% '0' < 10) : (at += 1) digits = digits *% 10 +% (text[at] - '0');
+    var count = at - whole;
+    var fraction: usize = 0;
+    // A point is the number's when a digit follows (CSS Syntax 3 4.3.12).
+    if (at + 1 < text.len and text[at] == '.' and text[at + 1] -% '0' < 10) {
+        at += 1;
+        const first = at;
+        while (at < text.len and text[at] -% '0' < 10) : (at += 1) digits = digits *% 10 +% (text[at] - '0');
+        fraction = at - first;
+        count += fraction;
+    }
+    // A double holds an integer of this many digits, and this power of ten:
+    // their quotient is the number, rounded once, as a parser rounds it.
+    if (count == 0 or count > 15) return null;
+    var n: f64 = @floatFromInt(digits);
+    if (fraction != 0) n /= powers_of_ten[fraction];
+    if (text[0] == '-') n = -n;
+
+    const unit = text[at..];
+    if (unit.len == 0) return switch (takes.numbers) {
+        // 0 is a length without its unit. Another number is one in quirks
+        // mode, for the grammar to say.
+        .none => if (n == 0 and takes.lengths != .none) .{ .length = Length.px(0) } else null,
+        .opacity => .{ .number = n },
+        .integer => if (fraction == 0) .{ .integer = @intFromFloat(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32))) } else null,
+        .weight => if (n >= 1 and n <= 1000) .{ .number = n } else null,
+        .line_height => if (n >= 0) .{ .number = n } else null,
+    };
+    if (unit.len == 1 and unit[0] == '%') {
+        if (takes.numbers == .opacity) return .{ .number = n / 100 };
+        if (!takes.percentages) return null;
+    } else if (takes.lengths == .none) return null;
+    if (takes.lengths == .nonnegative and n < 0) return null;
+    // An exponent's `e` begins no unit's name with a digit in it.
+    const known: LengthUnit = if (unit.len == 2 and unit[0] == 'p' and unit[1] == 'x') .px else LengthUnit.fromString(unit) orelse return null;
+    return .{ .length = Length.init(n, known) };
+}
+
+const powers_of_ten = blk: {
+    var out: [16]f64 = undefined;
+    var power: f64 = 1;
+    for (&out) |*slot| {
+        slot.* = power;
+        power *= 10;
+    }
+    break :blk out;
+};
+
+/// A keyword in lower case, as nearly every one is written.
+fn word(takes: *const Takes, text: []const u8) ?Value {
+    for (takes.keywords) |keyword| if (std.mem.eql(u8, spelled[@backingInt(keyword)], text)) return Value.kw(keyword);
+    if (takes.colors) {
+        if (Color.ofName(text)) |color| return .{ .color = color };
+        if (std.mem.eql(u8, text, "currentcolor")) return .{ .color = .current };
+    }
+    if (takes.display) return .{ .display = display_words.get(text) orelse return null };
     return null;
+}
+
+const spelled = blk: {
+    @setEvalBranchQuota(100_000);
+    const names = @typeInfo(Keyword).@"enum".field_names;
+    var out: [names.len][]const u8 = undefined;
+    for (&out, 0..) |*name, i| name.* = @as(Keyword, @fromBackingInt(@intCast(i))).name();
+    break :blk out;
+};
+
+/// The one-word values of `display` (properties.displayValue, Display 3 2.7).
+const display_words = std.StaticStringMap(Display).initComptime(.{
+    .{ "none", Display.none },
+    .{ "block", Display.block_flow },
+    .{ "inline", Display.inline_flow },
+    .{ "flex", Display{ .outer = .block, .inner = .flex } },
+    .{ "grid", Display{ .outer = .block, .inner = .grid } },
+    .{ "inline-block", Display{ .inner = .flow_root } },
+    .{ "inline-flex", Display{ .inner = .flex } },
+    .{ "inline-grid", Display{ .inner = .grid } },
+    .{ "contents", Display.contents },
+    .{ "flow-root", Display{ .outer = .block, .inner = .flow_root } },
+    .{ "list-item", Display{ .outer = .block, .list_item = true } },
+    .{ "table", Display{ .outer = .block, .inner = .table } },
+    .{ "inline-table", Display{ .inner = .table } },
+    .{ "table-row", Display{ .box = .internal, .internal = .table_row } },
+    .{ "table-cell", Display{ .box = .internal, .internal = .table_cell } },
+});
+
+fn hexColor(digits: []const u8) ?Value {
+    return .{ .color = .{ .rgba = color_mod.ofHexDigits(digits) orelse return null } };
 }
 
 const testing = std.testing;
@@ -99,7 +250,7 @@ test "a number of any digits is read as the tokenizer reads it" {
             defer whole.release();
             switch (plain) {
                 .length => |length| try testing.expectEqual(@as(u64, @bitCast(whole.value.length.value)), @as(u64, @bitCast(length.value))),
-                .number => |number| try testing.expectEqual(@as(u64, @bitCast(whole.value.number)), @as(u64, @bitCast(number))),
+                .number => |n| try testing.expectEqual(@as(u64, @bitCast(whole.value.number)), @as(u64, @bitCast(n))),
                 else => try testing.expect(whole.value.eql(plain)),
             }
         }

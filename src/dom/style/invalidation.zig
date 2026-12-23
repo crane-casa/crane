@@ -423,6 +423,9 @@ pub const Features = struct {
     numbers: ?Numbers = null,
     /// There was no memory for them: every change asks by text.
     without_numbers: bool = false,
+    /// No selector names the style attribute: said where the numbers are made,
+    /// for `inlineStyleChanged`.
+    style_unnamed: bool = false,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -537,6 +540,7 @@ pub const Features = struct {
             self.without_numbers = true;
             return null;
         };
+        self.style_unnamed = self.numbers.?.find(.attribute, @backingInt(style_attribute)) == null;
         return &self.numbers.?;
     }
 
@@ -1639,7 +1643,7 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
         if (audits) if (node.registeredInstance()) |element| if (element_style.existingOf(element) != null) invariant.fail(@src(), "an element with a style state does not say so");
         return null;
     }
-    return element_style.existingOf(node.registeredInstance() orelse return null);
+    return element_style.existingOfNode(node);
 }
 
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
@@ -1948,7 +1952,7 @@ const SetList = struct {
 
 /// The style engine of the Document whose own node `document` is: both are in its State block, so it is found from the node,
 /// as refcount.countsOfDocumentNode finds its counts. Null before the Document's state is made, and once it is torn down.
-inline fn engineOfNode(document: *const NodeBase) ?*engine_mod.StyleEngine {
+pub inline fn engineOfNode(document: *const NodeBase) ?*engine_mod.StyleEngine {
     const engine: ?*engine_mod.StyleEngine = if (document.live & refcount.document_level == 0) null else @ptrFromInt(@intFromPtr(document) + engine_from_node);
     if (audits) if (document.registeredInstance()) |instance| {
         if (hooks.engineOf(instance) != engine) invariant.fail(@src(), "a Document's style engine found from its node is not the one its own accessor answers");
@@ -1986,6 +1990,28 @@ inline fn countsSerials(engine: *engine_mod.StyleEngine, document_base: *const N
 noinline fn realmCountsSerials(document_base: *const NodeBase) bool {
     const document = document_base.registeredInstance() orelse return false;
     return @import("../animations/registry.zig").of(document.ctx) != null;
+}
+
+const style_attribute = attribute_names.comptimeLocalId("style");
+
+/// `attributeChanged` for the style attribute of `node` when CSSOM changed its
+/// declarations and its value waits for a reader: `engine` is the engine of
+/// `document_base`, its document, and `state` the element's style state. In a
+/// document none of whose selectors names the attribute, nothing but the
+/// element's own style reads it, and a script that moves an element pays the
+/// marks of that alone.
+pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *engine_mod.StyleEngine, state: *element_style.ElementStyle, old: ValueId) void {
+    const record = comptime attribute_names.staticRecord(style_attribute);
+    const alone = node.is_connected and !engine.resolving and engine.hasActiveSheets() and
+        (if (engine.rare) |rare| if (rare.invalidation.features) |features| features.style_unnamed and features.serials_counted and !features.opaque_selector else false else false) and
+        !inUseShadowTreeOf(node, document_base);
+    if (!alone) return attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
+    if (audits) {
+        const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(node.instance()), .name = style_attribute, .record = record, .old = old, .new = .unwritten };
+        if (!of.readers().isNobodyElse() or !countsSerials(engine, document_base) or !changeAsBefore(engine.rare.?.invalidation.features.?, .style, &of).eql(&.{})) invariant.fail(@src(), "a style attribute that no selector names is read by more than its element");
+    }
+    layoutHears(node, document_base);
+    if (invalidateState(node, state, !node.is_shadow_host)) handled(engine);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).

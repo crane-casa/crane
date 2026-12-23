@@ -106,7 +106,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
     pub const Context = enum {
         style,
@@ -381,7 +381,20 @@ pub const DeclarationBlock = struct {
             .position_try => return false,
             .keyframe, .function => if (important) return false,
         }
-        const value = try custom_properties.parse(options, value_text) orelse return false;
+        return self.putCustom(name, try custom_properties.parse(options, value_text) orelse return false, important);
+    }
+
+    /// `setProperty` of the custom property `name`, with no importance, to a
+    /// value that is one plain token, `only` of `value_text`
+    /// (tokenizer.onlyToken). An element's own block.
+    pub fn setPlainCustom(self: *DeclarationBlock, name: []const u8, value_text: []const u8, only: css_tokenizer.Only) Allocator.Error!bool {
+        invariant.assert(self.context == .style, @src());
+        if (!self.customAllowed(name)) return false;
+        return self.putCustom(name, try custom_properties.ofOneToken(self.allocator, value_text, only), false);
+    }
+
+    /// `setCustom` of the parsed `value`, consumed.
+    fn putCustom(self: *DeclarationBlock, name: []const u8, value: custom_properties.Specified, important: bool) Allocator.Error!bool {
         if (self.indexOfCustom(name)) |i| {
             const existing = &self.entries.items[i].custom;
             if (existing.important == important and existing.value.eql(value)) {
@@ -608,6 +621,14 @@ pub const DeclarationBlock = struct {
             if (try self.setDeclaration(a.longhand, a.value, important)) updated = true;
         }
         return updated;
+    }
+
+    /// `setSupportedProperty` of the longhand `l`, whose value was read at one
+    /// look (`plain_values.read`): from its step 6. An element's own block,
+    /// which allows every property.
+    pub fn setPlain(self: *DeclarationBlock, l: Longhand, value: values.Value) Allocator.Error!bool {
+        invariant.assert(self.context == .style, @src());
+        return self.setDeclaration(l, .{ .value = value }, false);
     }
 
     /// Typed OM §3: install a complete already-validated native value.
@@ -1369,7 +1390,7 @@ fn samePending(a: *const pending_values.Pending, b: *const pending_values.Pendin
 fn assignedEql(a: Assigned, b: Assigned) bool {
     return switch (a) {
         .css_wide => |k| b == .css_wide and b.css_wide == k,
-        .value => |v| b == .value and v.eql(b.value) and v.resourcesEql(b.value),
+        .value => |v| b == .value and v.eql(b.value) and (v.holdsNothing() or v.resourcesEql(b.value)),
     };
 }
 

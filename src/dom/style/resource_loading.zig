@@ -573,6 +573,19 @@ pub fn inlineStyleChanged(element: *runtime.Instance, document_node: *NodeBase) 
     if (inlineMayHaveResources(element)) noteInterestOf(engine, document);
 }
 
+/// `inlineStyleChanged` for a write of CSSOM's to the element of `write`:
+/// `plain` when what it wrote names no resource. Whatever else its block
+/// declares was asked when it was written, or when the element came into the
+/// document (`insertionSteps`).
+pub fn inlineStyleWritten(engine: *StyleEngine, write: *const @import("../element_attributes.zig").StyleWrite, plain: bool) void {
+    if (engine.resourceState()) |state| {
+        state.invalidate();
+        if (state.css_interested) return;
+    }
+    if (plain or !inlineMayHaveResources(write.element)) return;
+    noteInterestOf(engine, write.document.registeredInstance() orelse return);
+}
+
 /// An attribute of a connected element of `document_node` changed: what the
 /// document found is stale. Its engine and itself, when nothing has said yet
 /// that its styles may use a resource.
@@ -609,15 +622,25 @@ pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
                     else => {},
                 },
             },
-            .unparsed, .custom => {},
+            .unparsed => |unparsed| {
+                if (mayHaveResources(unparsed.value)) return true;
+                continue;
+            },
+            .custom => |custom| switch (custom.value) {
+                .css_wide => continue,
+                .text => |text| {
+                    if (mayHaveResources(text.bytes)) return true;
+                    continue;
+                },
+                .pending => |pending| {
+                    if (mayHaveResources(pending.text)) return true;
+                    continue;
+                },
+            },
         }
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(block.allocator);
-        switch (entry.*) {
-            .typed => |declaration| css.properties.serializeAssigned(declaration.longhand, declaration.value, &text, block.allocator) catch return true,
-            .unparsed => |unparsed| if (mayHaveResources(unparsed.value)) return true,
-            .custom => |custom| custom.value.serialize(&text, block.allocator) catch return true,
-        }
+        css.properties.serializeAssigned(entry.typed.longhand, entry.typed.value, &text, block.allocator) catch return true;
         if (mayHaveResources(text.items)) return true;
     }
     return false;

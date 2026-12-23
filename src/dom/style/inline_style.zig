@@ -41,7 +41,11 @@ fn quirksOf(element: *runtime.Instance) bool {
 /// The element's inline declaration block, parsed now if its attribute
 /// changed; null for an instance with no style state.
 pub fn blockOf(element: *runtime.Instance) Allocator.Error!?*DeclarationBlock {
-    const state = element_style.of(element) orelse return null;
+    return blockIn(element, element_style.of(element) orelse return null);
+}
+
+/// `blockOf` the element whose style state `state` is.
+inline fn blockIn(element: *runtime.Instance, state: *element_style.ElementStyle) Allocator.Error!?*DeclarationBlock {
     switch (state.inline_state) {
         .parsed => {},
         .blocked => {},
@@ -74,18 +78,19 @@ pub fn parseOptions(element: *runtime.Instance, text: []const u8) Allocator.Erro
 pub const Edit = struct {
     element: *runtime.Instance,
     block: *DeclarationBlock,
-    /// Whether the attribute's new value may wait for its first reader
-    /// (dom.element_attributes.styleMayWait). Asked once, before the change:
-    /// no script runs until `end`.
-    waits: bool,
+    /// The element, when the attribute's new value may wait for its first
+    /// reader (dom.element_attributes.styleWrite). Asked once, before the
+    /// change: no script runs until `end`.
+    waits: ?element_attributes.StyleWrite,
 
     /// Null for an instance with no style state.
     pub fn begin(element: *runtime.Instance) Allocator.Error!?Edit {
-        const block = try blockOf(element) orelse return null;
-        const waits = element_attributes.styleMayWait(element);
+        const waits = element_attributes.styleWrite(element);
+        const state = (if (waits) |write| write.style.* else null) orelse element_style.of(element) orelse return null;
+        const block = try blockIn(element, state) orelse return null;
         // The value that a change left for its first reader: this one's steps
         // are.
-        if (!waits) if (element_data.of(element)) |data| if (data.indexOfLocal("style")) |index| {
+        if (waits == null) if (element_data.of(element)) |data| if (data.indexOfLocal("style")) |index| {
             _ = data.entryAt(index);
         };
         return .{ .element = element, .block = block, .waits = waits };
@@ -98,7 +103,13 @@ pub const Edit = struct {
 
     /// The block changed: CSSOM "update style attribute for".
     pub fn end(self: *const Edit) (Allocator.Error || element_attributes.Error)!void {
-        if (self.waits) return element_attributes.styleSet(self.element);
+        return self.endOf(false);
+    }
+
+    /// `end` of a change that wrote one plain value (css.plain_values), if it
+    /// is `plain`.
+    fn endOf(self: *const Edit, plain: bool) (Allocator.Error || element_attributes.Error)!void {
+        if (self.waits) |*write| return element_attributes.styleSet(write, plain);
         return updateStyleAttribute(self.element);
     }
 };
@@ -141,7 +152,13 @@ fn updateStyleAttribute(element: *runtime.Instance) (Allocator.Error || element_
 /// inline style calls: the CSSOM object is script's, never made for a
 /// native write (GitHub #764; Blink's Element::SetInlineStyleProperty).
 pub fn setProperty(element: *runtime.Instance, name: []const u8, value: []const u8, priority: []const u8) (Allocator.Error || element_attributes.Error)!void {
+    const custom = std.mem.startsWith(u8, name, "--");
+    if (priority.len == 0 and !custom) if (css.properties.lookup(name)) |property| return setSupportedProperty(element, property, value);
     const edit = try Edit.begin(element) orelse return;
+    if (priority.len == 0 and custom) if (css.tokenizer.onlyToken(value)) |only| {
+        if (try edit.block.setPlainCustom(name, value, only)) try edit.endOf(true);
+        return;
+    };
     if (try editProperty(&edit, name, value, priority)) try edit.end();
 }
 
@@ -157,6 +174,10 @@ pub fn editProperty(edit: *const Edit, name: []const u8, value: []const u8, prio
 /// priority: what a CSS property attribute's setter does (CSSOM 6.6.2).
 pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties.Property, value: []const u8) (Allocator.Error || element_attributes.Error)!void {
     const edit = try Edit.begin(element) orelse return;
+    if (property == .longhand) if (css.plain_values.read(property.longhand, value)) |plain| {
+        if (try edit.block.setPlain(property.longhand, plain)) try edit.endOf(true);
+        return;
+    };
     // setProperty step 3: "If value is the empty string, invoke
     // removeProperty() with property as argument and return."
     const changed = if (value.len == 0) edit.block.removeSupportedProperty(property) else changed: {

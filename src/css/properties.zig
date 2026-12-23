@@ -1978,8 +1978,8 @@ pub const Assigned = union(enum) {
     value: Value,
     css_wide: values.CssWide,
 
-    pub fn release(self: Assigned) void {
-        if (self == .value) self.value.release();
+    pub inline fn release(self: Assigned) void {
+        if (self == .value and !self.value.holdsNothing()) self.value.release();
     }
 
     pub fn retain(self: Assigned) void {
@@ -2100,6 +2100,7 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
 /// `parseDeclaration` of a longhand: the value it sets, a reference the
 /// caller owns; null when `text` is no value of its.
 pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
+    if (@import("plain_values.zig").read(l, text)) |value| return .{ .value = value };
     if (tokenizer_mod.onlyToken(text)) |only| {
         const set = try parseOneToken(options, l, text, only);
         if (builtin.mode == .debug) checkOneToken(options, l, text, set);
@@ -2135,6 +2136,12 @@ fn checkOneToken(options: ParseOptions, l: Longhand, text: []const u8, set: ?Ass
         .value => |value| got == .value and got.value.eql(value),
     } else !found;
     if (!same) std.debug.panic("{s}: `{s}` read as one token is not what the declaration's parse makes of it", .{ l.name(), text });
+}
+
+/// Debug: `value`, read off `text` at one look (plain_values.read), is what
+/// `l`'s grammar makes of it, in quirks mode as out of it.
+pub fn checkPlain(l: Longhand, text: []const u8, value: Value) void {
+    for ([_]bool{ false, true }) |quirks| checkOneToken(.{ .allocator = .failing, .quirks = quirks, .closes_at_eof = true }, l, text, .{ .value = value });
 }
 
 /// `parseLonghand` of the whole stream: null, nothing kept, when more follows

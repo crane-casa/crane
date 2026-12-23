@@ -15685,9 +15685,18 @@ bool v8_FunctionCallbackInfo_IsConstructCall(const FunctionCallbackInfo<Value>* 
 /// handle made; UINT32_MAX when it is not one (CSSOM's CSS property
 /// attributes keep each accessor's index there).
 uint32_t v8_FunctionCallbackInfo_DataUint32(const FunctionCallbackInfo<Value>* info) {
-    Local<Value> data = info->DataV2().As<Value>();
-    if (data.IsEmpty() || !data->IsUint32()) return UINT32_MAX;
-    return data.As<Uint32>()->Value();
+    using I = v8::internal::Internals;
+    Local<Data> data = info->DataV2();
+    if (data.IsEmpty()) return UINT32_MAX;
+    // A small integer is the word itself: each read or write of a style
+    // property asks for one (GitHub #766).
+    const v8::internal::Address word = v8::internal::ValueHelper::ValueAsAddress(*data);
+    if (!I::HasHeapObjectTag(word)) {
+        const int64_t number = I::SmiValue(word);
+        return number < 0 ? UINT32_MAX : static_cast<uint32_t>(number);
+    }
+    Local<Value> value = data.As<Value>();
+    return value->IsUint32() ? value.As<Uint32>()->Value() : UINT32_MAX;
 }
 
 Global<Value>* v8_FunctionCallbackInfo_Data(const FunctionCallbackInfo<Value>* info) {

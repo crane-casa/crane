@@ -7349,22 +7349,21 @@ pub inline fn attributeChanged(node: *NodeBase, document: ?*NodeBase, name: @imp
     if (name == comptime @import("../attribute_names.zig").comptimeLocalId("style")) styleAttributeChanged(node.instance(), change.newValue());
 }
 
-/// `attributeChanged` for the style attribute of the element whose node is
-/// `node` when CSSOM changed its declarations and nobody has read the text
+/// `attributeChanged` for the style attribute of the element of `write` when
+/// CSSOM changed its declarations and nobody has read the text
 /// (dom.element_attributes.styleSet): no selector or invalidation set asks the
-/// value of a changed style attribute, and whether it declares an animation the
-/// block says. `old` is the number of the value it had.
-pub fn inlineStyleChanged(node: *NodeBase, document_node: *NodeBase, old: @import("../attribute_values.zig").ValueId) void {
-    const names = @import("../attribute_names.zig");
-    const name = comptime names.comptimeLocalId("style");
-    if (document_node.documentBits().styles_read) invalidation.attributeChanged(node, document_node, name, names.staticRecord(name), old, .unwritten);
-    const element = node.instance();
-    const state = element_style.existingOf(element) orelse return;
+/// value of a changed style attribute, and whether it may name a resource, or
+/// declares an animation, the block says. `plain`: what was written names no
+/// resource (css.plain_values). `old` is the number of the value it had.
+pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").StyleWrite, plain: bool, old: @import("../attribute_values.zig").ValueId) void {
+    const engine = invalidation.engineOfNode(write.document) orelse return;
+    if (write.node.is_connected) resource_loading.inlineStyleWritten(engine, write, plain);
+    const state = write.style.* orelse return;
+    if (write.document.documentBits().styles_read) invalidation.inlineStyleChanged(write.node, write.document, engine, state, old);
+    if (engine.declaresAnimations()) return;
     const block = if (state.inline_block) |*b| b else return;
     if (!blockDeclaresAnimations(block)) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    engine.noteAnimationDeclaration(document);
+    engine.noteAnimationDeclaration(write.document.registeredInstance() orelse return);
 }
 
 /// Debug: what `inlineStyleChanged` and resource_loading's read off `block`,

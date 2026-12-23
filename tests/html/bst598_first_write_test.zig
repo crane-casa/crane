@@ -213,6 +213,38 @@ test "bst598 first write: reads and writes in any order see the last value" {
     }) |row| try page.expectText(row[0], row[1]);
 }
 
+test "bst598 first write: a value in any form is set as its property's grammar reads it" {
+    const forms = "const e = made(() => {}); const forms = (name, values) => values.map((v) => { e.style[name] = ''; e.style[name] = v; return e.style[name]; }).join('|'); ";
+    for ([_][]const u8{ markup, markup["<!doctype html>".len..] }, [_][]const u8{ "", "5px" }) |source, unitless| {
+        const page = try Page.open(testing.allocator, source);
+        defer page.close();
+        for ([_]struct { []const u8, []const u8 }{
+            .{ "forms('left', ['10px', '10PX', '1.50px', '+3px', '.5em', '0', '-1e1px', ' 7px ', '7 px', 'auto', 'AUTO', 'calc(1px + 1px)', 'inherit', '3foo'])", "10px|10px|1.5px|3px|0.5em|0px|-10px|7px||auto|auto|calc(2px)|inherit|" },
+            .{ "forms('width', ['50%', '-1px', 'min-content', '1.25rem'])", "50%||min-content|1.25rem" },
+            .{ "forms('opacity', ['0.5', '2', '-1', '.25', '1e-1', 'a', '1px'])", "0.5|2|-1|0.25|0.1||" },
+            .{ "forms('zIndex', ['3', '-4', '1.5', 'auto', '99999999999'])", "3|-4||auto|2147483647" },
+            .{ "forms('color', ['red', 'RED', '#0AF', '#00aaff33', 'transparent', 'currentcolor', 'CurrentColor', 'canvastext', 'rgb(1, 2, 3)', '#12345', 'nope'])", "red|red|rgb(0, 170, 255)|rgba(0, 170, 255, 0.2)|transparent|currentcolor|currentcolor|canvastext|rgb(1, 2, 3)||" },
+            .{ "forms('display', ['none', 'block', 'inline-block', 'list-item', 'BLOCK', 'inline flow-root', 'bogus'])", "none|block|inline-block|list-item|block|inline-block|" },
+        }) |row| {
+            const script = try std.mem.concat(testing.allocator, u8, &.{ forms, row[0] });
+            defer testing.allocator.free(script);
+            try page.expectText(script, row[1]);
+        }
+        const script = forms ++ "forms('width', ['5'])";
+        try page.expectText(script, unitless);
+        // The same value again is no change: it makes no text wait.
+        try page.expectText("const e = made((s) => { s.left = '1px'; }); e.getAttribute('style'); e.style.left = '1px'; globalThis.same = e; e.getAttribute('style')", "left: 1px;");
+        try page.run("same.style.left = '1px'; same.style.setProperty('left', '1px');");
+        try testing.expect(!try page.waits("same"));
+        try page.run("same.style.setProperty('left', '2px');");
+        try testing.expect(try page.waits("same"));
+        // By its name, and with a priority, which a plain write takes away.
+        try page.expectText("const e = made((s) => { s.setProperty('left', '1px', 'important'); s.setProperty('LEFT', '2px'); s.setProperty('top', '3px', 'nope'); }); e.getAttribute('style') + e.style.getPropertyPriority('left')", "left: 2px;");
+        // A custom property's value, a token or many.
+        try page.expectText("const e = made(() => {}); ['a', ' 1px ', '#fff', 'inherit', 'INHERIT', 'a b', ' { a: (b) } ', 'a;b', 'a)', '!x', 'var(--y, 1px)', 'url(x)', '/* c */ d /* e */'].map((v) => { e.style.removeProperty('--x'); e.style.setProperty('--x', v); return e.style.getPropertyValue('--x'); }).join('|')", "a|1px|#fff|inherit|inherit|a b|{ a: (b) }||||var(--y, 1px)|url(x)|d");
+    }
+}
+
 fn stepsAreGivenTheText() !void {
     const page = try Page.open(testing.allocator, markup);
     defer page.close();

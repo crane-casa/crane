@@ -1312,6 +1312,17 @@ pub const Value = union(enum) {
         if (self.sharedText()) |t| t.ref();
     }
 
+    /// Whether `retain` and `release` have nothing to do: what a value that a
+    /// script writes over and over is.
+    pub inline fn holdsNothing(self: Value) bool {
+        return switch (self) {
+            .keyword, .length, .number, .integer, .display => true,
+            // A name's text is the program's own (`Color.keywords`).
+            .color => |color| color != .expression,
+            else => false,
+        };
+    }
+
     /// Drop the reference `retain` took.
     pub fn release(self: Value) void {
         if (self == .text_values) return self.text_values.unref();
