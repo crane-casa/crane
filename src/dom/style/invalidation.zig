@@ -1137,8 +1137,12 @@ pub const Features = struct {
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse return true;
                 const after = of.classesOf(of.new, &alone_after) orelse return true;
-                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null and self.isOwn(of.scope, table, .class, class)) return true;
-                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null and self.isOwn(of.scope, table, .class, class)) return true;
+                // The classes that both begin with are none that came or went: all but one, where a script adds or takes one.
+                var same: usize = 0;
+                while (same < before.len and same < after.len and before[same] == after[same]) same += 1;
+                for ([_][]const ValueId{ after[same..], before[same..] }, [_][]const ValueId{ before[same..], after[same..] }) |classes, others| {
+                    for (classes) |class| if (std.mem.indexOfScalar(ValueId, others, class) == null and self.isOwn(of.scope, table, .class, class)) return true;
+                }
                 return false;
             },
             .id => {
