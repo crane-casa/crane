@@ -12,6 +12,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const bind621_page = @import("bind621_page.zig");
+const instruction_count = @import("instruction_count");
 const Fixture = bind621_page.Fixture;
 
 /// What the Browser's heap is asked for while this looks.
@@ -64,7 +65,7 @@ test "a plain rule is one block of the heap, and its selector's text another" {
         "#id{COLOR:Red;}",
         "a.b > c:hover { top: 0; left: 0 !important; z-index: 3 }",
         ".a,\\n.b .c + *{color:red}",
-        ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: #fff; opacity: .5 }",
+        ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: red; z-index: 5 }",
     }) |rule| {
         var source: [500]u8 = undefined;
         const loop = try std.fmt.bufPrint(&source, "for (let i = 0; i < 200; i++) {{ sheet.insertRule('{s}', 0); sheet.deleteRule(0); }} sheet.cssRules.length === 0 ? 'ok' : 'no'", .{rule});
@@ -72,6 +73,34 @@ test "a plain rule is one block of the heap, and its selector's text another" {
         const asked = try Asked.of(&fixture, loop);
         errdefer std.debug.print("{d} blocks for 200 of {s}\n", .{ asked, rule });
         try testing.expect(asked < 200 * 2 + 100);
+    }
+}
+
+/// The instructions of a rule that comes last into a sheet of `count` others, and of its going; `edit` between.
+fn beside(count: usize, comptime edit: []const u8) !u64 {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    var setup: [500]u8 = undefined;
+    try fixture.expectOk(try std.fmt.bufPrint(&setup,
+        \\globalThis.sheet = document.head.appendChild(document.createElement('style')).sheet;
+        \\for (let i = 0; i < {d}; i++) sheet.insertRule('.r' + i + ' {{ color: red }}', i);
+        \\'ok'
+    , .{count}));
+    const loop = "for (let i = 0; i < 50; i++) { const at = sheet.cssRules.length; sheet.insertRule('.last:hover { color: blue }', at); " ++ edit ++ " sheet.deleteRule(at); } 'ok'";
+    try fixture.expectOk(loop);
+    try fixture.collect();
+    var counter = try instruction_count.Counter.start();
+    defer counter.deinit();
+    try fixture.expectOk(loop);
+    return counter.read() / 50;
+}
+
+test "a rule comes into a sheet, is changed there and goes in as many steps, however many rules there are" {
+    inline for (.{ "", "sheet.cssRules[at].style.color = 'green';", "sheet.cssRules[at].selectorText = '.other';" }) |edit| {
+        const few = try beside(20, edit);
+        const many = try beside(1_000, edit);
+        errdefer std.debug.print("{s}\n{d} instructions beside 20 rules, {d} beside 1,000\n", .{ edit, few, many });
+        try testing.expect(many < few * 3 / 2);
     }
 }
 

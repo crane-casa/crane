@@ -22,10 +22,7 @@ const Read = struct {
             .simples = try testing.allocator.alloc(selector.SimpleSelector, counts.simples),
         };
         errdefer release(room);
-        const list = plain.write(source[0..counts.end], nested, room) orelse {
-            release(room);
-            return error.NoSelector;
-        };
+        const list = plain.write(source[0..counts.end], nested, room) orelse return error.NoSelector;
         return .{ .room = room, .list = list };
     }
 
