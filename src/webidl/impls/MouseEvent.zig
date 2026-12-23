@@ -181,132 +181,10 @@ fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_
     state.own.layerY = clientY;
 }
 
-/// Getter for screenX
-pub fn get_screenX(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.screenX;
-}
-
-/// Getter for screenY
-pub fn get_screenY(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.screenY;
-}
-
-/// Getter for clientX
-pub fn get_clientX(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.clientX;
-}
-
-/// Getter for clientY
-pub fn get_clientY(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.clientY;
-}
-
-/// Getter for layerX
-pub fn get_layerX(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.layerX;
-}
-
-/// Getter for layerY
-pub fn get_layerY(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.layerY;
-}
-
-/// Getter for ctrlKey
-pub fn get_ctrlKey(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.ctrlKey;
-}
-
-/// Getter for shiftKey
-pub fn get_shiftKey(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.shiftKey;
-}
-
-/// Getter for altKey
-pub fn get_altKey(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.altKey;
-}
-
-/// Getter for metaKey
-pub fn get_metaKey(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.metaKey;
-}
-
-/// Getter for button
-pub fn get_button(instance: *runtime.Instance) anyerror!i16 {
-    const state = instance.getState(State);
-    return state.own.button;
-}
-
-/// Getter for buttons
-pub fn get_buttons(instance: *runtime.Instance) anyerror!u16 {
-    const state = instance.getState(State);
-    return state.own.buttons;
-}
-
-/// Getter for relatedTarget: "return this's relatedTarget" - the event's
-/// (UI Events; DOM 2.2: "Other specifications use relatedTarget to define a
-/// relatedTarget attribute"), retargeted while it is dispatched.
-pub fn get_relatedTarget(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const state = event_dispatch.of(instance) orelse return null;
-    return state.relatedTarget();
-}
-
-/// Getter for movementX
-pub fn get_movementX(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.movementX;
-}
-
-/// Getter for movementY
-pub fn get_movementY(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.movementY;
-}
-
-/// Getter for pageX
-pub fn get_pageX(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.pageX;
-}
-
-/// Getter for pageY
-pub fn get_pageY(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.pageY;
-}
-
-/// Getter for x
-pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.x;
-}
-
-/// Getter for y
-pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.y;
-}
-
-/// Getter for offsetX
-pub fn get_offsetX(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.offsetX;
-}
-
-/// Getter for offsetY
-pub fn get_offsetY(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.offsetY;
+/// relatedTarget: "return this's relatedTarget" - the event's (UI Events; DOM 2.2), retargeted while it is dispatched. A direct
+/// member (codegen direct_members.zig) and nothing more.
+pub fn direct_relatedTarget(state: *const State) ?*const runtime.Instance {
+    return event_dispatch.relatedTargetOf(&state.base.base);
 }
 
 /// Operation: initMouseEvent
@@ -349,13 +227,13 @@ pub fn call_initMouseEvent(instance: *runtime.Instance, typeArg: runtime.DOMStri
 /// for KeyboardEvent's getModifierState - the one query they share
 /// (dom.modifier_state, with the per-key browser majority).
 pub fn call_getModifierState(instance: *runtime.Instance, keyArg: runtime.DOMString) anyerror!bool {
-    // The whole modifier state: the four attributes, read as their getters
-    // read them (initMouseEvent may have set them since construction), and
-    // the rest from construction.
+    // The whole modifier state: the four attributes (initMouseEvent may have
+    // set them since construction), and the rest from construction.
     var set: modifier_state.Set = if (getInternal(instance)) |internal| internal.extra else .{};
-    if (try get_ctrlKey(instance)) set.insert(.Control);
-    if (try get_shiftKey(instance)) set.insert(.Shift);
-    if (try get_altKey(instance)) set.insert(.Alt);
-    if (try get_metaKey(instance)) set.insert(.Meta);
+    const own = &instance.getState(State).own;
+    if (own.ctrlKey) set.insert(.Control);
+    if (own.shiftKey) set.insert(.Shift);
+    if (own.altKey) set.insert(.Alt);
+    if (own.metaKey) set.insert(.Meta);
     return modifier_state.query(set, keyArg.asSlice());
 }

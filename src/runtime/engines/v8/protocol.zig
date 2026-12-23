@@ -1012,7 +1012,7 @@ pub fn createSequenceOfValues(realm: Context, values: []const JSValue) Error!Own
     var relevant: support.RelevantList = undefined;
     try relevant.init(entered.isolate, values);
     defer relevant.release();
-    return owned(webidl_conversions.createSequenceOfValues(realm, relevant.slice()) catch |err| return protocolError(err));
+    return owned(webidl_conversions.createSequenceOfValues(entered.isolate, entered.context(), relevant.slice()) catch |err| return protocolError(err));
 }
 
 pub fn createSequenceOfPlatformObjects(realm: Context, instances: []const *Instance) Error!Owned {

@@ -694,6 +694,17 @@ pub fn Reads(comptime moved: ?Moved) type {
             compareReturn(info, .integer, wide);
         }
 
+        /// `ReturnValue::Set(double)`: a Smi for a whole number one holds - but -0 - else the C++ API's heap number. The one
+        /// allocation is the last thing the call does.
+        pub inline fn returnNumber(info: *const FunctionCallbackInfo, value: f64) void {
+            // NaN compares with nothing.
+            if (value >= std.math.minInt(i32) and value <= std.math.maxInt(i32)) {
+                const whole: i32 = @intFromFloat(value);
+                if (@as(u64, @bitCast(@as(f64, @floatFromInt(whole)))) == @as(u64, @bitCast(value))) return returnInteger(info, whole);
+            }
+            FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, value);
+        }
+
         /// `ReturnValue::Set(const Global<S>&)`: the object the Global `value` holds - what every `v8_*` function that answers
         /// a `*Value` makes, and what a node's wrapper slot is read as (node_wrappers.wrapperOf). False, and nothing set, for
         /// a pointer that is no handle's address - null, or an allocator's poison - and for an empty handle.

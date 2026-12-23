@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 
@@ -18,7 +19,7 @@ const headers_class = fetch.webidl.headers;
 const engine = @import("engine");
 
 const Headers = interfaces.Headers;
-const same_object = @import("dom").same_object;
+const same_object = dom.same_object;
 
 pub const State = Headers.State;
 
@@ -200,6 +201,25 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
             error.OutOfMemory => error.OutOfMemory,
         };
     };
+}
+
+// Direct members (codegen direct_members.zig). A name that is no header name throws, the operation's to do.
+
+/// `get` of a name one header has, or none: BORROWED. The values of two are joined for the call.
+pub fn direct_get(headers: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    if (!validation.isValidHeaderName(name.bytes())) return error.AskGeneric;
+    var found: ?[]const u8 = null;
+    for (headers.own._internal.?.list.entries.items) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, name.bytes())) continue;
+        if (found != null) return error.AskGeneric;
+        found = header.value;
+    }
+    return found;
+}
+
+pub fn direct_has(headers: *const State, name: *dom.CallText) error{AskGeneric}!bool {
+    if (!validation.isValidHeaderName(name.bytes())) return error.AskGeneric;
+    return headers.own._internal.?.list.contains(name.bytes());
 }
 
 /// getSetCookie() -> sequence<ByteString>: the values of every `Set-Cookie`

@@ -884,8 +884,7 @@ pub fn setPrimitiveReturn(info: *const v8.FunctionCallbackInfo, comptime T: type
     switch (T) {
         u8, u16, u32, i8, i16, i32 => v8.v8_layout.returnInteger(info, value),
         u64, i64 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatFromInt(value)),
-        f32 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatCast(value)),
-        f64 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, value),
+        f32, f64 => v8.v8_layout.returnNumber(info, value),
         bool => v8.v8_layout.returnBool(v8.v8_layout.isolateOf(info), info, value),
         else => @compileError("setPrimitiveReturn: not a primitive getter result: " ++ @typeName(T)),
     }
@@ -3537,10 +3536,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Firefox and Safari report no access. A cross-origin
                     // read still reports (V8's access check sends it down the
                     // cross-origin path), and so does every other member.
-                    const cache_key: ?[]const u8 = comptime if (std.mem.eql(u8, interface_name, "Window") and isWindowCachedAttribute(prop_name))
-                        (if (std.mem.eql(u8, prop_name, "document")) realm_global.window_document_cache_key else realm_global.window_proxy_cache_key)
-                    else
-                        null;
+                    const cache_key: ?[]const u8 = comptime if (std.mem.eql(u8, interface_name, "Window")) realm_global.windowCacheKey(prop_name) else null;
                     // An accessor property of the target's own, visible to
                     // Object.getOwnPropertyDescriptor. Each function runs
                     // WebIDL's security check for a cross-origin `this` unless
@@ -4318,10 +4314,10 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Document - and `window`, `self` and `frames` - its WindowProxy.
         /// Blink's [CachedAccessor=kWindowDocument] and [CachedAccessor=
         /// kWindowProxy] (core/frame/window.idl), Gecko's [StoreInSlot]
-        /// (dom/webidl/Window.webidl).
+        /// (dom/webidl/Window.webidl). And `performance` and `navigator`
+        /// (realm_global.kept_window_objects).
         fn isWindowCachedAttribute(comptime attribute: []const u8) bool {
-            return comptime std.mem.eql(u8, attribute, "document") or std.mem.eql(u8, attribute, "window") or
-                std.mem.eql(u8, attribute, "self") or std.mem.eql(u8, attribute, "frames");
+            return comptime realm_global.windowCacheKey(attribute) != null;
         }
 
         /// WebIDL 3.7.6 attribute getter and setter step 1: "If O is not a
@@ -4369,7 +4365,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane bind621: a member that only reads its node is
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
-                    if (comptime direct) return direct_members.answer(Interface, receiver, @field(Interface, direct_members.declarationName(prop_name)), info, indirect);
+                    if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
                     if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
                     return indirect(info);
                 }
@@ -4390,22 +4386,31 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// everything that keeps an attribute off the lean path keeps it
                 /// off this one.
                 const direct = blk: {
-                    if (!@hasDecl(Interface, direct_members.declarationName(prop_name))) break :blk false;
-                    if (!plain) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!direct_members.declares(Interface, prop_name)) break :blk false;
+                    if (!plain and !of_location and !of_global) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
+
+                /// A Location's attribute: the one step it has of its own is the security check, which a direct member's receiver
+                /// makes where the page asks its own (direct_members.Receiver.own_location).
+                const of_location = plain_but_checked and plumbing.checks_receiver;
+
+                /// A [Global] interface's attribute, Window's `innerWidth`: the one step of its own is the rule of which global `this`
+                /// is, which a direct member's receiver answers where a realm asks its own (direct_members.Receiver.own_global). An
+                /// attribute whose reads are reported (`window_access`) is none.
+                const of_global = stepless and is_global_interface;
 
                 /// The attribute is [SameObject] and its owner keeps the object
                 /// (codegen's `kept_<attribute>`): a read that finds it kept,
                 /// and its wrapper tied to the owner, has nothing more to do.
-                const keeps_child = plain and same_object and @hasDecl(Interface, "kept_" ++ prop_name);
+                const keeps_child = plain and same_object and direct_members.keeps(Interface, prop_name);
 
                 /// Whether this getter's template has the interface's as its
                 /// v8::Signature (`signs_receivers`; registerEagerProperties).
                 /// Not an unforgeable attribute's: it is made anew for each
                 /// heir, and for some realm by realm.
                 pub const signed = signs_receivers and (direct or keeps_child) and !isUnforgeableMember(prop_name);
-                const receiver: direct_members.Receiver = if (signed) .signed else .any;
+                const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) .own_global else if (signed) .signed else .any;
 
                 /// The getter's fast call (direct_members.fastOf), if it has one.
                 pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(prop_name))) else null;
@@ -4422,15 +4427,19 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and plain and binding_plumbing.leanGetterResult(LeanPayload);
+                const lean = node_interface and plain and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
 
                 /// An instance attribute with none of the generic callback's
                 /// own steps, of any interface.
-                const plain = kind == .instance and !is_global_interface and !returns_promise and
-                    !plumbing.checks_receiver and !plumbing.answers_window and !plumbing.returns_global_this and
-                    !plumbing.lenient_this and plumbing.window_access == null and acceptsAnyReceiver(prop_name, .getter) and
-                    !returnsByteString(Interface, getter_name) and !frozenArrayAttribute(prop_name) and
-                    !freshResultAttribute(prop_name);
+                const plain = plain_but_checked and !plumbing.checks_receiver and acceptsAnyReceiver(prop_name, .getter);
+
+                /// `plain`, but that its receiver may have a security check.
+                const plain_but_checked = stepless and !is_global_interface;
+
+                /// An instance attribute with none of the generic callback's steps past the receiver's.
+                const stepless = kind == .instance and !returns_promise and
+                    !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and plumbing.window_access == null and
+                    !frozenArrayAttribute(prop_name) and !freshResultAttribute(prop_name);
 
                 /// The getter's result type, its error union unwrapped.
                 const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
@@ -4746,7 +4755,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the node it was passed, first (direct_members.zig).
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
-                        if (comptime !direct_members.changesListeners(member)) return direct_members.answer(Interface, if (signed) .signed else .any, member, info, indirect);
+                        if (comptime !direct_members.changesListeners(member)) return direct_members.answer(Interface, if (signed) .signed else .any, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
                         if (direct_members.answerListener(member, info)) return;
                     }
                     return indirect(info);
@@ -4762,9 +4771,19 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// The operation is a direct member (codegen's direct_members.zig).
                 const direct = blk: {
-                    if (!@hasDecl(Interface, direct_members.declarationName(operation_name))) break :blk false;
+                    if (!direct_members.declares(Interface, operation_name)) break :blk false;
                     if (!plain) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
+                    // the call that passes it is not the member's. (A list of texts it writes is its result.)
+                    if (!direct_members.writesTexts(@field(Interface, direct_members.declarationName(operation_name))) and zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn").len != zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))).@"fn").len)
+                        @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member has a parameter for each argument of its operation");
                     break :blk true;
+                };
+
+                /// The Zig type of the operation's first argument.
+                const FirstArgument = blk: {
+                    const params = zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn");
+                    break :blk if (params.len > 1) params[1].type.? else void;
                 };
 
                 /// Whether this operation's template has the interface's as

@@ -1782,7 +1782,7 @@ noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.Proper
 }
 
 /// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
-fn allAscii(bytes: []const u8) bool {
+pub fn allAscii(bytes: []const u8) bool {
     const Lanes = @Vector(16, u8);
     var i: usize = 0;
     while (i + 16 <= bytes.len) : (i += 16) {

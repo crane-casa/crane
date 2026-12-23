@@ -1682,6 +1682,10 @@ pub const WrapperCache = struct {
     /// which outlives every realm of the agent); null while it is not.
     document_cache_stale: ?*u32 = null,
 
+    /// A Window realm's constant objects are on its global object
+    /// (protocol_realms.keepWindowObjects).
+    window_objects_kept: bool = false,
+
     /// Whether this cache is on its agent's live caches (`peers`).
     registered: bool = false,
 

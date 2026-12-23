@@ -16,7 +16,6 @@ const callbacks = @import("callbacks");
 const ProgressEvent = interfaces.ProgressEvent;
 const Event = interfaces.Event;
 const webidl = @import("webidl");
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = ProgressEvent.State;
 
@@ -26,25 +25,9 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Internal state for ProgressEvent
-///
-/// ProgressEvent adds three readonly attributes on top of Event:
-/// - lengthComputable: whether the total size is known
-/// - loaded: bytes transferred so far
-/// - total: total bytes to transfer (0 if unknown)
-pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-    length_computable: bool,
-    loaded: f64,
-    total: f64,
-};
-
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
-
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
-}
+/// ProgressEvent keeps nothing but its three attributes, which its State has: codegen writes their getters
+/// (field_attributes.zig).
+pub const InternalState = struct {};
 
 /// Initialize instance (creates the instance)
 pub fn init(
@@ -59,11 +42,6 @@ pub fn init(
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.allocator.destroy(internal);
-    }
-
     // Call parent Event deinit to clean up base class resources (including state.base.own.type)
     interfaces.Event.deinit(instance);
 }
@@ -84,28 +62,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Get state
     const state = instance.getState(State);
 
-    // Create internal state for ProgressEvent-specific properties
-    // Published below with no step between that can fail: from there the
-    // destructor frees it (a destroy on the failure path too freed it twice).
-    const internal = try ctx.allocator.create(InternalState);
-
-    // Get values from eventInitDict if passed
-    const length_computable = if (eventInitDict.wasPassed()) eventInitDict.value.lengthComputable orelse false else false;
-    const loaded = if (eventInitDict.wasPassed()) eventInitDict.value.loaded orelse 0 else 0;
-    const total = if (eventInitDict.wasPassed()) eventInitDict.value.total orelse 0 else 0;
-
-    internal.* = .{
-        .allocator = ctx.allocator,
-        .length_computable = length_computable,
-        .loaded = loaded,
-        .total = total,
-    };
-    state.own._internal = internal;
-
-    // Set the flattened state properties for direct access
-    state.own.lengthComputable = internal.length_computable;
-    state.own.loaded = internal.loaded;
-    state.own.total = internal.total;
+    // The event's own attributes, by eventInitDict where it was passed: whether the total size is known, how much was
+    // transferred, and the total, 0 when it is not known.
+    state.own.lengthComputable = if (eventInitDict.wasPassed()) eventInitDict.value.lengthComputable orelse false else false;
+    state.own.loaded = if (eventInitDict.wasPassed()) eventInitDict.value.loaded orelse 0 else 0;
+    state.own.total = if (eventInitDict.wasPassed()) eventInitDict.value.total orelse 0 else 0;
 
     // Initialize inherited Event fields
     // Clone the type string to ensure we own it
@@ -130,47 +91,4 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Without it dispatchEvent throws InvalidStateError, so the event can be
     // constructed but never dispatched. Same thing MouseEvent does by hand.
     try @import("dom").event_construction.initializeEventState(instance);
-}
-
-/// Getter for lengthComputable
-///
-/// Spec: https://xhr.spec.whatwg.org/#dom-progressevent-lengthcomputable
-///
-/// Returns true if the progress can be calculated (total is known).
-pub fn get_lengthComputable(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse {
-        // Fall back to state
-        const state = instance.getState(State);
-        return state.own.lengthComputable;
-    };
-    return internal.length_computable;
-}
-
-/// Getter for loaded
-///
-/// Spec: https://xhr.spec.whatwg.org/#dom-progressevent-loaded
-///
-/// Returns the number of bytes transferred so far.
-pub fn get_loaded(instance: *runtime.Instance) anyerror!f64 {
-    const internal = getInternal(instance) orelse {
-        // Fall back to state
-        const state = instance.getState(State);
-        return state.own.loaded;
-    };
-    return internal.loaded;
-}
-
-/// Getter for total
-///
-/// Spec: https://xhr.spec.whatwg.org/#dom-progressevent-total
-///
-/// Returns the total number of bytes to be transferred.
-/// Returns 0 if lengthComputable is false.
-pub fn get_total(instance: *runtime.Instance) anyerror!f64 {
-    const internal = getInternal(instance) orelse {
-        // Fall back to state
-        const state = instance.getState(State);
-        return state.own.total;
-    };
-    return internal.total;
 }

@@ -135,6 +135,48 @@ test "numeric reflections carry their limit, default and range" {
     try testing.expect(contains(out, "reflection.set(u32, instance, .{ .name = \"cols\", .limit = .positive_with_fallback, .default = 20 }, value);"));
 }
 
+test "a reflecting getter that makes nothing is a direct member, of the element alone, unless the impl has a getter" {
+    var reflects = [_]types.ExtendedAttribute{ext("Reflect")};
+    var url = [_]types.ExtendedAttribute{ext("ReflectURL")};
+    var sets = [_]types.ExtendedAttribute{ext("ReflectSetter")};
+    var bounded = [_]types.ExtendedAttribute{ ext("Reflect"), extId("ReflectDefault", "1") };
+    var kept = [_]types.ExtendedAttribute{ ext("Reflect"), ext("SameObject") };
+    const attrs = [_]types.Attribute{
+        .{ .name = "vAlign", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflects },
+        .{ .name = "label", .idlType = .{ .type = "DOMString", .nullable = true }, .extAttrs = &reflects },
+        .{ .name = "noWrap", .idlType = .{ .type = "boolean" }, .extAttrs = &reflects },
+        .{ .name = "colSpan", .idlType = .{ .type = "unsigned long" }, .extAttrs = &bounded },
+        .{ .name = "start", .idlType = .{ .type = "long" }, .extAttrs = &reflects },
+        // Of these, the ones that are their own result (dom.reflection.Direct).
+        .{ .name = "src", .idlType = .{ .type = "USVString" }, .extAttrs = &url },
+        .{ .name = "ping", .idlType = .{ .type = "USVString" }, .extAttrs = &reflects },
+        .{ .name = "codeBase", .idlType = .{ .type = "DOMString" }, .extAttrs = &url },
+        // These make what they answer with.
+        .{ .name = "value", .idlType = .{ .type = "double" }, .extAttrs = &reflects },
+        .{ .name = "sizes", .idlType = .{ .type = "DOMTokenList" }, .readonly = true, .extAttrs = &kept },
+        // Its getter is prose, not a reflection.
+        .{ .name = "tabIndex", .idlType = .{ .type = "long" }, .extAttrs = &sets },
+        // direct_members.zig has it: the impl's own.
+        .{ .name = "id", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflects },
+    };
+    var options = on_element;
+    options.definer = "Element";
+    var buffer = try render(&attrs, options);
+    defer buffer.deinit();
+    const out = buffer.written();
+    try testing.expect(contains(out, "    pub const direct_vAlign = if (@hasDecl(CellImpl, \"direct_vAlign\")) CellImpl.direct_vAlign else if (@hasDecl(CellImpl, \"get_vAlign\")) {} else reflection.Direct(runtime.DOMString, .{ .name = \"valign\" }).read;\n"));
+    try testing.expect(contains(out, "    pub const direct_label = if (@hasDecl(CellImpl, \"direct_label\")) CellImpl.direct_label else if (@hasDecl(CellImpl, \"get_label\")) {} else reflection.Direct(?runtime.DOMString, .{ .name = \"label\" }).read;\n"));
+    try testing.expect(contains(out, "    pub const direct_noWrap = if (@hasDecl(CellImpl, \"direct_noWrap\")) CellImpl.direct_noWrap else if (@hasDecl(CellImpl, \"get_noWrap\")) {} else reflection.Direct(bool, .{ .name = \"nowrap\" }).read;\n"));
+    try testing.expect(contains(out, "    pub const direct_colSpan = if (@hasDecl(CellImpl, \"direct_colSpan\")) CellImpl.direct_colSpan else if (@hasDecl(CellImpl, \"get_colSpan\")) {} else reflection.Direct(u32, .{ .name = \"colspan\", .default = 1 }).read;\n"));
+    try testing.expect(contains(out, "    pub const direct_start = if (@hasDecl(CellImpl, \"direct_start\")) CellImpl.direct_start else if (@hasDecl(CellImpl, \"get_start\")) {} else reflection.Direct(i32, .{ .name = \"start\" }).read;\n"));
+    try testing.expect(contains(out, "    pub const direct_src = if (@hasDecl(CellImpl, \"direct_src\")) CellImpl.direct_src else if (@hasDecl(CellImpl, \"get_src\")) {} else reflection.Direct(runtime.USVString, .{ .name = \"src\", .url = true }).read;\n"));
+    try testing.expect(contains(out, "reflection.Direct(runtime.USVString, .{ .name = \"ping\" }).read;\n"));
+    try testing.expect(contains(out, "reflection.Direct(runtime.DOMString, .{ .name = \"codebase\", .url = true }).read;\n"));
+    try testing.expectEqual(8, std.mem.count(u8, out, "reflection.Direct("));
+    try testing.expectEqual(1, std.mem.count(u8, out, "pub const direct_id"));
+    try testing.expect(contains(out, "    pub const direct_id = CellImpl.direct_id;\n"));
+}
+
 test "a type codegen does not reflect keeps the plain delegate" {
     var extattrs = [_]types.ExtendedAttribute{ ext("CEReactions"), extId("Reflect", "\"aria-activedescendant\"") };
     const attrs = [_]types.Attribute{.{ .name = "ariaActiveDescendantElement", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &extattrs }};

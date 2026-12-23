@@ -373,6 +373,15 @@ pub fn get_host(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return internal.host orelse return error.InvalidStateError;
 }
 
+pub fn direct_host(shadow: *const @import("dom").NodeBase) error{AskGeneric}!?*const runtime.Instance {
+    const internal = Registry.get(shadow.instance()) orelse return error.AskGeneric;
+    return internal.host orelse error.AskGeneric;
+}
+
+pub fn direct_mode(shadow: *const @import("dom").NodeBase) error{AskGeneric}!enums.ShadowRootMode {
+    return (Registry.get(shadow.instance()) orelse return error.AskGeneric).shadow_mode;
+}
+
 // ============================================================================
 // InnerHTML mixin
 // ============================================================================

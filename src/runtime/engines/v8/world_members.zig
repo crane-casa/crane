@@ -51,12 +51,17 @@ pub fn Member(comptime Interface: type, comptime checked: direct_members.Receive
             const isolate = layout.isolateOf(info);
             const function = @typeInfo(@TypeOf(read)).@"fn";
             const link = direct_members.platformLinkOfReceiver(checked, isolate, info);
-            const receiver = if (comptime function.param_types[0].? == *const NodeBase) node: {
+            const Of = function.param_types[0].?;
+            const receiver = if (comptime Of == *const NodeBase) node: {
                 const node = nodeOf(link) orelse return error.AskGeneric;
                 // V8 has told that of a signed one.
                 if (comptime checked != .signed) if (!node.instance().implements(Interface.State)) return error.AskGeneric;
                 break :node node;
-            } else (try direct_members.stateOfLink(Interface, link)).state;
+            } else direct_members.partOf(Of, try direct_members.stateOfLink(Interface, link));
+            if (comptime direct_members.writesTexts(read)) {
+                try direct_members.answerTexts(read, receiver, info);
+                return protocol_agents.countReadPath(isolate, "direct_member_calls");
+            }
             const result: direct_members.Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
                 read(receiver, try nodeArgument(isolate, info))
             else
@@ -106,7 +111,7 @@ pub noinline fn indexed(comptime Interface: type, comptime Definer: type, compti
     const isolate = layout.isolateOfProperty(info);
     const link = layout.holderPlatformLink(isolate, info);
     const list = stateOfHolder(Interface, link) catch return .ask_generic;
-    const item = (read(direct_members.stateOfDefiner(Definer, list), index) catch return .ask_generic) orelse return .no_such_index;
+    const item = (direct_members.askIndexed(.auto, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
     if (!layout.returnPropertyWrapper(info, wrapperBeside(link, instanceOf(item)) orelse return .ask_generic)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;

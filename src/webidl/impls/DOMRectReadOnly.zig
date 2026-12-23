@@ -86,26 +86,6 @@ pub fn call_constructor(instance: *runtime.Instance, x: webidl.Opt(f64), y: webi
     // 3.
 }
 
-/// Getter for x: the x coordinate.
-pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.x;
-}
-
-/// Getter for y: the y coordinate.
-pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.y;
-}
-
-/// Getter for width: the width dimension.
-pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.width;
-}
-
-/// Getter for height: the height dimension.
-pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.height;
-}
-
 /// Getter for top: min(y coordinate, y coordinate + height dimension).
 pub fn get_top(instance: *runtime.Instance) anyerror!f64 {
     return rectOf(instance).top();

@@ -75,9 +75,10 @@ const runtime = @import("runtime");
 const node_rare_data = @import("node_rare_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 
-/// The traced slot of the [SameObject] attribute whose cache is
-/// `cached_<attribute>`.
-fn slotOf(comptime attribute: []const u8) engine.TracedSlot {
+/// The traced slot of the [SameObject] attribute `attribute`: of the child a
+/// generated cache keeps in `cached_<attribute>`, and of one an impl keeps
+/// itself (a form's elements, a select's options, a table's rows).
+pub fn slotOf(comptime attribute: []const u8) engine.TracedSlot {
     return .{ .name = attribute, .same_object = true };
 }
 
@@ -169,8 +170,7 @@ fn holdsItsOwner(comptime field: node_rare_data.Field) bool {
 /// one (lane keptchild1, GitHub #83; rulings keptchild1-2, -5): true when
 /// `owner`'s wrapper in its relevant realm keeps it by an edge, false when
 /// only isolated worlds' wrappers do or its own wrapper owns it. For the generated caches (`madeCollection`) and every impl that
-/// keeps a collection of its own (a select's options, a form's elements,
-/// tables.Collection, LabelsCache, ElementInternals' labels).
+/// keeps a collection of its own (`KeptCollection`, LabelsCache, ElementInternals' labels).
 ///
 /// - `owner` has a wrapper in any world (every script read: the binding's
 ///   `this`): an edge from each wrapper it has
@@ -244,6 +244,58 @@ pub fn keepCollection(owner: *runtime.Instance, collection: *runtime.Instance, s
     wrapper.release();
     return false;
 }
+
+/// A live collection an element's impl keeps itself (codegen writer.zig,
+/// impl_kept_same_object): a form's elements, a select's options, a table's
+/// rows. It is read through its generation, as a generated cache is
+/// (`liveChild`), and kept by `keepCollection` in its attribute's own slot,
+/// whose edges the binding looks for: a slot of the impl's own drew one edge
+/// more, and a read of the element drew the rest (GitHub #767).
+pub const KeptCollection = struct {
+    child: ?*runtime.Instance = null,
+    generation: u64 = 0,
+    /// Its owner's wrapper keeps it; else its own, a weak one, does.
+    traced: bool = false,
+
+    /// The collection made, while it lives: what the binding answers a read
+    /// with (engines/v8 direct_members.zig `answerKept`).
+    pub inline fn live(self: *const KeptCollection) ?*runtime.Instance {
+        const child = self.child orelse return null;
+        return if (liveChild(child, self.generation)) child else null;
+    }
+
+    /// `owner`'s collection for its getter, kept; null for one to make.
+    pub fn get(self: *KeptCollection, owner: *runtime.Instance, comptime attribute: []const u8) engine.Error!?*runtime.Instance {
+        const child = self.live() orelse return null;
+        if (!self.traced) self.traced = try keepCollection(owner, child, slotOf(attribute));
+        return child;
+    }
+
+    /// `child` was just made for `owner`: kept first, and named here once it
+    /// is. On a failure it is the caller's still.
+    pub fn keep(self: *KeptCollection, owner: *runtime.Instance, child: *runtime.Instance, comptime attribute: []const u8) engine.Error!void {
+        self.traced = try keepCollection(owner, child, slotOf(attribute));
+        self.child = child;
+        self.generation = runtime.SlabAllocator.generationOf(child);
+    }
+
+    /// `owner` ends: the edge to its collection does, or the collection only
+    /// a native read has seen goes with it.
+    pub fn end(self: *KeptCollection, owner: *runtime.Instance, comptime attribute: []const u8) void {
+        if (self.traced) engine.forgetTracedChild(owner, slotOf(attribute));
+        self.orphaned();
+    }
+
+    /// `end` for an owner its Browser's final sweep reached with no deinit
+    /// (an orphan held past every realm's end, GH #411): no owner, realm or
+    /// engine call. A traced collection is its own wrapper's, whose end frees
+    /// it. Another goes whole: its destructor now, its storage now when no
+    /// wrapper reaches it, else at its wrapper's end.
+    pub fn orphaned(self: *KeptCollection) void {
+        if (!self.traced) if (self.live()) |child| runtime.gc.releaseOwned(child);
+        self.* = .{};
+    }
+};
 
 /// `collection` - a live collection rooted at `owner`, which it held - is
 /// being freed: `owner`'s rare-data caches of it let it go, so the next read

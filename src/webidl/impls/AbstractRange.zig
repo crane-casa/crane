@@ -114,6 +114,33 @@ pub fn get_collapsed(instance: *runtime.Instance) anyerror!bool {
     return b.start_container == b.end_container and b.start_offset == b.end_offset;
 }
 
+// Direct members (codegen direct_members.zig): of the range itself, whose boundary points each kind of range keeps in a state of its own.
+
+pub fn direct_startContainer(range: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return (try boundariesOf(range)).start_container;
+}
+
+pub fn direct_startOffset(range: *const runtime.Instance) error{AskGeneric}!u32 {
+    return (try boundariesOf(range)).start_offset;
+}
+
+pub fn direct_endContainer(range: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return (try boundariesOf(range)).end_container;
+}
+
+pub fn direct_endOffset(range: *const runtime.Instance) error{AskGeneric}!u32 {
+    return (try boundariesOf(range)).end_offset;
+}
+
+pub fn direct_collapsed(range: *const runtime.Instance) error{AskGeneric}!bool {
+    const b = try boundariesOf(range);
+    return b.start_container == b.end_container and b.start_offset == b.end_offset;
+}
+
+fn boundariesOf(range: *const runtime.Instance) error{AskGeneric}!range_boundaries.Boundaries {
+    return range_boundaries.of(@constCast(range)) orelse error.AskGeneric;
+}
+
 /// This range's start and end. They live in the subclass that maintains them -
 /// a live Range moves them on every mutation, a StaticRange never does - which
 /// answers through `dom.range_boundaries`. The generated state's own

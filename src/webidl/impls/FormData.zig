@@ -7,6 +7,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const engine = @import("engine");
 const webidl = @import("webidl");
 const interfaces = @import("interfaces");
@@ -318,6 +319,19 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!?
         .file => invariant.fail(@src(), "construction materializes every native file record"),
         .blob_instance => |blob| .{ .file = fileOf(blob) }, // The stored File (get dropped gone ones)
     };
+}
+
+// Direct members (codegen direct_members.zig).
+
+/// `get` where the first entry of the name is a string: BORROWED from it. A File is the operation's to hand out.
+pub fn direct_get(data: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    const internal = data.own._internal orelse return error.AskGeneric;
+    const entry = internal.form_data.get(name.bytes()) orelse return null;
+    return if (entry == .string) entry.string else error.AskGeneric;
+}
+
+pub fn direct_has(data: *const State, name: *dom.CallText) error{AskGeneric}!bool {
+    return (data.own._internal orelse return error.AskGeneric).form_data.has(name.bytes());
 }
 
 /// Operation: getAll

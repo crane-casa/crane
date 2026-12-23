@@ -767,15 +767,27 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
 // ----------------------------------------------------------------------------
 
 pub fn direct_id(element: *const dom.NodeBase) []const u8 {
-    return dom.element_data.ofElement(element).idValue();
+    return dom.element_data.ofElement(element).idValueHere();
 }
 
 pub fn direct_className(element: *const dom.NodeBase) []const u8 {
-    return dom.element_data.ofElement(element).classValue();
+    return dom.element_data.ofElement(element).classValueHere();
 }
 
 pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
     return dom.element_data.ofElement(element).name.local_name;
+}
+
+pub fn direct_namespaceURI(element: *const dom.NodeBase) ?[]const u8 {
+    return dom.element_data.ofElement(element).name.namespace_uri;
+}
+
+pub fn direct_prefix(element: *const dom.NodeBase) ?[]const u8 {
+    return dom.element_data.ofElement(element).name.prefix;
+}
+
+pub fn direct_hasAttributes(element: *const dom.NodeBase) bool {
+    return dom.element_data.ofElement(element).getAttributeCount() != 0;
 }
 
 /// DOM 4.9 "HTML-uppercased qualified name" (get_tagName).
@@ -795,6 +807,13 @@ pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.Cal
     const attributes = dom.element_data.ofElement(element);
     const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
     return attributes.valueAt(index).?;
+}
+
+/// DOM 4.9 getAttributeNames(): "the qualified names of the attributes in this's attribute list, in order". One with a prefix is put
+/// together, call_getAttributeNames's.
+pub fn direct_getAttributeNames(element: *const dom.NodeBase, names: *dom.TextList) error{AskGeneric}!void {
+    var attributes = dom.element_data.ofElement(element).attributeIterator();
+    while (attributes.next()) |attribute| if (attribute.prefix != null or !names.add(attribute.local_name)) return error.AskGeneric;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
@@ -1063,6 +1082,11 @@ pub fn get_attributes(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return named_node_map;
 }
 
+/// `attributes`, while the map made lives (engines/v8 direct_members.zig answerKept).
+pub inline fn kept_attributes(element: *const dom.NodeBase) ?*runtime.Instance {
+    return dom.same_object_cache.keptByNode(element, .named_node_map);
+}
+
 /// Getter for shadowRoot
 /// DOM §4.8 - Returns the element's shadow root if attached and mode is "open"
 /// Spec: https://dom.spec.whatwg.org/#dom-element-shadowroot
@@ -1088,6 +1112,13 @@ pub fn get_shadowRoot(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 
     // Step 3: Return shadow
     return shadow;
+}
+
+/// `shadowRoot`, a direct member: a closed one is null.
+pub fn direct_shadowRoot(element: *const dom.NodeBase) ?*const runtime.Instance {
+    const shadow = rare_data.keptGet(element.rare, .shadow_root) orelse return null;
+    const mode = interfaces.ShadowRoot.get_mode(shadow) catch return null;
+    return if (mode == ._closed_) null else shadow;
 }
 
 /// Getter for customElementRegistry

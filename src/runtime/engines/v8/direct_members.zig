@@ -10,12 +10,18 @@
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T     an operation with one `Node?` argument
 //!     fn (node: *const NodeBase, text: *dom.CallText) T         an operation with one `DOMString` argument
 //!     fn (node: *const NodeBase, index: u32) T                  an operation with one `unsigned long` argument
+//!     fn (node: *const NodeBase, options: dom.Omitted) T        an operation with one optional argument, called without it
+//!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after its text
+//!     fn (node: *const NodeBase, list: *dom.TextList) T         an operation with no argument and a list of texts for its result,
+//!                                                               which the member writes; T is nothing
 //!     fn (node: *NodeBase, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) T
 //!                                                               addEventListener, removeEventListener (`answerListener`)
 //!
 //! or, for an interface whose objects are not nodes - a list, a signal, an event - of its generated State:
 //!
 //!     fn (state: *const State) T              and with an argument, as above
+//!
+//! or, for a mixin of several such interfaces, whose States differ, the same with `object: *const runtime.Instance` first
 //!
 //! - which is given no isolate and no realm: it makes no handle, runs no script, starts no collection, frees nothing
 //! and throws nothing. That is what makes it safe outside the DOM-algorithm bracket
@@ -98,6 +104,8 @@ const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const world_members = @import("world_members.zig");
 const isolate_templates = @import("isolate_templates.zig");
+const webidl_conversions = @import("webidl_conversions.zig");
+const context_manager = @import("context_manager.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
@@ -118,6 +126,70 @@ pub fn declarationName(comptime member: []const u8) []const u8 {
     return "direct_" ++ member;
 }
 
+/// Whether `Interface` declares a direct member `member`. A reflecting attribute's declaration is empty where the impl has a
+/// getter of its own (codegen writer.zig, dom.reflection.Direct).
+pub fn declares(comptime Interface: type, comptime member: []const u8) bool {
+    const name = declarationName(member);
+    return @hasDecl(Interface, name) and @TypeOf(@field(Interface, name)) != void;
+}
+
+/// Whether `Interface` says where its objects keep the child of their [SameObject] attribute `attribute`: `kept_<attribute>`, empty for
+/// a child an impl keeps and does not say where (codegen writer.zig, impl_kept_same_object).
+pub fn keeps(comptime Interface: type, comptime attribute: []const u8) bool {
+    const name = "kept_" ++ attribute;
+    return @hasDecl(Interface, name) and @TypeOf(@field(Interface, name)) != void;
+}
+
+/// `read`, an operation's direct member, where the operation's argument is a USVString or a ByteString: `Argument`, its Zig type, is
+/// `[]const u8` for both. Each has a step more than a DOMString (WebIDL 3.2.12 replaces a lone surrogate, 3.2.11 refuses a character above
+/// U+00FF), which an ASCII text has nothing for: another is the generic callback's.
+pub fn ofArgument(comptime read: anytype, comptime Argument: type) if (Argument == []const u8) @TypeOf(Ascii(read).ask) else @TypeOf(read) {
+    return if (Argument == []const u8) Ascii(read).ask else read;
+}
+
+fn Ascii(comptime read: anytype) type {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    const Object = parameters[0].?;
+    return struct {
+        const ask = if (parameters.len == 2) ask1 else ask2;
+
+        inline fn ask1(object: Object, text: *dom.CallText) Answered(read) {
+            return if (text.isAscii()) read(object, text) else error.AskGeneric;
+        }
+
+        inline fn ask2(object: Object, text: *dom.CallText, omitted: dom.Omitted) Answered(read) {
+            return if (text.isAscii()) read(object, text, omitted) else error.AskGeneric;
+        }
+    };
+}
+
+/// `read`, the direct member of an attribute or an operation whose result is a ByteString if `bytes`: a String of its bytes (WebIDL 3.2.11),
+/// which a text is where they are ASCII.
+pub fn ofResult(comptime read: anytype, comptime bytes: bool) if (bytes) @TypeOf(Bytes(read).ask) else @TypeOf(read) {
+    return if (bytes) Bytes(read).ask else read;
+}
+
+fn Bytes(comptime read: anytype) type {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    const Object = parameters[0].?;
+    return struct {
+        const ask = if (parameters.len == 1) ask1 else ask2;
+
+        inline fn ask1(object: Object) Answered(read) {
+            return checked(@as(Answered(read), read(object)));
+        }
+
+        inline fn ask2(object: Object, argument: parameters[1].?) Answered(read) {
+            return checked(@as(Answered(read), read(object, argument)));
+        }
+
+        inline fn checked(answered: Answered(read)) Answered(read) {
+            const text: ?[]const u8 = try answered;
+            return if (text != null and !binding_plumbing.allAscii(text.?)) error.AskGeneric else answered;
+        }
+    };
+}
+
 /// Who tells a direct member that its receiver is an object of its interface.
 pub const Receiver = enum {
     /// V8, before it calls: the member's template has the interface's as its v8::Signature (interface.zig `signs_receivers`).
@@ -125,6 +197,15 @@ pub const Receiver = enum {
     signed,
     /// The member itself: `this` can be any object.
     any,
+    /// The page's own Location, asked by the page itself. `this` is the Proxy script has for it, and V8's access check does not see
+    /// through one: what HTML asks before a Location's member runs, of the function's realm and of the entry settings object, is
+    /// answered when both are the realm the Location was made in (v8_wrapper.cpp v8_FunctionCallbackInfo_OwnLocationLink). Every other
+    /// call, a frame's Location read from its container's page too, is the generic callback's, which asks and throws.
+    own_location,
+    /// The global object of the realm the call runs in, which `this` is: `innerWidth`, and `window.innerWidth` of the page's own
+    /// (context_manager.currentGlobal, step 1 of the Window-receiver rule). Another realm's global, and a `this` that is none, are
+    /// the generic callback's.
+    own_global,
 };
 
 /// What is left of a call its direct member answered, in one word: nothing, or - any other value - the wrapper of the node at
@@ -146,8 +227,8 @@ pub const Rest = fn (info: *const ffi.FunctionCallbackInfo) callconv(.c) void;
 pub inline fn answer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
     const left = tryAnswer(Interface, checked, read, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
-        // An isolated world's write is the generic callback's.
-        error.Elsewhere => return if (comptime writesNode(read)) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
+        // An isolated world's write is the generic callback's, and so is its call of the page's own Location and global.
+        error.Elsewhere => return if (comptime writesNode(read) or checked == .own_location or checked == .own_global) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
     };
     if (left == .nothing) return;
     return returnNewNode(info, @ptrFromInt(@backingInt(left)), &rest);
@@ -163,16 +244,24 @@ noinline fn returnNewNode(info: *const ffi.FunctionCallbackInfo, node: *runtime.
 inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!Left {
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
+    const Of = function.param_types[0].?;
+    // A node's wrapper names no object's record: given the State, the member would ask for the generic callback at every call.
+    if (comptime (Interface.vtable.counted != null) != (Of == *const NodeBase or Of == *NodeBase)) @compileError("a direct member of " ++ Interface.Meta.name ++ ", or of a mixin of it, takes " ++ (if (Interface.vtable.counted != null) "the node" else "the State or the object") ++ ", not " ++ @typeName(Of));
     const writes = comptime writesNode(read);
     // A test gives every write to the generic callback, to compare with what that does.
     if (comptime writes) if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const teardown = if (comptime writes) teardownQueue(isolate) orelse return error.AskGeneric else {};
     const receiver = if (comptime writes)
         @constCast(try nodeReceiver(Interface, checked, isolate, info))
-    else if (comptime function.param_types[0].? == *const NodeBase)
+    else if (comptime Of == *const NodeBase)
         try nodeReceiver(Interface, checked, isolate, info)
     else
-        try objectReceiver(Interface, checked, isolate, info, returnsWrapper(function.return_type.?));
+        partOf(Of, try objectReceiver(Interface, checked, isolate, info, returnsWrapper(function.return_type.?)));
+    if (comptime writesTexts(read)) {
+        try answerTexts(read, receiver, info);
+        if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .nothing;
+    }
     const queued = if (comptime checks and writes) teardown.queued_total else {};
     // A write is a function of some size, and its call one of many instructions.
     const how: std.builtin.CallModifier = comptime if (writes) .auto else page_call;
@@ -206,6 +295,11 @@ inline fn teardownQueue(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
     return (isolate_templates.getTemplateStorage(isolate) orelse return null).deferred_teardown;
 }
 
+/// What a direct member is given of its object, which is no node: its State, or itself.
+pub inline fn partOf(comptime Of: type, object: anytype) Of {
+    return if (comptime Of == *const runtime.Instance) object.instance else object.state;
+}
+
 /// What a direct member comes to: its answer, or AskGeneric whether or not it can say so itself.
 pub fn Answered(comptime read: anytype) type {
     const Result = @typeInfo(@TypeOf(read)).@"fn".return_type.?;
@@ -215,21 +309,46 @@ pub fn Answered(comptime read: anytype) type {
     };
 }
 
+/// Whether `read` answers with a list of texts it writes.
+pub fn writesTexts(comptime read: anytype) bool {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    return parameters.len == 2 and parameters[1].? == *dom.TextList;
+}
+
+/// The texts `read` writes of `receiver` as the call's result: an Array of Strings, of the function's realm (WebIDL 3.2.21). A list
+/// longer than there is room for, and a text with a lone surrogate, are the generic callback's.
+pub noinline fn answerTexts(comptime read: anytype, receiver: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // The buffers, with ReleaseSafe's 0xAA fill off for their declaration only (interface.zig `keyBufferNote`).
+    @setRuntimeSafety(false);
+    var list: dom.TextList = undefined;
+    var items: [dom.TextList.capacity]ffi.ListItem = undefined;
+    return answerTextsIn(&list, &items, read, receiver, info);
+}
+
+fn answerTextsIn(list: *dom.TextList, items: *[dom.TextList.capacity]ffi.ListItem, comptime read: anytype, receiver: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    list.count = 0;
+    try read(receiver, list);
+    for (list.slice(), items[0..list.count]) |text, *item| item.* = webidl_conversions.textItem(text) orelse return error.AskGeneric;
+    if (!ffi.v8_FunctionCallbackInfo_SetReturnList(info, items, list.count)) return error.AskGeneric;
+}
+
 /// What `read` says of `receiver` with the call's arguments, for a member whose arguments, if it has any, are no objects: a
 /// text or a number is every world's.
 pub inline fn ask(comptime how: std.builtin.CallModifier, comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) Answered(read) {
     const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
     if (comptime parameters.len == 1) return @call(how, read, .{receiver});
-    if (comptime parameters.len == 3) {
+    if (comptime parameters[1].? == *dom.CallText) {
+        const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        if (comptime parameters.len == 2) return @call(how, read, .{ receiver, text });
+        if (comptime parameters[2].? == dom.Omitted) return if (layout.argumentCount(info) == 1) @call(how, read, .{ receiver, text, .omitted }) else error.AskGeneric;
         // Two texts, each where the table has it: when the second took the first one's place (string_caches.zig: a
         // slot a String, by its address) the first is gone. One String passed twice is in one place too.
-        comptime std.debug.assert(parameters[1].? == *dom.CallText and parameters[2].? == *dom.CallText);
-        const first = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        comptime std.debug.assert(parameters[2].? == *dom.CallText);
         const second = string_caches.textArgument(isolate, info, 1) orelse return error.AskGeneric;
-        if (first == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
-        return @call(how, read, .{ receiver, first, second });
+        if (text == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
+        return @call(how, read, .{ receiver, text, second });
     }
-    if (comptime parameters[1].? == *dom.CallText) return @call(how, read, .{ receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric });
+    if (comptime parameters[1].? == dom.Omitted) return if (layout.argumentCount(info) == 0) @call(how, read, .{ receiver, .omitted }) else error.AskGeneric;
     // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.
     comptime std.debug.assert(parameters[1].? == u32);
     return @call(how, read, .{ receiver, @as(u32, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric)) });
@@ -248,6 +367,7 @@ pub fn fastOf(comptime Interface: type, comptime read: anytype) ?FastCall {
         bool => .boolean,
         u8, u16, i16, i32 => .int32,
         u32 => .uint32,
+        f32, f64 => .number,
         else => return null,
     };
     return .{ .function = @ptrCast(&Fast(Interface, read).call), .answer = answers };
@@ -258,6 +378,7 @@ fn Fast(comptime Interface: type, comptime read: anytype) type {
     const Answer = switch (function.return_type.?) {
         bool => bool,
         u32 => u32,
+        f32, f64 => f64,
         else => i32,
     };
     return struct {
@@ -274,7 +395,7 @@ fn Fast(comptime Interface: type, comptime read: anytype) type {
                 const node = (if (slot) |main| nodeOfSlot(main) catch null else elsewhere(layout.signedPlatformLink(isolate, object))) orelse return gone;
                 if (comptime checks) invariant.assert(node.instance().implements(Interface.State), @src());
                 break :node node;
-            } else (stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return gone).state;
+            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return gone);
             protocol_agents.countReadPath(isolate, "direct_member_calls");
             protocol_agents.countReadPath(isolate, "fast_member_calls");
             return @call(page_call, read, .{of});
@@ -369,7 +490,7 @@ pub const Indexed = enum { answered, no_such_index, ask_generic };
 pub fn definerOf(comptime Interface: type, comptime function: []const u8) ?type {
     if (!std.mem.startsWith(u8, function, "call_")) return null;
     const member = function["call_".len..];
-    if (@hasDecl(Interface, declarationName(member))) return Interface;
+    if (declares(Interface, member)) return Interface;
     // An operation of its own with no direct member shadows its ancestor's.
     inline for (Interface.Meta.own_methods) |own| if (std.mem.eql(u8, own, member)) return null;
     return if (@hasDecl(Interface.Meta, "ParentInterface")) definerOf(Interface.Meta.ParentInterface, function) else null;
@@ -386,6 +507,13 @@ pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) *const Defi
     return if (comptime @TypeOf(state) == *const Definer.State) state else stateOfDefiner(Definer, &state.base);
 }
 
+/// What `read`, `Definer`'s direct member of an indexed getter, says of the object whose State `state` is and of `index`: it takes
+/// the object's node, or the definer's part of the State.
+pub inline fn askIndexed(comptime how: std.builtin.CallModifier, comptime Definer: type, comptime read: anytype, state: anytype, index: u32) Answered(read) {
+    if (comptime @typeInfo(@TypeOf(read)).@"fn".param_types[0].? == *const NodeBase) return @call(how, read, .{ dom.node_base.ofState(state), index });
+    return @call(how, read, .{ stateOfDefiner(Definer, state), index });
+}
+
 /// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `Definer`'s direct
 /// member of the operation that is `Interface`'s indexed getter (`item`; `definerOf`): the item's own wrapper, or no such
 /// index. `list[i]` is the read `list.item(i)` is but for its null, so the one function answers both.
@@ -395,7 +523,7 @@ pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, co
         error.AskGeneric => return .ask_generic,
         error.Elsewhere => return world_members.indexed(Interface, Definer, read, index, info),
     };
-    const item = (@call(page_call, read, .{ stateOfDefiner(Definer, list), index }) catch return .ask_generic) orelse return .no_such_index;
+    const item = (askIndexed(page_call, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
     // A node, by its own slot; no other list's getter is a direct member's.
     comptime std.debug.assert(@TypeOf(item) == *const NodeBase);
     if (!layout.returnPropertyWrapper(info, &item.wrapper)) return .ask_generic;
@@ -436,17 +564,28 @@ inline fn nodeReceiver(comptime Interface: type, comptime checked: Receiver, iso
     return if (implements) node else error.AskGeneric;
 }
 
-/// `Interface`'s State of the object `this` is, when it is a non-node platform object's own wrapper and the object
+/// The object `this` is, and its `Interface` State, when it is a non-node platform object's own wrapper and the object
 /// implements `Interface`; with `main_world`, only when the wrapper is the main world's.
-inline fn objectReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) Unanswered!*const Interface.State {
+inline fn objectReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) Unanswered!Linked(Interface) {
+    if (comptime checked == .own_global) {
+        if (comptime main_world) @compileError("a direct member of a global answers with no object: its global's wrapper does not say which world's it is");
+        const global = context_manager.currentGlobalObject(info) orelse return error.AskGeneric;
+        return .{ .instance = global, .state = global.stateAs(Interface.State) orelse return error.AskGeneric };
+    }
     const link = platformLinkOfReceiver(checked, isolate, info);
     const object = try stateOfLink(Interface, link);
     if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.Elsewhere;
-    return object.state;
+    return object;
+}
+
+/// What a wrapper that is no node's names.
+fn Linked(comptime Interface: type) type {
+    return struct { instance: *const runtime.Instance, state: *const Interface.State };
 }
 
 pub inline fn platformLinkOfReceiver(comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) layout.PlatformLink {
     if (comptime checked == .signed) return layout.signedReceiverPlatformLink(isolate, info);
+    if (comptime checked == .own_location) return .{ .word = ffi.v8_FunctionCallbackInfo_OwnLocationLink(info) };
     protocol_agents.countReadPath(isolate, "receiver_type_checks");
     return layout.receiverPlatformLink(isolate, info);
 }
@@ -457,7 +596,7 @@ pub inline fn platformLinkOfReceiver(comptime checked: Receiver, isolate: *ffi.I
 /// `Interface.vtable` - which nothing freed and nothing of another type has, so the net and the brand check are this one
 /// comparison - and their State starts with `Interface.State`. An heir's object (a RadioNodeList, for NodeList) is found
 /// in its ancestry (runtime.Instance.stateAs).
-pub inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGeneric!struct { instance: *const runtime.Instance, state: *const Interface.State } {
+pub inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGeneric!Linked(Interface) {
     const linked: *const runtime.Instance = @ptrCast(link.instance() orelse return error.AskGeneric);
     if (linked.vtable == &Interface.vtable) {
         // The field read as what it is: a cast of its value would test its alignment at every read.
@@ -527,6 +666,22 @@ fn returnsWrapper(comptime Result: type) bool {
     };
 }
 
+/// The result `text`, put together for the call. A longer one than `longest_joined` is the generic callback's.
+noinline fn returnJoined(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, text: dom.JoinedText) AskGeneric!Left {
+    // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
+    @setRuntimeSafety(false);
+    var buffer: [longest_joined]u8 = undefined;
+    return returnJoinedIn(&buffer, isolate, info, text);
+}
+
+fn returnJoinedIn(buffer: *[longest_joined]u8, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, text: dom.JoinedText) AskGeneric!Left {
+    if (text.len() > buffer.len) return error.AskGeneric;
+    binding_plumbing.returnText(isolate, info, text.copy(buffer));
+    return .nothing;
+}
+
+const longest_joined = 1024;
+
 /// The result as the call's return value, and what is left to do: nothing, or the wrapper of a node that has none. Nothing is
 /// set for an object with no wrapper yet that is no node.
 pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!Left {
@@ -537,6 +692,7 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
         u8, u16, i16, i32, u32 => layout.returnInteger(info, value),
         // A writer's: the node its first argument is, by the value that was passed.
         *NodeBase => layout.returnArgument(info, 0),
+        f32, f64 => layout.returnNumber(info, value),
         ?*const NodeBase, ?*NodeBase => if (value) |node| {
             if (!layout.returnNodeWrapper(info, &node.wrapper)) return .wrapperOf(node.registeredInstance() orelse return error.AskGeneric);
         } else layout.returnNull(isolate, info),
@@ -553,7 +709,15 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
         } else layout.returnNull(isolate, info),
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
-        else => |T| @compileError("a direct member cannot return " ++ @typeName(T)),
+        dom.JoinedText => {
+            if (value.second.len == 0) {
+                binding_plumbing.returnText(isolate, info, value.first);
+                return .nothing;
+            }
+            return returnJoined(isolate, info, value);
+        },
+        // WebIDL 3.2.18: an enumeration's value is its string.
+        else => |T| if (comptime @typeInfo(T) == .@"enum") binding_plumbing.returnText(isolate, info, T.idl_values[@backingInt(value)]) else @compileError("a direct member cannot return " ++ @typeName(T)),
     }
     return .nothing;
 }

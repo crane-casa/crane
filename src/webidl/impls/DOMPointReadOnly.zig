@@ -83,26 +83,6 @@ pub fn call_constructor(instance: *runtime.Instance, x: webidl.Opt(f64), y: webi
     // 3.
 }
 
-/// Getter for x: the x coordinate.
-pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.x;
-}
-
-/// Getter for y: the y coordinate.
-pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.y;
-}
-
-/// Getter for z: the z coordinate.
-pub fn get_z(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.z;
-}
-
-/// Getter for w: the w perspective.
-pub fn get_w(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.w;
-}
-
 /// Geometry 2, matrixTransform(matrix):
 /// 1. Let matrixObject be the result of invoking create a DOMMatrix from the
 ///    dictionary matrix.

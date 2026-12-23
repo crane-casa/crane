@@ -30,9 +30,11 @@ const std = @import("std");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const NodeBase = @import("node_base.zig").NodeBase;
 const element_data = @import("element_data.zig");
 const element_attributes = @import("element_attributes.zig");
 const encoding_parse = @import("encoding_parse.zig");
+const plain_urls = @import("plain_urls.zig");
 const token_lists = @import("token_lists.zig");
 
 const DOMString = runtime.DOMString;
@@ -95,16 +97,32 @@ pub fn getEnumerated(comptime T: type, instance: *runtime.Instance, comptime spe
     if (T != DOMString and T != ?DOMString) @compileError("An enumerated reflector returns DOMString or DOMString?");
     if (T == DOMString and (spec.missing == null or spec.invalid == null)) @compileError("A nonnullable enumerated reflector needs string defaults");
     const attribute = try getContentAttribute(instance, spec.name);
-    const keyword: ?[]const u8 = if (attribute) |value| blk: {
-        // HTML 2.3.2: keywords match ASCII case-insensitively, without
-        // trimming whitespace. An unknown keyword selects the invalid state.
-        for (spec.keywords) |known| {
-            if (std.ascii.eqlIgnoreCase(value.asSlice(), known)) break :blk known;
-        }
-        break :blk spec.invalid;
-    } else spec.missing;
+    const keyword = keywordOf(if (attribute) |value| value.asSlice() else null, spec);
     if (T == ?DOMString) return if (keyword) |text| DOMString.initInterned(text) else null;
     return DOMString.initInterned(keyword.?);
+}
+
+/// The canonical keyword of the state `content`, the attribute's value or null, selects.
+fn keywordOf(content: ?[]const u8, comptime spec: EnumeratedSpec) ?[]const u8 {
+    const value = content orelse return spec.missing;
+    // HTML 2.3.2: keywords match ASCII case-insensitively, without
+    // trimming whitespace. An unknown keyword selects the invalid state.
+    for (spec.keywords) |known| {
+        if (std.ascii.eqlIgnoreCase(value, known)) return known;
+    }
+    return spec.invalid;
+}
+
+/// `getEnumerated` as a function of the element alone: the direct member of an attribute limited to known values, as `Direct` is
+/// of a reflected one. Never null.
+pub fn DirectEnumerated(comptime spec: EnumeratedSpec) type {
+    return struct {
+        pub fn read(element: *const NodeBase) []const u8 {
+            const data = element_data.ofElement(element);
+            const index = data.indexOfLocal(spec.name) orelse return comptime spec.missing.?;
+            return keywordOf(data.valueAt(index).?, spec).?;
+        }
+    };
 }
 
 /// The getter steps of a reflected IDL attribute of Zig type `T`.
@@ -137,6 +155,84 @@ pub fn set(comptime T: type, instance: *runtime.Instance, comptime spec: Spec, v
         f64 => setDouble(instance, spec, value),
         else => @compileError("HTML 2.6.1 reflection of Zig type " ++ @typeName(T) ++ " is not implemented"),
     };
+}
+
+/// The getter steps of a reflected IDL attribute of Zig type `T` as a function of the element alone: the attribute's direct
+/// member, which the binding answers script with (codegen direct_members.zig `reflects`; lane bind621, GitHub #621). It copies
+/// nothing, and it is the steps `get` runs. A URL's answers where the attribute is written as its url is serialized, a USVString's
+/// where the text has nothing to convert; the getter parses and converts the rest.
+///
+/// The three browsers read them so: Blink's generated getter calls `FastGetAttribute`, `FastHasAttribute` or
+/// `GetIntegralAttribute` with a static name (bind_gen/interface.py _make_reflect_accessor_func_name), WebKit's
+/// `attributeWithoutSynchronization(HTMLNames::titleAttr)` (CodeGeneratorJS.pm), Gecko's `GetHTMLAttr(nsGkAtoms::title, ...)`
+/// (nsGenericHTMLElement.h).
+pub fn Direct(comptime T: type, comptime spec: Spec) type {
+    return struct {
+        pub const read = switch (T) {
+            DOMString => if (spec.url) url else string,
+            ?DOMString => nullableString,
+            bool => boolean,
+            i32 => long,
+            u32 => unsignedLong,
+            USVString => if (spec.url) url else scalarValues,
+            else => @compileError("a reflected " ++ @typeName(T) ++ " has no direct member"),
+        };
+
+        /// "Get the content attribute" (`getContentAttribute`).
+        inline fn content(element: *const NodeBase) ?[]const u8 {
+            const data = element_data.ofElement(element);
+            return data.valueAt(data.indexOfLocal(spec.name) orelse return null).?;
+        }
+
+        fn string(element: *const NodeBase) []const u8 {
+            // Steps 5-6.
+            return content(element) orelse "";
+        }
+
+        fn nullableString(element: *const NodeBase) ?[]const u8 {
+            return content(element);
+        }
+
+        /// A USVString's steps 5-6: a text that can have a lone surrogate - WTF-8 begins one with 0xED - is the getter's to convert.
+        fn scalarValues(element: *const NodeBase) error{AskGeneric}![]const u8 {
+            const text = string(element);
+            return if (std.mem.indexOfScalar(u8, text, 0xED) != null) error.AskGeneric else text;
+        }
+
+        /// A URL's steps 3.1-3.3, for one that is written as its result is (dom.plain_urls): what the parser and the serializer
+        /// would make of it is in the attribute and the document's base URL already. Any other is the getter's to parse.
+        fn url(element: *const NodeBase) error{AskGeneric}!plain_urls.JoinedText {
+            return resolved(element, content(element) orelse return .{});
+        }
+
+        fn boolean(element: *const NodeBase) bool {
+            return element_data.ofElement(element).indexOfLocal(spec.name) != null;
+        }
+
+        fn long(element: *const NodeBase) i32 {
+            return longOf(content(element), spec);
+        }
+
+        fn unsignedLong(element: *const NodeBase) u32 {
+            return unsignedLongOf(content(element), spec);
+        }
+    };
+}
+
+/// `reference` against the base URL of `element`'s node document, serialized, where it is written as that is.
+pub fn resolved(element: *const NodeBase, reference: []const u8) error{AskGeneric}!plain_urls.JoinedText {
+    const document = element.documentBase() orelse return error.AskGeneric;
+    const base = @import("document_internals.zig").documentBaseURL(document.instance()) orelse return error.AskGeneric;
+    const url = plain_urls.resolve(base, reference) orelse return error.AskGeneric;
+    if (comptime @import("builtin").mode == .debug) checkResolved(element.instance(), reference, url);
+    return url;
+}
+
+/// Debug: `url` is what the parser and the serializer make of `reference`.
+fn checkResolved(element: *runtime.Instance, reference: []const u8, url: plain_urls.JoinedText) void {
+    const made = (encodingParseAndSerialize(element, reference) catch return) orelse invariant.fail(@src(), "a URL was read off a reference that the parser fails");
+    defer element.ctx.allocator.free(made);
+    invariant.assert(made.len == url.len() and std.mem.startsWith(u8, made, url.first) and std.mem.endsWith(u8, made, url.second), @src());
 }
 
 // ---------------------------------------------------------------------------
@@ -291,17 +387,22 @@ fn setBoolean(instance: *runtime.Instance, comptime spec: Spec, value: bool) !vo
 /// long getter, optionally limited to only non-negative numbers, optionally
 /// with a default value.
 fn getLong(instance: *runtime.Instance, comptime spec: Spec) !i32 {
-    comptime std.debug.assert(spec.limit == .none or spec.limit == .non_negative);
     // Step 1.
     var content = try getContentAttribute(instance, spec.name);
     defer if (content) |*c| c.deinit(instance.ctx.allocator);
+    return longOf(if (content) |value| value.asSlice() else null, spec);
+}
+
+/// The long getter's steps from the second, given contentAttributeValue.
+fn longOf(content: ?[]const u8, comptime spec: Spec) i32 {
+    comptime std.debug.assert(spec.limit == .none or spec.limit == .non_negative);
     // Step 2.
     if (content) |value| {
         // Step 2.1.
         const parsed = if (spec.limit == .non_negative)
-            parseNonNegativeInteger(value.asSlice())
+            parseNonNegativeInteger(value)
         else
-            parseInteger(value.asSlice());
+            parseInteger(value);
         // Step 2.2: "If parsedValue is not an error and is within the long
         // range, then return parsedValue."
         if (parsed) |n| {
@@ -348,10 +449,16 @@ fn unsignedMinimum(comptime spec: Spec, comptime clamped: bool) u32 {
 /// unsigned long getter, optionally limited to only positive numbers (with
 /// or without fallback) or clamped to a range, optionally with a default.
 fn getUnsignedLong(instance: *runtime.Instance, comptime spec: Spec) !u32 {
-    comptime std.debug.assert(spec.limit != .non_negative);
     // Step 1.
     var content = try getContentAttribute(instance, spec.name);
     defer if (content) |*c| c.deinit(instance.ctx.allocator);
+    return unsignedLongOf(if (content) |value| value.asSlice() else null, spec);
+}
+
+/// The unsigned long getter's steps from the second, given
+/// contentAttributeValue.
+fn unsignedLongOf(content: ?[]const u8, comptime spec: Spec) u32 {
+    comptime std.debug.assert(spec.limit != .non_negative);
     // Steps 2-4.
     const minimum = comptime unsignedMinimum(spec, true);
     // Step 5.
@@ -359,7 +466,7 @@ fn getUnsignedLong(instance: *runtime.Instance, comptime spec: Spec) !u32 {
     // Step 6.
     if (content) |value| {
         // Step 6.1.
-        if (parseNonNegativeInteger(value.asSlice())) |n| {
+        if (parseNonNegativeInteger(value)) |n| {
             // Step 6.2: in range.
             if (n >= minimum and n <= maximum) return @intCast(n);
             // Step 6.3: clamped.

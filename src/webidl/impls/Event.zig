@@ -65,7 +65,7 @@ pub fn installHooks() void {
     event_construction.installEvent(.{ .inner_event_creation_steps = &innerEventCreationStepsHook, .initialize_state = &initializeStateHook, .dispatch_flag = &dispatchFlag, .force_canceled_flag = &forceCanceledFlag });
     // The state dispatch works on, and what it does to an event that no IDL
     // member does (dom.event_dispatch).
-    event_dispatch.install(.{ .state = &stateOf, .swap_type = &swapTypeHook });
+    event_dispatch.install(.{ .state = &stateOf, .of_state = &dispatchStateOf, .swap_type = &swapTypeHook });
 }
 
 /// Initialize instance (creates the instance)
@@ -84,6 +84,11 @@ pub fn init(
 /// instance that is not an Event (no unchecked cast) or one that has no state.
 fn stateOf(event: *runtime.Instance) ?*InternalState {
     return Registry.get(event);
+}
+
+/// dom.event_dispatch: `stateOf` the event whose State is `state`.
+fn dispatchStateOf(state: *const State) ?*const InternalState {
+    return Registry.ofState(state);
 }
 
 /// dom.event_dispatch: set `event`'s type attribute value to `event_type`
@@ -216,20 +221,6 @@ pub fn get_cancelBubble(instance: *runtime.Instance) anyerror!bool {
     return internal.stop_propagation_flag;
 }
 
-/// Getter for bubbles
-/// Spec: https://dom.spec.whatwg.org/#dom-event-bubbles
-pub fn get_bubbles(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.bubbles;
-}
-
-/// Getter for cancelable
-/// Spec: https://dom.spec.whatwg.org/#dom-event-cancelable
-pub fn get_cancelable(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.cancelable;
-}
-
 /// Getter for returnValue (legacy)
 /// Spec: https://dom.spec.whatwg.org/#dom-event-returnvalue
 /// The returnValue getter steps are to return false if this's canceled flag
@@ -244,27 +235,6 @@ pub fn get_returnValue(instance: *runtime.Instance) anyerror!bool {
 pub fn get_defaultPrevented(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return false;
     return internal.canceled_flag;
-}
-
-/// Getter for composed
-/// Spec: https://dom.spec.whatwg.org/#dom-event-composed
-pub fn get_composed(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.composed;
-}
-
-/// Getter for isTrusted
-/// Spec: https://dom.spec.whatwg.org/#dom-event-istrusted
-pub fn get_isTrusted(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.is_trusted;
-}
-
-/// Getter for timeStamp
-/// Spec: https://dom.spec.whatwg.org/#dom-event-timestamp
-pub fn get_timeStamp(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const state = instance.getState(State);
-    return state.own.timeStamp;
 }
 
 // The getters above that a handler reads, as direct members (codegen direct_members.zig): of the event's State alone. Those
@@ -295,14 +265,6 @@ pub fn direct_cancelBubble(state: *const State) bool {
     return if (Registry.ofState(state)) |internal| internal.stop_propagation_flag else false;
 }
 
-pub fn direct_bubbles(state: *const State) bool {
-    return state.own.bubbles;
-}
-
-pub fn direct_cancelable(state: *const State) bool {
-    return state.own.cancelable;
-}
-
 pub fn direct_returnValue(state: *const State) bool {
     return !direct_defaultPrevented(state);
 }
@@ -311,8 +273,9 @@ pub fn direct_defaultPrevented(state: *const State) bool {
     return if (Registry.ofState(state)) |internal| internal.canceled_flag else false;
 }
 
-pub fn direct_composed(state: *const State) bool {
-    return state.own.composed;
+/// Spec: https://dom.spec.whatwg.org/#dom-event-istrusted
+pub fn direct_isTrusted(state: *const State) bool {
+    return if (Registry.ofState(state)) |internal| internal.is_trusted else false;
 }
 
 fn directState(state: *const State) error{AskGeneric}!*const InternalState {
@@ -348,6 +311,25 @@ fn setCanceledFlag(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const internal = getInternal(instance) orelse return;
     internal.setCanceledFlag(state.own.cancelable);
+}
+
+// `stopPropagation()`, `stopImmediatePropagation()` and `preventDefault()`, direct members (codegen/direct_members.zig): each sets
+// a flag of the event and nothing else.
+
+pub fn direct_stopPropagation(state: *const State) void {
+    const internal = Registry.ofState(state) orelse return;
+    @constCast(internal).stop_propagation_flag = true;
+}
+
+pub fn direct_stopImmediatePropagation(state: *const State) void {
+    const internal = Registry.ofState(state) orelse return;
+    @constCast(internal).stop_propagation_flag = true;
+    @constCast(internal).stop_immediate_propagation_flag = true;
+}
+
+pub fn direct_preventDefault(state: *const State) void {
+    const internal = Registry.ofState(state) orelse return;
+    @constCast(internal).setCanceledFlag(state.own.cancelable);
 }
 
 /// HTML "abort the ongoing navigation" step 6 assigns the flag even when

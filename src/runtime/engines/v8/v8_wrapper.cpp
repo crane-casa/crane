@@ -10635,6 +10635,13 @@ void* v8_Isolate_IncumbentRealmEntry(Isolate* isolate) {
     return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
 }
 
+/// The realm entry of v8_Isolate_GetEnteredOrMicrotaskContext's answer.
+void* v8_Isolate_EnteredRealmEntry(Isolate* isolate) {
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetEnteredOrMicrotaskContext();
+    return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
+}
+
 /// The entry of the realm `value` was made in, when `value` is a function whose code is a script's
 /// (v8_Value_IsScriptFunction): its [[Realm]], and the realm script is in while it runs. Null for any other value, and for
 /// a realm that was never registered.
@@ -12343,6 +12350,57 @@ Global<Object>* v8_Object_NewInContext(Global<Context>* context) {
     
     Local<Object> obj = Object::New(isolate);
     return trackHandle(new Global<Object>(isolate, obj));
+}
+
+/// One value of a list made for script (ffi.zig ListItem).
+struct ListItem {
+    const void* data;  // A Global<Value>*, borrowed; or a text's bytes.
+    uint32_t length;
+    uint32_t kind;  // 0 a handle, 1 a text of ASCII, 2 one of well-formed UTF-8.
+};
+static_assert(sizeof(ListItem) == 16);
+
+/// An Array of the current realm that holds `items`, made over its elements in one piece. WebIDL 3.2.21 defines each element of a new
+/// Array as a property of its own (CreateDataPropertyOrThrow), and nobody sees the Array before it is returned: the two are the same,
+/// and a property defined by itself is 700 instructions of V8's. Empty when V8 makes no String of a text (String::kMaxLength).
+static Local<Array> newList(Isolate* isolate, const ListItem* items, size_t count) {
+    constexpr size_t kFew = 16;
+    Local<Value> few[kFew];
+    LocalVector<Value> more(isolate);
+    if (count > kFew) more.resize(count);
+    Local<Value>* values = count > kFew ? more.data() : few;
+    for (size_t i = 0; i < count; i++) {
+        if (items[i].kind == 0) {
+            values[i] = static_cast<const Global<Value>*>(items[i].data)->Get(isolate);
+            continue;
+        }
+        MaybeLocal<String> made = items[i].kind == 1
+            ? String::NewFromOneByte(isolate, static_cast<const uint8_t*>(items[i].data), NewStringType::kNormal, items[i].length)
+            : String::NewFromUtf8(isolate, static_cast<const char*>(items[i].data), NewStringType::kNormal, items[i].length);
+        Local<String> string;
+        if (!made.ToLocal(&string)) return Local<Array>();
+        values[i] = string;
+    }
+    return Array::New(isolate, values, count);
+}
+
+/// `newList` in `context`'s realm: owned, or null.
+Global<Array>* v8_Array_FromItems(Global<Context>* context, const ListItem* items, size_t count) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Context::Scope context_scope(context->Get(isolate));
+    Local<Array> list = newList(isolate, items, count);
+    return list.IsEmpty() ? nullptr : trackHandle(new Global<Array>(isolate, list));
+}
+
+/// `newList` as the call's result, of the function's realm. False, and nothing set, for none.
+bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* info, const ListItem* items, size_t count) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Array> list = newList(isolate, items, count);
+    if (list.IsEmpty()) return false;
+    info->GetReturnValue().Set(list);
+    return true;
 }
 
 // Create an array [] in a specific context (for cross-realm support).
@@ -14283,6 +14341,7 @@ static const CFunction* fastCallOf(Isolate* isolate, const TemplateFunction* fun
         CFunctionInfo(CTypeInfo(CTypeInfo::Type::kBool), 2, arguments),
         CFunctionInfo(CTypeInfo(CTypeInfo::Type::kInt32), 2, arguments),
         CFunctionInfo(CTypeInfo(CTypeInfo::Type::kUint32), 2, arguments),
+        CFunctionInfo(CTypeInfo(CTypeInfo::Type::kFloat64), 2, arguments),
     };
     return &record->fast_calls.emplace_back(function->fast, &answers[function->fast_answer]);
 }
@@ -26859,6 +26918,31 @@ bool v8_FunctionCallbackInfo_ReceiverIsAccessible(const FunctionCallbackInfo<Val
         receiver = target.As<Object>();
     }
     return CrossOriginAccessCheck(isolate->GetCurrentContext(), receiver, {});
+}
+
+/// What the wrapper behind `this` names (PlatformAnchor::link_), for a member of Location's that script of the Location's own realm
+/// asks: the function's realm, the realm the object was made in and the entry realm are one. 0 for every other call - another page's
+/// Location, a function of another realm, script another page entered through, a `this` that is no Location's proxy. What HTML asks before
+/// such a member runs (7.2.1.1 "perform a security check", 7.2.4 "same origin-domain with the entry settings object's origin") is asked
+/// of two origins, which here are one page's (direct_members.zig, Receiver.own_location).
+///
+/// The proxy's handler is not looked at (isCraneProxyHandler): the object with the anchor is the target of Crane's own proxy and is given to
+/// nobody, so a Proxy that script makes of a Location has that proxy for its target.
+uintptr_t v8_FunctionCallbackInfo_OwnLocationLink(const FunctionCallbackInfo<Value>* info) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handles(isolate);
+    Local<Object> receiver = info->This();
+    if (!receiver->IsProxy()) return 0;
+    Local<Value> target = receiver.As<Proxy>()->GetTarget();
+    if (!target->IsObject()) return 0;  // Revoked.
+    Local<Object> object = target.As<Object>();
+    if (!object->IsApiWrapper()) return 0;
+    Local<Context> realm = isolate->GetCurrentContext();
+    if (realm != isolate->GetEnteredOrMicrotaskContext()) return 0;
+    Local<Context> made_in;
+    if (!object->GetCreationContext(isolate).ToLocal(&made_in) || made_in != realm) return 0;
+    PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+    return anchor ? anchor->link_ : 0;
 }
 
 /// The isolate's failed-access-check callback: a SecurityError

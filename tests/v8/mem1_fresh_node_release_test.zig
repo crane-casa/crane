@@ -177,7 +177,7 @@ fn nodeOf(realm: runtime.Context, source: []const u8) !Made {
 /// A binding returns into the callback's script: the fresh safe point. A
 /// member with a DOM algorithm: documentElement and the other direct members
 /// (engines/v8 direct_members.zig) end none, and are no safe point.
-const binding_return = "void globalThis.d.isEqualNode(null)";
+const binding_return = "globalThis.d.normalize()";
 
 /// The common opening: a Document; an OLD detached element made before the
 /// callback; then, inside it, a FRESH one; both dropped by script and their

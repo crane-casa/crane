@@ -12,10 +12,15 @@
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T        an operation with one `Node?` argument
 //!     fn (node: *const NodeBase, text: *dom.CallText) T            an operation with one `DOMString` argument
 //!     fn (node: *const NodeBase, index: u32) T                     an operation with one `unsigned long` argument
+//!     fn (node: *const NodeBase, options: dom.Omitted) T           an operation with one optional argument, called without it
+//!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after a string
+//!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
+//!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
 //!                                                                  addEventListener and removeEventListener
 //!
-//! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.
+//! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
+//! mixin of several of those, `object: *const runtime.Instance`.
 //!
 //! A WRITER (lane ins653, GitHub #653) takes `node: *NodeBase`: it changes its node, where nothing is told of the change - no
 //! script, no observer, no custom element - and an attribute's SETTER is an entry of its own (`Entry.setter`):
@@ -45,7 +50,8 @@
 //! An anonymous getter is listed by its delegate's name, `getter`, `getter__1` (`memberName`). The direct member of an interface's
 //! indexed or named getter answers `list[i]` and `map.name` too (engines/v8 interface.zig): so it answers null where the
 //! object has no such property, and only there.
-//! An entry that names no member of its definer writes nothing: a generation over part of the IDL - every codegen test's
+//! An attribute that reflects a content attribute (dom.reflection.Direct) or is its object's State's field (field_attributes.zig)
+//! is a direct member with no entry here. An entry that names no member of its definer writes nothing: a generation over part of the IDL - every codegen test's
 //! - has a `Node` of its own. tests/html/bind621_direct_members_test.zig counts a call of each entry, over the whole.
 
 const std = @import("std");
@@ -65,6 +71,13 @@ pub const Entry = struct {
     setter: bool = false,
 };
 
+/// Several members of `definer`.
+fn of(comptime definer: []const u8, comptime members: []const []const u8) [members.len]Entry {
+    var list: [members.len]Entry = undefined;
+    for (&list, members) |*entry, member| entry.* = .{ .definer = definer, .member = member };
+    return list;
+}
+
 pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "nodeType" },
     .{ .definer = "Node", .member = "isConnected" },
@@ -82,11 +95,14 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "nodeValue", .setter = true },
     .{ .definer = "Node", .member = "textContent" },
     .{ .definer = "Node", .member = "textContent", .setter = true },
+    .{ .definer = "Node", .member = "nodeName" },
+    .{ .definer = "Node", .member = "getRootNode" },
     .{ .definer = "Node", .member = "appendChild" },
     .{ .definer = "Node", .member = "insertBefore" },
     .{ .definer = "Node", .member = "removeChild" },
     .{ .definer = "CharacterData", .member = "data" },
     .{ .definer = "CharacterData", .member = "data", .setter = true },
+    .{ .definer = "CharacterData", .member = "length" },
     .{ .definer = "ChildNode", .member = "remove" },
     .{ .definer = "ParentNode", .member = "firstElementChild" },
     .{ .definer = "ParentNode", .member = "lastElementChild" },
@@ -101,7 +117,12 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "className", .setter = true },
     .{ .definer = "Element", .member = "localName" },
     .{ .definer = "Element", .member = "tagName" },
+    .{ .definer = "Element", .member = "namespaceURI" },
+    .{ .definer = "Element", .member = "prefix" },
+    .{ .definer = "Element", .member = "shadowRoot" },
+    .{ .definer = "Element", .member = "hasAttributes" },
     .{ .definer = "Element", .member = "getAttribute" },
+    .{ .definer = "Element", .member = "getAttributeNames" },
     .{ .definer = "Element", .member = "hasAttribute" },
     .{ .definer = "Element", .member = "setAttribute" },
     .{ .definer = "Element", .member = "removeAttribute" },
@@ -111,6 +132,13 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "getElementsByClassName" },
     .{ .definer = "HTMLElement", .member = "title", .setter = true },
     .{ .definer = "Document", .member = "title", .setter = true },
+    .{ .definer = "HTMLElement", .member = "dir" },
+    .{ .definer = "HTMLElement", .member = "hidden" },
+    .{ .definer = "HTMLOrSVGOrMathMLElement", .member = "tabIndex" },
+    .{ .definer = "HTMLInputElement", .member = "checked" },
+    .{ .definer = "HTMLInputElement", .member = "indeterminate" },
+    .{ .definer = "HTMLInputElement", .member = "type" },
+    .{ .definer = "HTMLInputElement", .member = "value" },
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
@@ -144,19 +172,72 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "currentTarget" },
     .{ .definer = "Event", .member = "eventPhase" },
     .{ .definer = "Event", .member = "cancelBubble" },
-    .{ .definer = "Event", .member = "bubbles" },
-    .{ .definer = "Event", .member = "cancelable" },
     .{ .definer = "Event", .member = "returnValue" },
     .{ .definer = "Event", .member = "defaultPrevented" },
-    .{ .definer = "Event", .member = "composed" },
-    .{ .definer = "MutationRecord", .member = "type" },
-    .{ .definer = "MutationRecord", .member = "target" },
-    .{ .definer = "TreeWalker", .member = "root" },
-    .{ .definer = "TreeWalker", .member = "currentNode" },
-    .{ .definer = "NodeIterator", .member = "root" },
-    .{ .definer = "NodeIterator", .member = "referenceNode" },
-    .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },
-};
+    .{ .definer = "Event", .member = "isTrusted" },
+    .{ .definer = "Event", .member = "stopPropagation" },
+    .{ .definer = "Event", .member = "stopImmediatePropagation" },
+    .{ .definer = "Event", .member = "preventDefault" },
+} ++
+    // The nodes and the words of what a page observes and walks.
+    of("MutationRecord", &.{ "type", "target" }) ++
+    of("TreeWalker", &.{ "root", "currentNode" }) ++
+    of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode" }) ++
+    // What a page asks of its window, its document, its history and its clock.
+    of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio" }) ++
+    of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus" }) ++
+    of("DocumentOrShadowRoot", &.{"activeElement"}) ++
+    of("History", &.{"length"}) ++
+    of("Performance", &.{ "now", "timeOrigin" }) ++
+    of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
+    of("Navigator", &.{"maxTouchPoints"}) ++
+    of("NavigatorCookies", &.{"cookieEnabled"}) ++
+    of("NavigatorID", &.{ "appCodeName", "appName", "appVersion", "platform", "product", "productSub", "userAgent", "vendor", "vendorSub", "oscpu" }) ++
+    of("NavigatorOnLine", &.{"onLine"}) ++
+    // What a page reads of a form's controls.
+    of("HTMLButtonElement", &.{ "form", "type" }) ++
+    of("HTMLFieldSetElement", &.{"form"}) ++
+    of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
+    of("HTMLObjectElement", &.{"form"}) ++
+    of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++
+    of("HTMLOutputElement", &.{"form"}) ++
+    of("HTMLOptionsCollection", &.{"length"}) ++
+    of("HTMLSelectElement", &.{ "form", "type", "length", "selectedIndex", "value", "item" }) ++
+    of("HTMLTextAreaElement", &.{ "form", "type", "value", "textLength", "selectionStart", "selectionEnd" }) ++
+    // What it reads of a node and of the parts of a tree beside its elements.
+    of("Node", &.{ "baseURI", "isEqualNode" }) ++
+    of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++
+    of("ShadowRoot", &.{ "host", "mode" }) ++
+    of("AbstractRange", &.{ "startContainer", "startOffset", "endContainer", "endOffset", "collapsed" }) ++
+    of("HTMLImageElement", &.{ "complete", "currentSrc" }) ++
+    // What it asks a request, an answer and a file for.
+    of("Request", &.{ "method", "url", "destination", "referrer", "referrerPolicy", "mode", "credentials", "cache", "redirect", "integrity", "keepalive" }) ++
+    of("Response", &.{ "type", "url", "redirected", "status", "ok", "statusText" }) ++
+    of("Headers", &.{ "get", "has" }) ++
+    of("URLSearchParams", &.{ "get", "has", "size" }) ++
+    of("FormData", &.{ "get", "has" }) ++
+    of("Blob", &.{ "size", "type" }) ++
+    of("File", &.{ "name", "lastModified", "webkitRelativePath" }) ++
+    // URLs. A [ReflectURL] attribute is one with no entry (dom.reflection.Direct).
+    of("URL", &.{ "href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash" }) ++
+    of("WorkerLocation", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
+    of("HyperlinkElementUtils", &.{ "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash" }) ++
+    of("HTMLHyperlinkElementUtils", &.{"href"}) ++
+    of("HTMLScriptElement", &.{"src"}) ++
+    // What an event was initialized to, for the attributes that are no field of its State (field_attributes.zig).
+    of("AnimationEvent", &.{ "animationName", "pseudoElement" }) ++
+    of("CloseEvent", &.{"reason"}) ++
+    of("CompositionEvent", &.{"data"}) ++
+    of("ErrorEvent", &.{ "message", "filename", "lineno", "colno" }) ++
+    of("FocusEvent", &.{"relatedTarget"}) ++
+    of("HashChangeEvent", &.{ "oldURL", "newURL" }) ++
+    of("InputEvent", &.{ "data", "isComposing", "inputType" }) ++
+    of("KeyboardEvent", &.{ "key", "code", "location", "ctrlKey", "shiftKey", "altKey", "metaKey", "repeat", "isComposing", "charCode", "keyCode" }) ++
+    of("MouseEvent", &.{"relatedTarget"}) ++
+    of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
+    of("SubmitEvent", &.{"submitter"}) ++
+    of("ToggleEvent", &.{ "oldState", "newState" }) ++
+    of("TransitionEvent", &.{ "propertyName", "pseudoElement" });
 
 pub const CheckError = error{DirectMember};
 
@@ -193,13 +274,25 @@ fn findEntry(list: []const Entry, definer: []const u8, member: []const u8, sette
     return null;
 }
 
-/// The result types the direct path sets: a boolean, an integer a Smi or a heap number holds, a node, a string.
-const result_types = [_][]const u8{ "bool", "u8", "u16", "i16", "i32", "u32", "*runtime.Instance", "runtime.DOMString" };
+/// What `types_of` says of an attribute whose type is an enumeration.
+pub const enumeration = "an enumeration";
+
+/// The result types the direct path sets: a boolean, an integer a Smi or a heap number holds, a node, a string, an enumeration's.
+/// A union with a boolean is answered where it is one (`hidden`), and is the generic callback's where it is not. A 64-bit integer's member
+/// returns the Number it is (WebIDL 3.2.4.7); a ByteString's answers where every byte is ASCII, and its text the same.
+const result_types = [_][]const u8{
+    "u64",                                    "i64",                 "runtime.ByteString",
+    "bool",                                   "u8",                  "u16",
+    "i16",                                    "i32",                 "u32",
+    "f64",                                    "DOMHighResTimeStamp", "*runtime.Instance",
+    "runtime.DOMString",                      "runtime.USVString",   "CSSOMString",
+    "BooleanOrUnrestrictedDoubleOrDOMString", enumeration,
+};
 
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "undefined" };
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -224,7 +317,7 @@ pub fn refusal(attr: types.Attribute, return_type: []const u8) ?[]const u8 {
 
 fn typeRefusal(return_type: []const u8) ?[]const u8 {
     for (result_types) |name| if (std.mem.eql(u8, name, return_type)) return null;
-    return "its type is not a boolean, an integer, a node or a DOMString";
+    return "its type is not a boolean, a number, an enumeration, a node or a string";
 }
 
 /// The extended attributes that give an attribute's setter other steps than the impl's. [LegacyNullToEmptyString] is none of
@@ -249,10 +342,16 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
     if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
-    if (op.arguments.len == 1) {
+    // A second one, optional, after a string: the member's is the call that leaves it out.
+    const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
+    if (op.arguments.len == 1 or one_more) {
         const argument = op.arguments[0];
-        const index = !argument.idlType.nullable and argument.extAttrs.len == 0 and std.mem.eql(u8, argument.idlType.type, "unsigned long");
-        if (argument.optional or argument.variadic or !(takesNode(argument) or index or takesText(argument))) return "its argument is not a required `Node`, `DOMString` or `unsigned long`";
+        const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
+        const string = takesText(argument) or (plain and isString(argument.idlType.type));
+        if (one_more and !string) return "it takes a second argument after one that is no string";
+        const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
+        // An optional argument's member is the call's that leaves it out.
+        if (argument.variadic or !(argument.optional or takesNode(argument) or string or index)) return "its argument is not optional, nor a `Node`, a string or an `unsigned long`";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
         const second = op.arguments[1];
@@ -260,8 +359,22 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (first.optional or first.variadic or second.optional or second.variadic or !(nodes or (takesText(first) and takesText(second))))
             return "its two arguments are not required `DOMString`s, or a `Node` and a `Node?`";
     } else if (op.arguments.len > 2 and !changesListeners(op)) return "it takes more than two arguments";
+    if (listOfTexts(op.idlType)) return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, a string, a list of strings, a node, a NodeList, an HTMLCollection or nothing";
+}
+
+/// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII
+/// (engines/v8 direct_members.zig ofArgument).
+fn isString(name: []const u8) bool {
+    return std.mem.eql(u8, name, "DOMString") or std.mem.eql(u8, name, "USVString") or std.mem.eql(u8, name, "ByteString");
+}
+
+/// Whether `idl_type` is `sequence<DOMString>`, in either form the parsers write one in (writer.zig writeIDLType).
+fn listOfTexts(idl_type: types.IDLType) bool {
+    if (idl_type.nullable) return false;
+    const item = if (idl_type.sequence) |inner| inner.type else if (std.mem.eql(u8, idl_type.type, "sequence")) idl_type.generic orelse return false else return false;
+    return std.mem.eql(u8, item, "DOMString");
 }
 
 /// Whether `op`'s arguments are an event listener's (DOM 2.7): `DOMString type, EventListener? callback, optional (... or
@@ -349,7 +462,6 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     const plain: types.Attribute = .{ .name = "a", .idlType = .{ .type = "Node" }, .readonly = true };
     for (result_types) |name| try testing.expectEqual(@as(?[]const u8, null), refusal(plain, name));
-    try testing.expect(refusal(plain, "runtime.USVString") != null);
     try testing.expect(refusal(plain, "runtime.JSValue") != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .static = true }, "bool") != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &same_object }, "*runtime.Instance") != null);
@@ -367,7 +479,7 @@ test "a [SameObject] attribute can be a direct member where its value is a node 
     try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "target" }}, node));
 }
 
-test "an operation can be a direct member with no argument, one required `Node`, `DOMString` or `unsigned long`, two texts, or a `Node` and a `Node?`" {
+test "an operation can be a direct member with no argument, a `Node`, a string or an `unsigned long`, an optional argument after a string, two texts, or a `Node` and a `Node?`" {
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     var node_or_null = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
     var node = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node" } }};
@@ -385,12 +497,21 @@ test "an operation can be a direct member with no argument, one required `Node`,
     // `Node` alone throws a TypeError for null: the generic callback's, which a direct member leaves every other value to.
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node }, 1));
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &string }, 1));
-    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &scalar_string }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &scalar_string }, 1));
+    var with_more = [_]types.Argument{ scalar_string[0], .{ .name = "value", .idlType = .{ .type = "USVString" }, .optional = true } };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &with_more }, 1));
+    with_more[1].optional = false;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &with_more }, 1) != null);
+    var node_and_more = [_]types.Argument{ node_or_null[0], .{ .name = "deep", .idlType = boolean, .optional = true } };
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node_and_more }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &index }, 1));
     // [Clamp] and [EnforceRange] are other conversions.
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &clamped }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &marked_string }, 1) != null);
-    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &optional }, 1) != null);
+    // An optional argument: the call without it (dom.Omitted).
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &optional }, 1));
+    var rest = [_]types.Argument{.{ .name = "nodes", .idlType = .{ .type = "Node", .nullable = true }, .variadic = true }};
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &rest }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean }, 2) != null);
     // An event listener's three.
     var listener = [_]types.Argument{

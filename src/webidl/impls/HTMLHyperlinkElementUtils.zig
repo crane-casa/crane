@@ -26,7 +26,8 @@ const HTMLHyperlinkElementUtils = interfaces.HTMLHyperlinkElementUtils;
 
 // The element's href attribute, read in place (dom.element_data, which
 // Element installs).
-const element_data = @import("dom").element_data;
+const dom = @import("dom");
+const element_data = dom.element_data;
 const html = @import("html");
 
 pub const State = HTMLHyperlinkElementUtils.State;
@@ -96,6 +97,13 @@ fn hrefAttribute(element: *runtime.Instance) ?[]const u8 {
 // =============================================================================
 // Getters
 // =============================================================================
+
+/// `href`, a direct member (codegen direct_members.zig), where the url is written as its serialization is (dom.plain_urls). The
+/// rest - one the parser has to make, and one that is kept parsed - is the getter's.
+pub fn direct_href(element: *const dom.NodeBase) error{AskGeneric}!dom.JoinedText {
+    const data = dom.element_data.ofElement(element);
+    return dom.reflection.resolved(element, data.valueAt(data.indexOfLocal("href") orelse return .{}).?);
+}
 
 /// Getter for href: "1. Reinitialize url. 2. Let url be this's url. 3. If url
 /// is null and this has no href content attribute, return the empty string.

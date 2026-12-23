@@ -256,6 +256,8 @@ pub const svg_animation_values = @import("svg_animation_values.zig");
 /// place by the tree's own algorithms (WebKit's ElementData).
 pub const element_data = @import("element_data.zig");
 pub const CallText = @import("call_text.zig").CallText;
+pub const Omitted = @import("call_text.zig").Omitted;
+pub const TextList = @import("call_text.zig").TextList;
 pub const name_answers = @import("name_answers.zig");
 pub const form_watch = @import("form_watch.zig");
 /// An element's qualified name as one shared record: static for known
@@ -292,6 +294,7 @@ pub const observer_registrations = @import("observer_registrations.zig");
 /// invoke steps 5 and 10: F's associated realm, and its world).
 pub const callback_sequences = @import("callback_sequences.zig");
 pub const attr_nodes = @import("attr_nodes.zig");
+pub const url_query = @import("url_query.zig");
 pub const traversal = @import("traversal.zig");
 pub const live_collections = @import("live_collections.zig");
 /// A tree scope's maps from IDs - and a document's, from its named
@@ -315,6 +318,9 @@ pub const query_index = @import("query_index.zig");
 pub const map_probe = @import("map_probe.zig");
 /// The elements below a node, for a live collection's list (lane sel667).
 pub const descendant_elements = @import("descendant_elements.zig");
+pub const direct_getter = @import("direct_getter.zig");
+pub const plain_urls = @import("plain_urls.zig");
+pub const JoinedText = plain_urls.JoinedText;
 /// A document's image maps: an <img>'s map, an <area>'s image (GitHub #624).
 pub const image_maps = @import("image_maps.zig");
 /// The elements a Document's :hover and :active rest on.

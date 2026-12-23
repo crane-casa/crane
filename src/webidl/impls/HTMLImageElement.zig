@@ -580,24 +580,25 @@ fn densityCorrected(instance: *runtime.Instance, dimension: u32) u32 {
 
 /// Getter for complete
 /// Spec: https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-complete
-pub fn get_complete(instance: *runtime.Instance) anyerror!bool {
+pub fn direct_complete(image: *const dom.NodeBase) bool {
     // 1. True if both src and srcset are omitted; if srcset is omitted and
     //    src is the empty string - the content attributes (the `src` IDL
     //    attribute resolves src="" to the document URL) ...
-    const src = attributeValue(instance, "src");
-    const srcset = attributeValue(instance, "srcset");
-    if (srcset == null and (src == null or src.?.len == 0)) return true;
-    const internal = getInternal(instance) orelse return true;
+    const attributes = dom.element_data.ofElement(image);
+    if (attributes.indexOfLocal("srcset") == null) {
+        const src = attributes.valueAt(attributes.indexOfLocal("src") orelse return true).?;
+        if (src.len == 0) return true;
+    }
+    const internal = getInternal(image.instance()) orelse return true;
     // ... or if the current request is completely available or broken and
     // there is no pending request.
     if (internal.pending != null) return false;
     return internal.current.state == .completely_available or internal.current.state == .broken;
 }
 
-/// Getter for currentSrc: the current request's current URL.
-pub fn get_currentSrc(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const url: []const u8 = if (getInternal(instance)) |internal| internal.current.url else "";
-    return instance.ctx.allocator.dupe(u8, url);
+/// currentSrc: the current request's current URL.
+pub fn direct_currentSrc(image: *const dom.NodeBase) []const u8 {
+    return if (getInternal(image.instance())) |internal| internal.current.url else "";
 }
 
 /// Getter for referrerPolicy

@@ -63,5 +63,6 @@ pub const returnUndefined = reads.returnUndefined;
 pub const returnEmptyString = reads.returnEmptyString;
 pub const returnKeptString = reads.returnKeptString;
 pub const returnInteger = reads.returnInteger;
+pub const returnNumber = reads.returnNumber;
 pub const returnHandle = reads.returnHandle;
 pub const returnNodeWrapper = reads.returnNodeWrapper;

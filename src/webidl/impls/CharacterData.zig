@@ -148,6 +148,12 @@ pub fn direct_data(node: *const dom.NodeBase) error{AskGeneric}![]const u8 {
 
 const longest_direct_text = 1 << 16;
 
+/// `length`, a direct member.
+pub fn direct_length(node: *const dom.NodeBase) error{AskGeneric}!u32 {
+    if (!node.child_facts.leaf) return error.AskGeneric;
+    return Data.ofLeaf(node).getLength();
+}
+
 /// Getter for length
 /// DOM §4.11 - Returns this's length (number of code units).
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {

@@ -205,13 +205,6 @@ pub fn call_constructor(ctx: runtime.Context, intersectionObserverEntryInit: dic
     });
 }
 
-/// Getter for time
-/// Returns the time at which the intersection change occurred
-pub fn get_time(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const state = instance.getState(State);
-    return state.own.time;
-}
-
 /// Getter for rootBounds
 /// Returns the root intersection rectangle, or null if the root is implicit and cross-origin
 pub fn get_rootBounds(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -228,27 +221,6 @@ pub fn get_boundingClientRect(instance: *runtime.Instance) anyerror!*runtime.Ins
 /// Returns the intersection rectangle between target and root
 pub fn get_intersectionRect(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return (try handOut(instance, .intersection_rect)) orelse error.InvalidStateError;
-}
-
-/// Getter for isIntersecting
-/// Returns true if the target is intersecting with the root
-pub fn get_isIntersecting(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.isIntersecting;
-}
-
-/// Getter for isVisible
-/// Returns true if the target is visible (only meaningful when trackVisibility is enabled)
-pub fn get_isVisible(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.isVisible;
-}
-
-/// Getter for intersectionRatio
-/// Returns the ratio of intersectionRect area to boundingClientRect area
-pub fn get_intersectionRatio(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.intersectionRatio;
 }
 
 /// Getter for target

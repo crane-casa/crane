@@ -196,6 +196,7 @@ pub extern fn v8_FunctionCallbackInfo_DebugIsInContext(info: *const FunctionCall
 pub extern fn v8_Context_RealmEntry(isolate: *Isolate, context: *Context) ?*anyopaque;
 pub extern fn v8_Isolate_CurrentRealmEntry(isolate: *Isolate) ?*anyopaque;
 pub extern fn v8_Isolate_IncumbentRealmEntry(isolate: *Isolate) ?*anyopaque;
+pub extern fn v8_Isolate_EnteredRealmEntry(isolate: *Isolate) ?*anyopaque;
 /// The key the realm of the context script runs in now has (v8_Context_GetRawAddress); 0 for no context.
 pub extern fn v8_Isolate_CurrentRealmKey(isolate: *Isolate) usize;
 pub extern fn v8_Value_ScriptFunctionRealmEntry(isolate: *Isolate, value: *Value) ?*anyopaque;
@@ -1822,6 +1823,28 @@ pub extern fn v8_Object_NewWithNullPrototype(context: *Context) ?*Object;
 /// the result object must have other's Object.prototype, not the caller's.
 pub extern fn v8_Object_NewInContext(context: *Context) ?*Object;
 
+/// One value of a list made for script (v8_wrapper.cpp ListItem): a handle, borrowed, or a text a String is made of.
+pub const ListItem = extern struct {
+    data: ?*const anyopaque,
+    length: u32 = 0,
+    kind: Kind,
+
+    pub const Kind = enum(u32) { handle = 0, ascii = 1, utf8 = 2 };
+
+    pub fn ofHandle(value: *const Value) ListItem {
+        return .{ .data = value, .kind = .handle };
+    }
+
+    /// `ascii`: whether every byte of `bytes` is ASCII; else they are well-formed UTF-8.
+    pub fn ofText(bytes: []const u8, ascii: bool) ListItem {
+        return .{ .data = bytes.ptr, .length = @intCast(bytes.len), .kind = if (ascii) .ascii else .utf8 };
+    }
+};
+/// A new Array of `context`'s realm that holds `items`: owned. Null when a text is longer than a String can be.
+pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, count: usize) ?*Array;
+/// The same of the call's realm, as its result; false, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+
 /// Create an array [] in a specific context (for cross-realm support).
 /// The array's prototype will be the target context's Array.prototype.
 pub extern fn v8_Array_NewInContext(context: *Context, length: c_int) ?*Array;
@@ -2960,7 +2983,7 @@ pub extern fn v8_Integer_New(isolate: *Isolate, value: i32) *Number;
 // FunctionTemplate (for namespace and interface bindings)
 pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value) ?*FunctionTemplate;
 /// What a member's fast call answers with (v8_wrapper.cpp fastCallOf).
-pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2 };
+pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2, number = 3 };
 
 /// One function of a member's - an attribute's getter or setter, an operation - as its template is made (v8_wrapper.cpp
 /// TemplateFunction).
@@ -5329,6 +5352,8 @@ pub extern fn v8_ObjectTemplate_SetCrossOriginAccessCheck(tpl: *ObjectTemplate, 
 /// The current function realm's security check for its unwrapped receiver.
 /// Local handles only; call after identifying it as a Window or Location.
 pub extern fn v8_FunctionCallbackInfo_ReceiverIsAccessible(info: *const FunctionCallbackInfo) bool;
+/// The link of the Location `this` is the proxy of (v8_layout_reads.zig PlatformLink), when its own realm's script asks; else 0.
+pub extern fn v8_FunctionCallbackInfo_OwnLocationLink(info: *const FunctionCallbackInfo) usize;
 /// The isolate's failed-access-check callback: a SecurityError.
 pub extern fn v8_Isolate_SetCrossOriginFailedAccessCheck(isolate: *Isolate) void;
 /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.

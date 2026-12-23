@@ -45,6 +45,11 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return interfaces.HTMLCollection.get_length(instance);
 }
 
+/// `length`, a direct member: HTMLCollection's, whose attribute this one gives a setter (HTML 2.6.4.3).
+pub fn direct_length(options: *const State) error{AskGeneric}!u32 {
+    return interfaces.HTMLCollection.direct_length(&options.base);
+}
+
 /// Getter for selectedIndex
 pub fn get_selectedIndex(instance: *runtime.Instance) anyerror!i32 {
     const select = collections.rootOf(instance) orelse return -1;

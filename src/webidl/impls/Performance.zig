@@ -221,9 +221,9 @@ fn fetchTimestampOfRealm(realm: runtime.Context, unsafe_ms: f64) ?f64 {
 /// Getter for timeOrigin
 ///
 /// HR-Time 3.4.2: get time origin timestamp for the relevant global object.
-pub fn get_timeOrigin(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.time_origin.getTimeOriginTimestampMs();
+/// A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_timeOrigin(state: *const State) f64 {
+    return if (state.own._internal) |internal| internal.time_origin.getTimeOriginTimestampMs() else 0;
 }
 
 /// Operation: now
@@ -231,8 +231,12 @@ pub fn get_timeOrigin(instance: *runtime.Instance) anyerror!typedefs.DOMHighResT
 /// HR-Time 3.4.1: the current high resolution time for the relevant global
 /// object.
 pub fn call_now(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.time_origin.currentRelativeTimestampMs();
+    return direct_now(instance.getState(State));
+}
+
+/// `now()`, a direct member (codegen direct_members.zig).
+pub fn direct_now(state: *const State) f64 {
+    return if (state.own._internal) |internal| internal.time_origin.currentRelativeTimestampMs() else 0;
 }
 
 /// Getter for eventCounts (Event Timing 2.3): this's relevant global's

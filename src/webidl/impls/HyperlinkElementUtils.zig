@@ -32,9 +32,7 @@ const dom = @import("dom");
 const element_data = dom.element_data;
 const html = @import("html");
 const api_parser = @import("api_parser");
-const host_serializer = @import("host_serializer");
-const path_serializer = @import("path_serializer");
-const URLRecord = api_parser.URLRecord;
+const Part = @import("url_serializer").Part;
 
 pub const State = HyperlinkElementUtils.State;
 
@@ -83,26 +81,21 @@ fn elementUrl(element: *runtime.Instance) ?*runtime.Instance {
     return interfaces.URL.call_static_parse(element, serialized, webidl.Opt(runtime.USVString).notPassed()) catch null;
 }
 
-/// A getter's steps 1-2: "Reinitialize url" and "Let url be this's url" -
-/// the url record "set the url" makes from the href, kept parsed on the
-/// element while the href, the document base URL and the encoding are the
-/// ones it came from (dom.hyperlink_url, GitHub #656), never a URL object.
-/// Null: this's url is null (no href, or it does not parse).
-fn currentUrl(element: *runtime.Instance) !?*const URLRecord {
-    const href = hrefAttribute(element) orelse return null;
-    return dom.hyperlink_url.of(element, href);
+/// `part`'s getter: "Reinitialize url", "Let url be this's url", and the part of it - the url "set the url" makes from the href, kept
+/// parsed and serialized on the element while the href, the document base URL and the encoding are the ones it came from
+/// (dom.hyperlink_url, GitHub #656), never a URL object - or `none` for a url that is null: no href, or one that does not parse.
+fn read(element: *runtime.Instance, comptime part: Part, none: []const u8) !runtime.USVString {
+    const href = hrefAttribute(element) orelse return element.ctx.allocator.dupe(u8, none);
+    const url = (try dom.hyperlink_url.textOf(element, href)) orelse return element.ctx.allocator.dupe(u8, none);
+    return element.ctx.allocator.dupe(u8, url.get(part).?);
 }
 
-/// A component getter: step 3's empty answer `fallback` (copied) when this's
-/// url is null, else `read` of the url.
-fn component(
-    element: *runtime.Instance,
-    comptime read: fn (std.mem.Allocator, *const URLRecord) anyerror!runtime.USVString,
-    fallback: []const u8,
-) !runtime.USVString {
-    const allocator = element.ctx.allocator;
-    const url = (try currentUrl(element)) orelse return allocator.dupe(u8, fallback);
-    return read(allocator, url);
+/// `part`'s direct member (codegen direct_members.zig): BORROWED, for the binding to hand over.
+fn readDirect(element: *const dom.NodeBase, comptime part: Part, none: []const u8) error{AskGeneric}![]const u8 {
+    const instance = element.instance();
+    const href = hrefAttribute(instance) orelse return none;
+    const url = (dom.hyperlink_url.textOf(instance, href) catch return error.AskGeneric) orelse return none;
+    return url.get(part) orelse error.AskGeneric;
 }
 
 /// Change a component of the element's url with `setter`, then "update
@@ -127,7 +120,7 @@ fn updateComponent(
 
 /// Getter for origin: 1. Reinitialize url. 2. If this's url is null, return
 /// the empty string. 3. Return the serialization of this's url's origin.
-/// Through a URL object as before #656 (no hot path reads it): the URL
+/// Through a URL object, for one that is not in the url's text: the URL
 /// interface's origin getter is the one serialization of an origin.
 pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
     const url = elementUrl(instance) orelse return instance.ctx.allocator.dupe(u8, "");
@@ -135,116 +128,84 @@ pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
     return interfaces.URL.get_origin(url);
 }
 
-/// Getter for protocol: 1. Reinitialize url. 2. If this's url is null,
-/// return ":". 3. Return this's url's scheme, followed by ":".
+pub fn direct_origin(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .origin, "");
+}
+
+// The rest are "Reinitialize url. Let url be this's url", and the part, by URL's steps for it (url_serializer.Text); of no url the
+// empty string, but for the protocol: ":".
+
 pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.protocol, ":");
+    return read(instance, .protocol, ":");
 }
 
-/// Getter for username: 1. Reinitialize url. 2. If this's url is null,
-/// return the empty string. 3. Return this's url's username.
+pub fn direct_protocol(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .protocol, ":");
+}
+
 pub fn get_username(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.username, "");
+    return read(instance, .username, "");
 }
 
-/// Getter for password: 1. Reinitialize url. 2. Let url be this's url. 3. If
-/// url is null, return the empty string. 4. Return url's password.
+pub fn direct_username(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .username, "");
+}
+
 pub fn get_password(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.password, "");
+    return read(instance, .password, "");
 }
 
-/// Getter for host: 1. Reinitialize url. 2. Let url be this's url. 3. If url
-/// or url's host is null, return the empty string. 4. If url's port is null,
-/// return url's host, serialized. 5. Return url's host, serialized,
-/// followed by ":" and url's port, serialized.
+pub fn direct_password(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .password, "");
+}
+
 pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.host, "");
+    return read(instance, .host, "");
 }
 
-/// Getter for hostname: 1. Reinitialize url. 2. Let url be this's url. 3. If
-/// url or url's host is null, return the empty string. 4. Return url's
-/// host, serialized.
+pub fn direct_host(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .host, "");
+}
+
 pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.hostname, "");
+    return read(instance, .hostname, "");
 }
 
-/// Getter for port: 1. Reinitialize url. 2. Let url be this's url. 3. If url
-/// or url's port is null, return the empty string. 4. Return url's port,
-/// serialized.
+pub fn direct_hostname(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .hostname, "");
+}
+
 pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.port, "");
+    return read(instance, .port, "");
 }
 
-/// Getter for pathname: 1. Reinitialize url. 2. Let url be this's url. 3. If
-/// url is null, return the empty string. 4. Return the result of URL path
-/// serializing url.
+pub fn direct_port(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .port, "");
+}
+
 pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.pathname, "");
+    return read(instance, .pathname, "");
 }
 
-/// Getter for search: 1. Reinitialize url. 2. Let url be this's url. 3. If
-/// url is null, or url's query is either null or the empty string, return
-/// the empty string. 4. Return "?", followed by url's query.
+pub fn direct_pathname(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .pathname, "");
+}
+
 pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.search, "");
+    return read(instance, .search, "");
 }
 
-/// Getter for hash: 1. Reinitialize url. 2. Let url be this's url. 3. If url
-/// is null, or url's fragment is either null or the empty string, return
-/// the empty string. 4. Return "#", followed by url's fragment.
+pub fn direct_search(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .search, "");
+}
+
 pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return component(instance, Read.hash, "");
+    return read(instance, .hash, "");
 }
 
-/// The getters' last steps, given this's url (non-null), each a new string
-/// owned by `allocator`.
-const Read = struct {
-    fn protocol(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        return std.mem.concat(allocator, u8, &.{ url.scheme(), ":" });
-    }
-
-    fn username(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        return allocator.dupe(u8, url.username());
-    }
-
-    fn password(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        return allocator.dupe(u8, url.password());
-    }
-
-    fn host(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        const h = url.host orelse return allocator.dupe(u8, "");
-        const serialized = try host_serializer.serializeHost(allocator, h);
-        const number = url.port orelse return serialized;
-        defer allocator.free(serialized);
-        return std.fmt.allocPrint(allocator, "{s}:{d}", .{ serialized, number });
-    }
-
-    fn hostname(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        const h = url.host orelse return allocator.dupe(u8, "");
-        return host_serializer.serializeHost(allocator, h);
-    }
-
-    fn port(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        const p = url.port orelse return allocator.dupe(u8, "");
-        return std.fmt.allocPrint(allocator, "{d}", .{p});
-    }
-
-    fn pathname(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        return @constCast(try path_serializer.serializePath(allocator, url));
-    }
-
-    fn search(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        const query = url.query() orelse return allocator.dupe(u8, "");
-        if (query.len == 0) return allocator.dupe(u8, "");
-        return std.mem.concat(allocator, u8, &.{ "?", query });
-    }
-
-    fn hash(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
-        const fragment = url.fragment() orelse return allocator.dupe(u8, "");
-        if (fragment.len == 0) return allocator.dupe(u8, "");
-        return std.mem.concat(allocator, u8, &.{ "#", fragment });
-    }
-};
+pub fn direct_hash(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return readDirect(element, .hash, "");
+}
 
 // =============================================================================
 // Setters

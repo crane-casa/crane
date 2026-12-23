@@ -171,7 +171,7 @@ test "a result with no wrapper yet is given one by the same call, and is read fr
         \\'ok'
     );
     const before = try fixture.counter("direct_member_calls");
-    try fixture.expectOk("globalThis.kept = fresh.firstChild; kept.nodeName === 'I' ? 'ok' : 'wrong'");
+    try fixture.expectOk("globalThis.kept = fresh.firstChild; String(kept) === '[object HTMLElement]' ? 'ok' : 'wrong'");
     try testing.expectEqual(before + 1, try fixture.counter("direct_member_calls"));
     try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
     try testing.expectEqual(before + 2, try fixture.counter("direct_member_calls"));

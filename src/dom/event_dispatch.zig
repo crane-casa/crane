@@ -70,6 +70,7 @@ const std = @import("std");
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
+const interfaces = @import("interfaces");
 const engine = @import("engine");
 const KeptInstance = @import("custom_elements.zig").KeptInstance;
 const node_holds = @import("node_holds.zig");
@@ -889,6 +890,8 @@ pub const Implementation = struct {
     /// (one never constructed through Event's steps: its initialized flag is
     /// unset). BORROWED: it lives as long as the event.
     state: *const fn (event: *runtime.Instance) ?*EventState,
+    /// `state` of the event whose State `event` is, for a reader that is given no more (a direct member of an heir's).
+    of_state: *const fn (event: *const interfaces.Event.State) ?*const EventState,
     /// Set `event`'s type attribute value to `event_type`, which the event
     /// then holds, and hand back the value it held (its owner is the caller).
     /// No copy, no free: the swap is undone with the value it returned.
@@ -909,6 +912,12 @@ pub fn install(impl: Implementation) void {
 pub fn of(event: *runtime.Instance) ?*EventState {
     const impl = implementation.get() orelse return null;
     return impl.state(event);
+}
+
+/// The relatedTarget (DOM 2.2) of the event whose State `event` is: what MouseEvent's and FocusEvent's attribute gives.
+pub fn relatedTargetOf(event: *const interfaces.Event.State) ?*const runtime.Instance {
+    const impl = implementation.get() orelse return null;
+    return (impl.of_state(event) orelse return null).relatedTarget();
 }
 
 /// `event`'s type attribute value becomes `event_type`; the previous value is
