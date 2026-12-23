@@ -1,4 +1,5 @@
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const engine = @import("engine");
 const Server = @import("pv1_socket_server.zig").Server;
@@ -9,7 +10,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const held = try browser.evaluateScript(source);
         const yes = engine.toBoolean(browser.getRealm().?, held.borrow());
         held.release();
@@ -80,7 +82,8 @@ const Side = struct {
             try run(browser, "socket.close(1000)");
             try waitFor(browser, "socket.readyState===WebSocket.CLOSED");
         }
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("server.ended.load(.acquire)")) {
             if (server.ended.load(.acquire)) break;
             std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
         }
@@ -123,7 +126,8 @@ fn workerEnds() !void {
         \\worker.onmessage=()=>workerOpened=true;
     , .{try server.url(&url)}));
     try waitFor(browser, "workerOpened");
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("server.close_code.load(.acquire) != 0")) {
         if (server.close_code.load(.acquire) != 0) break;
         _ = try browser.runEventLoopBlocking(10);
     }

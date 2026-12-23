@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const websocket = @import("websocket");
 const fetch = @import("fetch");
 const net = std.Io.net;
@@ -90,8 +91,8 @@ test "a WebSocket handshake goes through its Browser's proxy" {
     }
 
     // The proxy was asked for the host, with the Browser's user agent.
-    var waited: usize = 0;
-    while (!proxy.done.load(.acquire) and waited < 200) : (waited += 1) std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (!proxy.done.load(.acquire) and waiting.on("proxy.done")) std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
     const seen = proxy.firstRequest();
     if (std.mem.indexOf(u8, seen, "inst5-proxied.invalid") == null) {
         std.debug.print("the proxy saw: \"{s}\"\n", .{seen});
