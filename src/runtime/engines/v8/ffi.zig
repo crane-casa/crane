@@ -202,7 +202,8 @@ pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8
 /// that realm's own global (currentGlobal) - apart, as a Window member's context is its realm's own and another call's is
 /// often a function's; and one member's that made an element of a tag's name, all its frame says: its receiver, its context
 /// and the name, with the node the receiver is the wrapper of, that node's realm's open table and the tag
-/// (direct_members.Made); and beside those what the last namespace and name came to (`Named`). Objects by their compressed addresses, 0
+/// (direct_members.Made); beside those what the last namespace and name came to (`Named`); and the last `new Image()`
+/// (`Image`). Objects by their compressed addresses, 0
 /// for none; an argument, which may be a small integer, `no_object` for none. The isolate's; emptied as each collection begins,
 /// a young one too, and when a context of the isolate is given its realm, is detached from its global or takes over
 /// another's. Null for an isolate createAgent did not make.
@@ -214,6 +215,7 @@ pub const LastCall = extern struct {
     global_context: u32 = 0,
     made: Made = .{},
     named: Named = .{},
+    image: Image = .{},
 
     /// What no argument's word is: a heap object's address has more bits than this one, and a small integer's word has not this one.
     pub const no_object: u32 = 1;
@@ -237,9 +239,19 @@ pub const LastCall = extern struct {
         table: ?*anyopaque = null,
     };
 
+    /// A realm's `Image`, called before with nothing special about NewTarget (legacy_factory_functions.zig `learnImage`): the map of
+    /// the object V8 makes for such a call, that realm's Window and its open table of node wrappers.
+    pub const Image = extern struct {
+        map: u32 = 0,
+        unused: u32 = 0,
+        /// BORROWED, both: `map` is 0 from before the realm lets go of either (plain_node_wrap.Table.leave).
+        window: ?*anyopaque = null,
+        table: ?*anyopaque = null,
+    };
+
     comptime {
         // v8_wrapper.cpp says the same of its side.
-        if (@sizeOf(LastCall) != 80 or @offsetOf(LastCall, "made") != 32 or @offsetOf(LastCall, "named") != 64) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
+        if (@sizeOf(LastCall) != 104 or @offsetOf(LastCall, "made") != 32 or @offsetOf(LastCall, "named") != 64 or @offsetOf(LastCall, "image") != 80) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
     }
 };
 pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;

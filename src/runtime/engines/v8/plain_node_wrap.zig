@@ -88,8 +88,11 @@ pub const Table = struct {
     /// Asked no more: out of its agent's list. Its handles stay until `close`.
     fn leave(self: *Table) void {
         if (self.objects.isolate) |isolate| {
-            // The last element made may have been this realm's (direct_members.Made names the table).
-            forgetMade(isolate);
+            // The last element made may have been this realm's (direct_members.Made names the table), and the last `new Image()`.
+            if (ffi.v8_Isolate_LastCall(isolate)) |last| {
+                last.made = .{};
+                last.image = .{};
+            }
             // Nor is any of its constructors known any more (`learnConstructor`).
             if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.constructors.forget(@fieldParentPtr("plain", self), null);
         }

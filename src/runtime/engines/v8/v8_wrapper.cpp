@@ -5750,6 +5750,12 @@ struct IsolateData {
             uint32_t place = 0;
             uint32_t unused = 0;
         } named;
+        struct Image {
+            uint32_t map = 0;
+            uint32_t unused = 0;
+            void* window = nullptr;
+            void* table = nullptr;
+        } image;
     } last_call;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
@@ -5758,7 +5764,7 @@ struct IsolateData {
     /// whose Dispose comes before this record's end. A deque: an element stays
     /// where it was made. Two words for each of some twenty-five members.
     std::deque<CFunction> fast_calls;
-    static_assert(sizeof(LastCall) == 80 && offsetof(LastCall, made) == 32 && offsetof(LastCall, named) == 64, "ffi.zig LastCall says the same");
+    static_assert(sizeof(LastCall) == 104 && offsetof(LastCall, made) == 32 && offsetof(LastCall, named) == 64 && offsetof(LastCall, image) == 80, "ffi.zig LastCall says the same");
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
