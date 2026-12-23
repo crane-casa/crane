@@ -281,8 +281,8 @@ pub const NamedNodeMap = struct {
         return try NamedNodeMapImpl.call_item(instance, index);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_length = NamedNodeMapImpl.direct_length;
     pub const direct_item = NamedNodeMapImpl.direct_item;
     pub const direct_getNamedItem = NamedNodeMapImpl.direct_getNamedItem;

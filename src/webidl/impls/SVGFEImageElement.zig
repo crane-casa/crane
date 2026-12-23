@@ -21,7 +21,7 @@ pub const ImplError = error{
 /// - Cached computations, buffers, etc.
 pub const InternalState = struct {
     /// Its DOM steps, dispatched by kind (dom.node_steps; lane ins653 D14).
-    pub const node_steps: @import("dom").node_steps.Steps = .{ .insertion = &insertionSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: @import("dom").node_steps.Steps = .{ .insertion = &insertionSteps, .attribute_changed = .inAnyNamespace(Stepped, attributeChangeSteps) };
 };
 
 /// Filter Effects 1 §15.13: an href (or xlink:href, which an href attribute
@@ -31,7 +31,7 @@ pub const InternalState = struct {
 /// (`insertionSteps`); the fetch itself, and its golden-rule-2 evidence, is
 /// resource_loading.fetchReferencedImage.
 pub fn installHooks() void {
-    @import("dom").attribute_change_steps.installForSvgElement("feImage", &attributeChangeSteps);
+    @import("dom").attribute_change_steps.installForSvgElement("feImage", InternalState.node_steps.attribute_changed.?);
 }
 
 /// An feImage set up while detached fetches the image its href names once it
@@ -46,14 +46,17 @@ fn insertionSteps(node: *@import("dom").NodeBase) bool {
     return true;
 }
 
-fn attributeChangeSteps(instance: *runtime.Instance, local_name: []const u8, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {
+/// The attributes `attributeChangeSteps` is for, in no namespace or in XLink's (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { href, crossorigin };
+
+fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {
     const dom = @import("dom");
     const svg_resources = dom.style.engine.resource_loading.svg_resources;
     if (namespace) |ns| {
-        if (!std.mem.eql(u8, local_name, "href") or !std.mem.eql(u8, ns, svg_resources.xlink_namespace)) return;
+        if (name != .href or !std.mem.eql(u8, ns, svg_resources.xlink_namespace)) return;
         const data = dom.element_data.of(instance) orelse return;
         if (data.findAttribute(null, "href") != null) return;
-    } else if (!std.mem.eql(u8, local_name, "href") and !std.mem.eql(u8, local_name, "crossorigin")) return;
+    }
     dom.style.engine.resource_loading.fetchFeImageReference(instance);
 }
 

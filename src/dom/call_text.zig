@@ -6,6 +6,7 @@
 //! it is kept with the text, once asked. Blink's String is a StringImpl, which keeps its is-lower-ASCII flag and whether it
 //! is the one AtomicString of its text in its header (platform/wtf/text/string_impl.h, hash_and_flags_).
 const std = @import("std");
+const names = @import("names.zig");
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
 const ValueId = @import("attribute_values.zig").ValueId;
 
@@ -92,12 +93,14 @@ pub const CallText = extern struct {
     /// How many bytes the text has.
     len: u16,
     case: Case = .unknown,
+    attribute_name: AttributeName = .unknown,
     /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
     words: Words = .{},
 
     pub const Found = extern union { selector: *SelectorQueryCache.Entry, place: usize };
 
     pub const Case = enum(u8) { unknown, no_upper, has_upper };
+    pub const AttributeName = enum(u8) { unknown, plain, other };
     pub const Short = Words;
 
     /// `text` with nothing known of it but what its bytes are.
@@ -141,6 +144,13 @@ pub const CallText = extern struct {
         return .no_upper;
     }
 
+    /// The bytes are a valid attribute local name (DOM 1.4) that ASCII lowercase leaves as it is: the name `setAttribute`
+    /// looks for and gives, on every element.
+    pub inline fn isPlainAttributeName(self: *CallText) bool {
+        if (self.attribute_name == .unknown) self.attribute_name = if (self.isLowercase() and names.isValidAttributeLocalName(self.bytes())) .plain else .other;
+        return self.attribute_name == .plain;
+    }
+
     /// dom.attribute_values.hashOf of the bytes.
     pub inline fn hash(self: *const CallText) u64 {
         return if (self.len <= Words.most) self.words.hash(self.len) else @import("attribute_values.zig").hashOf(self.bytes());
@@ -169,6 +179,13 @@ test "a text's bytes are behind it, and its case is read once" {
     try testing.expect(accented.text.isLowercase());
     var empty: Kept = .of("");
     try testing.expectEqualStrings("", empty.text.bytes());
+    // An attribute's name: at least one character, none of them whitespace, NULL, `/`, `=` or `>`, nor to lowercase.
+    for ([_][]const u8{ "", "a b", "a=", "a/b", "a>", "\x00", "ID" }) |other_name| {
+        var kept_name: Kept = .of(other_name);
+        try testing.expect(!kept_name.text.isPlainAttributeName());
+        try testing.expectEqual(CallText.AttributeName.other, kept_name.text.attribute_name);
+    }
+    try testing.expect(text.isPlainAttributeName() and accented.text.isPlainAttributeName());
     // The adapter keeps one with each text it keeps.
     try testing.expectEqual(40, @sizeOf(CallText));
 }

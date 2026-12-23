@@ -32,6 +32,9 @@ const runtime = @import("runtime");
 const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
 const Copies = @import("attribute_change_steps.zig").Copies;
+const CallText = @import("call_text.zig").CallText;
+const NameId = attribute_names.NameId;
+const NodeBase = @import("node_base.zig").NodeBase;
 
 /// The shared attribute blocks a parser's elements take theirs from
 /// (dom.element_data.SharingCache): its document's cache, which the parser
@@ -125,6 +128,7 @@ pub const Implementation = struct {
     append: *const fn (element: *runtime.Instance, attribute: Attribute) Error!void,
     change: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8, value: []const u8) Error!void,
     set: *const fn (element: *runtime.Instance, local_name: []const u8, value: []const u8, prefix: ?[]const u8, namespace: ?[]const u8) Error!void,
+    set_directly: *const fn (element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void,
     remove: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void,
     node_at: *const fn (element: *runtime.Instance, index: usize) Error!?*runtime.Instance,
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
@@ -219,6 +223,15 @@ pub const SetOptions = struct {
 pub fn set(element: *runtime.Instance, local_name: []const u8, value: []const u8, options: SetOptions) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
     return impl.set(element, local_name, value, options.prefix, options.namespace);
+}
+
+/// `set` for a direct member (codegen's direct_members.zig): the static name `name`, in no
+/// namespace, of `element`, an element, to `value`. error.AskGeneric with nothing done when
+/// anything but the element's tree is told of the change, or no memory is left for it.
+pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void {
+    // Read in place: a call of every direct writer but Element's own.
+    if (implementation.read().*) |*impl| return impl.set_directly(element, name, value);
+    return error.AskGeneric;
 }
 
 /// DOM "remove an attribute by namespace and local name" (a namespace of ""

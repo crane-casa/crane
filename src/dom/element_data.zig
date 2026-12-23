@@ -1203,6 +1203,17 @@ pub const View = struct {
         return null;
     }
 
+    /// Index of the attribute whose name is `name`, a static name in no
+    /// namespace: the ID's and the classes' by the header (`AttributeList`).
+    pub inline fn indexOfStatic(self: View, name: attribute_names.NameId) ?usize {
+        const list = self.data.attrs orelse return null;
+        if (name == id_name) return list.find(self.tables(), list.id_index, id_name);
+        if (name == class_name) return list.find(self.tables(), list.class_index, class_name);
+        const index = self.indexOfNameId(name);
+        if (debug_checks) invariant.assert(index == self.indexOfAttribute(null, attribute_names.staticRecord(name).local_name), @src());
+        return index;
+    }
+
     /// The value id of the attribute at `index` (one id per value in a
     /// Browser: attribute_values), or null past the end. No bytes read.
     pub fn valueIdAt(self: View, index: usize) ?attribute_values.ValueId {

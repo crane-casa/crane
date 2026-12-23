@@ -263,8 +263,8 @@ pub const MutationRecord = struct {
         return try MutationRecordImpl.get_oldValue(instance);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_type = MutationRecordImpl.direct_type;
     pub const direct_target = MutationRecordImpl.direct_target;
 

@@ -45,7 +45,7 @@ pub const ImplError = error{
 /// orphanleak).
 pub const InternalState = struct {
     /// The button's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
@@ -92,15 +92,17 @@ pub fn installHooks() void {
     dom.form_controls.install(.{ .is = &isValidationControl, .validity_flags = &constraintFlags });
     // Installed before any button exists (idempotent).
     dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
-    dom.attribute_change_steps.install("button", &attributeChangeSteps);
+    dom.attribute_change_steps.install("button", InternalState.node_steps.attribute_changed.?);
     // The states no deinit reached - orphaned buttons' - at their Browser's
     // end.
     States.installSweep();
 }
 
-fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { commandfor };
+
+fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     // HTML 2.6.1: even setting the same attribute value clears the override.
-    if (namespace != null or !std.mem.eql(u8, local_name, "commandfor")) return;
     if (element.getState(State).own._internal) |internal| internal.command_target = null;
 }
 

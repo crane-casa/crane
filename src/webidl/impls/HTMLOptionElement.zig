@@ -120,7 +120,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .post_connection = &postConnectionSteps,
-        .attribute_changed = &optionAttributeChanged,
+        .attribute_changed = .of(Stepped, optionAttributeChanged),
     };
 
     selectedness: bool = false,
@@ -138,12 +138,12 @@ pub fn installHooks() void {
     controls.install(.{ .is = &isSelectElement, .reset = &resetSelect, .selected_index = &selectedIndex, .set_selected_index = &setSelectedIndex, .pick_option = &pickOption, .selection_invariant = &selectionInvariant });
     controls.install(.{ .is = &isOptionElement, .set_option_selectedness = &setSelectednessAlone });
     @import("dom").teardown_sweeps.install(.element_types, &cleanupAllRemainingInternal);
-    dom.attribute_change_steps.install("option", &optionAttributeChanged);
+    dom.attribute_change_steps.install("option", InternalState.node_steps.attribute_changed.?);
     // A select's and an optgroup's change the selection model too: their
     // impls declare the two functions that reach these.
     controls.installSelectionAttributeSteps(.{ .select = &selectAttributeChanged, .optgroup = &optgroupAttributeChanged });
-    dom.attribute_change_steps.install("select", &controls.selectAttributeChanged);
-    dom.attribute_change_steps.install("optgroup", &controls.optgroupAttributeChanged);
+    dom.attribute_change_steps.install("select", controls.select_attribute_steps);
+    dom.attribute_change_steps.install("optgroup", controls.optgroup_attribute_steps);
     dom.finish_parsing_children.install("option", .{ .finished = &finishedParsingChildren });
     // A moved SUBTREE may hold options, whatever its root is: not the option's own kind's step.
     dom.node_steps.registerMoving(.{ .run = &movingSteps, .filter = .{ .elements = true, .subtree_root = true }, .phase = .before_kind });
@@ -415,13 +415,15 @@ fn pickOption(select: *runtime.Instance, option: *runtime.Instance, toggle: bool
     // those notifications belong to the queued element task (row61 Q3(c)).
 }
 
-fn optionAttributeChanged(option: *runtime.Instance, name: []const u8, old: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null or (old != null) == (value != null)) return;
-    if (std.mem.eql(u8, name, "disabled")) {
+/// The attributes `optionAttributeChanged` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { disabled, selected };
+
+fn optionAttributeChanged(option: *runtime.Instance, name: Stepped, old: ?[]const u8, value: ?[]const u8) void {
+    if ((old != null) == (value != null)) return;
+    if (name == .disabled) {
         resetAfterDisabledChange(option);
         return;
     }
-    if (!std.mem.eql(u8, name, "selected")) return;
     // The hook runs after the attribute write. A stored bit preserves the
     // old selection, otherwise the previous attribute gives it.
     const previous = if (StateMap.get(option)) |state| state.* else InternalState{ .selectedness = old != null };
@@ -449,8 +451,8 @@ fn resetAfterDisabledChange(node: *runtime.Instance) void {
     if (setSelectednessForList(select, options.items) catch return) selected_content.updateAll(select) catch {};
 }
 
-fn optgroupAttributeChanged(group: *runtime.Instance, name: []const u8, old: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace == null and std.mem.eql(u8, name, "disabled") and (old != null) != (value != null)) resetAfterDisabledChange(group);
+fn optgroupAttributeChanged(group: *runtime.Instance, _: controls.OptGroupAttribute, old: ?[]const u8, value: ?[]const u8) void {
+    if ((old != null) != (value != null)) resetAfterDisabledChange(group);
 }
 
 fn parsedSize(value: ?[]const u8, multiple: bool) u32 {
@@ -460,10 +462,8 @@ fn parsedSize(value: ?[]const u8, multiple: bool) u32 {
     return if (parsed == 0) fallback else parsed;
 }
 
-fn selectAttributeChanged(select: *runtime.Instance, name: []const u8, old: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null) return;
-    const multiple_change = std.mem.eql(u8, name, "multiple");
-    if (!multiple_change and !std.mem.eql(u8, name, "size")) return;
+fn selectAttributeChanged(select: *runtime.Instance, name: controls.SelectAttribute, old: ?[]const u8, value: ?[]const u8) void {
+    const multiple_change = name == .multiple;
     if (multiple_change and (old != null) == (value != null)) return;
     var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
     defer options.deinit(select.ctx.allocator);
@@ -653,16 +653,16 @@ fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     return true;
 }
 
-/// Whether any option was in `node`'s subtree.
-fn movedOptions(node: *dom.NodeBase, root: *dom.NodeBase, old_parent: *dom.NodeBase) bool {
+/// Whether any option was in `root`'s subtree, which moved from `old_parent`.
+/// One loop over the tree's links, with no frame a level: a tree is as deep as
+/// a page's script makes it (GitHub #796).
+fn movedOptions(root: *dom.NodeBase, old_parent: *dom.NodeBase) bool {
     var any = false;
-    if (optionInstance(node)) |option| {
+    var at: ?*dom.NodeBase = root;
+    while (at) |node| : (at = dom.refcount.nextInTree(root, node)) {
+        const option = optionInstance(node) orelse continue;
         changedOwner(option, ownerBeforeChange(option, root, old_parent));
         any = true;
-    }
-    var children = node.children();
-    while (children.next()) |child| {
-        if (movedOptions(child, root, old_parent)) any = true;
     }
     return any;
 }
@@ -670,7 +670,7 @@ fn movedOptions(node: *dom.NodeBase, root: *dom.NodeBase, old_parent: *dom.NodeB
 fn movingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     // Only the root receives the old parent. Walk its own subtree once;
     // descendant callbacks carry null and must not reset the same select again.
-    return movedOptions(node, node, old_parent orelse return false);
+    return movedOptions(node, old_parent orelse return false);
 }
 
 /// Read-only diagnostic for native tests, never a production write-path
@@ -720,25 +720,26 @@ fn isOpaqueScript(element: *runtime.Instance) bool {
 ///
 /// The descendant text content, skipping opaque script subtrees. Comments and
 /// processing instructions contribute nothing, which falls out of only
-/// collecting Text and CDATA nodes.
+/// collecting Text and CDATA nodes. One loop over the tree's links, with no
+/// frame a level: an option is as deep as a page's script makes it (GitHub
+/// #796).
 fn collectHtmlAwareText(
-    node: *runtime.Instance,
+    option: *runtime.Instance,
     allocator: std.mem.Allocator,
     out: *std.ArrayListUnmanaged(u8),
 ) !void {
-    var child = interfaces.Node.get_firstChild(node) catch null;
-    while (child) |c| {
-        const node_type = interfaces.Node.get_nodeType(c) catch 0;
+    const nextInTree = @import("html").form_associated.nextInTree;
+    var at = nextInTree(option, option, false);
+    while (at) |node| {
+        const node_type = interfaces.Node.get_nodeType(node) catch 0;
         if (node_type == interfaces.Node.get_TEXT_NODE() or
             node_type == interfaces.Node.get_CDATA_SECTION_NODE())
         {
-            if (@import("dom").character_data.dataOf(c)) |data| {
+            if (@import("dom").character_data.dataOf(node)) |data| {
                 try out.appendSlice(allocator, data);
             }
-        } else if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            if (!isOpaqueScript(c)) try collectHtmlAwareText(c, allocator, out);
         }
-        child = interfaces.Node.get_nextSibling(c) catch null;
+        at = nextInTree(node, option, node_type == interfaces.Node.get_ELEMENT_NODE() and isOpaqueScript(node));
     }
 }
 
