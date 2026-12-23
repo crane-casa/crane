@@ -6175,6 +6175,8 @@ pub fn build(b: *std.Build) void {
                         .{ .name = "poisoning", .module = poisoning_module },
                         // ab.zig's clock and checks (tools/window_common.zig).
                         .{ .name = "window_common", .module = b.createModule(.{ .root_source_file = b.path("tools/window_common.zig"), .target = target, .optimize = optimize }) },
+                        // wpt_server.zig's port that refuses.
+                        .{ .name = "loopback_listener", .module = b.createModule(.{ .root_source_file = b.path("tests/support/loopback_listener.zig"), .target = target, .optimize = optimize }) },
                         // A test's work claim, in instructions (runner_allocator.zig).
                         .{ .name = "instruction_count", .module = b.createModule(.{
                             .root_source_file = b.path("tests/support/instruction_count.zig"),
