@@ -45,3 +45,12 @@ test "no embedder answers a document's scripts: the testdriver vendor file is fe
     // looked like no shipped browser's (GH #283).
     try std.testing.expect(!@hasDecl(html, "embedder_scripts"));
 }
+
+test "no parser takes a script loader: an external script is fetched, whichever parser prepares it" {
+    // The parsers' own option outlived the runner's loader, with no caller but tests of how long it was held (GH #298).
+    try std.testing.expect(!@hasField(html.scripted_parser.ParseOptions, "script_loader"));
+    try std.testing.expect(!@hasField(html.xml_document_parser.Options, "script_loader"));
+    try std.testing.expect(!@hasField(html.parser_script_execution.ParserScriptContext, "script_loader_fn"));
+    try std.testing.expect(!@hasDecl(html.script_execution, "ParserScriptLoader"));
+    try std.testing.expect(!@hasDecl(html, "external_script_loader"));
+}

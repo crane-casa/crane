@@ -55,6 +55,7 @@ pub fn settle(realm: runtime.Context, computation: anyerror!Result) !runtime.JSV
     errdefer result.deinit(realm.allocator);
     var capability = try engine.createPromise(realm);
     errdefer engine.releasePromiseCapability(&capability);
+    engine.promiseAnswerComes(&capability);
     const promise = try engine.retainValue(realm, capability.promiseValue().?);
     errdefer promise.release();
     const task = try realm.allocator.create(Task);
@@ -89,6 +90,7 @@ pub fn submit(realm: runtime.Context, input: anytype, settles: Settles) !runtime
     errdefer job.destroy(job.data, realm.allocator);
     var capability = try engine.createPromise(realm);
     errdefer engine.releasePromiseCapability(&capability);
+    engine.promiseAnswerComes(&capability);
     const promise = try engine.retainValue(realm, capability.promiseValue().?);
     errdefer promise.release();
     const task = try realm.allocator.create(Task);
@@ -141,24 +143,14 @@ const Task = struct {
     job: ?Job = null,
 
     fn queue(self: *Task, callback: *const fn (?*anyopaque) void) void {
-        // The realm's event loop - a window's, or a worker's own (every worker
-        // runs its own loop on its own thread), whose end drops the task
-        // through `Task.drop`. WebCrypto's "queue a global task on the crypto
-        // task source given realm's global object" would name the Window, so
-        // a removed frame's task would be dropped - but Chrome 157, Safari
-        // 27.0 and Firefox 161 all resolve a removed frame's digest() (lane
-        // queuetask1's probe, 2026-12-04; golden rule 2, the browsers agree,
-        // no newer spec), so this task stays document-less. Crane still does
-        // not settle it: a removed frame's realm ends at its removal, and
-        // `compute` finishes unsettled once the realm has no engine - a
-        // realm-lifetime gap, queue item 203.
-        if (self.realm.getOptionalEventLoop()) |loop| {
-            loop.queueTask(.{ .callback = callback, .context = self, .drop = Task.drop, .source = .crypto });
-            return;
-        }
-        // A bare realm with no event loop (a unit test's) must still settle,
-        // as FileReader does.
-        callback(self);
+        // WebCrypto's "queue a global task on the crypto task source given
+        // realm's global object", in an answer's form: Chrome 160, Firefox
+        // 162 and Safari 27.3 all settle a removed frame's digest(), encrypt()
+        // and deriveBits() (GitHub #156), where the global task would be
+        // dropped with the frame's document. The work itself is part of it:
+        // it asks nothing of the frame. A bare realm with no event loop (a
+        // unit test's) must still settle, as FileReader does.
+        runtime.global_tasks.queueAnswer(self.realm, .crypto, callback, self, Task.drop) catch callback(self);
     }
 
     /// `Settles.in_the_call`: the native work and the realm's steps now, on
@@ -193,7 +185,7 @@ const Task = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Task = @ptrCast(@alignCast(data.?));
-        if (self.realm.hasEngine()) engine.runTaskInRealm(self.realm, realmSteps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.realm, realmSteps, self);
         if (self.job != null) self.queue(Task.compute) else self.finish();
     }
 
