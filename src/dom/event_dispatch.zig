@@ -762,6 +762,8 @@ pub const EventState = struct {
     /// event wraps it, and the end of dispatch (`endDispatch`) draws the edge
     /// then.
     pub fn keepTarget(self: *EventState, event: *runtime.Instance) void {
+        // Dispatched where it was before: the edge it has is this one.
+        if (self.traced_target) |kept| if (kept == self.target and self.target_generation == runtime.SlabAllocator.generationOf(kept)) return;
         self.target_hold.set(self.target);
         self.target_generation = if (self.target) |t| runtime.SlabAllocator.generationOf(t) else 0;
         const by_edge = if (self.target_hold.keepsForScript()) null else self.target;
@@ -963,7 +965,8 @@ pub const EventState = struct {
             self.touch_target_list.clear();
         }
         self.keepTarget(event);
-        self.keepRelatedTarget(event);
+        // None now and none kept: most events.
+        if (self.related_target != null or self.related_keep != null) self.keepRelatedTarget(event);
         self.clearPath();
     }
 
@@ -1001,6 +1004,12 @@ pub fn install(impl: Implementation) void {
 pub fn of(event: *runtime.Instance) ?*EventState {
     const impl = implementation.get() orelse return null;
     return impl.state(event);
+}
+
+/// `of`, for the binding's direct member, which has the event's State already.
+pub inline fn ofState(event: *const interfaces.Event.State) ?*EventState {
+    const impl = implementation.get() orelse return null;
+    return @constCast(impl.of_state(event));
 }
 
 /// The relatedTarget (DOM 2.2) of the event whose State `event` is: what MouseEvent's and FocusEvent's attribute gives.
