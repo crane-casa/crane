@@ -148,12 +148,11 @@ pub const InternalState = struct {
         return if (self.observing) |observing| observing.isOneRegistration() else true;
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
         const self: *InternalState = &state._embedded;
         if (self.observing) |observing| {
-            const observer: *runtime.Instance = @ptrCast(@alignCast(handles.mutationObserverToAnyopaque(observing.first.registered.observer).?));
             leaveFirst(observing);
-            endObserving(observer, self);
+            endObserving(instance, self);
         }
         self.callback.release();
         self.callback = no_callback;
