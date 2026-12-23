@@ -528,24 +528,37 @@ pub fn isAsConstructed(node: *const NodeBase) bool {
     return node.rare.loneDefinition() != null and !name.is_static;
 }
 
+/// Whether `node` is a fragment as `createDocumentFragment` leaves it: nothing of it is anywhere but in its State, as `isAsMade` says it of
+/// an element.
+pub fn isNewFragment(node: *const NodeBase) bool {
+    const plain = plainOfNew(node, 0) orelse return false;
+    return plain.content == .fragment and node.rare.isEmpty();
+}
+
 /// The name of `node` when it is a new element, whose flags are its type's but for `apart`, and has nothing beside its rare data.
 fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName {
-    const instance = node.registeredInstance() orelse return null;
-    const plain = Plain.of(instance) orelse return null;
+    const plain = plainOfNew(node, apart) orelse return null;
     const fields = switch (plain.content) {
         .element => |fields| fields,
         .text, .fragment, .shadow_root => return null,
     };
+    const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
+    return if (style.* == null and data.attrs == null) data.name else null;
+}
+
+/// How `node` is freed when it is the root of a detached tree of its own that its creator alone holds, its flags its type's but for
+/// `apart`: it was given no wrapper, no child and no listener, and is in nobody's hand.
+fn plainOfNew(node: *const NodeBase, apart: u64) ?*const Plain {
+    const instance = node.registeredInstance() orelse return null;
+    const plain = Plain.of(instance) orelse return null;
     const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
     const flags = flagsOf(node);
     const own_flags: u64 = comptime @bitCast(Flags{ .rc_flags = 0xff });
     if (flags & flags_mask & ~own_flags != plain.flags ^ apart or @as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made))) return null;
     if (node.traces_held.values or node.traces_held.waits or node.is_connected or plain.keepsObject(node)) return null;
     if (countsOf(node) != lone_counts or node.firstChild() != null) return null;
-    if (SlabAllocator.lifecycleBitsOf(instance) != 0 or !node.wrapper.isEmpty()) return null;
-    const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
-    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-    return if (style.* == null and data.attrs == null) data.name else null;
+    return if (SlabAllocator.lifecycleBitsOf(instance) == 0 and node.wrapper.isEmpty()) plain else null;
 }
 
 /// How `node`, whose Instance is `instance`, below the root of a tree, is freed when nothing was ever added to it: when it
