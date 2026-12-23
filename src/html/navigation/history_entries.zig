@@ -24,6 +24,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const joint = @import("joint_history.zig");
 const Allocator = std.mem.Allocator;
 const Entry = joint.Entry;
@@ -473,13 +474,14 @@ pub const HistoryEntries = struct {
     pub fn handOver(self: *HistoryEntries, from: u64, to: u64) void {
         var given = self.navigables.fetchSwapRemove(from).?.value;
         const own = self.navigables.getPtr(to).?;
-        std.debug.assert(given.pending.items.len == 0 and own.listed.items.len == 0);
+        invariant.assert(given.pending.items.len == 0 and own.listed.items.len == 0, @src());
         for (given.listed.items) |entry| entry.navigable = to;
         self.visit(given.listed.items.len);
         std.mem.swap(std.ArrayListUnmanaged(*Entry), &own.listed, &given.listed);
         given.deinit(self.allocator);
         self.touch(to);
         if (self.nested.fetchSwapRemove(from)) |kept| {
+            self.unnest(to);
             kept.value.navigable = to;
             self.nested.putAssumeCapacity(to, kept.value);
         }
@@ -562,8 +564,10 @@ pub const HistoryEntries = struct {
         return of.nested.items;
     }
 
-    /// `record` is one of its document state's nested histories from now on.
-    /// Owned here; out of memory it is the caller's still.
+    /// `record` is one of its document state's nested histories from now on. It
+    /// is its navigable's only one: one that is left of entries that went with a
+    /// cleared forward history goes. Owned here; out of memory it is the
+    /// caller's still.
     pub fn nest(self: *HistoryEntries, record: NestedHistory) !void {
         const allocator = self.allocator;
         try self.nested.ensureUnusedCapacity(allocator, 1);
@@ -578,13 +582,14 @@ pub const HistoryEntries = struct {
             return err;
         };
         made.* = record;
+        self.unnest(record.navigable);
         self.nested.putAssumeCapacityNoClobber(record.navigable, made);
-        if (slot.value_ptr.entries.first == null) self.unlisted.putAssumeCapacity(record.document_state, {});
+        if (self.states.getPtr(record.document_state).?.entries.first == null) self.unlisted.putAssumeCapacity(record.document_state, {});
         if (!self.navigables.contains(record.navigable)) self.bare.putAssumeCapacity(record.navigable, {});
     }
 
-    /// The nested history of `navigable` goes. Its entries are the caller's to
-    /// remove.
+    /// The nested history of `navigable`, if it has one, goes. Its entries are
+    /// the caller's to remove.
     pub fn unnest(self: *HistoryEntries, navigable: u64) void {
         const record = (self.nested.fetchSwapRemove(navigable) orelse return).value;
         const state = record.document_state;

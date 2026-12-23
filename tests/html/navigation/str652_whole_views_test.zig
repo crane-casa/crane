@@ -47,7 +47,8 @@ const Whole = struct {
     /// Every view but the held ones, from every entry of `h`: the history the
     /// documents read is the one that the pending entries will make once they
     /// are listed, each push a step on with the forward history cleared, each
-    /// replace in place of its entry.
+    /// replace in place of its entry. A navigable that has no entry in that one
+    /// reads its length, and no entries.
     fn write(self: *Whole, h: *JointHistory) !void {
         const allocator = testing.allocator;
         var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -87,10 +88,6 @@ const Whole = struct {
             if (h.held.contains(navigable) and self.views.contains(navigable)) continue;
             var own: std.ArrayListUnmanaged(Placed) = .empty;
             for (entries.items, at) |entry, step| if (entry.navigable == navigable) if (step) |s| try own.append(arena, .{ .step = s, .entry = entry });
-            if (own.items.len == 0) {
-                self.drop(navigable);
-                continue;
-            }
             std.mem.sort(Placed, own.items, {}, Placed.before);
             const slot = try self.views.getOrPut(allocator, navigable);
             if (!slot.found_existing) slot.value_ptr.* = .{};
@@ -378,5 +375,31 @@ test "a view is what one written whole after each change is, through navigations
             try walk.change();
             try walk.whole.check(&walk.h);
         }
+    }
+}
+
+test "a frame that lost its entries with a cleared forward history, and has a first one again, has one nested history" {
+    var h = JointHistory.init(testing.allocator);
+    defer h.deinit();
+    const frame: u64 = 2;
+    try h.addInitialEntry(top, "http://x.test/", null, "http://x.test");
+    const beginning = h.listedCurrentEntry(top).?;
+    const first = beginning.document_state;
+    try h.commitDocument(top, "http://x.test/next", null, "http://x.test", .push);
+    const next = h.listedCurrentEntry(top).?.document_state;
+    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://x.test", .{ .name = "one" });
+    try testing.expectEqual(@as(usize, 1), h.entries.nestedIn(next).len);
+    // The entries of the frame's document go, and the frame's with them.
+    h.setCurrentStep(beginning.step);
+    h.clearForward();
+    try testing.expect(!h.hasNavigable(frame));
+    // Twice over: from one document state to another, and in one.
+    for ([_][]const u8{ "two", "three" }) |name| {
+        for (h.entries.listedOf(frame)) |entry| h.entries.remove(entry);
+        try h.addChildInitialEntry(frame, top, "about:blank", null, "http://x.test", .{ .name = name });
+        try testing.expectEqual(@as(usize, 0), h.entries.nestedIn(next).len);
+        try testing.expectEqual(@as(usize, 1), h.entries.nestedIn(first).len);
+        try testing.expectEqualStrings(name, h.entries.nestedOf(frame).?.name);
+        try testing.expectEqual(first, h.entries.nestedOf(frame).?.document_state);
     }
 }

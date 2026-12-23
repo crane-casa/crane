@@ -97,14 +97,17 @@ test "a frame's first navigation costs the history as much with 1,000 entries be
 }
 
 /// How many entries, and nested histories, one frame's coming has the history
-/// look at one after another: all but those that it finds in a map.
+/// look at one after another: all but those that it finds in a map. It is the
+/// page's second: with the first, the tab's own list for the navigation API is
+/// written, once for as long as the tab's own entries stay as they are.
 fn visitsOf(count: usize, behind: Behind) !u64 {
     var h = JointHistory.init(testing.allocator);
     defer h.deinit();
     try tabWith(&h, count, behind);
-    var document: u8 = 0;
+    var documents: [2]u8 = undefined;
+    try frameComes(&h, 100_000, 0, &documents[0]);
     const before = h.entries.visits;
-    try frameComes(&h, 100_000, 0, &document);
+    try frameComes(&h, 100_001, 1, &documents[1]);
     return h.entries.visits - before;
 }
 
