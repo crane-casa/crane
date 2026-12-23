@@ -28,6 +28,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const sched = @import("scheduler.zig");
+const report = @import("report.zig");
 
 pub const Options = struct {
     /// Runs of the whole selection in one process.
@@ -45,6 +46,8 @@ pub const Outcome = struct {
     batched_ok: u32 = 0,
     alone_runs: u32 = 0,
     alone_ok: u32 = 0,
+    /// What the fastest of the runs took: the others waited for the host.
+    fastest_ns: u64 = std.math.maxInt(u64),
     /// The first run that was not a pass: its phase, its number (from 1)
     /// and status; `output` is what it printed.
     first_bad: ?struct { phase: Phase, run: u32, status: sched.Status } = null,
@@ -178,6 +181,7 @@ pub const Verify = struct {
         defer v.lock.unlock(v.io);
         const o = &v.outcomes[position];
         const ok = res.status.ok();
+        if (res.status != .launcher_error) o.fastest_ns = @min(o.fastest_ns, res.ns);
         switch (phase) {
             .batched => {
                 o.batched_runs += 1;
@@ -202,7 +206,7 @@ pub const Verify = struct {
 
     /// One line per test: "VERIFY PASS|FAIL <name>: batched a/b in one
     /// process, alone c/d", then for a failure its first bad run and the
-    /// tail of what it printed.
+    /// tail of what it printed. After them the slow tests.
     pub fn writeReport(v: *const Verify, w: *Io.Writer, names: []const []const u8) Io.Writer.Error!void {
         for (v.tests, v.outcomes) |t, o| {
             try w.print("VERIFY {s} {s}: batched {d}/{d} in one process, alone {d}/{d}\n", .{
@@ -223,6 +227,9 @@ pub const Verify = struct {
                 }
             }
         }
+        var slowest: report.Slowest = .{};
+        for (v.tests, v.outcomes) |t, o| if (o.fastest_ns != std.math.maxInt(u64)) slowest.add(t, o.fastest_ns);
+        try slowest.write(w, names);
     }
 };
 
