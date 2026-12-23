@@ -337,5 +337,7 @@ test {
     _ = @import("string_caches.zig");
     // Which named getters' answers are whole (GitHub #621): a rule.
     _ = @import("named_members.zig");
+    // Where an interface is in a realm's table (GitHub #865): arithmetic only.
+    _ = @import("prepared_table.zig");
     _ = @import("iterator_objects.zig");
 }

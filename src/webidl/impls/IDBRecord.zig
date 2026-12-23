@@ -97,7 +97,7 @@ fn readPrimaryKey(instance: *runtime.Instance) !runtime.JSValue {
 fn readValue(instance: *runtime.Instance) !runtime.JSValue {
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.record.value" })) |value| return value.take();
-    const value = try engine.structuredDeserialize(instance.ctx, (try snapshotFor(instance)).value);
+    const value = try dom.indexeddb_values.read(instance.ctx, (try snapshotFor(instance)).value);
     errdefer value.release();
     try engine.traceValueChecked(instance, value.value, .{ .name = "idb.record.value" });
     return value.take();

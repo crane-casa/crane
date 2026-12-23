@@ -252,7 +252,7 @@ pub const entries = [_]Entry{
     // The nodes and the words of what a page observes and walks.
     of("MutationRecord", &.{ "type", "target" }) ++
     of("TreeWalker", &.{ "root", "currentNode", "parentNode", "firstChild", "lastChild", "previousSibling", "nextSibling", "previousNode", "nextNode" }) ++
-    of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode" }) ++
+    of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
     // What a page asks of its window, its document, its history and its clock.
     of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio" }) ++
     of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus" }) ++

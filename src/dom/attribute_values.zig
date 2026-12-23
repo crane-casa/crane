@@ -329,8 +329,9 @@ const Place = extern struct {
     }
 };
 
-/// The half of `hashOf` the table keeps.
-inline fn halfOf(hash: u64) u32 {
+/// The half of `hashOf` the table keeps, by which a table that finds a value by its text chooses its place (this one, and
+/// dom.tree_ordered_map's).
+pub inline fn halfOf(hash: u64) u32 {
     return @truncate(hash);
 }
 

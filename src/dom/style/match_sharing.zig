@@ -304,7 +304,7 @@ pub const Memo = struct {
             @memset(self.dynamic_names, .{});
         }
         if (self.table.len == 0) try self.grow(allocator, 128);
-        var h: u64 = (@as(u64, parent) +% @intFromPtr(view.name)) *% 0x9e3779b97f4a7c15;
+        var h: u64 = (@as(u64, parent) << 32 | view.name.number) *% 0x9e3779b97f4a7c15;
         for (entries, 0..) |entry, index| {
             var kept: u32 = std.math.maxInt(u32);
             if (self.keptValue(mentions, tables, entry, quirks)) |value| {

@@ -12,6 +12,10 @@ pub const Counts = struct {
     ranges: u64 = 0,
     /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
     children_steps: u64 = 0,
+    /// Attribute selectors whose names and value a query readied for its matcher (selector_matching.zig AttributeOperands).
+    operands: u64 = 0,
+    /// Values serialized for an IndexedDB record: put()'s, add()'s and a cursor's update()'s.
+    values_serialized: u64 = 0,
     /// Attributes that a property or an algorithm of Crane's own set or removed the direct way (element_attributes.zig).
     quiet_attributes: u64 = 0,
     /// Clones that nobody is told of and that read their documents, and had not what they need from the last one (node_copy.zig
