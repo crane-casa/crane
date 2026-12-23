@@ -26,7 +26,8 @@
 //!   once and left both objects changed, so neither went in a scavenge: every attachShadow paid for it, a parser's too,
 //!   whose shadow roots no script may ever read;
 //! - nor has a node with the two live lists of its own children, `childNodes` and `children`: the first read of either
-//!   kept the node, and so its whole tree, until a full collection.
+//!   kept the node, and so its whole tree, until a full collection. A fragment's and a shadow root's `children` as an
+//!   element's (lane parse2, GitHub #139).
 //!
 //! Each test makes its own agent (tests/v8 shares one process).
 
@@ -369,6 +370,32 @@ test "an element whose lists of children script read goes in a scavenge once scr
     try testing.expect(runtime.SlabAllocator.generationOf(last) != generation);
 }
 
+test "a fragment and a shadow root whose children script read go in a scavenge once script dropped them, with the list and the tree" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    const page = try Page.open(&queue);
+    defer page.close();
+    try page.run(
+        \\globalThis.h = new Document().implementation.createHTMLDocument('wr7');
+        \\globalThis.fragments = Array.from({ length: 100 }, () => { const f = h.createDocumentFragment(); f.append(h.createElement('b'), 't'); return f; });
+        \\globalThis.roots = Array.from({ length: 100 }, () => { const r = h.createElement('div').attachShadow({ mode: 'open' }); r.append(h.createElement('b'), 't'); return r; });
+        \\globalThis.read = list => { for (const e of list) if (e.children.length !== 1 || e.children !== e.children) throw new Error('children'); };
+        \\read(fragments); read(roots);
+    );
+    inline for (.{ "fragments", "roots" }) |kind| {
+        const last = try page.instance(kind ++ "[99]");
+        const generation = runtime.SlabAllocator.generationOf(last);
+        const before = page.dropped();
+        try page.run("globalThis." ++ kind ++ " = null;");
+        try page.minorGC(4);
+        const gone = page.dropped() - before;
+        if (gone < 100) std.debug.print("{s}: {d} of 100 went in a scavenge\n", .{ kind, gone });
+        try testing.expect(gone >= 100);
+        // The list holds its node: it is freed, so the list is.
+        try testing.expect(runtime.SlabAllocator.generationOf(last) != generation);
+    }
+}
+
 test "a node's lists of children keep what script put on them, whoever reaches the node, and a list script holds keeps its node" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
@@ -382,12 +409,18 @@ test "a node's lists of children keep what script put on them, whoever reaches t
         \\  root.firstChild.childNodes.mark = 'nodes'; root.firstChild.children.mark = 'elements'; h.body.children.mark = 'in the document';
         \\  // And here nothing but a list.
         \\  const lone = h.createElement('div'); lone.mark = 'node'; lone.append('t'); globalThis.list = lone.childNodes;
+        \\  // A document, and a fragment and a shadow root of whose tree script holds a node.
+        \\  h.children.mark = 'of the document';
+        \\  const fragment = h.createDocumentFragment(), host = h.createElement('div').attachShadow({ mode: 'open' });
+        \\  globalThis.leaf = fragment.appendChild(h.createElement('b')); fragment.children.mark = 'of the fragment';
+        \\  globalThis.shaded = host.appendChild(h.createElement('b')); host.children.mark = 'of the shadow root';
         \\})();
         \\// Lists nobody changed: another is made when it is asked for, and says the same.
         \\globalThis.count = () => root.lastChild.childNodes.length + root.childNodes.length + root.children.length;
         \\if (count() !== 4) throw new Error('count');
     );
-    const kept = "root.firstChild.childNodes.mark === 'nodes' && root.firstChild.children.mark === 'elements' && h.body.children.mark === 'in the document' && list[0].parentNode.mark === 'node' && count() === 4 && root.childNodes === root.childNodes";
+    const kept = "root.firstChild.childNodes.mark === 'nodes' && root.firstChild.children.mark === 'elements' && h.body.children.mark === 'in the document' && list[0].parentNode.mark === 'node' && count() === 4 && root.childNodes === root.childNodes" ++
+        " && h.children.mark === 'of the document' && leaf.parentNode.children.mark === 'of the fragment' && shaded.parentNode.children.mark === 'of the shadow root'";
     for (0..2) |_| {
         try page.minorGC(4);
         try page.expectHolds(kept);
