@@ -422,7 +422,7 @@ inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi
     return switch (Takes) {
         *dom.CallText => string_caches.textArgument(isolate, info, index) orelse error.AskGeneric,
         *NodeBase => nodeToWrite(isolate, info, index),
-        ?u32 => optionalNumber(isolate, info, index),
+        dom.traversal.WhatToShow => if (try optionalNumber(isolate, info, index)) |given| @fromBackingInt(given) else .all,
         // Left out, or null or undefined in its place.
         dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
         else => @compileError("a maker takes no " ++ @typeName(Takes)),

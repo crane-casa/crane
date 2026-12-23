@@ -119,14 +119,13 @@ pub const InternalState = struct {
             runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "around", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection" });
         }
         const self: *const InternalState = &state._embedded;
-        return NodeMemberHold.endPlainly(&.{ &self.start_hold, &self.end_hold });
+        return self.start_hold.bothEndPlainly(&self.end_hold);
     }
 
     pub fn letGo(state: anytype) void {
         const self: *InternalState = &state._embedded;
         self.leaveDocument();
-        self.start_hold.letGo();
-        self.end_hold.letGo();
+        self.start_hold.letBothGo(&self.end_hold);
     }
 
     /// Leave the document's live-range list, which mutation.zig walks on
@@ -137,7 +136,7 @@ pub const InternalState = struct {
     fn leaveDocument(self: *InternalState) void {
         const document = self.owner_document orelse return;
         self.owner_document = null;
-        if (self.owner_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.owner_generation) document_internals.unregisterRange(document, &self.link);
+        if (self.owner_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.owner_generation) document_internals.LiveObjects.leave(&self.link);
     }
 
     /// VTable.trace_held_nodes: what the range's wrapper keeps, its two
@@ -192,7 +191,7 @@ noinline fn countAround(internal: *InternalState) void {
 pub fn installHooks() void {
     range_boundaries.install(&boundariesOf);
     range_boundaries.installLiveRange(.{
-        .collapse = &collapseLive,
+        .start = &startLive,
         .update_owner_document = &updateOwnerDocument,
         .points = &livePoints,
         .set_start = &setStartBoundary,
@@ -290,36 +289,22 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     const document = currentDocument(instance.ctx) orelse return error.InvalidStateError;
 
     // Set this's start and end to (document, 0), and make it live.
-    try collapseLive(instance, document, 0);
+    try startLive(instance, baseOf(document), 0);
 }
 
-/// Set `range`'s start and end to (node, offset) and make it a live range of
-/// node's node document. `dom.range_boundaries.collapseLive` is how Document's
-/// createRange() reaches this; the constructor uses it directly.
-fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
-    const internal = getInternal(range) orelse return error.InvalidStateError;
-    if (internal.owner_document == null and internal.start_container == null) return startLive(internal, range, node, offset);
-    const before = selectedBoundaries(internal);
-    defer notifySelection(range, internal, before);
-    defer keepContainers(range, internal);
-    internal.start_container = node;
-    internal.start_offset = offset;
-    internal.end_container = node;
-    internal.end_offset = offset;
-    // A live range is registered with its node document so mutations move it.
-    try joinDocument(internal, range, documentOf(node) orelse return);
-}
-
-/// `collapseLive` of a range that has just been made: it has no boundary point, no document and no selection.
-fn startLive(internal: *InternalState, range: *runtime.Instance, container: *runtime.Instance, offset: u32) anyerror!void {
-    const node = dom.instance_bridge.getNodeBase(@ptrCast(container)) orelse return error.InvalidStateError;
-    if (documentOf(container)) |document| try joinDocument(internal, range, document);
+/// Set the start and end of `range`, which has just been made and has no boundary point, no document and no selection, to
+/// (node, offset), and make it a live range of node's node document: that lists it, so that mutations move it.
+/// `dom.range_boundaries.startLive` is how Document's createRange() reaches this; the constructor uses it directly.
+fn startLive(range: *runtime.Instance, node: *NodeBase, offset: u32) anyerror!void {
+    const internal = Own.get(range) orelse return error.InvalidStateError;
+    invariant.assert(internal.owner_document == null and internal.start_container == null, @src());
+    const container = node.registeredInstance() orelse return error.InvalidStateError;
+    if (node.getNodeDocument()) |document| if (document.registeredInstance()) |listed_by| try joinDocument(internal, range, listed_by);
     internal.start_container = container;
     internal.start_offset = offset;
     internal.end_container = container;
     internal.end_offset = offset;
-    internal.start_hold.takeNode(range, node, start_slot);
-    internal.end_hold.takeNode(range, node, end_slot);
+    internal.start_hold.takeBoth(&internal.end_hold, range, node, start_slot, end_slot);
     range_boundaries.noteContainer(container);
 }
 
@@ -531,36 +516,54 @@ fn place(internal: *InternalState, start: Point, end: Point) error{AskGeneric}!v
     if (internal.selection != null) return error.AskGeneric;
     const from = internal.start_hold.treeNode() orelse return error.AskGeneric;
     const to = internal.end_hold.treeNode() orelse return error.AskGeneric;
-    const start_node = start.node.registeredInstance() orelse return error.AskGeneric;
-    const end_node = end.node.registeredInstance() orelse return error.AskGeneric;
-    if (from != start.node) {
-        const owner = internal.owner_document orelse return error.AskGeneric;
-        if (documentOf(start_node) != owner or runtime.SlabAllocator.generationOf(owner) != internal.owner_generation) return error.AskGeneric;
-    }
-    var ending: [2]*const NodeMemberHold = undefined;
-    var ends: usize = 0;
-    if (from != start.node) {
-        ending[ends] = &internal.start_hold;
-        ends += 1;
-    }
-    if (to != end.node) {
-        ending[ends] = &internal.end_hold;
-        ends += 1;
-    }
-    if (!NodeMemberHold.endPlainly(ending[0..ends])) return error.AskGeneric;
-    if (from != start.node) {
-        invariant.assert(internal.start_hold.moveTo(start.node), @src());
-        internal.start_container = start_node;
-        range_boundaries.noteContainer(start_node);
-    }
-    if (to != end.node) {
-        invariant.assert(internal.end_hold.moveTo(end.node), @src());
-        internal.end_container = end_node;
-        range_boundaries.noteContainer(end_node);
+    if (from != start.node or to != end.node) {
+        if (from != start.node and !staysListed(internal, from, start.node)) return error.AskGeneric;
+        if (start.node == end.node and from == to) {
+            // One node before and after: what selects a node, or all that is in one, and what goes to a point.
+            if (!internal.start_hold.moveBothTo(&internal.end_hold, start.node)) return error.AskGeneric;
+            const container = internal.start_hold.hold.node.?;
+            internal.start_container = container;
+            internal.end_container = container;
+            range_boundaries.noteContainer(container);
+        } else try placeEach(internal, if (from != start.node) start.node else null, if (to != end.node) end.node else null);
     }
     internal.start_offset = start.offset;
     internal.end_offset = end.offset;
     internal.around = null;
+}
+
+/// The nodes of `place`, each that is not the one it is.
+noinline fn placeEach(internal: *InternalState, start: ?*NodeBase, end: ?*NodeBase) error{AskGeneric}!void {
+    var ending: [2]*const NodeMemberHold = undefined;
+    var ends: usize = 0;
+    for ([_]?*NodeBase{ start, end }, [_]*const NodeMemberHold{ &internal.start_hold, &internal.end_hold }) |next, hold| {
+        if ((next orelse continue).registeredInstance() == null) return error.AskGeneric;
+        ending[ends] = hold;
+        ends += 1;
+    }
+    if (!NodeMemberHold.endPlainly(ending[0..ends])) return error.AskGeneric;
+    if (start) |node| {
+        invariant.assert(internal.start_hold.moveTo(node), @src());
+        internal.start_container = internal.start_hold.hold.node;
+        range_boundaries.noteContainer(internal.start_container.?);
+    }
+    if (end) |node| {
+        invariant.assert(internal.end_hold.moveTo(node), @src());
+        internal.end_container = internal.end_hold.hold.node;
+        range_boundaries.noteContainer(internal.end_container.?);
+    }
+}
+
+/// Whether a range that starts in `from` stays on the list of the document it is on when it starts in `node`: that is the node
+/// document of where it starts, which adoption keeps so (`updateOwnerDocument`).
+inline fn staysListed(internal: *const InternalState, from: *NodeBase, node: *NodeBase) bool {
+    const owner = internal.owner_document orelse return false;
+    if (debug_checks) {
+        invariant.assert((from.nodeDocumentUncounted() orelse return false).registeredInstance() == owner, @src());
+        invariant.assert(runtime.SlabAllocator.generationOf(owner) == internal.owner_generation, @src());
+    }
+    if (from.node_type != NodeBase.DOCUMENT_NODE and node.node_type != NodeBase.DOCUMENT_NODE) return from.documentWordEquals(node);
+    return (node.getNodeDocument() orelse return false).registeredInstance() == owner;
 }
 
 /// `setBoundary`, by `place`: what it throws, the generic callback throws.

@@ -4015,11 +4015,11 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
     // Step 1: Create a new Range
     // Use interface instead of impl (per Golden Rule #13)
     const range = try interfaces.Range.init(internal.allocator, instance.ctx);
-    errdefer interfaces.Range.deinit(range);
+    errdefer runtime.gc.releaseOwned(range);
 
     // Step 2: Set range's start and end to (this, 0), as a live range of this
     // document - the Range's own step, reached through dom.range_boundaries.
-    try range_boundaries.collapseLive(range, instance, 0);
+    try range_boundaries.startLive(range, @import("dom").node_base.ofState(instance.state), 0);
 
     // Step 3: Return range
     return range;
@@ -4030,26 +4030,32 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
 // document (dom.node_copy.newIn) where nobody is told of each new one, and else made by the member's own steps.
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
-    return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
+    const instance = document.instance();
+    const range = interfaces.Range.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
+    range_boundaries.startLive(range, @constCast(document), 0) catch {
+        runtime.gc.releaseOwned(range);
+        return error.AskGeneric;
+    };
+    return range;
 }
 
 // `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
 
-pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
     const walker = interfaces.TreeWalker.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpTreeWalker(walker, root, what_to_show orelse 0xFFFFFFFF, null) catch {
+    traversal.setUpTreeWalker(walker, root, @backingInt(what_to_show), null) catch {
         runtime.gc.releaseOwned(walker);
         return error.AskGeneric;
     };
     return walker;
 }
 
-pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
     const root_document = (root.getNodeDocument() orelse return error.AskGeneric).instance();
     const iterator = interfaces.NodeIterator.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpNodeIterator(iterator, root, what_to_show orelse 0xFFFFFFFF, null, root_document) catch {
+    traversal.setUpNodeIterator(iterator, root, @backingInt(what_to_show), null, root_document) catch {
         runtime.gc.releaseOwned(iterator);
         return error.AskGeneric;
     };

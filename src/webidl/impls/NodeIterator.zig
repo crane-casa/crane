@@ -131,15 +131,14 @@ pub const InternalState = struct {
             runtime.endKnowsFields(InternalState, &.{ "what_to_show", "pointer_before_reference", "pointer_before_candidate", "active_flag", "filter", "document", "document_generation", "link", "root_hold", "reference_hold", "candidate_hold" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.filter == null and NodeMemberHold.endPlainly(&.{ &self.root_hold, &self.reference_hold, &self.candidate_hold });
+        // (A candidate is there while a step runs.)
+        return self.filter == null and self.candidate_hold.hold.node == null and self.root_hold.bothEndPlainly(&self.reference_hold);
     }
 
     pub fn letGo(state: anytype) void {
         const self: *InternalState = &state._embedded;
         self.leaveDocument();
-        self.root_hold.letGo();
-        self.reference_hold.letGo();
-        self.candidate_hold.letGo();
+        self.root_hold.letBothGo(&self.reference_hold);
     }
 
     /// Out of its document's list, unless the document has gone.
@@ -147,7 +146,7 @@ pub const InternalState = struct {
         const document = self.document orelse return;
         self.document = null;
         if (self.document_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.document_generation)
-            document_internals.unregisterNodeIterator(document, &self.link);
+            document_internals.LiveObjects.leave(&self.link);
     }
 
     /// VTable.trace_held_nodes: what the iterator's wrapper keeps - its root,
@@ -234,8 +233,7 @@ fn setUp(
 ) anyerror!void {
     const internal = getInternal(instance);
     // Step 2: "Set iterator's root and iterator's reference to root."
-    internal.root_hold.takeNode(instance, root, root_slot);
-    internal.reference_hold.takeNode(instance, root, reference_slot);
+    internal.root_hold.takeBoth(&internal.reference_hold, instance, root, root_slot, reference_slot);
     // Step 3: "Set iterator's pointer before reference to true."
     internal.pointer_before_reference = true;
     // Step 4: "Set iterator's whatToShow to whatToShow."

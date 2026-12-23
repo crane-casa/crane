@@ -1163,6 +1163,16 @@ pub inline fn holderRef(node: *NodeBase) void {
     firstHolderRef(node);
 }
 
+/// `holderRef` as many times as one owner holds `node`: a new range starts and ends in one node.
+pub inline fn holderRefs(node: *NodeBase, comptime times: u32) void {
+    if (node.rc -% NodeBase.rc_one < std.math.maxInt(u32) - (times + 1) * NodeBase.rc_one and !node.rc_flags.destroying) {
+        refcount_audit.checkRead(node, .reference, @returnAddress());
+        node.rc +%= times * NodeBase.rc_one;
+        return;
+    }
+    for (0..times) |_| holderRef(node);
+}
+
 noinline fn firstHolderRef(node: *NodeBase) void {
     unledgeredRef(node, "a holder");
 }
@@ -1188,6 +1198,12 @@ pub inline fn isHeldBesides(node: *const NodeBase) bool {
 pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
     const held = node.rc / NodeBase.rc_one;
     return held > ends and (node.node_type != NodeBase.DOCUMENT_NODE or held - ends > refcount_teardown.ownWorkOf(@constCast(node)));
+}
+
+/// The `ends` references that `isHeldBesidesBy` answered for end: `node` has others, so nothing is freed and nothing looked at.
+pub inline fn holderDerefBesides(node: *NodeBase, ends: u32) void {
+    if (builtin.mode == .debug) invariant.assert(isHeldBesidesBy(node, ends), @src());
+    node.rc -%= ends * NodeBase.rc_one;
 }
 
 /// Whether the tree of `node` is kept by something else than a holder that lets go of `node`, as far as its parent says: the end of the

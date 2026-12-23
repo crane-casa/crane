@@ -91,13 +91,12 @@ pub const InternalState = struct {
             runtime.endKnowsFields(InternalState, &.{ "what_to_show", "active_flag", "filter", "root_hold", "current_hold" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.filter == null and NodeMemberHold.endPlainly(&.{ &self.root_hold, &self.current_hold });
+        return self.filter == null and self.root_hold.bothEndPlainly(&self.current_hold);
     }
 
     pub fn letGo(state: anytype) void {
         const self: *InternalState = &state._embedded;
-        self.root_hold.letGo();
-        self.current_hold.letGo();
+        self.root_hold.letBothGo(&self.current_hold);
     }
 
     /// VTable.trace_held_nodes: what the walker's wrapper keeps - its root,
@@ -167,8 +166,7 @@ fn setUp(
 ) anyerror!void {
     const internal = getInternal(instance);
     // Step 2: "Set walker's root and walker's current to root."
-    internal.root_hold.takeNode(instance, root, root_slot);
-    internal.current_hold.takeNode(instance, root, current_slot);
+    internal.root_hold.takeBoth(&internal.current_hold, instance, root, root_slot, current_slot);
     // Step 3: "Set walker's whatToShow to whatToShow."
     internal.what_to_show = what_to_show;
     // Step 4: "Set walker's filter to filter."

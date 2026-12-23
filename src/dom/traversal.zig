@@ -21,6 +21,10 @@ pub inline fn shows(what_to_show: u32, node: *const NodeBase) bool {
     return what_to_show >> @intCast(node.node_type - 1) & 1 != 0;
 }
 
+/// `optional unsigned long whatToShow = 0xFFFFFFFF`, as a direct member takes it. A number: an optional one was put together in memory
+/// from two words and read back as one, which the processor waits for.
+pub const WhatToShow = enum(u32) { all = 0xFFFFFFFF, _ };
+
 /// What the NodeIterator impl supplies: steps 2-5 of createNodeIterator() -
 /// root and reference set to root, pointer before reference true, whatToShow
 /// and filter - plus the document whose iterator list it is joining. The iterator

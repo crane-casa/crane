@@ -265,7 +265,7 @@ pub const NodeMemberHold = struct {
         if (!refcount.isHeldBesides(before)) return false;
         const next = node.registeredInstance() orelse return false;
         self.hold.link(next, node);
-        refcount.holderDeref(before);
+        refcount.holderDerefBesides(before, 1);
         return true;
     }
 
@@ -290,9 +290,67 @@ pub const NodeMemberHold = struct {
         return true;
     }
 
-    /// One of the holds that `endPlainly` answered for ends.
+    /// One of the holds that `endPlainly` answered for ends: something else holds the node.
     pub inline fn letGo(self: *NodeMemberHold) void {
-        self.hold.unlink();
+        const node = self.hold.node orelse return;
+        self.hold.node = null;
+        refcount.holderDerefBesides(Hold.treeNodeOf(node), 1);
+    }
+
+    // TWO HOLDS OF ONE OWNER ON ONE NODE, taken, moved, asked about and let go of at once: a new walker stands at its root and a new
+    // iterator's reference is its root, a new range starts and ends in its document, and one that selects a node, or what is in a
+    // node, starts and ends in one node before and after.
+
+    /// `takeNode` of both, for an object that has just been made.
+    pub inline fn takeBoth(self: *NodeMemberHold, other: *NodeMemberHold, owner: *runtime.Instance, node: *NodeBase, slot: engine.TracedSlot, other_slot: engine.TracedSlot) void {
+        if (keeps_node_edges) {
+            self.takeNode(owner, node, slot);
+            return other.takeNode(owner, node, other_slot);
+        }
+        invariant.assert(self.hold.node == null and other.hold.node == null, @src());
+        const member = node.instance();
+        const hold: Hold = .{ .node = member, .generation = runtime.SlabAllocator.generationOf(member) };
+        refcount.holderRefs(node, 2);
+        self.hold = hold;
+        other.hold = hold;
+    }
+
+    /// Whether both hold the same node, or neither one.
+    inline fn holdsSame(self: *const NodeMemberHold, other: *const NodeMemberHold) bool {
+        return self.hold.node == other.hold.node and self.hold.generation == other.hold.generation;
+    }
+
+    /// `moveTo` of both, which hold the same node (`holdsSame`).
+    pub inline fn moveBothTo(self: *NodeMemberHold, other: *NodeMemberHold, node: *NodeBase) bool {
+        if (keeps_node_edges or !self.holdsSame(other)) return false;
+        const before = self.treeNode() orelse return false;
+        if (before == node) return true;
+        if (!refcount.isHeldBesidesBy(before, 2)) return false;
+        const next = node.registeredInstance() orelse return false;
+        const hold: Hold = .{ .node = next, .generation = runtime.SlabAllocator.generationOf(next) };
+        refcount.holderRefs(node, 2);
+        self.hold = hold;
+        other.hold = hold;
+        refcount.holderDerefBesides(before, 2);
+        return true;
+    }
+
+    /// `endPlainly` of both.
+    pub inline fn bothEndPlainly(self: *const NodeMemberHold, other: *const NodeMemberHold) bool {
+        if (keeps_node_edges or !self.holdsSame(other)) return endPlainly(&.{ self, other });
+        return refcount.isHeldBesidesBy(self.treeNode() orelse return self.hold.node == null, 2);
+    }
+
+    /// `letGo` of both.
+    pub inline fn letBothGo(self: *NodeMemberHold, other: *NodeMemberHold) void {
+        if (!self.holdsSame(other)) {
+            self.letGo();
+            return other.letGo();
+        }
+        const node = self.hold.node orelse return;
+        self.hold.node = null;
+        other.hold.node = null;
+        refcount.holderDerefBesides(Hold.treeNodeOf(node), 2);
     }
 
     /// `take` for an owner native code may have made, which script has not
