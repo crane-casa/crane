@@ -852,7 +852,7 @@ test "every built-in platform lays out through the source it is handed: the HTML
     const rects = try platform.adapter.clientRects(browser, document, root, allocator);
     defer allocator.free(rects);
     try testing.expectEqual(@as(usize, 1), rects.len);
-    const hits = try platform.adapter.hitTest(browser, document, .{ .x = 5, .y = 5 }, allocator);
+    const hits = try platform.adapter.hitTest(browser, document, .{ .x = 5, .y = 5 }, .pointer, allocator);
     defer allocator.free(hits);
     try testing.expectEqual(@as(usize, 1), hits.len);
     try testing.expectEqual(@as(u64, 2), hits[0].id);

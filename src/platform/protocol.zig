@@ -1804,6 +1804,11 @@ pub const BoxFlags = packed struct(u32) {
     _: u28 = 0,
 };
 
+/// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
+/// those with `pointer-events: none`, which it passes through (a debugger's
+/// question; GitHub #719).
+pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
+
 /// What a LayoutNode names (LayoutSource.kind): a node of the flat tree, or
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
@@ -2371,9 +2376,9 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
-pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, allocator: std.mem.Allocator) Error![]LayoutNode {
+pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, targets: HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
     comptime gate(.layout, "hitTest");
-    return impl.hitTest(browser, document, point, allocator);
+    return impl.hitTest(browser, document, point, targets, allocator);
 }
 
 /// HTML's "being rendered"; false with no layout.

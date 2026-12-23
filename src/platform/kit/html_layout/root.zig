@@ -627,7 +627,7 @@ pub const Layout = struct {
         doc.clamped_epoch = doc.epoch;
     }
 
-    pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
+    pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
         const doc = self.ensure(document) orelse return allocator.alloc(LayoutNode, 0);
         // CSSOM View 5 step 1: a point outside the viewport hits nothing.
         if (point.x < 0 or point.y < 0 or point.x >= doc.frame.viewport.width or point.y >= doc.frame.viewport.height or doc.tree.root == box_tree.none)
@@ -635,7 +635,7 @@ pub const Layout = struct {
         if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -733,8 +733,8 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             layoutOf(browser).setScrollPosition(document, node, point, behavior);
         }
 
-        pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
-            return layoutOf(browser).hitTest(document, point, allocator);
+        pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
+            return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
 
         pub fn isRendered(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) bool {

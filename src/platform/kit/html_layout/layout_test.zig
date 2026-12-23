@@ -57,7 +57,7 @@ const Fixture = struct {
     }
 
     fn hit(self: *Fixture, x: f64, y: f64) !?u64 {
-        const hits = try self.layout.hitTest(TestTree.document, .{ .x = x, .y = y }, testing.allocator);
+        const hits = try self.layout.hitTest(TestTree.document, .{ .x = x, .y = y }, .pointer, testing.allocator);
         defer testing.allocator.free(hits);
         if (hits.len == 0) return null;
         return hits[0].id;
@@ -308,7 +308,7 @@ test "a point hits the topmost box: a child over its parent, a positioned box ov
     _ = invisible;
     try testing.expectEqual(@as(?u64, html), try f.hit(5, 300));
     try testing.expectEqual(@as(?u64, null), try f.hit(-1, 5));
-    const all = try f.layout.hitTest(TestTree.document, .{ .x = 5, .y = 5 }, testing.allocator);
+    const all = try f.layout.hitTest(TestTree.document, .{ .x = 5, .y = 5 }, .pointer, testing.allocator);
     defer testing.allocator.free(all);
     try testing.expectEqual(@as(usize, 4), all.len);
     try testing.expectEqual(child, all[0].id);

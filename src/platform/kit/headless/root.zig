@@ -147,8 +147,8 @@ pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: 
     _ = .{ browser, document, node, point, behavior };
 }
 
-pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, allocator: std.mem.Allocator) Error![]LayoutNode {
-    _ = .{ browser, document, point };
+pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
+    _ = .{ browser, document, point, targets };
     return allocator.alloc(LayoutNode, 0);
 }
 

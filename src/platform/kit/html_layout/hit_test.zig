@@ -136,8 +136,8 @@ fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform
 }
 
 /// The elements at `point` (in the initial containing block's coordinates),
-/// topmost first, each once.
-pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, scroll: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
+/// topmost first, each once: those of `targets`.
+pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targets: platform.HitTargets, scroll: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
     // `point` is in viewport coordinates. A box is laid out in the
@@ -149,7 +149,8 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, scrol
     while (i > 0) {
         i -= 1;
         const box = tree.get(order[i]);
-        if (box.style.visibility != .visible or box.style.pointer_events_none) continue;
+        if (box.style.visibility != .visible) continue;
+        if (box.style.pointer_events_none and targets == .pointer) continue;
         const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
         if (!contains(tree, box, at_origins[order[i]], at)) continue;
         const element = tree.elementOf(order[i]);

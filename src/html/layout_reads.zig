@@ -224,11 +224,17 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
 /// Empty with no renderer, for a document no Window shows, and for a point
 /// outside the viewport.
 pub fn hitTest(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) ![]*runtime.Instance {
+    return hitTestOf(document, x, y, .pointer, allocator);
+}
+
+/// `hitTest` of `targets`: those with `pointer-events: none` too, for a debugger
+/// that asks for them.
+pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator) ![]*runtime.Instance {
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
         const browser = shownDocument(document) orelse return allocator.alloc(*runtime.Instance, 0);
-        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, allocator);
+        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, targets, allocator);
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;
         errdefer out.deinit(allocator);

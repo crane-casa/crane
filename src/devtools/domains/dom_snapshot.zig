@@ -215,7 +215,7 @@ fn isHtml(node: *runtime.Instance, comptime name: []const u8) bool {
 /// Scoping 2.1): a shadow host's shadow root's children; a slot's assigned
 /// nodes, or its own children when none are assigned; any other node's
 /// children. A template's contents and a frame's document are not children.
-fn flatChildren(arena: Allocator, node: *runtime.Instance, out: *std.ArrayListUnmanaged(*runtime.Instance)) Allocator.Error!void {
+pub fn flatChildren(arena: Allocator, node: *runtime.Instance, out: *std.ArrayListUnmanaged(*runtime.Instance)) Allocator.Error!void {
     var parent = node;
     if (nodeTypeOf(node) == node_types.element) {
         if (dom.shadow_hosts.rootForHost(node)) |root| {
