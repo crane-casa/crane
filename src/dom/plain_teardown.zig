@@ -592,6 +592,13 @@ pub const Slice = struct {
     }
 };
 
+/// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
+/// its tree cost, by one of its nodes. A shadow host, a node with listeners or an assigned slot, or one that a wrapper still
+/// keeps, takes its whole destruction chain.
+pub fn rootIsPlain(root: *const NodeBase, instance: *const runtime.Instance) bool {
+    return allowed() and Plain.of(instance) != null and root.rare.block == null and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+}
+
 /// Free `root`, a garbage tree's root with no children left, the plain way; false, and nothing
 /// changed, when it has to go through its chain. Its document may have waited for this tree
 /// (refcount.nodeFreed).

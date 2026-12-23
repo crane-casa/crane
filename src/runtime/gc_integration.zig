@@ -380,7 +380,12 @@ pub const DeferredTeardown = struct {
     /// memory used longest ago. The work is the same, and the script that dropped
     /// the trees pays for it, as in WebKit, which frees a tree inside the removal
     /// that drops its last reference (ContainerNode::removeDetachedChildren). A tree
-    /// larger than the cache gains nothing so: it waits as before.
+    /// larger than the cache gains nothing so: it waits as before. And so does one
+    /// whose nodes take their whole destruction chains (`Steps.at_return`): shadow
+    /// hosts and slots cost 4,000 instructions a node, which no memory still in the
+    /// cache gives back, and idle time takes them for nothing. A hundred thousand of
+    /// them, dead since one collection, were 420 M instructions of the script that
+    /// ran next (perf_bench dom.slot-assignment, 1.195).
     pub const small_floor: usize = 64 * 1024;
     pub const small_tree: usize = 512 * 1024;
     /// What one safe point spends on small trees at most, in frees of a plain
@@ -777,6 +782,10 @@ pub const DeferredTeardown = struct {
         /// Free at most `budget` nodes of `item` (at least one unless done);
         /// re-check first that it is still the queue's to free.
         run: *const fn (item: *Item, budget: usize) Progress,
+        /// Whether a small tree of these steps goes at the next return to script
+        /// (`small_tree`): its nodes' frees cost what a plain node's does. Any other
+        /// waits for its slices, as a large one.
+        at_return: bool = true,
     };
 
     pub fn init(allocator: std.mem.Allocator) DeferredTeardown {
@@ -1161,10 +1170,10 @@ pub const DeferredTeardown = struct {
         return self.small_waiting > small_floor;
     }
 
-    /// Whether what is left of `item`'s tree is a small one: measured, and at
-    /// most `small_tree`.
+    /// Whether what is left of `item`'s tree is a small one: measured, at most
+    /// `small_tree`, and cheap to free (`Steps.at_return`).
     fn isSmall(item: *const Item) bool {
-        return item.dying != 0 and item.dying <= small_tree;
+        return item.dying != 0 and item.dying <= small_tree and item.steps.at_return;
     }
 
     /// Past a memory bound: `high_water` queued nodes, or the byte bound.
@@ -1481,7 +1490,7 @@ pub const DeferredTeardown = struct {
     pub fn withdraw(self: *DeferredTeardown, instance: *const Instance, generation: u64, steps: *const Steps) bool {
         var at = self.head;
         while (at) |item| : (at = item.next) {
-            if (item.instance != instance or item.generation != generation or item.steps != steps) continue;
+            if (item.instance != instance or item.generation != generation or item.steps.run != steps.run) continue;
             self.unlink(item);
             self.finish(item);
             return true;

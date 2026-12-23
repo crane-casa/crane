@@ -174,7 +174,7 @@ fn queueGarbage(root: *NodeBase, instance: *runtime.Instance, queue: *DeferredTe
         .instance = instance,
         .generation = runtime.SlabAllocator.generationOf(instance),
         .owner = queueOwner(instance.ctx),
-        .steps = &garbage_tree_steps,
+        .steps = if (@import("plain_teardown.zig").rootIsPlain(root, instance)) &garbage_tree_steps else &costly_tree_steps,
         .weight = measure.nodes,
         .dying = .{ .memory = &runtime.BrowserScope.ofInstance(instance).dom_memory, .bytes = measure.bytes },
         // The fresh rule's evidence (DeferredTeardown.isFresh; 0 = OLD).
@@ -286,6 +286,9 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
 }
 
 const garbage_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree };
+/// ... of a tree whose root, and so, as a rule, what is in it, takes its whole destruction chain: it waits for its slices,
+/// however small.
+const costly_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree, .at_return = false };
 
 /// The refcount steps (design 1.4 steps 2-3): re-check, then free a budget
 /// of the tree, leaves first, the root last.
