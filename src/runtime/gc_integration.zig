@@ -1556,8 +1556,9 @@ pub const ExternalMemory = struct {
     /// adapter tells its engine.
     live: usize = 0,
     /// Of `live`, the bytes of the nodes script made one by one since the
-    /// last collection, each with its wrapper (`addMade`), as many as are
-    /// still there: what waits to be told (`told`). Never more than `live`.
+    /// last collection, each with its wrapper (`addMade`, `youngFromHere`), as
+    /// many as are still there: what waits to be told (`told`). Never more
+    /// than `live`.
     ///
     /// Why they wait (GitHub #837). A wrapper made at once with its node is
     /// young, and the next young collection frees both when script dropped
@@ -1696,11 +1697,13 @@ pub const ExternalMemory = struct {
         if (self.made > untold_most) self.checkRise();
     }
 
-    /// A node of `bytes`, counted by `add`, has its first wrapper and is in no
-    /// tree. (Stubbed: told as it was.)
+    /// A node of `bytes`, counted by `add`, got a wrapper and is in no tree:
+    /// its bytes are as young as the wrapper, whoever made the node, and wait
+    /// for the next collection with those `addMade` counts.
     pub inline fn youngFromHere(self: *ExternalMemory, bytes: usize) void {
-        _ = self;
-        _ = bytes;
+        self.checkThread();
+        self.made += bytes;
+        self.checkFall();
     }
 
     /// What the engine is told is alive: `live`, less what waits.

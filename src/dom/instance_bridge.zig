@@ -255,6 +255,12 @@ pub inline fn registerMade(bridge: *Bridge, scope: *runtime.BrowserScope, bytes:
     bridge.nodeMadeForScript(scope, bytes);
 }
 
+/// `instance`, a registered node in no tree, got a wrapper it had not: a text, a comment, a fragment or a copy script just
+/// made, most often. Its storage is as young as that wrapper (runtime.gc.ExternalMemory.youngFromHere).
+pub inline fn youngFromHere(instance: *const runtime.Instance) void {
+    runtime.BrowserScope.ofInstance(instance).dom_memory.youngFromHere(storageBytes(instance));
+}
+
 /// The native storage a registered node holds for as long as it lives, as
 /// its Browser's DOM memory counts it (runtime.BrowserScope.dom_memory),
 /// added here at its registration and subtracted at its teardown: its one

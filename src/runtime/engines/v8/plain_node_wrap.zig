@@ -200,7 +200,11 @@ pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance, comptime 
         return @ptrCast(&node.wrapper);
     }
     const prepared = table.find(instance.vtable) orelse return null;
-    return wrapWith(table, isolate, prepared, node, instance, where);
+    const wrapper = wrapWith(table, isolate, prepared, node, instance, where) orelse return null;
+    // In no tree, so script made it a moment ago, or took it out: V8 frees it with the wrapper in its next young
+    // collection if script drops it, and is told of it after that one (GitHub #837).
+    if (node.parent_node == null) dom.instance_bridge.youngFromHere(instance);
+    return wrapper;
 }
 
 /// Whether V8 has a handle scope open for what is done here and closes it after: a binding's callback has one of its own
@@ -208,7 +212,8 @@ pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance, comptime 
 pub const Where = enum { in_a_callback, anywhere };
 
 /// `wrap` of the node `node`, whose instance `instance` is, of the realm whose
-/// open table `table` is.
+/// open table `table` is: made by itself for this wrapper, and counted so
+/// (dom.instance_bridge.registerMade).
 pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, node: *dom.NodeBase, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
     return wrapWith(table, isolate, table.find(instance.vtable) orelse return null, node, instance, where);
 }
