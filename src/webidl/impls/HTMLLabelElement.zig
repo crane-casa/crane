@@ -104,19 +104,23 @@ fn isInteractiveContent(node: *runtime.Instance) bool {
 /// The label's activation behaviour, given the click event: nothing for an
 /// event targeted at an interactive content descendant or anything inside
 /// one; otherwise a click at the labeled control.
-fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
-    const target = (interfaces.Event.get_target(event) catch null) orelse label;
-    // Between the target and the label, inclusive of the target: interactive
-    // content means the click was that content's, not the label's.
-    var node: ?*runtime.Instance = target;
-    while (node) |n| : (node = form_associated.parentOf(n)) {
+fn runActivationBehavior(label: *runtime.Instance, _: *runtime.Instance, dispatched_at: *runtime.Instance) void {
+    // The node the click was dispatched at (dom.activation.Behavior.run), not
+    // the event's target, which is a shadow host once the dispatch of a click
+    // inside a shadow tree is over. From it to the label in the flat tree,
+    // the way the event came: interactive content means that the click was
+    // that content's, not the label's, a slotted button's too - as Blink's
+    // HTMLLabelElement::IsInInteractiveContent, over the event's path, and
+    // Gecko's nsContentUtils::IsInInteractiveHTMLContent.
+    var node: ?*runtime.Instance = dispatched_at;
+    while (node) |n| : (node = form_associated.flatParentOf(n)) {
         if (n == label) break;
         if (isInteractiveContent(n)) return;
     }
     const control = form_associated.labeledControl(label) orelse return;
     // A click the control's own subtree received is the control's.
-    var inside: ?*runtime.Instance = target;
-    while (inside) |n| : (inside = form_associated.parentOf(n)) {
+    var inside: ?*runtime.Instance = dispatched_at;
+    while (inside) |n| : (inside = form_associated.flatParentOf(n)) {
         if (n == control) return;
     }
     // HTML 4.10.4 leaves activation to platform behavior. Blink's

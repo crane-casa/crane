@@ -138,12 +138,7 @@ fn fireToggle(element: *Instance, old_state: []const u8, new_state: []const u8, 
     _ = try dom.fire_event.dispatchTrusted(element, event);
 }
 
-fn flatParent(node: *Instance) ?*Instance {
-    if (dom.shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
-    const parent = forms.parentOf(node) orelse return null;
-    if (parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
-    return parent;
-}
+const flatParent = forms.flatParentOf;
 
 fn flatDescendant(node: *Instance, ancestor: *Instance, inclusive: bool) bool {
     var current = if (inclusive) @as(?*Instance, node) else flatParent(node);
