@@ -172,14 +172,16 @@ fn initialDocumentWithDomain() !void {
     defer browser.deinit();
     try browser.navigate("about:blank", .window);
     const page = browser.current_context orelse return error.NoPage;
-    try page.loadHTML("<!doctype html><body><iframe></iframe></body>", .{ .base_url = "http://example.test/top" });
+    // A javascript: URL that makes no document leaves the frame on its way: one
+    // that stayed at about:blank lends its Window to no document (GitHub #889).
+    try page.loadHTML("<!doctype html><body><iframe src='javascript:void 0'></iframe></body>", .{ .base_url = "http://example.test/top" });
     // The frame's initial about:blank document is the top page's origin. A
     // marker on its Window shows whether the frame's first document keeps
     // that Window (step 6) or gets a new one (step 7).
     try page.runScript(
         \\globalThis.pending = 1;
         \\const f = document.querySelector('iframe');
-        \\f.onload = () => { pending = 0; };
+        \\f.onload = () => { if (f.contentDocument.body.textContent === 'one') pending = 0; };
         \\frames[0].marker = 'initial window';
         \\// Same origin, no domain set: step 6 keeps the initial Window.
         \\f.srcdoc = '<p>one</p>';
@@ -203,7 +205,7 @@ fn initialDocumentDomainSet() !void {
     defer browser.deinit();
     try browser.navigate("about:blank", .window);
     const page = browser.current_context orelse return error.NoPage;
-    try page.loadHTML("<!doctype html><body><iframe></iframe></body>", .{ .base_url = "http://example.test/top" });
+    try page.loadHTML("<!doctype html><body><iframe src='javascript:void 0'></iframe></body>", .{ .base_url = "http://example.test/top" });
     // document.domain set on the initial about:blank document: its origin is
     // no longer same origin-DOMAIN with the next document's (whose domain is
     // null), so step 6 does not reuse its Window - Blink's
@@ -212,7 +214,7 @@ fn initialDocumentDomainSet() !void {
     try page.runScript(
         \\globalThis.pending = 1;
         \\const f = document.querySelector('iframe');
-        \\f.onload = () => { pending = 0; };
+        \\f.onload = () => { if (f.contentDocument.body.textContent === 'one') pending = 0; };
         \\frames[0].document.domain = 'example.test';
         \\frames[0].marker = 'initial window';
         \\f.srcdoc = '<p>one</p>';

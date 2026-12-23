@@ -1567,7 +1567,7 @@ pub const LoadTimingMoment = enum {
 /// readiness" step 3 sets DOM interactive and DOM complete only once.
 pub fn recordLoadTiming(realm: runtime.Context, moment: LoadTimingMoment) void {
     const timeline = timelineOf(realm) orelse return;
-    const now_ms = now(realm) orelse return;
+    const now_ms = markNow(realm) orelse return;
     const info = &timeline.load_timing;
     switch (moment) {
         .dom_interactive => if (info.dom_interactive == 0) {
@@ -1601,6 +1601,12 @@ pub fn recordLoadTiming(realm: runtime.Context, moment: LoadTimingMoment) void {
             }
         },
     }
+}
+
+/// The current time as the load timing info keeps one (`Performances.mark`).
+fn markNow(realm: runtime.Context) ?f64 {
+    const impl = hooks.read().performances orelse return null;
+    return impl.mark(realm);
 }
 
 /// The load timing info of `realm`'s global's associated Document.
@@ -1708,7 +1714,7 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     }
     // A new document: a new load timing info, made with readiness
     // "loading"; only the current document's entry is in the timeline.
-    timeline.load_timing = .{ .dom_loading = now(realm) orelse 0 };
+    timeline.load_timing = .{ .dom_loading = markNow(realm) orelse 0 };
     if (timeline.navigation_entry) |previous| {
         const buffer = timeline.buffers.getPtr(.navigation);
         if (std.mem.indexOfScalar(*Instance, buffer.entries.items, previous)) |i| {
@@ -1923,6 +1929,8 @@ pub const Performances = struct {
     /// The current relative timestamp of `realm`'s global (its Performance's
     /// now()); null for a global with no Performance.
     now: *const fn (realm: runtime.Context) ?f64,
+    /// `now` for a time of a document's load: never 0, which says that the time has not come (hr_time.TimeOrigin.currentMarkMs).
+    mark: *const fn (realm: runtime.Context) ?f64,
     /// HR-Time "relative high resolution coarse time" of `unsafe_ms` (a
     /// moment of the unsafe shared current time, in ms) for `realm`'s
     /// global: coarsened, then made relative to its time origin. Null for

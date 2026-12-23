@@ -4492,9 +4492,10 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     // Firefox's and WebKit's synchronous initial load): a later navigation
     // of it to about:blank is not a first one and commits from a task
     // (IFrameIntegration.first_navigation_pending, [ruling blank1-1]).
-    if (url_record == null or html_core.navigation.navigate_steps.matchesAboutBlank(url_record.?)) integration.settleInitialAboutBlank();
+    const stays = url_record == null or html_core.navigation.navigate_steps.matchesAboutBlank(url_record.?);
+    if (stays) integration.settleInitialAboutBlank();
     if (url_record) |u| {
-        if (html_core.navigation.navigate_steps.matchesAboutBlank(u)) {
+        if (stays) {
             // Step 15.4: "If urlRecord matches about:blank, then perform the
             // URL and history update steps given targetNavigable's active
             // document and urlRecord" - about:blank#frag or ?query becomes the
@@ -4504,6 +4505,17 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                 @import("dom").history_traversal.urlAndHistoryUpdate(created.window, u, null, .replace);
             }
         } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated });
+    }
+    // The document that it stays at completes its load before open() returns,
+    // as a frame's does (Document's lifecycleLoadInitialAboutBlank, the
+    // stated deviation). A host's script may listen, and close the window.
+    if (stays) {
+        const generation = runtime.SlabAllocator.generationOf(created.window);
+        const document_lifecycle = @import("dom").document_lifecycle;
+        if (interfaces.Window.get_document(created.window)) |document| {
+            if (document_lifecycle.loadInitialAboutBlank(document)) document_lifecycle.showInitialAboutBlank(document);
+        } else |_| {}
+        if (runtime.SlabAllocator.generationOf(created.window) != generation) return null;
     }
 
     // Steps 17-18: "If noopener is true or windowType is "new with no

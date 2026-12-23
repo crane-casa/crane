@@ -51,6 +51,8 @@ pub const Implementation = struct {
     mark_ready_for_post_load_tasks: *const fn (document: *runtime.Instance) void,
     is_completely_loaded: *const fn (document: *runtime.Instance) bool,
     is_initial_about_blank: *const fn (document: *runtime.Instance) bool,
+    /// Whether the next document of its navigable may have its Window (`lendsItsWindow`).
+    lends_its_window: *const fn (document: *runtime.Instance) bool,
     mark_initial_about_blank: *const fn (document: *runtime.Instance) void,
     /// `document` "is initial about:blank" - the flag alone (`setIsInitialAboutBlank`).
     set_is_initial_about_blank: *const fn (document: *runtime.Instance) void,
@@ -81,6 +83,10 @@ pub const Implementation = struct {
     declarative_refresh: *const fn (document: *runtime.Instance, input: []const u8, meta: ?*runtime.Instance) void,
     set_iframe_load_in_progress: *const fn (document: *runtime.Instance, in_progress: bool) void,
     is_iframe_load_muted: *const fn (document: *runtime.Instance) bool,
+    /// The load of an initial about:blank `document` that stays, before its
+    /// container's load event steps; whether its window still shows it
+    /// (Document's lifecycleLoadInitialAboutBlank, [ruling parse2-68]).
+    load_initial_about_blank: *const fn (document: *runtime.Instance) bool,
     /// An iframe's or frame's initial about:blank `document` whose container
     /// load event steps ran as it was inserted: its window's pageshow
     /// (Document's lifecycleShowInitialAboutBlank, [ruling small8-1]).
@@ -262,6 +268,16 @@ pub fn isCompletelyLoaded(document: *runtime.Instance) bool {
 pub fn isInitialAboutBlank(document: *runtime.Instance) bool {
     const impl = implementation.get() orelse return false;
     return impl.is_initial_about_blank(document);
+}
+
+/// Whether `document` leaves its Window to the next document of its navigable
+/// ("create and initialize a Document object" step 6, where the origins
+/// allow it): an initial about:blank that has had no load of its own, which
+/// is one of a frame or a popup on its way to its first page (a stated
+/// deviation: Document's lifecycleLendsItsWindow).
+pub fn lendsItsWindow(document: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.lends_its_window(document);
 }
 
 /// "Create a new browsing context and document" step 15's document is the
@@ -472,6 +488,17 @@ pub fn setIframeLoadInProgress(document: *runtime.Instance, in_progress: bool) v
 pub fn isIframeLoadMuted(document: *runtime.Instance) bool {
     const impl = implementation.get() orelse return false;
     return impl.is_iframe_load_muted(document);
+}
+
+/// `document`, an initial about:blank, is the one that its frame or its
+/// popup stays at: it completes its load, as all three browsers have it (a
+/// stated deviation: Document's lifecycleLoadInitialAboutBlank) - DOMContentLoaded
+/// and load at its window, with their times in performance.timing. Its
+/// container's load event steps come next, and `showInitialAboutBlank`. False
+/// when what listened, a host's script at that point, took the frame away.
+pub fn loadInitialAboutBlank(document: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return true;
+    return impl.load_initial_about_blank(document);
 }
 
 /// "Process the iframe attributes" step 2.3 and "process the frame
