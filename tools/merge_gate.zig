@@ -16523,6 +16523,65 @@ test "mg846: a train rebuilt over a correction inside a source file's test block
     }
 }
 
+test "mg849: a product file that a member repaired after the train's runs stands by main's evidence-stands ruling for the earlier tree, for the kinds it names" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const file = "src/css/c.zig";
+    const why = "a tool of the MCP server, which no page and no other suite runs";
+    const own = [_]EvidenceFile{
+        .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) },
+        .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) },
+    };
+    const held = held_text ++ "- 3:05 PM ET main: [ruling lane1-6] evidence-stands: " ++ why ++ "\n";
+    const both = file ++ "\x00" ++ mg825_tests ++ "\x00";
+    const ruling = struct {
+        fn line(a: Allocator, id: []const u8, tree: []const u8, kinds: []const u8) !EvidenceFile {
+            return .{ .path = "rulings.txt", .text = try std.fmt.allocPrint(a, "{s}\tevidence-stands\t{s}\t{s}\t{s}\t{s}\n", .{ id, file, tree, why, kinds }) };
+        }
+    }.line;
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, both, "");
+    try g.put(ar, "show " ++ sha_e ++ ":" ++ file, "pub fn answer() u32 {\n    return 41;\n}\n");
+    try g.put(ar, "show " ++ sha_t ++ ":" ++ file, "pub fn answer() u32 {\n    return 42;\n}\n");
+    const run = struct {
+        fn gate(a: Allocator, git: Git, opts: Options, files: []const EvidenceFile, log: []const u8, rulings: []const EvidenceFile) !Report {
+            return check(a, git, opts, try readEvidence(a, try earlierEvidence(a, try std.mem.concat(a, EvidenceFile, &.{ files, rulings }))), log, train_policy);
+        }
+    }.gate;
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try run(ar, g.git(), opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,native,smoke")});
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+        const by = "src/css/c.zig stands by [ruling lane1-6]";
+        for ([_][]const u8{ "OK zig build test on linux", "OK zig build test-browser on macos", "OK zig build wpt-runner on linux", "OK release smoke on macos", "OK A/B: train-earlier/ab/ab.log, tip the train 3333333333" }) |line| if (!reportHas(&r, line, by)) {
+            reportPrint(&r);
+            std.debug.print("{s}: no line {s}\n", .{ opts.lane, line });
+            return error.TestUnexpectedResult;
+        };
+    }
+    // For the comparison alone: the rest has no run of the repaired product.
+    const ab = try run(ar, g.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab")});
+    try testing.expect(reportHas(&ab, "OK A/B: train-earlier/ab/ab.log", "stands by [ruling lane1-6]"));
+    for ([_][]const u8{ "MISSING zig build test on linux", "MISSING zig build wpt-runner on macos", "MISSING release smoke on macos" }) |l| try testing.expect(reportHas(&ab, l, "lets src/css/c.zig stand at 7e7e7e7e7e for ab only"));
+    // One OS.
+    const linux = try run(ar, g.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,smoke,native:linux")});
+    try testing.expect(reportHas(&linux, "OK zig build test on linux", "stands by [ruling lane1-6]"));
+    try testing.expect(reportHas(&linux, "MISSING zig build test on macos", "not for native:macos"));
+    // Another tree; an id that main's log does not hold.
+    for ([_]EvidenceFile{ try ruling(ar, "lane1-6", sha_a[0..10], "ab,native,smoke"), try ruling(ar, "lane1-7", sha_e[0..10], "ab,native,smoke") }) |line| {
+        const r = try run(ar, g.git(), train_opts, &own, held, &.{line});
+        for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&r, l, ""));
+    }
+    // A second file that no ruling names.
+    var g2: FakeGit = .{};
+    try earlierRepo(ar, &g2, both ++ "src/dom/a.zig\x00", "");
+    const two = try run(ar, g2.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,native,smoke")});
+    for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&two, l, ""));
+}
+
 test "mg825: a flake at the earlier tree is answered by its test's corrected file, and only where that file changed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
