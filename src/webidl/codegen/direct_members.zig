@@ -74,6 +74,11 @@
 //!                                                                                 `boolean`, null where the call has none
 //!     fn (state: *State) error{AskGeneric}!?*const NodeBase                       an operation with no argument that takes its
 //!                                                                                 object to another node (GitHub #785)
+//!     fn (state: *State, node: *NodeBase) error{AskGeneric}!void                  one that takes it to a `Node`,
+//!     fn (state: *State, node: *NodeBase, offset: u32) error{AskGeneric}!void     ... and an `unsigned long` there, a range's
+//!                                                                                 boundary point
+//!     fn (state: *State, given: ?bool) error{AskGeneric}!void                     one optional `boolean`, null where the call has
+//!                                                                                 none
 //!
 //! The setter of an attribute that reflects a content attribute has no entry: codegen writes it from the IDL (writer.zig
 //! writeReflectingSetters, dom.reflection.directSetter), with an integer for its value too.
@@ -292,6 +297,7 @@ pub const entries = [_]Entry{
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++
     of("ShadowRoot", &.{ "host", "mode" }) ++
     of("AbstractRange", &.{ "startContainer", "startOffset", "endContainer", "endOffset", "collapsed" }) ++
+    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse" }) ++
     of("HTMLImageElement", &.{ "complete", "currentSrc" }) ++
     // What it asks a request, an answer and a file for.
     of("Request", &.{ "method", "url", "destination", "referrer", "referrerPolicy", "mode", "credentials", "cache", "redirect", "integrity", "keepalive" }) ++
@@ -473,9 +479,10 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         const first = op.arguments[0];
         const second = op.arguments[1];
         const nodes = takesNode(first) and !first.idlType.nullable and takesNode(second);
-        const taken = if (second.optional) takesText(first) and takesPlain(second, "boolean") else nodes or (takesText(first) and takesText(second));
+        const point = takesNode(first) and !first.idlType.nullable and takesPlain(second, "unsigned long");
+        const taken = if (second.optional) takesText(first) and takesPlain(second, "boolean") else nodes or point or (takesText(first) and takesText(second));
         if (first.optional or first.variadic or second.variadic or !taken)
-            return "its two arguments are not required `DOMString`s, two `Node`s, nor a `DOMString` and an optional `boolean`";
+            return "its two arguments are not required `DOMString`s, two `Node`s, a `Node` and an `unsigned long`, nor a `DOMString` and an optional `boolean`";
     } else if (op.arguments.len > 2 and !changesListeners(op)) return "it takes more than two arguments";
     if (listOfTexts(op.idlType)) return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;

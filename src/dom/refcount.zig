@@ -1151,14 +1151,15 @@ pub inline fn holderDeref(node: *NodeBase) void {
 }
 
 /// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
-/// nothing. Never said of a Document, whose every end is looked at.
+/// nothing. Not said of a Document that has work of its own, whose every end is looked at (`unledgeredDeref`): one that
+/// is loaded has none.
 pub inline fn isHeldBesides(node: *const NodeBase) bool {
-    return node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE;
+    return isHeldBesidesBy(node, 1);
 }
 
 /// `isHeldBesides` for a holder with `ends` references that lets all of them go.
 pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
-    return node.rc / NodeBase.rc_one > ends and node.node_type != NodeBase.DOCUMENT_NODE;
+    return node.rc / NodeBase.rc_one > ends and (node.node_type != NodeBase.DOCUMENT_NODE or !refcount_teardown.mayHaveOwnWork(@constCast(node)));
 }
 
 noinline fn lastHolderDeref(node: *NodeBase) void {
