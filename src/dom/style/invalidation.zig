@@ -322,50 +322,129 @@ const Kinds = packed struct(u8) {
 /// rule_invalidation_data.h; read for the design).
 const OwnNames = struct {
     words: [256]u64 = @splat(0),
-    /// A name too long to key is one of them: every one is.
-    every: bool = false,
+    /// What the filter said of the names and the values that changed last, by
+    /// their numbers: a page changes the same few classes, IDs and attributes
+    /// again and again, and asks at each change.
+    answers: [64]Answer = @splat(.{}),
 
-    /// The two bits of `name`'s key.
-    fn bitsOf(kind: Kind, name: []const u8) ?[2]u14 {
-        var buffer: [key_capacity]u8 = undefined;
-        const hash = std.hash.Wyhash.hash(0, keyOf(&buffer, kind, name) orelse return null);
-        return .{ @truncate(hash), @truncate(hash >> 32) };
+    const Bits = [2]u14;
+
+    const Answer = struct {
+        /// The kind and the number (`Numbers.keyFor`); 0 for none.
+        key: u64 = 0,
+        /// The count of the table that gave the number, which moves when the
+        /// number may become another's.
+        stamp: u64 = 0,
+        may_have: bool = false,
+    };
+
+    /// The two bits of `name`, whose letters may be of any case.
+    fn bitsOf(kind: Kind, name: []const u8) Bits {
+        var hash: u64 = @as(u64, name.len) << 8 | @backingInt(kind);
+        var at: usize = 0;
+        while (at + 8 <= name.len) : (at += 8) hash = mixed(hash, std.mem.readInt(u64, name[at..][0..8], .little));
+        if (at != name.len) hash = mixed(hash, if (name.len >= 8)
+            std.mem.readInt(u64, name[name.len - 8 ..][0..8], .little)
+        else if (name.len >= 4)
+            @as(u64, std.mem.readInt(u32, name[0..4], .little)) << 32 | std.mem.readInt(u32, name[name.len - 4 ..][0..4], .little)
+        else
+            @as(u64, name[0]) << 16 | @as(u64, name[name.len / 2]) << 8 | name[name.len - 1]);
+        hash = mixed(hash, 0);
+        return .{ @truncate(hash >> 50), @truncate(hash >> 36) };
+    }
+
+    /// `hash` with eight more bytes, their ASCII letters in lower case.
+    inline fn mixed(hash: u64, bytes: u64) u64 {
+        const each: u64 = 0x0101_0101_0101_0101;
+        const low = bytes & 0x7F * each;
+        const upper = ~bytes & ((low +% (0x80 - 'A') * each) ^ (low +% (0x7F - 'Z') * each)) & 0x80 * each;
+        const product = (hash ^ (bytes | upper >> 2)) *% 0x9E37_79B9_7F4A_7C15;
+        return product ^ product >> 32;
     }
 
     fn add(self: *OwnNames, kind: Kind, name: []const u8) void {
-        const bits = bitsOf(kind, name) orelse {
-            self.every = true;
-            return;
-        };
-        for (bits) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+        for (bitsOf(kind, name)) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+    }
+
+    inline fn has(self: *const OwnNames, bits: Bits) bool {
+        for (bits) |bit| if (self.words[bit >> 6] >> @as(u6, @truncate(bit)) & 1 == 0) return false;
+        return true;
     }
 
     fn mayHave(self: *const OwnNames, kind: Kind, name: []const u8) bool {
-        if (self.every) return true;
-        const bits = bitsOf(kind, name) orelse return true;
-        for (bits) |bit| if (self.words[bit >> 6] >> @as(u6, @truncate(bit)) & 1 == 0) return false;
-        return true;
+        return self.has(bitsOf(kind, name));
+    }
+
+    /// What was said of `key` when its table's count was `stamp`; null for one that is to be asked by its text, and kept.
+    inline fn said(self: *const OwnNames, key: u64, stamp: u64) ?bool {
+        const kept = &self.answers[key % self.answers.len];
+        return if (kept.key == key and kept.stamp == stamp) kept.may_have else null;
+    }
+
+    fn keep(self: *OwnNames, key: u64, stamp: u64, may_have: bool) void {
+        self.answers[key % self.answers.len] = .{ .key = key, .stamp = stamp, .may_have = may_have };
     }
 };
 
 test "a filter of names says yes of each name it was given, in any case, and no of nearly every other" {
     var names: OwnNames = .{};
-    var buffer: [16]u8 = undefined;
-    for (0..1000) |i| names.add(.class, try std.fmt.bufPrint(&buffer, "Card-{d}", .{i}));
-    for (0..1000) |i| try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, "card-{d}", .{i})));
+    var buffer: [40]u8 = undefined;
+    // Of two letters or a few, of about eight, of more, and with some past ASCII.
+    const given = .{ "C{d}", "Card-{d}", "Card-of-the-Kind-Number-{d}", "\u{c9}T\u{c9}-{d}" };
+    const lower = .{ "c{d}", "card-{d}", "card-of-the-kind-number-{d}", "\u{c9}t\u{c9}-{d}" };
+    const others = .{ "r{d}", "row-{d}", "card-of-the-kind-letter-{d}", "\u{e8}t\u{c9}-{d}" };
+    inline for (given) |form| for (0..250) |i| names.add(.class, try std.fmt.bufPrint(&buffer, form, .{i}));
     var wrong: usize = 0;
-    for (0..1000) |i| {
-        if (names.mayHave(.class, try std.fmt.bufPrint(&buffer, "row-{d}", .{i}))) wrong += 1;
+    inline for (given, lower, others) |form, low, other| for (0..250) |i| {
+        try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, form, .{i})));
+        try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, low, .{i})));
+        if (names.mayHave(.class, try std.fmt.bufPrint(&buffer, other, .{i}))) wrong += 1;
         // The same text as an ID is another name.
-        if (names.mayHave(.id, try std.fmt.bufPrint(&buffer, "card-{d}", .{i}))) wrong += 1;
-    }
+        if (names.mayHave(.id, try std.fmt.bufPrint(&buffer, low, .{i}))) wrong += 1;
+    };
     // Two of 2,000 bits in 16,384 for each: 28 are to be expected.
     try std.testing.expect(wrong < 80);
     const long: [300]u8 = @splat('x');
-    try std.testing.expect(names.mayHave(.class, &long));
-    try std.testing.expect(!names.mayHave(.id, "any"));
+    try std.testing.expect(!names.mayHave(.attribute, &long));
     names.add(.attribute, &long);
-    try std.testing.expect(names.mayHave(.id, "any"));
+    try std.testing.expect(names.mayHave(.attribute, &long) and !names.mayHave(.attribute, long[0..299]));
+    // What is beside the letters, and what is past ASCII, has no other case.
+    const pairs = .{ .{ "@", "`" }, .{ "[", "{" }, .{ "a@bc[", "a`bc{" }, .{ "of-more-@", "of-more-`" }, .{ "\u{c0}", "\u{e0}" }, .{ "of-more-\u{c0}", "of-more-\u{e0}" } };
+    inline for (pairs) |pair| {
+        var alone: OwnNames = .{};
+        alone.add(.class, pair[0]);
+        try std.testing.expect(alone.mayHave(.class, pair[0]) and !alone.mayHave(.class, pair[1]));
+    }
+}
+
+test "what a filter of names said of a value is said of it alone, and not of one that has its number later" {
+    var table: attribute_values.Table = .init(std.testing.allocator);
+    defer table.deinit();
+    var names: OwnNames = .{};
+    // Too long to wait for another use: a value of this length goes with its last reference, and the next one has its place.
+    var text: [600]u8 = @splat('y');
+    const first = try table.intern(&text);
+    const key = Numbers.keyFor(.class, @backingInt(first));
+    try std.testing.expectEqual(@as(?bool, null), names.said(key, table.records_freed));
+    names.keep(key, table.records_freed, false);
+    try std.testing.expectEqual(@as(?bool, false), names.said(key, table.records_freed));
+    // Another value that comes is another number; the same number of another kind is another name.
+    const second = try table.intern("second");
+    defer table.release(second);
+    try std.testing.expectEqual(@as(?bool, false), names.said(key, table.records_freed));
+    try std.testing.expectEqual(@as(?bool, null), names.said(Numbers.keyFor(.class, @backingInt(second)), table.records_freed));
+    try std.testing.expectEqual(@as(?bool, null), names.said(Numbers.keyFor(.id, @backingInt(first)), table.records_freed));
+    table.release(first);
+    // A Debug build has in a number how often its place was given, in 8 bits: the 256th value after the first has its number.
+    for (0..255) |i| {
+        text[1] = @truncate(i);
+        table.release(try table.intern(&text));
+    }
+    text = @splat('x');
+    const last = try table.intern(&text);
+    defer table.release(last);
+    try std.testing.expectEqual(first, last);
+    try std.testing.expectEqual(@as(?bool, null), names.said(key, table.records_freed));
 }
 
 /// The names some selector of a document's sheets reaches through a sibling
@@ -1049,35 +1128,59 @@ pub const Features = struct {
 
     /// Whether the change `of` may be of something that a rule's subject compound names (`own`): the attribute's name, or a
     /// class or an ID that the element had and has no more, or has now.
-    fn mayNameOwn(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
-        TextQuestions.count(of.scope);
-        if (self.own.mayHave(.attribute, of.record.local_name)) return true;
+    fn mayNameOwn(self: *Features, of: *const AttributeChange, which: Modelled) bool {
         switch (which) {
             .class => {
+                if (self.own.has(comptime OwnNames.bitsOf(.attribute, "class"))) return true;
+                const table = attribute_values.tableOf(of.scope) orelse return true;
                 var alone_before: [1]ValueId = undefined;
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse return true;
                 const after = of.classesOf(of.new, &alone_after) orelse return true;
-                for ([_][]const ValueId{ after, before }, [_][]const ValueId{ before, after }) |classes, others| for (classes) |class| {
-                    if (std.mem.indexOfScalar(ValueId, others, class) != null) continue;
-                    TextQuestions.count(of.scope);
-                    if (self.own.mayHave(.class, of.textOf(class).?)) return true;
-                };
+                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null and self.isOwn(of.scope, table, .class, class)) return true;
+                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null and self.isOwn(of.scope, table, .class, class)) return true;
+                return false;
             },
-            .id => for ([_]ValueId{ of.old, of.new }) |value| {
-                if (value == ValueId.none or value == .empty) continue;
-                TextQuestions.count(of.scope);
-                if (self.own.mayHave(.id, of.textOf(value).?)) return true;
+            .id => {
+                if (self.own.has(comptime OwnNames.bitsOf(.attribute, "id"))) return true;
+                const table = attribute_values.tableOf(of.scope) orelse return true;
+                for ([_]ValueId{ of.old, of.new }) |value| {
+                    if (value == ValueId.none or value == .empty) continue;
+                    if (self.isOwn(of.scope, table, .id, value)) return true;
+                }
+                return false;
             },
             .style => return true,
-            .other => {},
+            .other => {
+                const key = Numbers.keyFor(.attribute, @backingInt(of.name));
+                // A static name's number is its own for good.
+                const stamp = if (of.name.isStatic()) 0 else attribute_names.changesOf(of.scope);
+                const said = self.own.said(key, stamp) orelse return self.askOwn(of.scope, key, stamp, .attribute, of.record.local_name);
+                if (audits and said != self.own.mayHave(.attribute, of.record.local_name)) invariant.fail(@src(), "what is kept of an attribute's name is another name's");
+                return said;
+            },
         }
-        return false;
+    }
+
+    /// Whether a rule's subject compound may name `value` of `table`, a class or an ID.
+    inline fn isOwn(self: *Features, scope: *runtime.BrowserScope, table: *const attribute_values.Table, kind: Kind, value: ValueId) bool {
+        const key = Numbers.keyFor(kind, @backingInt(value));
+        const said = self.own.said(key, table.records_freed) orelse return self.askOwn(scope, key, table.records_freed, kind, table.bytesOf(value));
+        if (audits and said != self.own.mayHave(kind, table.bytesOf(value))) invariant.fail(@src(), "what is kept of a class or an ID is another value's");
+        return said;
+    }
+
+    /// The same by its text, which is kept.
+    noinline fn askOwn(self: *Features, scope: *runtime.BrowserScope, key: u64, stamp: u64, kind: Kind, text: []const u8) bool {
+        TextQuestions.count(scope);
+        const may_have = self.own.mayHave(kind, text);
+        self.own.keep(key, stamp, may_have);
+        return may_have;
     }
 
     /// Whether nothing reads what the change `of` is of: no selector (`own`, and `names`, which its caller asked), no attr(),
     /// and nothing else that a style is made from.
-    fn isUnread(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
+    fn isUnread(self: *Features, of: *const AttributeChange, which: Modelled) bool {
         return attribute_names.isReadByRulesAlone(of.name, of.record) and !readsAttributes(of.node) and !self.mayNameOwn(of, which);
     }
 
