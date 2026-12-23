@@ -671,14 +671,6 @@ pub const V8Context = struct {
     pub fn rawOrNull(self: Self) ?*ffi.Context {
         return self.ptr;
     }
-
-    /// Get the global object
-    pub fn global(self: Self) HandleError!V8Object {
-        const p = self.ptr orelse return HandleError.HandleInvalid;
-        const g = ffi.v8_Context_Global(p) orelse
-            return HandleError.GlobalAccessFailed;
-        return V8Object.wrap(g);
-    }
 };
 
 // ============================================================================

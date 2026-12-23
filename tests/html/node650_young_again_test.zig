@@ -6,7 +6,8 @@
 //! collections and no young one, and cost 2,114 instructions each instead of 1,480. Every page people have open has had a full
 //! collection. What this file pins, on a real page (the figure itself: tests/runtime/node650_untold_memory_test.zig):
 //! - the same loop has as many young collections after a full one as before it, and no more full ones than one;
-//! - so has a loop of any other node script makes by itself;
+//! - so has a loop of any other node script makes by itself, and of objects that are no nodes (GitHub #650): what those hold
+//!   was told as each was made, and told until the next full collection whoever took them;
 //! - what a page KEEPS is told: at a collection, or as soon as more than ExternalMemory.untold_most waits - in one long
 //!   callback too, which has no safe point but the returns of its own bindings.
 
@@ -62,6 +63,40 @@ fn youngAgain() !void {
 
 test "gh837: a page that makes and drops elements has young collections after a full one, as before it" {
     try h.onFreshThread(youngAgain);
+}
+
+/// Objects that are no nodes, made and dropped: what each holds is as young as its wrapper, and V8 is told of what lives.
+const dropped_objects = .{
+    "new Event('x')",
+    "new CustomEvent('x', { detail: { i } })",
+    "new MouseEvent('x', { clientX: i })",
+    "new URLSearchParams('a=b')",
+    "new AbortController()",
+};
+
+fn droppedObjectsToo() !void {
+    if (engine.capabilities.external_memory == .unsupported) return error.SkipZigTest;
+    const page = try h.Page.open();
+    defer page.close();
+    var probes: Probes = .{};
+    try probes.define(page.browser.getRealm() orelse return error.NoRealm);
+    var wrong = false;
+    inline for (dropped_objects) |made| {
+        try page.run("TestUtils.gc(); TestUtils.gc();");
+        try page.run("{ const full = fullCollections(), young = minorCollections(); for (let i = 0; i < 200000; i++) { " ++ made ++ "; } globalThis.full = fullCollections() - full; globalThis.young = minorCollections() - young; }");
+        const young = try number(page, "String(young)");
+        const full = try number(page, "String(full)");
+        // 80 MB and more of what they hold: three full collections and more, before. V8 may owe one to what else the page holds.
+        if (young < 2 or full > 1) {
+            std.debug.print("{s}: {d} young and {d} full collections in 200,000\n", .{ made, young, full });
+            wrong = true;
+        }
+    }
+    try testing.expect(!wrong);
+}
+
+test "a page that makes and drops events and other objects has short collections, and no full one for them" {
+    try h.onFreshThread(droppedObjectsToo);
 }
 
 /// What else script makes by itself, each with a wrapper that is as young as the node.

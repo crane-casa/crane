@@ -36,10 +36,9 @@
 //!   safe point, never inside the collector.
 //! - **A wrapper V8 will not drop in a young collection** (an Event, a
 //!   Location's proxy, one the binding changed) is held by a
-//!   weak `v8::Global` made in the record's own word, whose parameter is the
-//!   wrapper's anchor: its first pass hands the record to `dropped` as a
-//!   young collection's drop does (lane wrap2: no callback record, no map
-//!   node, no lock for the arm).
+//!   weak `v8::Global` made in the record's own word, with no callback: the
+//!   collection that finds the wrapper dead empties the word, and the cache
+//!   looks for the empty ones when it is over (`sweepReset`).
 //! - **A wrapper with no platform anchor** - a realm's global, which has its
 //!   own GlobalAnchor - is held as every wrapper was before this design: by a
 //!   weak `v8::Global` with a first-pass callback and a finalizer (a `boxed`
@@ -88,12 +87,10 @@ const log = std.log.scoped(.wrapper_cache);
 /// - WEAK HANDLE (a non-node platform object's wrapper that V8 will NOT drop
 ///   in a young collection: `heldByWeakHandle`, `WrapperCache.changed`):
 ///   `wrapper` IS a `v8::Global<v8::Object>`, made in place in the same one
-///   word, weak. Its parameter is the wrapper's anchor, which names the
-///   record as a traced one's does: V8's first pass for a dead wrapper
-///   reads the record through it and tells the cache (`dropped`), with
-///   nothing allocated for the arm (v8_wrapper.cpp
-///   `platformAnchorFirstPass`; lane wrap2 - until then the arm was a
-///   48-byte callback record and a node in the adapter's armed-handle map).
+///   word, weak with no callback: V8 writes null into it in the collection
+///   that finds the wrapper dead, and the cache looks for the empty ones when
+///   that collection is over (`WrapperCache.sweepReset`; v8_wrapper.cpp, "How
+///   such a death is heard of").
 /// - BOXED (an object with no platform anchor: a realm's global, which has
 ///   its GlobalAnchor; a test's plain object): `wrapper` is the
 ///   `Global<Object>*` the binding made, weak in the same way.
@@ -134,15 +131,18 @@ pub const Cell = extern struct {
     /// record's wrapper is held strongly (`WrapperCache.makeStrong`) this is
     /// the place of its strong handle instead, and the stamp waits there
     /// (v8_wrapper.cpp StrongWrappers): a wrapper that is held has not died,
-    /// so nothing asks for the stamp.
+    /// so nothing asks for the stamp. And while a record with a weak handle
+    /// names its wrapper's anchor (`Bits.names_anchor`), this is the anchor,
+    /// and the stamp waits in `same_object_owner`.
     fresh: u32 = 0,
 
     bits: Bits = .{},
 
     /// The owner whose [SameObject] child this wrapper is, once both edges between their wrappers are in place; null for
     /// none. v8_wrapper.cpp writes it (v8_Object_LinkSameObject; CraneWrapperCell::same_object_owner says why it can name no
-    /// other owner than the linked one), and it is compared, never read through.
-    same_object_owner: ?*const runtime.Instance = null,
+    /// other owner than the linked one), and it is compared, never read through. Or the stamp `fresh` had when the record took
+    /// its wrapper's anchor for it, doubled and one more, which is no instance's address (`stampOfMaking`).
+    same_object_owner: ?*align(1) const runtime.Instance = null,
 
     pub const Stamp = packed struct(u64) {
         /// runtime.SlabAllocator stamps 56 bits (its `generation_bits`; the
@@ -172,6 +172,11 @@ pub const Cell = extern struct {
         /// keep it, and the first release ended both (fix-list D15).
         /// Saturating: a count that reached the top stays there.
         pending_activity: Keeps = 0,
+
+        /// A record with a weak handle names its wrapper's anchor in `fresh`
+        /// (v8_wrapper.cpp kWrapperCellNamesAnchor and `nameAnchor`): an
+        /// emptied handle leads nowhere.
+        names_anchor: bool = false,
 
         /// The walk of a node's tree names the wrapper wherever it visits the
         /// node (`keepByWalk`; dom.wrapper_tracing: a node's childNodes and
@@ -281,8 +286,22 @@ pub const Cell = extern struct {
         return @ptrCast(self);
     }
 
+    /// When a script-called constructor made the instance (`fresh`), wherever the record keeps it now; 0 for none.
+    fn stampOfMaking(self: *const Cell) u32 {
+        const word = @intFromPtr(self.same_object_owner);
+        if (word & 1 != 0) return @intCast(word >> 1);
+        return if (self.bits.names_anchor) 0 else self.fresh;
+    }
+
+    /// The record names its wrapper's anchor no more: the anchor is dead, and nothing of it is read.
+    fn leaveAnchor(self: *Cell) void {
+        if (!self.bits.names_anchor) return;
+        self.fresh = 0;
+        self.bits.names_anchor = false;
+    }
+
     /// Counted keeps (`Bits.pending_activity`).
-    pub const Keeps = u18;
+    pub const Keeps = u17;
 
     /// The realm's cache whose pool the record is from.
     fn cache(self: *const Cell) *WrapperCache {
@@ -299,8 +318,8 @@ comptime {
     // low 56 bits, which is all runtime.SlabAllocator stamps.
     std.debug.assert(@bitOffsetOf(Cell.Stamp, "generation") == 0 and @bitOffsetOf(Cell.Stamp, "held") == 56);
     std.debug.assert(@bitOffsetOf(Cell.Bits, "marked") == 31 and @bitOffsetOf(Cell.Bits, "weak_handle") == 29);
-    // kWrapperCellStrong.
-    std.debug.assert(@bitOffsetOf(Cell.Bits, "strong") == 22);
+    // kWrapperCellNamesAnchor.
+    std.debug.assert(@bitOffsetOf(Cell.Bits, "names_anchor") == 17);
 }
 
 /// One block of a cache's pool of records: `Chunk.bytes` at an address that
@@ -329,11 +348,18 @@ const Chunk = extern struct {
     free: ?*Cell,
     /// Its records in use.
     live: usize,
+    /// The cache's chunks with a record whose weak handle a young collection
+    /// may empty (`WrapperCache.young`): this one is on that list while
+    /// `made_at` is not 0, the collection (`WrapperCache.collections`) after
+    /// which one of its records was last given such a handle.
+    young_next: ?*Chunk,
+    young_prev: ?*Chunk,
+    made_at: u64,
     cells: [count]Cell,
 
     const bytes = 1024;
     const alignment: std.mem.Alignment = .fromByteUnits(bytes);
-    const count = (bytes - 7 * @sizeOf(usize)) / @sizeOf(Cell);
+    const count = (bytes - 10 * @sizeOf(usize)) / @sizeOf(Cell);
 
     fn of(cell: *const Cell) *Chunk {
         return @ptrFromInt(@intFromPtr(cell) & ~@as(usize, bytes - 1));
@@ -1224,7 +1250,7 @@ pub fn liveDeferredEdgeCount() usize {
 /// is the agent's record's). A cache still on it outlived its agent's
 /// realms; it is taken off, so that its own end touches no freed list.
 pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
-    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null);
+    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null, null);
     v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
     if (caches.items.len != 0) log.err("{d} wrapper cache(s) outlived their agent's realms", .{caches.items.len});
     for (caches.items) |cache| {
@@ -1250,13 +1276,14 @@ fn wrappedElsewhere(instance: *runtime.Instance, except: *const WrapperCache) bo
 }
 
 /// Arm a record's v8::Global weak - a boxed record's box, a weak-handle
-/// record's own word: the collector takes the record out of the cache in its
-/// first pass and its instance is torn down after the collection.
+/// record's own word: the collection that finds the wrapper dead takes the
+/// record out of the cache, in its first pass or at its end (`sweepReset`),
+/// and its instance is torn down after it.
 fn armWeak(entry: *Cell) void {
     if (entry.bits.weak_handle) {
-        // Its parameter is the wrapper's anchor: the first pass hands the
-        // record to `dropped`, and nothing is allocated for the arm.
-        v8.v8_WrapperCell_ArmWeak(entry.cache().isolate.?, entry.raw());
+        v8.v8_WrapperCell_ArmWeak(entry.raw());
+        // It may have been held since it was young.
+        entry.cache().mayBeReset(entry);
         return;
     }
     invariant.assert(entry.bits.boxed, @src());
@@ -1273,7 +1300,7 @@ fn disarm(entry: *Cell) void {
 }
 
 /// V8's FIRST pass for a BOXED record: its wrapper was collected and its
-/// Global Reset. (A weak-handle record's first pass is `dropped`.) No V8 API may be called here (v8-weak-callback-info.h) -
+/// Global Reset. No V8 API may be called here (v8-weak-callback-info.h) -
 /// other wrappers of this collection may still hold the 0xCA11 zap value - so
 /// this only makes the record unreachable, as Blink's firstWeakCallback reset
 /// the object's wrapper (`WrapperCache.died`). The finalizer is queued by the
@@ -1346,9 +1373,7 @@ pub fn forgetUnwrappedTracedOwner(owner: *runtime.Instance) void {
 /// A collection took `raw`'s wrapper, and the record's handle is Reset and
 /// its anchor severed already: a young-generation collection dropped an
 /// unmodified API object nothing reached (v8_wrapper.cpp
-/// NodeWrapperRootsHandler::resetPlatformRoot), or - a weak-handle record -
-/// its Global's first pass ran, in a collection of either kind
-/// (`platformAnchorFirstPass`). The record leaves its cache's map, under the
+/// NodeWrapperRootsHandler::resetPlatformRoot), and nobody hears its end. The record leaves its cache's map, under the
 /// weak processing's rules: no V8 call. The answer has the caller do the rest,
 /// which is the adapter's own: the bytes of the record's share leave the
 /// figure, and its finalizer joins the agent's queue - one more, for a cache
@@ -1404,6 +1429,13 @@ inline fn recordAt(word: usize) ?*Cell {
 fn changed(_: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) void {
     const entry: *Cell = @ptrCast(@alignCast(raw));
     entry.cache().toWeakHandle(entry);
+}
+
+/// A collection is over, a full one or a young one: every cache looks for the
+/// records whose weak handle it emptied (`WrapperCache.sweepReset`).
+fn collectionOver(data: ?*anyopaque, full: bool) callconv(.c) void {
+    const caches: *Caches = @ptrCast(@alignCast(data orelse return));
+    for (caches.items) |cache| cache.sweepReset(full);
 }
 
 /// The hooks of an agent that ended: its caches are gone.
@@ -1617,7 +1649,8 @@ fn auditPlainEnd(entry: *Cell) void {
 pub fn freshStampOf(finalize: v8.WeakCallbackFn, data: ?*anyopaque) u32 {
     if (finalize != &finalizeCollected) return 0;
     const entry: *const Cell = @ptrCast(@alignCast(data orelse return 0));
-    if (entry.fresh != 0) return entry.fresh;
+    const stamp = entry.stampOfMaking();
+    if (stamp != 0) return stamp;
     const queue = entry.cache().deferredQueue() orelse return 0;
     return queue.freshSerialOf(runtime.SlabAllocator.ownerOf(entry.instance), entry.stamp.generation);
 }
@@ -2043,6 +2076,11 @@ pub const WrapperCache = struct {
     /// (`freeCell`), and whatever is left at the cache's end.
     chunks: ?*Chunk = null,
     partial: ?*Chunk = null,
+    /// Those of them a young collection looks at (`sweepReset`): in each a
+    /// record got a weak handle since the third collection before the next.
+    young: ?*Chunk = null,
+    /// One more than the collections this cache has seen end.
+    collections: u64 = 1,
     /// How many chunks the pool holds.
     chunk_count: usize = 0,
     /// Walks over `chunks` under way that free records (`finalizePending`,
@@ -2233,6 +2271,7 @@ pub const WrapperCache = struct {
         entry.stamp.held = held;
         entry.bits.boxed = false;
         entry.bits.weak_handle = weak;
+        if (weak) self.mayBeReset(entry);
         self.list(entry);
     }
 
@@ -2240,9 +2279,16 @@ pub const WrapperCache = struct {
     /// a keep, an edge - or it is to be tied to the wrapper the object has in another world. `setConstructed` does each. Not
     /// asked: whether it holds nodes or values for script, which its wrapper traces by being there (`tracedByWrapper`).
     pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
-        return self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance) or
-            self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance) or
+        return waitsIn(&self.pending_before_wrap, instance) or waitsIn(&self.edges_before_wrap, instance) or
             protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    /// Whether `map`, whose keys are objects with no wrapper yet, has an entry for `instance`: one that an object freed
+    /// unwrapped left at the same address is not its own.
+    inline fn waitsIn(map: anytype, instance: *runtime.Instance) bool {
+        if (map.count() == 0) return false;
+        const waiting = map.getPtr(instance) orelse return false;
+        return waiting.generation == runtime.SlabAllocator.generationOf(instance);
     }
 
     /// `wrapWaits` of an object a constructor just made, or whether that constructor's steps wrapped it already.
@@ -2328,6 +2374,9 @@ pub const WrapperCache = struct {
         self.chunks = chunk;
         self.chunk_count += 1;
         chunk.live = 0;
+        chunk.young_next = null;
+        chunk.young_prev = null;
+        chunk.made_at = 0;
         chunk.free = null;
         // Threaded last to first, so the pool issues a chunk's records in
         // address order.
@@ -2372,12 +2421,38 @@ pub const WrapperCache = struct {
             return;
         }
         if (self.partial == chunk and chunk.partial_next == null) return;
+        if (chunk.made_at != 0) self.leaveYoung(chunk);
         self.unlistPartial(chunk);
         if (chunk.prev) |prev| prev.next = chunk.next else self.chunks = chunk.next;
         if (chunk.next) |next| next.prev = chunk.prev;
         self.chunk_count -= 1;
         const memory: [*]align(Chunk.bytes) u8 = @ptrCast(@alignCast(chunk));
         self.allocator.free(memory[0..Chunk.bytes]);
+    }
+
+    /// `entry` has a weak handle from here, which a young collection may empty:
+    /// its chunk is looked at when the next three are over.
+    inline fn mayBeReset(self: *Self, entry: *Cell) void {
+        const chunk = Chunk.of(entry);
+        if (chunk.made_at != self.collections) self.joinYoung(chunk);
+    }
+
+    fn joinYoung(self: *Self, chunk: *Chunk) void {
+        if (chunk.made_at == 0) {
+            chunk.young_prev = null;
+            chunk.young_next = self.young;
+            if (self.young) |head| head.young_prev = chunk;
+            self.young = chunk;
+        }
+        chunk.made_at = self.collections;
+    }
+
+    fn leaveYoung(self: *Self, chunk: *Chunk) void {
+        if (chunk.young_prev) |prev| prev.young_next = chunk.young_next else self.young = chunk.young_next;
+        if (chunk.young_next) |next| next.young_prev = chunk.young_prev;
+        chunk.young_next = null;
+        chunk.young_prev = null;
+        chunk.made_at = 0;
     }
 
     /// A walk over `chunks` that may free records begins (`pool_walks`).
@@ -2469,6 +2544,7 @@ pub const WrapperCache = struct {
         }
         self.chunk_count = 0;
         self.partial = null;
+        self.young = null;
         self.pool_walks = 0;
         self.pool_release_owed = false;
     }
@@ -2523,6 +2599,7 @@ pub const WrapperCache = struct {
         }
         entry.bits.weak_handle = true;
         entry.bits.marked = false;
+        self.mayBeReset(entry);
         if (was_strong) entry.bits.strong = true;
     }
 
@@ -2610,10 +2687,11 @@ pub const WrapperCache = struct {
     /// leaves its instance for the finalizer queue. A record is 40 bytes and a
     /// chunk's records are adjacent.
     ///
-    /// A weak-handle record's wrapper is not judged here - its Global's
-    /// first pass does that, after this pause (`dropped`) - but what its
+    /// A weak-handle record's wrapper is not judged here - V8 does that, later
+    /// in this pause, and `sweepReset` reads its answer - but what its
     /// instance holds leaves the figure here when the marking did not reach
-    /// its anchor.
+    /// its anchor, which the C++ heap's sweep is about to free: the record names
+    /// it no more.
     fn sweepUnmarked(self: *Self) void {
         // What the dead held, which leaves the figure once for all of them.
         var share: usize = 0;
@@ -2634,9 +2712,10 @@ pub const WrapperCache = struct {
                     // figure in this pause, with the traced records' dead -
                     // V8 computes its next limits from what it is told here
                     // (v8_wrapper.cpp `forgetDeadWrappedInstances`). The record
-                    // itself waits for its Global's first pass, as before.
+                    // itself waits for V8 to empty it.
                     if (!bits.marked) {
                         share += takeShare(entry);
+                        entry.leaveAnchor();
                         continue;
                     }
                     entry.bits.marked = false;
@@ -2659,6 +2738,73 @@ pub const WrapperCache = struct {
             }
         }
     }
+
+    /// A collection is over. V8 emptied the weak handle of each record whose
+    /// wrapper it found dead, and says no more of it (v8_wrapper.cpp, "How such
+    /// a death is heard of"): the records are found here, leave their objects
+    /// (`died`) and join the agent's queue. A full collection may have emptied
+    /// any. A young one can have emptied only that of a wrapper made lately,
+    /// since an object that lives through two of them is old: it looks at the
+    /// chunks where a record got such a handle since the third collection
+    /// before this one (`young`), one more than that takes.
+    ///
+    /// In the collection's epilogue callback: no V8 call, nothing on either
+    /// collected heap, no instance freed and no chunk given back.
+    fn sweepReset(self: *Self, full: bool) void {
+        const isolate = self.isolate orelse return;
+        var reset: Reset = .{ .cache = self, .isolate = isolate, .full = full };
+        if (full) {
+            var at = self.chunks;
+            while (at) |chunk| : (at = chunk.next) reset.look(chunk);
+        }
+        var at = self.young;
+        while (at) |chunk| {
+            at = chunk.young_next;
+            if (!full) reset.look(chunk);
+            if (self.collections - chunk.made_at >= 2) self.leaveYoung(chunk);
+        }
+        reset.take();
+        self.collections += 1;
+    }
+
+    /// The records `sweepReset` found, some at a time: a page drops such
+    /// objects by the thousand, and each one's slot and the word before its
+    /// State were last touched tens of thousands of objects ago.
+    const Reset = struct {
+        cache: *Self,
+        isolate: *v8.Isolate,
+        full: bool,
+        cells: [64]*Cell = undefined,
+        count: usize = 0,
+
+        const asked: u32 = @bitCast(Cell.Bits{ .in_use = true, .boxed = true, .collected = true, .weak_handle = true });
+        const answer: u32 = @bitCast(Cell.Bits{ .in_use = true, .weak_handle = true });
+
+        inline fn look(self: *Reset, chunk: *Chunk) void {
+            for (&chunk.cells) |*entry| {
+                if (entry.wrapper != null or @as(u32, @bitCast(entry.bits)) & asked != answer) continue;
+                self.cells[self.count] = entry;
+                self.count += 1;
+                if (self.count == self.cells.len) self.take();
+            }
+        }
+
+        fn take(self: *Reset) void {
+            const cells = self.cells[0..self.count];
+            self.count = 0;
+            if (cells.len == 0) return;
+            for (cells) |entry| @prefetch(entry.instance, .{ .rw = .write });
+            // The slot of one whose storage went back says so: its State is not asked for (`diedNamed`).
+            for (cells) |entry| @prefetch(@as(*allowzero const u8, @ptrFromInt(@intFromPtr(entry.instance.state) -% @sizeOf(usize))), .{ .rw = .write });
+            var share: usize = 0;
+            for (cells) |entry| {
+                share += takeShare(entry);
+                self.cache.died(entry);
+            }
+            if (share != 0) v8.v8_Isolate_NoteWrapperDead(self.isolate, share);
+            v8.v8_Isolate_QueueResetWrappers(self.isolate, @ptrCast(cells.ptr), cells.len, !self.full);
+        }
+    };
 
     /// A weak-handle record whose share left the figure in an earlier
     /// collection's weak processing - that marking had not reached its
@@ -3357,7 +3503,7 @@ pub const WrapperCache = struct {
         // The anchors' registry, whose weak processing calls the caches',
         // is made with the agent's node wrapper registry.
         node_wrappers.prepareHolderTracing(isolate);
-        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &finalizeCollected, &endPlainRun, &drained, &diedTogether);
+        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &finalizeCollected, &endPlainRun, &drained, &diedTogether, &collectionOver);
         if (self.anchors) v8.v8_Isolate_SetUnwrappedTracedHook(isolate, &traceUnwrapped);
     }
 
@@ -3543,6 +3689,7 @@ pub const WrapperCache = struct {
             if (v8.v8_WrapperCell_AttachWeak(isolate, wrapper, entry.raw(), !self.world)) {
                 entry.bits.weak_handle = true;
                 entry.bits.boxed = false;
+                self.mayBeReset(entry);
             }
         } else if (self.anchors and v8.v8_WrapperCell_Attach(isolate, wrapper, entry.raw(), !self.world)) {
             entry.bits.boxed = false;

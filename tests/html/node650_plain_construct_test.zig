@@ -64,11 +64,14 @@ const given = [_]struct {
     .{ .make = "new CustomEvent('x')", .handles = 0 },
     .{ .make = "new CustomEvent('x', { bubbles: true, cancelable: i > 3 })", .handles = 0 },
     .{ .make = "new MouseEvent('click', { clientX: i, ctrlKey: true })", .handles = 0 },
-    // An `any` is the value itself. One that is plain data needs no handle, an object needs its own.
+    // An `any` is the value itself. One that is plain data needs no handle, and an object is lent from the call: what the
+    // event keeps of it is the collector's to find (runtime.TracedHold), no handle.
     .{ .make = "new CustomEvent('x', { detail: null })", .handles = 0 },
     .{ .make = "new CustomEvent('x', { detail: i })", .handles = 0 },
     .{ .make = "new CustomEvent('x', { detail: true })", .handles = 0 },
-    .{ .make = "new CustomEvent('x', { detail: { n: i } })", .handles = 1 },
+    .{ .make = "new CustomEvent('x', { detail: { n: i } })", .handles = 0 },
+    // A getter's answer has the general conversion's.
+    .{ .make = "new CustomEvent('x', { get detail() { return { n: i }; } })", .handles = 1 },
     // The function is the collector's to find from the object; nothing for the realm it came from.
     .{ .make = "new MutationObserver(() => {})", .handles = 0 },
 };
