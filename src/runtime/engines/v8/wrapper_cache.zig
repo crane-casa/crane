@@ -330,7 +330,9 @@ comptime {
 ///
 /// A chunk keeps its own free records and a count of the ones in use, and
 /// the cache gives a chunk back to its allocator when its last record is
-/// freed (`WrapperCache.freeCell`): a pool that only grew kept, for its
+/// freed (`WrapperCache.freeCell`), or keeps it for the next wrappers while
+/// it has no more of those than it took of them between the last two
+/// collections (`WrapperCache.empties`): a pool that only grew kept, for its
 /// realm's life, the memory of the most wrappers the page ever held at once,
 /// where each 88-byte entry had gone back to the allocator as its wrapper
 /// died. The shape is the slab allocator's: blocks of equal objects, a list
@@ -1174,6 +1176,11 @@ fn deferredChildCollected(_: ?*anyopaque, _: usize) callconv(.c) void {}
 /// `threadlocal`, every agent's caches on the thread in one list.
 pub const Caches = std.ArrayListUnmanaged(*WrapperCache);
 
+/// The agent whose live caches `caches` are.
+fn recordOfCaches(caches: *Caches) *@import("protocol_agents.zig").AgentRecord {
+    return @alignCast(@fieldParentPtr("caches", caches));
+}
+
 /// The current agent's live caches; null with no isolate current, or for an
 /// isolate createAgent did not make.
 fn currentCaches() ?*Caches {
@@ -1192,6 +1199,18 @@ pub fn memoryPressure(isolate: *v8.Isolate) void {
     // The main world's records are words of their objects: only an isolated
     // world's cache has a map.
     for (caches.items) |cache| if (cache.world and !cache.is_tearing_down) cache.world_records.giveBackSlots(cache.allocator);
+    letGoOfEmpties(caches);
+}
+
+/// The chunks of records that wait for an agent's next wrappers go back to the
+/// allocator, with the storage of its dead objects: the event loop has nothing
+/// to do, or the host asks for memory (runtime.DeadObjects.Agent.letGo).
+fn letGoOfEmpties(data: *anyopaque) void {
+    const caches: *Caches = @ptrCast(@alignCast(data));
+    for (caches.items) |cache| {
+        cache.empty_most = 0;
+        cache.freeEmpties(0);
+    }
 }
 
 /// The wrappers every live cache of the current agent holds - every realm's -
@@ -1241,7 +1260,7 @@ pub fn liveToldAgainCount() usize {
 pub fn livePoolBytes() usize {
     const caches = currentCaches() orelse return 0;
     var total: usize = 0;
-    for (caches.items) |cache| total += cache.chunk_count * Chunk.bytes;
+    for (caches.items) |cache| total += (cache.chunk_count + cache.empty_count) * Chunk.bytes;
     return total;
 }
 
@@ -1262,6 +1281,7 @@ pub fn liveDeferredEdgeCount() usize {
 pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
     _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null, null);
     v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
+    if (recordOfCaches(caches).deferred_teardown) |queue| queue.dead_objects.beside = null;
     if (caches.items.len != 0) log.err("{d} wrapper cache(s) outlived their agent's realms", .{caches.items.len});
     for (caches.items) |cache| {
         cache.peers = null;
@@ -1516,7 +1536,7 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 /// were made since.
 fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
-    const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
+    const record = recordOfCaches(caches);
     const holds = &record.teardown_holds;
     // A walk holds the agent's teardowns, or a realm's is under way: each
     // record waits, or ends, by itself.
@@ -1749,7 +1769,7 @@ pub const TornDown = struct {
 /// it gives its storage back. Answers how many did (`plain_object_ends`).
 fn drained(data: ?*anyopaque) callconv(.c) u64 {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
-    const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
+    const record = recordOfCaches(caches);
     const torn_down = &record.teardown_holds.torn_down;
     if (torn_down.count != 0) torn_down.giveBack();
     if (record.deferred_teardown) |queue| queue.dead_objects.close();
@@ -2279,6 +2299,18 @@ pub const WrapperCache = struct {
     /// stands on one - and the empty ones go when the last walk ends.
     pool_walks: u32 = 0,
     pool_release_owed: bool = false,
+    /// Chunks with no record in use, linked by `partial_next` and on none of
+    /// the lists above: the next `addChunk` takes one. A page that makes and
+    /// drops a hundred thousand objects between two collections took four
+    /// thousand chunks from the allocator and gave them back, each written
+    /// anew: 23 of the 2,550 instructions of an event. As many wait as the
+    /// pool took between the last two collections (`turnOver`), and none once
+    /// the page is at rest or the host asks for memory (`letGoOfEmpties`).
+    empties: ?*Chunk = null,
+    empty_count: u32 = 0,
+    empty_most: u32 = 0,
+    /// How many chunks the pool took since the last collection.
+    chunks_taken: u32 = 0,
     /// Tests of a wrap that runs out of memory: the next record comes from a
     /// new chunk whatever the pool has free (`takeFreeRecordsForTest`).
     pool_grows_for_test: bool = false,
@@ -2561,14 +2593,27 @@ pub const WrapperCache = struct {
     /// A new chunk for the pool, every record free, at the head of both
     /// lists.
     fn addChunk(self: *Self) error{OutOfMemory}!*Chunk {
-        const memory = try self.allocator.alignedAlloc(u8, Chunk.alignment, Chunk.bytes);
-        const chunk: *Chunk = @ptrCast(memory.ptr);
-        chunk.cache = self;
+        const waited = if (self.pool_grows_for_test) null else self.empties;
+        const chunk = if (waited) |one| one: {
+            self.empties = one.partial_next;
+            self.empty_count -= 1;
+            break :one one;
+        } else try self.newChunk();
+        self.chunks_taken +|= 1;
         chunk.prev = null;
         chunk.next = self.chunks;
         if (self.chunks) |head| head.prev = chunk;
         self.chunks = chunk;
         self.chunk_count += 1;
+        self.listPartial(chunk);
+        return chunk;
+    }
+
+    /// The allocator's, with every record free.
+    fn newChunk(self: *Self) error{OutOfMemory}!*Chunk {
+        const memory = try self.allocator.alignedAlloc(u8, Chunk.alignment, Chunk.bytes);
+        const chunk: *Chunk = @ptrCast(memory.ptr);
+        chunk.cache = self;
         chunk.live = 0;
         chunk.young_next = null;
         chunk.young_prev = null;
@@ -2583,8 +2628,31 @@ pub const WrapperCache = struct {
             free.* = .{ .wrapper = null, .next = chunk.free, .generation = 0, .fresh = 0, .bits = 0 };
             chunk.free = &chunk.cells[index];
         }
-        self.listPartial(chunk);
         return chunk;
+    }
+
+    fn freeChunk(self: *Self, chunk: *Chunk) void {
+        const memory: [*]align(Chunk.bytes) u8 = @ptrCast(@alignCast(chunk));
+        self.allocator.free(memory[0..Chunk.bytes]);
+    }
+
+    /// A collection is over: of the chunks that waited since the one before,
+    /// those that nobody took go back, and as many may wait from here as were
+    /// taken.
+    fn turnOver(self: *Self) void {
+        self.empty_most = self.chunks_taken;
+        self.chunks_taken = 0;
+        self.freeEmpties(self.empty_most);
+    }
+
+    /// No more than `most` chunks wait.
+    fn freeEmpties(self: *Self, most: u32) void {
+        while (self.empty_count > most) {
+            const chunk = self.empties.?;
+            self.empties = chunk.partial_next;
+            self.empty_count -= 1;
+            self.freeChunk(chunk);
+        }
     }
 
     /// `chunk` has a free record again, or for the first time: it joins the
@@ -2622,8 +2690,10 @@ pub const WrapperCache = struct {
         if (chunk.prev) |prev| prev.next = chunk.next else self.chunks = chunk.next;
         if (chunk.next) |next| next.prev = chunk.prev;
         self.chunk_count -= 1;
-        const memory: [*]align(Chunk.bytes) u8 = @ptrCast(@alignCast(chunk));
-        self.allocator.free(memory[0..Chunk.bytes]);
+        if (self.empty_count >= self.empty_most) return self.freeChunk(chunk);
+        chunk.partial_next = self.empties;
+        self.empties = chunk;
+        self.empty_count += 1;
     }
 
     /// `entry` has a weak handle from here, which a young collection may empty:
@@ -2751,9 +2821,10 @@ pub const WrapperCache = struct {
     fn freeChunks(self: *Self) void {
         while (self.chunks) |chunk| {
             self.chunks = chunk.next;
-            const memory: [*]align(Chunk.bytes) u8 = @ptrCast(@alignCast(chunk));
-            self.allocator.free(memory[0..Chunk.bytes]);
+            self.freeChunk(chunk);
         }
+        self.freeEmpties(0);
+        self.empty_most = 0;
         self.chunk_count = 0;
         self.partial = null;
         self.young = null;
@@ -2995,8 +3066,10 @@ pub const WrapperCache = struct {
     /// before this one (`young`), one more than that takes.
     ///
     /// In the collection's epilogue callback: no V8 call, nothing on either
-    /// collected heap, no instance freed and no chunk given back.
+    /// collected heap, no instance freed and no chunk given back but those
+    /// that nobody took since the last one (`turnOver`).
     fn sweepReset(self: *Self, full: bool) void {
+        self.turnOver();
         const isolate = self.isolate orelse return;
         var reset: Reset = .{ .cache = self, .isolate = isolate, .full = full };
         if (full) {
@@ -3113,6 +3186,16 @@ pub const WrapperCache = struct {
 
     pub fn endPoolWalkForTest(self: *Self) void {
         self.endPoolWalk();
+    }
+
+    /// How many chunks wait for the next records, and a collection's end as
+    /// the pool sees it.
+    pub fn waitingChunksForTest(self: *const Self) usize {
+        return self.empty_count;
+    }
+
+    pub fn turnOverForTest(self: *Self) void {
+        self.turnOver();
     }
 
     pub fn ownsRecordForTest(self: *const Self, entry: *const Cell) bool {
@@ -3746,6 +3829,7 @@ pub const WrapperCache = struct {
         // The anchors' registry, whose weak processing calls the caches',
         // is made with the agent's node wrapper registry.
         node_wrappers.prepareHolderTracing(isolate);
+        if (recordOfCaches(caches).deferred_teardown) |queue| queue.dead_objects.beside = .{ .of = caches, .letGo = &letGoOfEmpties };
         self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &finalizeCollected, &endPlainRun, &drained, &diedTogether, &collectionOver);
         if (self.anchors) v8.v8_Isolate_SetUnwrappedTracedHook(isolate, &traceUnwrapped);
     }

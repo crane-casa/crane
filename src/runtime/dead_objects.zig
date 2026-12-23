@@ -110,6 +110,9 @@ pub const DeadObjects = struct {
         collection: u32 = 0,
         /// The collection that `collectionOver` was last told of.
         over: u32 = 0,
+        /// What the engine keeps for the realms' next objects beside their storage, which goes with it (`letGo`). BORROWED: it stands
+        /// as long as this does, or is taken away.
+        beside: ?struct { of: *anyopaque, letGo: *const fn (of: *anyopaque) void } = null,
 
         /// Where a dead object of `realm`, of the interface whose vtable is `vtable`, leaves its storage at the safe point that
         /// ends what `collection` found dead, `waiting` objects at most; null for the heap. It takes some until `close`.
@@ -175,6 +178,7 @@ pub const DeadObjects = struct {
         pub fn letGo(self: *Agent) void {
             invariant.assert(self.opened == null, @src());
             self.busy.letGo();
+            if (self.beside) |more| more.letGo(more.of);
         }
 
         /// How many dead objects' storage waits, for tests and reports.
