@@ -4,8 +4,10 @@
 //! 0.2 em), so each expected number is CSS's, not a font's.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform");
 const root = @import("root.zig");
+const block = @import("block.zig");
 const test_tree = @import("test_tree.zig");
 
 const testing = std.testing;
@@ -480,6 +482,176 @@ test "lines beside a float are shortened; clear moves a block below it (CSS 2 9.
     try testing.expectEqual(@as(f64, 40), rects[0].x);
     try testing.expectEqual(@as(f64, 40), rects[1].x);
     try testing.expectEqual(@as(f64, 25), (try f.rect(after)).y);
+}
+
+test "a float with no height or no width is beside no line (CSS 2 9.5)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+    _ = try f.tree.element(p, "span", floated(sized(test_tree.block(), 50, 5), .left));
+    // Below the first and within the line's height. "A line box is next to a
+    // float when there exists a vertical position that" is, of others, "below
+    // the top margin edge of the float, and above the bottom margin edge of the
+    // float. Note: this means that floats with zero outer height or negative
+    // outer height do not move line boxes."
+    var flat = floated(sized(test_tree.block(), 80, 0), .left);
+    flat.clear = .left;
+    const second = try f.tree.element(p, "span", flat);
+    const span = try f.tree.element(p, "span", test_tree.inlineBox());
+    _ = try f.tree.text(span, "XX");
+    // One with no width, 60 px in: it has no area to be beside.
+    const q = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+    const inner = try f.tree.element(q, "div", withMargins(sized(test_tree.block(), null, 0), .{ 0, 0, 0, 60 }));
+    _ = try f.tree.element(inner, "span", floated(sized(test_tree.block(), 0, 40), .left));
+    const beside = try f.tree.element(q, "div", test_tree.block());
+    const other = try f.tree.element(beside, "span", test_tree.inlineBox());
+    _ = try f.tree.text(other, "XX");
+    f.start();
+    try expectRect(.{ .x = 0, .y = 5, .width = 80, .height = 0 }, try f.rect(second));
+    try testing.expectEqual(@as(f64, 50), (try f.rect(span)).x);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(other)).x);
+}
+
+/// CSS 2 9.5.1 and 9.5.2 as they read, asked of every float there is: what
+/// `block.FloatContext` answers with less.
+const EveryFloat = struct {
+    items: std.ArrayList(Float) = .empty,
+
+    const Side = block.FloatContext.Side;
+    const Float = struct {
+        side: Side,
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        y1: f64,
+
+        /// One with none is beside nothing.
+        fn hasArea(f: Float) bool {
+            return f.x0 < f.x1 and f.y0 < f.y1;
+        }
+    };
+
+    fn band(self: *const EveryFloat, y0: f64, y1: f64, left_edge: f64, right_edge: f64) [2]f64 {
+        var l = left_edge;
+        var r = right_edge;
+        for (self.items.items) |f| {
+            // No position is within both.
+            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1)) continue;
+            switch (f.side) {
+                .left => l = @max(l, f.x1),
+                .right => r = @min(r, f.x0),
+            }
+        }
+        return .{ l, r };
+    }
+
+    fn place(self: *EveryFloat, side: Side, w: f64, h: f64, y_min: f64, left_edge: f64, right_edge: f64) ![2]f64 {
+        // Rule 5: no higher than the top of any float before it.
+        var first = y_min;
+        for (self.items.items) |f| first = @max(first, f.y0);
+        // Rules 7 and 8: as high as it has the room, which is more only below
+        // the bottom of a float; below them all when it never has.
+        var best: ?f64 = if (self.fits(first, w, h, left_edge, right_edge)) first else null;
+        var below = first;
+        for (self.items.items) |f| if (f.hasArea() and f.y1 > first) {
+            below = @max(below, f.y1);
+            if (best != null and best.? <= f.y1) continue;
+            if (self.fits(f.y1, w, h, left_edge, right_edge)) best = f.y1;
+        };
+        const y = best orelse below;
+        // Rule 9: as far to its side as it goes.
+        const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
+        const x = if (side == .left) l else r - w;
+        try self.items.append(testing.allocator, .{ .side = side, .x0 = x, .x1 = x + w, .y0 = y, .y1 = y + h });
+        return .{ x, y };
+    }
+
+    fn fits(self: *const EveryFloat, y: f64, w: f64, h: f64, left_edge: f64, right_edge: f64) bool {
+        const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
+        return r - l >= w - 0.001;
+    }
+
+    fn clearance(self: *const EveryFloat, clear: platform.LayoutStyle.Clear) ?f64 {
+        var y: ?f64 = null;
+        for (self.items.items) |f| switch (clear) {
+            .none => return null,
+            .left, .right => if ((f.side == .left) == (clear == .left)) {
+                y = @max(y orelse f.y1, f.y1);
+            },
+            .both => y = @max(y orelse f.y1, f.y1),
+        };
+        return y;
+    }
+};
+
+test "a formatting context's floats answer what a reading of every one of them does (CSS 2 9.5)" {
+    for (0..300) |round| {
+        var prng: std.Random.DefaultPrng = .init(round);
+        const random = prng.random();
+        var every: EveryFloat = .{};
+        defer every.items.deinit(testing.allocator);
+        var floats: block.FloatContext = .{};
+        defer floats.deinit(testing.allocator);
+        // Every other round's lengths have no exact sums.
+        const unit: f64 = if (round % 2 == 0) 5 else 4.7;
+        var cursor: f64 = 0;
+        for (0..48) |_| {
+            const step = struct {
+                fn length(r: std.Random, u: f64, least: i32, most: i32) f64 {
+                    return u * @as(f64, @floatFromInt(r.intRangeAtMost(i32, least, most)));
+                }
+            }.length;
+            if (random.boolean()) cursor += step(random, unit, 0, 6);
+            // The blocks between them are in from the container's edges.
+            const l = step(random, unit, 0, 4);
+            const r = 200 - step(random, unit, 0, 4);
+            const side: block.FloatContext.Side = if (random.uintLessThan(u8, 3) == 0) .right else .left;
+            const w = step(random, unit, if (random.uintLessThan(u8, 8) == 0) -2 else 0, if (random.uintLessThan(u8, 8) == 0) 60 else 16);
+            const h = step(random, unit, if (random.uintLessThan(u8, 8) == 0) -2 else 1, if (random.uintLessThan(u8, 8) == 0) 60 else 8);
+            // At times met higher than the last, as the first in a block that
+            // is beside others.
+            const met = @max(0, cursor - step(random, unit, 0, 3));
+            const expected = try every.place(side, w, h, met, l, r);
+            const x, const y = try floats.place(testing.allocator, side, w, h, met, l, r);
+            try testing.expectEqual(expected, [2]f64{ x, y });
+            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try testing.expectEqual(every.clearance(clear), floats.clearance(clear));
+            try testing.expectEqual(every.clearance(.both), floats.lowest());
+            for (0..4) |_| {
+                const from = step(random, unit, -2, 2 + @as(i32, @intFromFloat(@max(0, floats.lowest().?) / unit)));
+                const to = from + ([_]f64{ 0.5, 1, 20, 90 })[random.uintLessThan(usize, 4)];
+                const answer_l, const answer_r = floats.band(from, to, l, r);
+                try testing.expectEqual(every.band(from, to, l, r), [2]f64{ answer_l, answer_r });
+            }
+        }
+    }
+}
+
+test "a float is placed, and a line finds its room, by the floats there: not by all there are (GitHub #847)" {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    // A gallery of `n`, three a row, beside a float as tall as all of them; and
+    // the lines of a text beside them.
+    for ([_]usize{ 300, 3000 }) |n| {
+        var floats: block.FloatContext = .{};
+        defer floats.deinit(testing.allocator);
+        _ = try floats.place(testing.allocator, .left, 100, 1_000_000, 0, 0, 400);
+        for (0..n) |i| {
+            _, const y = try floats.place(testing.allocator, .left, 80, 20, 0, 0, 400);
+            try testing.expectEqual(@as(f64, @floatFromInt(20 * (i / 3))), y);
+        }
+        for (0..n / 3) |line| {
+            const y: f64 = @floatFromInt(20 * line);
+            const l, _ = floats.band(y, y + 20, 0, 400);
+            try testing.expectEqual(@as(f64, 340), l);
+        }
+        _ = floats.clearance(.none);
+        _ = floats.clearance(.left);
+        _ = floats.lowest();
+        if (floats.looked > 16 * n) {
+            std.debug.print("{d} floats, {d} looked at\n", .{ n, floats.looked });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 test "quirks mode: an auto-height root fills the viewport and the body fills the root, less their margins (Quirks Mode 3.6, 3.7)" {

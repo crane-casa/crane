@@ -30,6 +30,7 @@
 //! (`relativeOffset`): its position stays the flow's (Tree.offsets).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
@@ -171,6 +172,10 @@ pub const Available = struct {
 /// scale (read for the design; no code taken).
 pub const FloatContext = struct {
     items: std.ArrayList(Float) = .empty,
+    /// Debug: how many floats the answers so far looked at, for the tests.
+    looked: Looked = if (counts_floats) 0 else {},
+
+    const Looked = if (counts_floats) usize else void;
 
     pub const Side = enum { left, right };
     pub const Float = struct { side: Side, x0: f64, x1: f64, y0: f64, y1: f64 };
@@ -179,6 +184,7 @@ pub const FloatContext = struct {
     pub fn band(self: *const FloatContext, y0: f64, y1: f64, left_edge: f64, right_edge: f64) struct { f64, f64 } {
         var l = left_edge;
         var r = right_edge;
+        self.look(self.items.items.len);
         for (self.items.items) |f| {
             if (!(f.y0 < y1 and f.y1 > y0)) continue;
             switch (f.side) {
@@ -198,6 +204,7 @@ pub const FloatContext = struct {
 
     pub fn place(self: *FloatContext, allocator: Allocator, side: Side, w: f64, h: f64, y_min: f64, left_edge: f64, right_edge: f64) Allocator.Error!struct { f64, f64 } {
         var y = y_min;
+        self.look(self.items.items.len);
         for (self.items.items) |f| y = @max(y, f.y0);
         var tries: usize = 0;
         var x: f64 = undefined;
@@ -207,6 +214,7 @@ pub const FloatContext = struct {
             if (r - l >= w - 0.001 or tries > self.items.items.len) break;
             // Down to the next float bottom beside it.
             var next: ?f64 = null;
+            self.look(self.items.items.len);
             for (self.items.items) |f| {
                 if (f.y0 < y + @max(h, 0.01) and f.y1 > y) next = if (next) |n| @min(n, f.y1) else f.y1;
             }
@@ -220,6 +228,7 @@ pub const FloatContext = struct {
     /// no float of those sides is placed.
     pub fn clearance(self: *const FloatContext, clear: LayoutStyle.Clear) ?f64 {
         var y: ?f64 = null;
+        self.look(self.items.items.len);
         for (self.items.items) |f| {
             const applies = switch (clear) {
                 .none => false,
@@ -234,10 +243,17 @@ pub const FloatContext = struct {
 
     pub fn lowest(self: *const FloatContext) ?f64 {
         var y: ?f64 = null;
+        self.look(self.items.items.len);
         for (self.items.items) |f| y = if (y) |v| @max(v, f.y1) else f.y1;
         return y;
     }
+
+    inline fn look(self: *const FloatContext, floats: usize) void {
+        if (counts_floats) @constCast(self).looked += floats;
+    }
 };
+
+const counts_floats = builtin.mode == .debug;
 
 /// The direction of `box`'s containing block (its parent box's; the root's
 /// is ltr).
