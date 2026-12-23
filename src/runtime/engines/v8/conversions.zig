@@ -230,7 +230,6 @@ pub fn fromV8String(
     context: *v8.Context,
     value: *v8.String,
 ) ConversionError!runtime.DOMString {
-    _ = isolate;
     _ = context;
 
     // Get UTF-8 length (excludes null terminator)
@@ -245,6 +244,7 @@ pub fn fromV8String(
     }
 
     // Allocate buffer for UTF-8 data
+    @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
     const buffer = try allocator.alloc(u8, @intCast(length));
     errdefer allocator.free(buffer);
 
@@ -3188,6 +3188,7 @@ fn convertValueAs(
             if (length < 0) return ConversionError.StringError;
             if (length == 0) return &[_]u8{};
 
+            @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
             const buffer = try allocator.alloc(u8, @intCast(length));
             const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
             if (written != length) {
