@@ -155,3 +155,22 @@ test "a read answers for the page as it is now, and a style object is live" {
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("400px 7px 7px; 200px 7px 7px; 50px 7px 7px; 50px 14px 14px; 50% auto auto; 50px 14px 14px;   ", got);
 }
+
+test "a transform and its origins are of the box: a percentage in them is px" {
+    // Chrome's, but that `transform-box` says which box: Firefox and Safari ask it, and Chrome takes the border box always.
+    const box = "width:100px;height:50px;padding:5px;border:1px solid;";
+    const all = "transform transform-origin perspective-origin";
+    try expectValues(&.{
+        .{ "<div id=t style='" ++ box ++ "'></div>", all, "none | 56px 31px | 56px 31px" },
+        .{ "<div id=t style='" ++ box ++ "transform:translate(50%,10%);transform-origin:10% 20% 3px;perspective-origin:right 3px'></div>", all, "matrix(1, 0, 0, 1, 56, 6.2) | 11.2px 12.4px 3px | 112px 3px" },
+        .{ "<div id=t style='" ++ box ++ "transform:translateX(50%) translateY(50%) translate3d(10%,10%,4px)'></div>", "transform -webkit-transform", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 67.2, 37.2, 4, 1) | matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 67.2, 37.2, 4, 1)" },
+        .{ "<div id=t style='" ++ box ++ "transform:translate(calc(50% + 3px));transform-origin:calc(10% + 1px) calc(100% - 4px);perspective-origin:right 10% bottom 20%'></div>", all, "matrix(1, 0, 0, 1, 59, 0) | 12.2px 58px | 100.8px 49.6px" },
+        .{ "<div id=t style='" ++ box ++ "transform-origin:right bottom;perspective-origin:left bottom 4px'></div>", all, "none | 112px 62px | 0px 58px" },
+        .{ "<div id=t style='" ++ box ++ "transform:rotate(90deg) translate(50%)'></div>", "transform", "matrix(0, 1, -1, 0, 0, 56)" },
+        .{ "<div id=t style='" ++ box ++ "transform-box:content-box;transform:translate(50%,10%)'></div>", all, "matrix(1, 0, 0, 1, 50, 5) | 50px 25px | 50px 25px" },
+        .{ "<div id=t style='" ++ box ++ "transform:translate(5px);transform-origin:1px 2px;perspective-origin:3px 4px'></div>", all, "matrix(1, 0, 0, 1, 5, 0) | 1px 2px | 3px 4px" },
+        .{ "<div id=t style='width:0;height:0;transform:translate(50%,10%)'></div>", all, "matrix(1, 0, 0, 1, 0, 0) | 0px 0px | 0px 0px" },
+        .{ "<span id=t style='transform:translate(50%,10%);transform-origin:10% 20%;perspective-origin:10% 20%'>abc</span>", all, "matrix(1, 0, 0, 1, 0, 0) | 0px 0px | 0px 0px" },
+        .{ "<div id=t style='display:none;transform:translate(50%,10%);transform-origin:10% 20%;perspective-origin:10% 20%'></div>", all, "none | 10% 20% | 10% 20%" },
+    }, "null");
+}
