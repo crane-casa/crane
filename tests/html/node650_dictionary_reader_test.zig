@@ -287,10 +287,14 @@ test "#843: at the stack's end the page sees its event or its own RangeError" {
         \\    try { const e = new MouseEvent('x', { button: 1, clientX: 5 }); if (e.button === 1 && e.clientX === 5) made++; else odd.push('an event of ' + e.button); }
         \\    catch (e) { if (e instanceof RangeError) refused++; else odd.push(String(e)); }
         \\  };
+        \\  // V8 compiles a function at its first call and asks for 40 KB of stack to do it, more than four hundred frames of a
+        \\  // down() it has optimized meanwhile give back: a look() it has not compiled yet throws at every one of them.
+        \\  look(); made = refused = 0;
         \\  const down = (depth) => {
         \\    deepest = depth;
         \\    try { down(depth + 1); } catch (e) { if (!(e instanceof RangeError)) odd.push(String(e)); }
-        \\    if (deepest - depth < 400) look();
+        \\    // How deep a frame is, is V8's: as many as it takes for one event, and four hundred at least.
+        \\    if (deepest - depth < 400 || made === 0) look();
         \\  };
         \\  down(0);
         \\  return odd.length === 0 && made > 0 ? 'ok' : odd.slice(0, 3).join() + ' made ' + made + ' refused ' + refused;
