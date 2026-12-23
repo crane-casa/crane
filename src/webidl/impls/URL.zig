@@ -38,6 +38,8 @@ pub const InternalState = struct {
     /// In the url's own State (runtime.OwnState): a page's code makes and drops many, and a block of its own for this was 550 instructions
     /// of each.
     pub const embedded_in_state = true;
+    /// Its wrapper's place for its query object's (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
 
     url_record: URLRecord,
     /// "A query object (a URLSearchParams object)", once script asked for it (`get_searchParams`).

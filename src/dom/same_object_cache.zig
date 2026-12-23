@@ -79,6 +79,7 @@
 const std = @import("std");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const invariant = @import("invariant");
 const node_rare_data = @import("node_rare_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -134,6 +135,24 @@ pub const Made = enum {
 /// when that Ref drops (ChildNodeList.cpp). A failed keep here is that drop.
 pub fn made(owner: *runtime.Instance, child: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
     engine.traceChildChecked(owner, child, slotOf(attribute)) catch |err| return giveBack(child, how, err);
+}
+
+/// `made` for an owner and a child whose wrappers have a field each for the other (`traced_fields` of their impls' InternalStates: the
+/// owner's `owner_field`, the child's `child_field`), as codegen's same_object_children.zig says of a few attributes: a controller's signal,
+/// a request's and a response's headers, a URL's query object (GitHub #950). A page reads each of them once, on an object it just made, and
+/// the two private properties of `made`, each with its key, its look-up and its map, were most of what the read cost; and a wrapper that has
+/// one is one that V8 does not drop in a young collection.
+///
+/// An owner that script has not seen gets no wrapper for it, as `made` says: its edge waits.
+pub fn madeInFields(owner: *runtime.Instance, child: *runtime.Instance, comptime attribute: []const u8, comptime owner_field: u8, comptime child_field: u8, comptime how: Made) engine.Error!void {
+    if (!engine.hasWrapper(owner)) return made(owner, child, attribute, how);
+    invariant.assert(owner.vtable.traced_fields > owner_field and child.vtable.traced_fields > child_field, @src());
+    engine.traceEachOther(owner, comptime inField(attribute, owner_field), child, comptime .{ .name = attribute ++ "'s owner", .field = child_field }) catch |err| return giveBack(child, how, err);
+}
+
+/// `slotOf`, in the owner's field `field`.
+pub fn inField(comptime attribute: []const u8, comptime field: u8) engine.TracedSlot {
+    return .{ .name = attribute, .same_object = true, .field = field };
 }
 
 /// `made` for a LIVE COLLECTION of `owner` - one that holds `owner` by its

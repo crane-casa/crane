@@ -297,7 +297,7 @@ pub const Response = struct {
         // [SameObject] - Return cached instance
         if (kept_headers(state)) |cached| return cached;
         const value = try ResponseImpl.get_headers(instance);
-        try @import("dom").same_object_cache.made(instance, value, "headers", .per_miss);
+        try @import("dom").same_object_cache.madeInFields(instance, value, "headers", 0, 0, .per_miss);
         state.own.cached_headers = value;
         state.own.cached_headers_generation = runtime.SlabAllocator.generationOf(value);
         return value;

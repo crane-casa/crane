@@ -41,6 +41,9 @@ pub const ImplError = error{
 
 /// Internal state wraps Fetch InternalResponse
 pub const InternalState = struct {
+    /// Its wrapper's place for its Headers' (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
+
     allocator: std.mem.Allocator,
     response: *InternalResponse,
     /// The guard of this object's Headers: "response" for a Response script

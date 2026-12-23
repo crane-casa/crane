@@ -14564,13 +14564,19 @@ void v8_WrapperKeep_Leave(void* storage) {
     static_cast<WrapperKeep*>(storage)->~WrapperKeep();
 }
 
-bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
+/// `same_object_owner`: `a`'s platform object, when `b` is the value of a [SameObject] attribute of its own; else null. The pair is then noted
+/// as tied (CraneWrapperCell::same_object_owner), so that no read of the attribute draws another edge.
+bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field, void* same_object_owner) {
     HandleScope scope(isolate);
     Local<Object> first = a->Get(isolate);
     Local<Object> second = b->Get(isolate);
     if (first->InternalFieldCount() <= a_field || second->InternalFieldCount() <= b_field) return false;
     first->SetInternalField(a_field, second);
     second->SetInternalField(b_field, first);
+    if (same_object_owner) {
+        const PlatformAnchor* anchor = platformAnchorOf(isolate, second);
+        if (CraneWrapperCell* record = anchor ? anchor->cell() : nullptr) record->same_object_owner = same_object_owner;
+    }
     return true;
 }
 

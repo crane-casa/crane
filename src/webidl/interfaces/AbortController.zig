@@ -203,7 +203,7 @@ pub const AbortController = struct {
         // [SameObject] - Return cached instance
         if (kept_signal(state)) |cached| return cached;
         const value = try AbortControllerImpl.get_signal(instance);
-        try @import("dom").same_object_cache.made(instance, value, "signal", .impl_keeps);
+        try @import("dom").same_object_cache.madeInFields(instance, value, "signal", 0, 0, .impl_keeps);
         state.own.cached_signal = value;
         state.own.cached_signal_generation = runtime.SlabAllocator.generationOf(value);
         return value;

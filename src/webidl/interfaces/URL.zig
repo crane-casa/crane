@@ -357,7 +357,7 @@ pub const URL = struct {
         // [SameObject] - Return cached instance
         if (kept_searchParams(state)) |cached| return cached;
         const value = try URLImpl.get_searchParams(instance);
-        try @import("dom").same_object_cache.made(instance, value, "searchParams", .impl_keeps);
+        try @import("dom").same_object_cache.madeInFields(instance, value, "searchParams", 0, 0, .impl_keeps);
         state.own.cached_searchParams = value;
         state.own.cached_searchParams_generation = runtime.SlabAllocator.generationOf(value);
         return value;

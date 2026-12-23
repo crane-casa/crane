@@ -29,26 +29,24 @@ pub const ImplError = error{
 ///
 /// Spec: https://dom.spec.whatwg.org/#abortcontroller
 pub const InternalState = struct {
+    /// Its wrapper's place for its signal's, which has one for it (codegen
+    /// same_object_children.zig, `in_fields`): once the signal has been handed
+    /// out each keeps the other - Blink traces `signal_` from the controller.
+    pub const traced_fields: u8 = 1;
+
     allocator: std.mem.Allocator,
 
     /// [[signal]]: The associated AbortSignal, created with the controller.
     signal: *runtime.Instance,
-
-    /// The controller's wrapper keeps the signal's once the signal has been
-    /// handed out (an edge, not a root: same_object.Traced) - Blink traces
-    /// `signal_` from the controller.
-    signal_edge: same_object.Traced = .{ .slot = .{ .name = "signal" } },
 
     /// The signal as it was when this controller made it. A context's
     /// teardown sweep frees cached objects in no particular order: the signal
     /// can go before its controller.
     signal_link: same_object.Link,
 
-    /// `controller`: the object this state is, whose edge goes - from its
-    /// teardown, the collector's too. Touches the signal only when nothing
-    /// else owns it.
-    pub fn deinit(self: *InternalState, controller: *runtime.Instance, allocator: std.mem.Allocator) void {
-        self.signal_edge.release(controller);
+    /// From its teardown, the collector's too. Touches the signal only when
+    /// nothing else owns it.
+    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         if (self.signal_link.isLive() and engine.hasWrapper(self.signal)) {
             // The signal has a wrapper, so V8's wrapper cache owns it and
             // frees it when its wrapper goes - which may be long after this
@@ -110,7 +108,6 @@ pub fn init(
 
     internal.allocator = allocator;
     internal.signal = signal;
-    internal.signal_edge = .{ .slot = .{ .name = "signal" } };
     internal.signal_link = same_object.Link.to(signal);
 
     // Publish only fully initialized state. If signal creation fails, the
@@ -124,7 +121,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
         // Clean up the owned signal and internal state
-        internal.deinit(instance, internal.allocator);
+        internal.deinit(internal.allocator);
         state.own._internal = null;
     }
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
@@ -144,11 +141,9 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// Spec: § 3.2.2 "The signal getter steps are to return this's signal"
 pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
-    // [SameObject], and the signal carries `onabort` and its listeners: keep
-    // its wrapper for as long as this controller's (once).
-    if (!internal.signal_edge.drawn) try internal.signal_edge.hold(instance, internal.signal);
-    return internal.signal;
+    // [SameObject], and the signal carries `onabort` and its listeners: the
+    // generated getter keeps its wrapper for as long as this controller's.
+    return (state.own._internal orelse return error.InvalidState).signal;
 }
 
 /// Operation: abort

@@ -47,6 +47,10 @@ const SignalRef = struct {
 ///
 /// Spec: https://dom.spec.whatwg.org/#abortsignal
 pub const InternalState = struct {
+    /// Its wrapper's place for that of the object whose `signal` it is, a
+    /// controller or a request (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
+
     allocator: std.mem.Allocator,
 
     /// Whether the signal is aborted: "abort reason is not undefined". Kept

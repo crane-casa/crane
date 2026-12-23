@@ -6500,7 +6500,9 @@ pub fn writeDelegateFunctions(
             // same_object_children.zig).
             if (std.mem.eql(u8, return_type, "*runtime.Instance")) {
                 const keep = if (collection) "madeCollection" else "made";
-                if (is_nullable) {
+                if (same_object_children.inFieldsOf(attr.mixin orelse options.owner.interface_name, attr.name)) |fields| {
+                    try writer.print("        try @import(\"dom\").same_object_cache.madeInFields(instance, value, \"{s}\", {d}, {d}, ", .{ sanitized_name, fields.owner, fields.object });
+                } else if (is_nullable) {
                     try writer.print("        if (value) |child| try @import(\"dom\").same_object_cache.{s}(instance, child, \"{s}\", ", .{ keep, sanitized_name });
                 } else {
                     try writer.print("        try @import(\"dom\").same_object_cache.{s}(instance, value, \"{s}\", ", .{ keep, sanitized_name });

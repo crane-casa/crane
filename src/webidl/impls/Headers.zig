@@ -35,6 +35,9 @@ pub const ImplError = error{
 
 /// Internal state wraps Fetch HeaderList
 pub const InternalState = struct {
+    /// Its wrapper's place for its owner's (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
+
     allocator: std.mem.Allocator,
     /// Storage for a Headers object that owns its list - `new Headers()`.
     /// Unused for a Request's or Response's headers; see `list`.
@@ -60,8 +63,9 @@ pub const InternalState = struct {
     /// If false, we're wrapping another object's header_list (e.g., Response/Request)
     /// and should NOT deinit it (the owner will).
     owns_headers: bool = true,
-    /// For a Request's or Response's headers: the owner, kept alive by this
-    /// object, because `list` points into it.
+    /// For a Request's or Response's headers whose owner script had not seen
+    /// when they were made: the owner, kept alive by this object, because
+    /// `list` points into it.
     owner: ?Owner = null,
 
     /// The Request or Response whose list this object is.
@@ -69,11 +73,12 @@ pub const InternalState = struct {
     /// The dependency runs from the Headers to its owner, the reverse of
     /// `xhr.upload`: the data is the OWNER's header list, so it is the owner
     /// that must outlive the Headers - `const h = (await fetch(u)).headers`
-    /// holds only the Headers. So this object's wrapper keeps the owner's (an
-    /// edge: same_object.Traced), and the owner holds nothing but its
-    /// generated `cached_headers`, which is weak (dom.same_object_cache). A
-    /// Headers that script drops is collected, and the owner hands out a new
-    /// Headers over the same list next time.
+    /// holds only the Headers. So this object's wrapper keeps the owner's: by
+    /// the field each has for the other, which the owner's generated getter
+    /// writes as soon as the object is made (dom.same_object_cache.
+    /// madeInFields), and by an edge of its own for an owner that has no
+    /// wrapper (same_object.Traced), which makes that. The owner's
+    /// `cached_headers` is weak: a pair that script drops is collected.
     const Owner = struct {
         edge: same_object.Traced,
     };
@@ -100,7 +105,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
             .list = args.header_list, // the owner's own list, by reference
             .guard = args.guard,
             .owns_headers = false, // We don't own the headers - Response/Request does
-            .owner = .{
+            .owner = if (engine.hasWrapper(owner)) null else .{
                 .edge = .{ .slot = .{ .name = "owner" } },
             },
         };

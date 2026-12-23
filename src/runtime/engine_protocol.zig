@@ -5150,6 +5150,10 @@ pub inline fn traceChildChecked(owner: *Instance, child: *Instance, slot: Traced
 /// waits for one. They are kept whole while anything reaches either, and
 /// collected together otherwise.
 ///
+/// `b` may be the object of a [SameObject] attribute of `a`'s
+/// (`TracedSlot.same_object` in `to_b`): then the binding finds the pair tied, as
+/// after `traceChildChecked`'s own link, and draws nothing at a read.
+///
 /// Success: both have a wrapper and both edges are drawn. error.OutOfMemory:
 /// not both - an object with no wrapper then is its maker's to free
 /// (`Instance.releaseIfUnwrapped`), a wrapped one the collector's. Must not run

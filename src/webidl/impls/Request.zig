@@ -17,14 +17,16 @@ const callbacks = @import("callbacks");
 // Import Fetch internal structures
 const fetch = @import("fetch");
 const InternalRequest = fetch.internal.InternalRequest;
-const abort_algorithms = @import("dom").abort_algorithms;
+const dom = @import("dom");
+const engine = @import("engine");
+const abort_algorithms = dom.abort_algorithms;
 
 const webidl = @import("webidl");
 
 // RequestInit is now properly defined in dictionaries with all Fetch spec fields
 
 const Request = interfaces.Request;
-const same_object = @import("dom").same_object;
+const same_object = dom.same_object;
 const fetch_body = @import("fetch_body");
 
 pub const State = Request.State;
@@ -88,6 +90,9 @@ fn toInternalRedirect(redirect: enums.RequestRedirect) fetch.internal.RedirectMo
 
 /// Internal state wraps Fetch InternalRequest
 pub const InternalState = struct {
+    /// Its wrapper's places for its Headers' (codegen same_object_children.zig, `in_fields`) and its signal's (`its_signal`).
+    pub const traced_fields: u8 = 2;
+
     allocator: std.mem.Allocator,
     request: *InternalRequest,
     /// Keeps `this.body`'s stream alive for as long as this object's wrapper
@@ -101,7 +106,9 @@ pub const InternalState = struct {
     /// traces its signal_; so does this, an edge). When this object goes, the
     /// signal is the wrapper cache's - a fetch() still using it holds its own
     /// pin.
-    signal_pin: same_object.Traced = .{ .slot = .{ .name = "signal" } },
+    /// Of a request that has its wrapper, as when script reads the signal
+    /// first, the two are tied by a field each (`setSignal`).
+    signal_pin: same_object.Traced = .{ .slot = dom.same_object_cache.slotOf("signal") },
     /// Whether `state.own.signal` is made. One that depends on no other signal is made when script reads it (`get_signal`): nothing can
     /// abort it, so until then nobody can tell. Gecko does the same (dom/fetch/Request.cpp Request::GetOrCreateSignal).
     has_signal: bool = false,
@@ -222,7 +229,11 @@ fn setSignal(instance: *runtime.Instance, signals: []const *runtime.Instance) !v
     const internal = state.own._internal.?;
     const signal = try abort_algorithms.createDependent(instance.ctx, signals);
     // Kept only once the edge is drawn (lane traceerr1).
-    internal.signal_pin.hold(instance, signal) catch |err| {
+    const kept = if (engine.hasWrapper(instance))
+        engine.traceEachOther(instance, comptime dom.same_object_cache.inField("signal", 1), signal, .{ .name = "signal's owner", .field = 0 })
+    else
+        internal.signal_pin.hold(instance, signal);
+    kept catch |err| {
         runtime.gc.releaseOwned(signal);
         return err;
     };

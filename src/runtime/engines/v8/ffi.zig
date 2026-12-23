@@ -5059,8 +5059,9 @@ pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field:
 /// What `v8_Object_SetTracedField` keeps there, a Global the caller owns; null
 /// for nothing, or no such field. For tests.
 pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
-/// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
-pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
+/// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
+/// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
+pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
 /// A wrapper kept on the caller's frame while the caller makes another, which
 /// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
 /// local). Entered and left like a scope: what is entered inside is left first.
