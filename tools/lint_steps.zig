@@ -12,8 +12,8 @@ pub const checks = [_][]const u8{ "codegen-check", "check-src-tests", "check-imp
 /// Whether the step named `name` is one of them. A lint is known by its
 /// name, `lint-<what>`, so one added later needs no list.
 pub fn isLintStep(name: []const u8) bool {
-    _ = name;
-    return false; // TODO: the next commit
+    for (checks) |check| if (std.mem.eql(u8, name, check)) return true;
+    return std.mem.startsWith(u8, name, "lint-") and name.len > "lint-".len;
 }
 
 const testing = std.testing;
