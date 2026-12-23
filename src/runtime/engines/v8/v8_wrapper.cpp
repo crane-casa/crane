@@ -11137,6 +11137,7 @@ GlobalAnchorRef* v8_GlobalAnchor_Attach(Global<Context>* context, void* instance
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
     Context::Scope context_scope(ctx);
+    // realm-global: the realm is being made: its WindowProxy is its own
     Local<Object> proxy = ctx->Global();
     if (proxy->InternalFieldCount() >= 1) proxy->SetAlignedPointerInInternalField(0, instance, kCraneEmbedderDataTag);
     Local<Object> retained = Object::New(isolate);
@@ -11155,6 +11156,7 @@ void v8_GlobalAnchor_ClearProxy(Global<Context>* context) {
     Isolate* isolate = Isolate::GetCurrent();
     if (!isolate) return;
     HandleScope handle_scope(isolate);
+    // realm-global: the hand-on itself, while it is still this realm's
     Local<Object> proxy = context->Get(isolate)->Global();
     Object::Wrap(isolate, proxy, nullptr, crane_tags::tag(crane_tags::kGlobalAnchor));
 }
@@ -12177,6 +12179,7 @@ Global<Object>* v8_Context_Global(Global<Context>* context) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
+    // realm-global: the function that the Zig files call, each with a reason of its own
     Local<Object> global = local_context->Global();
     return trackHandle(new Global<Object>(isolate, global));
 }
@@ -16586,6 +16589,7 @@ void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info
 bool v8_FunctionCallbackInfo_ReturnHeldInRealm(const FunctionCallbackInfo<Value>* info, Global<Context>* realm, Global<Object>* prepared, int argument) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
+    // realm-global: compared with `this`, not read
     if (context.IsEmpty() || context != realm->Get(isolate) || info->This() != context->Global()) return false;
     v8_FunctionCallbackInfo_ReturnHeld(info, prepared, argument);
     return true;
@@ -16671,6 +16675,7 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
     if (context.IsEmpty()) return 0;
+    // realm-global: compared with `this`, and answered as `this`
     Local<Object> global = context->Global();
     if (!info->This()->StrictEquals(global)) return 0;
     info->GetReturnValue().Set(global);
@@ -16690,6 +16695,7 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
 void* v8_FunctionCallbackInfo_CurrentGlobalEntry(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
+    // realm-global: compared with `this`, not read
     if (context.IsEmpty() || info->This() != context->Global()) return nullptr;
     return realmEntryOf(isolate, context);
 }
@@ -25883,6 +25889,7 @@ bool v8_Value_IsScriptObject(Isolate* isolate, Global<Value>* value) {
     Local<Object> object = held.As<Object>();
     if (object->IsCallable() || object->IsApiWrapper() || object->InternalFieldCount() != 0) return false;
     Local<Context> context;
+    // realm-global: compared, not read
     return object->GetCreationContext(isolate).ToLocal(&context) && context->Global() != object;
 }
 
@@ -26075,6 +26082,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // call, when the caller left it here (it had only a realm hint).
     if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
     Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
+    // realm-global: the callback's `this` is the WindowProxy itself
     if (call->receiver_is_global) this_value = context->Global();
     // 9. X is O.
     Local<Value> function = object;
@@ -28208,6 +28216,7 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
     Context::Scope context_scope(context);
     NativeStepScope native_step(isolate);
     TryCatch try_catch(isolate);
+    // realm-global: the realm is being made: its WindowProxy is its own
     Local<Object> global = context->Global();
     Local<Value> values[kWasmPreparationSize];
     Local<Value> reflect, function, array, array_prototype, symbol;
@@ -30209,6 +30218,7 @@ public:
         {
             TryCatch try_catch(isolate_);
             Local<Value> found;
+            // realm-global: a realm that the host lists: it was not handed on
             if (context->Global()->Get(context, String::NewFromUtf8Literal(isolate_, "console")).ToLocal(&found) && found->IsObject()) {
                 console = found.As<Object>();
                 had_create_task = console->HasOwnProperty(context, String::NewFromUtf8Literal(isolate_, "createTask")).FromMaybe(true);
@@ -31066,6 +31076,7 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
+    // realm-global: the realm is being made: its WindowProxy is its own
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
@@ -31284,6 +31295,7 @@ private:
                 // utility context's own %BigInt%.
                 Local<Value> big_int;
                 Local<String> digits;
+                // realm-global: the utility context is the adapter's own, and no frame's
                 if (!utility->Global()->Get(utility, String::NewFromUtf8Literal(isolate_, "BigInt")).ToLocal(&big_int) || !big_int->IsFunction()) return false;
                 if (!String::NewFromUtf8(isolate_, value.data(), NewStringType::kNormal, static_cast<int>(value.size() - 1)).ToLocal(&digits)) return false;
                 Local<Value> argv[] = {digits};
@@ -31457,6 +31469,7 @@ bool v8_Context_GlobalIsAttached(Global<Context>* context) {
     if (!context) return false;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return false;
+    // realm-global: asked whether it is still this realm's
     return GlobalIsAttachedTo(isolate, ctx, ctx->Global());
 }
 
@@ -31482,6 +31495,7 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     if (!context || !key) return -1;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return -1;
+    // realm-global: used only while it is still this realm's, which the next line asks
     Local<Object> proxy = ctx->Global();
     if (!GlobalIsAttachedTo(isolate, ctx, proxy)) return 0;
     Local<String> name;
