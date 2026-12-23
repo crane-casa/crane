@@ -960,6 +960,8 @@ pub const NavigateOptions = struct {
     /// navigation observer, and no more (`user_involvement` is the
     /// navigation's own).
     traversed_by: dom_module.navigables.TraversedBy = .document,
+    /// What in a document asks for it, told to the navigation observer.
+    reason: observer.Reason = .script,
     /// With it, the traversal item that waits for this population: the
     /// navigation reports its end there (dom.navigables.traverseNavigable).
     traversal_waiter: ?dom_module.navigables.TraversalWaiter = null,
@@ -2637,6 +2639,10 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
             .url = url,
             .initiator = if (options.user_involvement == .browser_ui or options.traversed_by == .browser_ui) .browser_ui else .document,
             .kind = if (options.traversal_entry == 0) .navigate else if (options.traversal_entry == options.traversal_from) .reload else .traverse,
+            .reason = switch (options.traversed_by) {
+                .reloading_document => |reason| reason,
+                .document, .browser_ui => options.reason,
+            },
         } } });
     }
     // Step 23: "If sourceDocument is navigable's container document, then
@@ -7030,6 +7036,7 @@ fn destroyChildNavigables(integration: *IFrameIntegration) void {
             if (owner.state != .discarded) {
                 if (child.container) |container| dom_module.navigables.queueRemovedFrameRealmEnd(@ptrCast(@alignCast(container)), owner);
             }
+            dom_module.navigables.reportDestroyed(child, bc.id);
             owner.onRemovedFromDocument();
         } else {
             // A context whose integration made no realm for it: no navigable
@@ -7125,7 +7132,7 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     integration.setDocumentUrl(url);
     // The navigation observer: a same-document navigation (CDP
     // navigatedWithinDocument).
-    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment } } });
+    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document } } });
     // Step 15, "update document for history step application" 6.4.2:
     // "Update the navigation API entries for a same-document navigation
     // given navigation, historyEntry, and historyHandling."
@@ -8035,6 +8042,7 @@ fn navigateByTargetWithReferrerPolicy(source_document: *runtime.Instance, reques
         .form_data = request.form_data,
         .referrer_policy = referrer_policy,
         .csp_navigation_type = request.csp_navigation_type,
+        .reason = request.reason,
     });
 }
 
@@ -8151,6 +8159,7 @@ fn navigateNavigable(realm: runtime.Context, navigable: u64, source: dom_module.
         .form_data = request.form_data,
         .referrer_policy = if (request.noreferrer) .no_referrer else .empty,
         .csp_navigation_type = request.csp_navigation_type,
+        .reason = request.reason,
     });
 }
 
@@ -8219,7 +8228,7 @@ fn followHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navi
     };
 
     // Steps 7-11: navigate with the given user involvement.
-    navigateByTargetWithReferrerPolicy(document, .{ .target = target, .url = url, .noopener = noopener, .source_element = subject, .user_involvement = user_involvement }, referrer_policy);
+    navigateByTargetWithReferrerPolicy(document, .{ .target = target, .url = url, .noopener = noopener, .source_element = subject, .user_involvement = user_involvement, .reason = .hyperlink }, referrer_policy);
 }
 
 /// HTML "download the hyperlink" created by `subject` (an `a` or `area`
@@ -10146,6 +10155,7 @@ fn destroyKeptFrames(frames: []const dom_module.bfcache.KeptFrame, parked: []con
 fn destroyParkedNavigables(parked: []const *html_core.BrowsingContext) void {
     for (parked) |child| {
         if (integrationOfBrowsingContext(child)) |owner| {
+            dom_module.navigables.reportDestroyed(child, if (child.parent) |page| page.id else null);
             owner.onRemovedFromDocument();
         } else child.removeFromParent();
     }

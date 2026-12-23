@@ -184,6 +184,8 @@ pub const ApplyItem = struct {
     /// document and its descendants are aborted, as the navigate the refresh
     /// stands for aborts them (navigate step 24.3).
     reload_aborts_document: bool = false,
+    /// `.reload` that a document asked for: with what.
+    reload_reason: @import("observer.zig").Reason = .reload,
     /// A navigation API traversal ("perform a navigation API traversal" step
     /// 12): its key's checks, which run first (12.1-12.3), and the navigable
     /// whose navigation API asked. Owned until rejected or dropped.
@@ -842,7 +844,7 @@ const JobTask = struct {
         // queued). "Not started" is an end.
         // Its navigation takes over the "traversal" step 8.4 set (its id is
         // the ongoing traversal's); one that commits at once has ended it.
-        const by: dom.navigables.TraversedBy = if (item.browser_ui) .browser_ui else if (item.kind == .reload and item.reload_navigable == navigable.id) .reloading_document else .document;
+        const by: dom.navigables.TraversedBy = if (item.browser_ui) .browser_ui else if (item.kind == .reload and item.reload_navigable == navigable.id) .{ .reloading_document = item.reload_reason } else .document;
         return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, by);
     }
 };
@@ -914,7 +916,14 @@ pub fn traverse(top: *BrowsingContext, allocator: Allocator, target: Target, opt
 /// history.go(0) (`go_zero`), a declarative refresh, whose reload aborts
 /// the active document as the navigate it stands for does
 /// (`reload_aborts_document`), or the user (the browser's own reload).
-pub const ReloadCause = enum { reload, location_reload, go_zero, declarative_refresh, browser_ui };
+/// `declarative_refresh` says whose: a meta element's or a header's.
+pub const ReloadCause = union(enum) {
+    reload,
+    location_reload,
+    go_zero,
+    declarative_refresh: enum { meta, header },
+    browser_ui,
+};
 
 /// HTML "reload" step 4: "Append the following session history traversal
 /// steps to traversable: apply the reload history step to traversable" -
@@ -937,6 +946,11 @@ pub fn reload(navigable: *BrowsingContext, allocator: Allocator, entry_id: u64, 
     self.go_zero = cause == .go_zero;
     self.location_reload = location_reload;
     self.reload_aborts_document = cause == .declarative_refresh;
+    self.reload_reason = switch (cause) {
+        .reload => .script,
+        .declarative_refresh => |whose| if (whose == .meta) .meta_refresh else .header_refresh,
+        .location_reload, .go_zero, .browser_ui => .reload,
+    };
     self.browser_ui = cause == .browser_ui;
     append(top, self);
 }

@@ -46,6 +46,8 @@ const runtime_domain = @import("domains/runtime.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 
+const log = std.log.scoped(.devtools);
+
 /// Whether the engine protocol has the inspector operations yet, and the
 /// engine supports them.
 pub const have_inspector = @hasDecl(engine, "inspectorContextCreated") and @hasDecl(engine, "inspectorResetGroup") and
@@ -99,7 +101,7 @@ fn registerWithToken(token: u64, realm: runtime.Context, bc: *frames.BrowsingCon
     var origin_buffer: [256]u8 = undefined;
     const origin = originOf(bc, &origin_buffer);
     const scope = realm.browser_scope orelse return null;
-    return engine.inspectorContextCreated(&.{
+    const id = engine.inspectorContextCreated(&.{
         .realm = realm,
         .group = frames.inspectorGroupOf(scope, top.id),
         .name = world_name orelse "",
@@ -118,7 +120,10 @@ fn registerWithToken(token: u64, realm: runtime.Context, bc: *frames.BrowsingCon
         // swap the last entry into the freed slot - could be a loading
         // frame's once another tab's realm went (GH #213).
         .is_default = is_default and top == bc,
-    }) catch null;
+    }) catch return null;
+    // What names it when the frame leaves the document (`forgetDocument`).
+    if (is_default and top != bc) if (frames.ofScope(scope)) |records| records.noteContext(bc, id);
+    return id;
 }
 
 fn originOf(bc: *frames.BrowsingContext, buffer: []u8) []const u8 {
@@ -162,34 +167,84 @@ fn registerNavigableLive(session: *const PageSession, bc: *frames.BrowsingContex
     registerOne(session.side.?.token, bc);
 }
 
-/// A cross-document commit in navigable `navigable` of the session's tab,
-/// before its Page events: a top-level one clears the tab's contexts
-/// (`Runtime.executionContextsCleared` to every session of the tab: their
-/// group's are forgotten, or, when the back/forward cache keeps the page that
-/// is left, they go over to the next page's group); a frame's forgets the
-/// frame's old realms (executionContextDestroyed for each) - Blink's
-/// DidClearContextsForFrame. Asked by the FIRST session on the tab only.
-pub fn beforeCommit(session: *const PageSession, navigable: u64, old_realms: []const runtime.Context) void {
-    if (comptime have_inspector) return beforeCommitLive(session, navigable, old_realms);
+/// A cross-document commit of the session's tab, before its Page events: the
+/// tab's contexts are cleared (`Runtime.executionContextsCleared` to every
+/// session of the tab). Its group's are forgotten, or, when the back/forward
+/// cache keeps the page that is left, the sessions go over to the next page's
+/// group. The commands that waited in them are answered in Chrome's words, the
+/// same in both cases (runtime.zig `Leaving`, `goOnIn`). Asked by the FIRST
+/// session on the tab only.
+pub fn beforeCommit(session: *const PageSession) void {
+    if (comptime have_inspector) return beforeCommitLive(session);
     return;
 }
 
 /// `beforeCommit` with the engine's inspector operations (lane cdpw's bridge):
 /// analysed only when the engine protocol has them.
-fn beforeCommitLive(session: *const PageSession, navigable: u64, old_realms: []const runtime.Context) void {
+fn beforeCommitLive(session: *const PageSession) void {
     const browser = session.browser orelse return;
     const agent = browser.agent orelse return;
-    if (navigable == session.tab) {
-        const turn = turnOf(browser, session.tab);
-        if (turn.left == turn.shown) return engine.inspectorResetGroup(agent, groupOf(session));
-        const side = session.side orelse return;
-        for (side.sessions.items) |other| {
-            if (other.tab == session.tab) runtime_domain.goOnIn(other, groupOf(session));
-        }
+    const side = session.side orelse return;
+    const turn = turnOf(browser, session.tab);
+    if (turn.left == turn.shown) {
+        for (side.sessions.items) |other| if (other.tab == session.tab) runtime_domain.leaving(other, true);
+        engine.inspectorResetGroup(agent, groupOf(session));
+        for (side.sessions.items) |other| if (other.tab == session.tab) runtime_domain.leaving(other, false);
         return;
     }
-    if (comptime @hasDecl(engine, "inspectorContextDestroyed")) {
-        for (old_realms) |realm| engine.inspectorContextDestroyed(realm);
+    for (side.sessions.items) |other| {
+        if (other.tab == session.tab) runtime_domain.goOnIn(other, groupOf(session));
+    }
+}
+
+/// A frame has left the document whose main world is execution context
+/// `context`, or is gone with it: the context goes, and then those of its
+/// isolated worlds - executionContextDestroyed of each, and the answers of the
+/// commands that wait in it - as Blink disposes a frame's WindowProxies with
+/// the document. (The realms may live on: script may hold them.)
+pub fn forgetDocument(browser: *host_bridge.Browser, context: i64) void {
+    if (comptime have_inspector and @hasDecl(engine, "inspectorContextDestroyed") and @hasDecl(engine, "inspectorRealmOfContextId")) return forgetDocumentLive(browser, context);
+}
+
+/// `forgetDocument` with the engine's inspector operations: analysed only when
+/// the engine protocol has them.
+fn forgetDocumentLive(browser: *host_bridge.Browser, context: i64) void {
+    const agent = browser.agent orelse return;
+    // Null: the realm has ended, and its worlds before it.
+    const main = engine.inspectorRealmOfContextId(agent, context) orelse return;
+    const worlds = worldsOf(main);
+    defer main.allocator.free(worlds);
+    engine.inspectorContextDestroyed(main);
+    for (worlds) |world| engine.inspectorContextDestroyed(world);
+}
+
+/// `main`'s world realms, in the order they were made. OWNED (`main`'s
+/// allocator).
+fn worldsOf(main: runtime.Context) []runtime.Context {
+    if (comptime !@hasDecl(engine, "worldRealmsOf")) return &.{};
+    const count = engine.worldRealmsOf(main, &.{});
+    if (count == 0) return &.{};
+    const worlds = main.allocator.alloc(runtime.Context, count) catch return &.{};
+    _ = engine.worldRealmsOf(main, worlds);
+    return worlds;
+}
+
+/// The isolated worlds that a frame had in the document it left are made for
+/// the next one, whose main world realm is `main`: Blink's frame keeps its
+/// WindowProxies, one for each world, and makes their contexts again with the
+/// document's. A tab's page has none of the last one's: Chrome shows it in a
+/// frame of its own.
+pub fn makeWorldsAgain(bc: *frames.BrowsingContext, main: runtime.Context) void {
+    const scope = main.browser_scope orelse return;
+    const worlds = browser_mod.isolated_worlds.existing(scope) orelse return;
+    const ids = worlds.idsOf(main.allocator, bc.id) catch return;
+    defer main.allocator.free(ids);
+    // The world observer registers each (`worldCreated`).
+    for (ids) |id| {
+        _ = browser_mod.isolated_worlds.worldRealm(main, id) catch |err| {
+            log.warn("devtools: a frame's isolated world was not made again: {}", .{err});
+            continue;
+        };
     }
 }
 
@@ -259,7 +314,7 @@ fn showAgainLive(session: *PageSession, bc: *frames.BrowsingContext) void {
 ///
 /// And in every tab, with a session or without: the inspector forgets the
 /// pages that the back/forward cache has let go, and those of a tab that is
-/// gone.
+/// gone (a frame that is gone: `onServedEnd`).
 pub fn onServedMilestone(side: *const BrowserSide, milestone: *const frames.Milestone) void {
     if (comptime have_inspector) onServedMilestoneLive(side, milestone);
 }
@@ -275,9 +330,22 @@ fn onServedMilestoneLive(side: *const BrowserSide, milestone: *const frames.Mile
     };
     if (browser.agent) |agent| if (frames.of(browser)) |records| {
         while (records.nextGone(gone)) |page| engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(page.tab, page.group));
-        if (gone) |navigable| records.forget(navigable);
     };
     onServedCommitLive(side, milestone);
+}
+
+/// Navigable `navigable` is gone, and every session has heard so
+/// (Page.frameDetached): a frame's contexts go now, as in Chrome. `with`: the
+/// navigable whose document it went with (observer's `navigable_destroyed`).
+/// When that is a tab, the page's contexts are cleared together
+/// (`beforeCommit`), or are those of a page that the back/forward cache let go
+/// (`onServedMilestone`).
+pub fn onServedEnd(side: *const BrowserSide, navigable: u64, with: ?u64) void {
+    const browser = side.browser orelse return;
+    const records = frames.of(browser) orelse return;
+    const context = records.forget(navigable) orelse return;
+    if (with) |left| if (frames.isTab(browser.scope, left)) return;
+    forgetDocument(browser, context);
 }
 
 fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milestone) void {
@@ -320,11 +388,9 @@ fn registerShown(token: u64, bc: *frames.BrowsingContext) void {
 fn registerOne(token: u64, bc: *frames.BrowsingContext) void {
     const main = frames.mainRealmOf(bc) orelse return;
     _ = registerWithToken(token, main, bc);
-    if (comptime @hasDecl(engine, "worldRealmsOf")) {
-        var worlds: [16]runtime.Context = undefined;
-        const count = @min(engine.worldRealmsOf(main, &worlds), worlds.len);
-        for (worlds[0..count]) |world| _ = registerWithToken(token, world, bc);
-    }
+    const worlds = worldsOf(main);
+    defer main.allocator.free(worlds);
+    for (worlds) |world| _ = registerWithToken(token, world, bc);
 }
 
 /// Script reached, for the first time, the Window of a frame still on its

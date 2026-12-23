@@ -81,6 +81,8 @@ const Recorder = struct {
         initiator: ?observer.Initiator = null,
         restored: bool = false,
         not_restored: bool = false,
+        /// Of one that is gone: the navigable whose document it went with.
+        with: ?u64 = null,
     };
     seen: std.ArrayListUnmanaged(Seen) = .empty,
     held: ?u64 = null,
@@ -119,6 +121,10 @@ const Recorder = struct {
             },
             .navigable_created => |c| blk: {
                 seen.parent_id = c.parent_id;
+                break :blk "";
+            },
+            .navigable_destroyed => |gone| blk: {
+                seen.with = gone.with;
                 break :blk "";
             },
             else => "",
@@ -351,6 +357,64 @@ fn nestedFramesDestroyedOnce() !void {
 
 test "removing a frame with a frame inside tells each navigable's end once, children first" {
     try onFreshThread(nestedFramesDestroyedOnce);
+}
+
+/// The navigables that are gone, in the order told, each with the one whose
+/// document it went with.
+fn expectGone(recorder: *const Recorder, expected: []const struct { u64, ?u64 }) !void {
+    var n: usize = 0;
+    for (recorder.seen.items) |s| {
+        if (s.tag != .navigable_destroyed) continue;
+        if (n < expected.len) {
+            try testing.expectEqual(expected[n][0], s.navigable_id);
+            try testing.expectEqual(expected[n][1], s.with);
+        }
+        n += 1;
+    }
+    try testing.expectEqual(expected.len, n);
+}
+
+fn framesGoWithTheirDocument() !void {
+    // One page is kept: the third one lets the first go.
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .back_forward_cache_size = 1 });
+    defer browser.deinit();
+    try browser.navigate("about:blank", .window);
+    const page = browser.current_context orelse return error.NoPage;
+    const tab = browser.hostTraversableId() orelse return error.NoTab;
+    const nested = "<iframe srcdoc='<iframe></iframe>'></iframe><script>loaded = 0; onload = () => { loaded = frames[0].length; }</script>";
+    var recorder: Recorder = .{};
+    defer recorder.deinit();
+    try recorder.observe(browser);
+    defer recorder.stop(browser);
+    var ids: [2]u64 = undefined;
+    try page.loadHTML("<!doctype html><title>one</title>" ++ nested, .{ .base_url = "http://example.test/one" });
+    try until(browser, "document.title === 'one' && loaded === 1");
+    for (recorder.seen.items) |s| if (s.tag == .navigable_created) {
+        ids[if (s.parent_id == tab) 0 else 1] = s.navigable_id;
+    };
+    recorder.reset();
+    // The frame leaves its document, which had a frame.
+    try page.runScript("document.querySelector('iframe').srcdoc = '<title>next</title>';");
+    try until(browser, "frames[0].document.title === 'next' && frames[0].document.readyState === 'complete'");
+    try expectGone(&recorder, &.{.{ ids[1], ids[0] }});
+    recorder.reset();
+    // The page is left and kept with its frame; the next one is not, and
+    // takes its place.
+    try page.loadHTML("<!doctype html><title>two</title>" ++ nested, .{ .base_url = "http://example.test/two" });
+    try until(browser, "document.title === 'two' && loaded === 1");
+    try expectGone(&recorder, &.{});
+    try browser.current_context.?.loadHTML("<!doctype html><title>three</title>", .{ .base_url = "http://example.test/three" });
+    try until(browser, "document.title === 'three' && document.readyState === 'complete'");
+    // The cache lets go of a page from a task of its own.
+    for (0..500) |_| {
+        if (recorder.first(ids[0], .navigable_destroyed) != null) break;
+        _ = try browser.runEventLoopBlocking(10);
+    }
+    try expectGone(&recorder, &.{.{ ids[0], tab }});
+}
+
+test "the frames of a document that goes for good are told of, children first, with whose document they went: one that a frame leaves, and a page that the back/forward cache lets go" {
+    try onFreshThread(framesGoWithTheirDocument);
 }
 
 fn heldUntilReleased() !void {

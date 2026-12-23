@@ -740,7 +740,11 @@ pub const FetchJob = struct {
     fn observeWillSend(self: *FetchJob) void {
         const o = self.observer() orelse return;
         if (self.depth == 0) if (o.bypass_cache) |bypass| {
-            if (bypass(o.context, self.request)) self.request.cache_mode = .no_store;
+            switch (bypass(o.context, self.request)) {
+                .none => {},
+                .no_store => self.request.cache_mode = .no_store,
+                .reload => self.request.cache_mode = .reload,
+            }
         };
         const will_send = o.will_send_request orelse return;
         const id = will_send(o.context, self.request);

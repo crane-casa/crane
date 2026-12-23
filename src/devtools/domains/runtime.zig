@@ -52,6 +52,9 @@ pub const State = struct {
     /// The command the inspector has now - the innermost one, for a pause of
     /// its script runs others.
     dispatching: ?*Dispatching = null,
+    /// While the tab's page is left and its contexts are cleared: a command
+    /// that the inspector answers now was waiting in it.
+    leaving: bool = false,
     /// While the session goes over to a page that is shown again: the
     /// executionContextCreated messages of the page's frames, held until the
     /// client has heard of the frames (`tellContextsOf`). Null: nothing is
@@ -131,6 +134,23 @@ fn sessionEndedLive(session: *PageSession) void {
     s.held = null;
 }
 
+/// The tab's page is left for good, and the inspector clears its contexts now
+/// (`is_leaving`), or has. It answers the commands that waited in them
+/// "Execution context was destroyed.", which Chrome's client hears of a frame
+/// alone: for a page the browser answers first (`target_gone`).
+pub fn leaving(session: *PageSession, is_leaving: bool) void {
+    session.states.Runtime.leaving = is_leaving;
+}
+
+/// The answer to a command that a page has not given when it goes
+/// (content/browser/devtools/devtools_session.cc AttachToAgent,
+/// kTargetClosedMessage).
+const target_gone = "Inspected target navigated or closed";
+
+fn refuseWaiting(session: *PageSession, id: i64) void {
+    dispatch.sendError(session.link, id, @backingInt(dispatch.Code.server_error), target_gone, null);
+}
+
 /// The session goes on in inspector group `group`, that of another page: the
 /// page its tab showed is kept by the back/forward cache in its own group, or
 /// one that was kept is shown again. A new inspector session takes up the
@@ -160,7 +180,7 @@ fn goOnInLive(session: *PageSession, group: u64) void {
     defer if (state) |bytes| session.allocator.free(bytes);
     engine.inspectorDisconnect(inspector);
     s.inspector = null;
-    for (s.waiting.items) |id| dispatch.sendError(session.link, id, @backingInt(dispatch.Code.server_error), "Inspected target navigated or closed", null);
+    for (s.waiting.items) |id| refuseWaiting(session, id);
     s.waiting.clearRetainingCapacity();
     const channel = channelOf(session);
     s.inspector = (if (state) |bytes| engine.inspectorConnectWithState(agent, group, channel, bytes) else engine.inspectorConnect(agent, group, channel)) catch |err| blk: {
@@ -177,6 +197,7 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
     if (SessionLink.responseId(message)) |id| {
         if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
             _ = s.waiting.swapRemove(i);
+            if (s.leaving) return refuseWaiting(session, id);
         } else if (s.dispatching) |command| command.answered = true;
     } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);

@@ -39,6 +39,23 @@ pub const NotRestoredReasons = @import("not_restored_reasons.zig").NotRestoredRe
 /// or a document - a script, a link, a form, a frame's element).
 pub const Initiator = enum { browser_ui, document };
 
+/// What in a document asked for a navigation (Blink's ClientNavigationReason;
+/// CDP Page.frameRequestedNavigation).
+pub const Reason = enum {
+    /// Script: location's, navigation.navigate(), an attribute of the frame's.
+    script,
+    hyperlink,
+    form_get,
+    form_post,
+    /// A declarative refresh, of a meta element or of the Refresh header.
+    meta_refresh,
+    header_refresh,
+    /// window.open(), of a navigable that was there.
+    window_open,
+    /// location.reload() and history.go(0).
+    reload,
+};
+
 /// What a started navigation is to the session history.
 pub const StartKind = enum {
     /// To a URL: a new entry, or one in place of the current one.
@@ -64,8 +81,10 @@ pub const ReadyOutcome = enum {
 
 /// How a same-document navigation moved (HTML "URL and history update
 /// steps", "navigate to a fragment", a same-document traversal, the
-/// navigation API's intercept).
-pub const SameDocumentKind = enum { fragment, push, replace, traverse, intercept };
+/// navigation API's intercept). `open`: document.open() gave the document the
+/// URL of the one that called it, which is no navigation, and is
+/// `document_opened` next.
+pub const SameDocumentKind = enum { fragment, push, replace, traverse, intercept, open };
 
 /// Why a started navigation ended without committing.
 pub const AbortReason = enum {
@@ -151,7 +170,8 @@ pub const Event = union(enum) {
     /// or reload's population is one too, and so is a traversal to a document
     /// that the back/forward cache shows again, which fetches nothing: its
     /// `committed` and `stopped_loading` have the navigation's id.
-    started: struct { url: []const u8, initiator: Initiator, kind: StartKind = .navigate },
+    /// `reason`: of one that a document asked for.
+    started: struct { url: []const u8, initiator: Initiator, kind: StartKind = .navigate, reason: Reason = .script },
     /// A started navigation's request starts: past its beforeunload (a
     /// traversal's or reload's population had its own before it started),
     /// before its fetch and before a held target's wait for the debugger.
@@ -194,8 +214,11 @@ pub const Event = union(enum) {
     /// BackForwardCacheRestore: Blink's InspectorPageAgent::
     /// DidRestoreFromBackForwardCache.)
     reactivated: struct { document: DocumentRef },
-    /// A same-document navigation updated the URL (CDP navigatedWithinDocument).
-    same_document: struct { url: []const u8, kind: SameDocumentKind },
+    /// A same-document navigation updated the URL (CDP
+    /// navigatedWithinDocument). One of kind `intercept` goes on until the
+    /// navigation API's event is done, and the navigable has then
+    /// `stopped_loading`. `traverses`: a traversal's, intercepted or not.
+    same_document: struct { url: []const u8, kind: SameDocumentKind, initiator: Initiator = .document, traverses: bool = false },
     /// A started navigation ended without committing (CDP loadingFailed) -
     /// or, `blocked` only, one refused before it started, never reported
     /// `started` (AbortReason.blocked).
@@ -218,9 +241,10 @@ pub const Event = union(enum) {
     /// networkidle0). After network_almost_idle when both are due at once.
     network_idle: NetworkQuiet,
     /// The navigable is done loading: its document's load has run and no
-    /// navigation of it is in flight, or a navigation ended with nothing
-    /// left loading (CDP frameStoppedLoading). With a navigation_id: the
-    /// traversal's that a restore ended.
+    /// navigation of it is in flight, or a navigation - one that the
+    /// navigation API intercepted too - ended with nothing left loading (CDP
+    /// frameStoppedLoading). With a navigation_id: the traversal's that a
+    /// restore ended.
     stopped_loading,
     /// A navigable was made: a child navigable (parent_id set), or a
     /// top-level traversable (opener_id: its opener's id, null for noopener
@@ -232,8 +256,12 @@ pub const Event = union(enum) {
     /// #535). BORROWED for the call.
     navigable_created: struct { parent_id: ?u64 = null, opener_id: ?u64 = null, created_by: CreatedBy = .page, url: []const u8 = "about:blank" },
     /// A navigable is gone - after its close steps: its documents unloaded
-    /// and destroyed. Never sent while the navigable still runs.
-    navigable_destroyed,
+    /// and destroyed. Never sent while the navigable still runs. Each one of
+    /// the Browser's is told once, children first. `with`: the document of
+    /// this navigable had it, or had a frame that did, and went for good - it
+    /// was left, or the back/forward cache let it go; null for one whose own
+    /// container was removed, or its container's frame, and for a tab.
+    navigable_destroyed: struct { with: ?u64 = null },
     /// document.open() ran the document open steps on the navigable's
     /// active document - no navigation: its URL may now be the entry
     /// document's (CDP Page.documentOpened and lifecycleEvent init; Blink's

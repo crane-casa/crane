@@ -233,6 +233,7 @@ fn navigationEvent(out: *Event, strings: *CallStrings, milestone: *const host_ev
             out.kind = @backingInt(EventKind.navigation_same_document);
             out.url = strings.z(same.url);
             out.detail = switch (same.kind) {
+                .open => @backingInt(SameDocumentKind.replace),
                 inline else => |tag| @backingInt(@field(SameDocumentKind, @tagName(tag))),
             };
         },

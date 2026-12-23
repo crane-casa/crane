@@ -1497,9 +1497,9 @@ pub const BrowsingContext = struct {
         // destroyed before ("close a top-level traversable" -> "destroy a
         // top-level traversable"), so the Browser's navigation observer
         // hears it is gone now, once. (A child navigable's end is told by
-        // "destroy a child navigable", dom.navigables.)
+        // "destroy a child navigable", dom.navigables.reportDestroyed.)
         if (self.parent == null and !self.is_closed) {
-            @import("../navigation/observer.zig").notify(self.navigables, .{ .navigable_id = self.id, .event = .navigable_destroyed });
+            @import("../navigation/observer.zig").notify(self.navigables, .{ .navigable_id = self.id, .event = .{ .navigable_destroyed = .{} } });
         }
         self.is_closed = true;
         self.activityChanged();

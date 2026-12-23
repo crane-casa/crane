@@ -83,6 +83,8 @@ pub const Request = struct {
     /// "Navigate"'s cspNavigationType: "form-submission" for a form's
     /// planned navigation, "other" for everything else (CSP 4.2.4's type).
     csp_navigation_type: csp.navigation_check.NavigationType = .other,
+    /// What asks for it, for the navigation observer.
+    reason: html_core.navigation.observer.Reason = .script,
 };
 
 /// HTML "POST resource": a request body and its request content-type.
@@ -296,15 +298,16 @@ pub fn traverseNavigable(browsing_context: *anyopaque, entry_id: u64, url: []con
 }
 
 /// Who asked for a traversal or a reload.
-pub const TraversedBy = enum {
+pub const TraversedBy = union(enum) {
     /// A document: its History, Location or Navigation.
     document,
     /// The navigable's active document, which asked for a reload of itself -
     /// location.reload(), history.go(0), navigation.reload(), or the
     /// declarative refresh to the document's own URL that a reload stands in
     /// for (Document.refreshComesDue): that document is its request's
-    /// initiator and referrer (HTMLIFrameElement's navigate).
-    reloading_document,
+    /// initiator and referrer (HTMLIFrameElement's navigate). And which of
+    /// them it was.
+    reloading_document: html_core.navigation.observer.Reason,
     /// The browser's own back, forward or reload.
     browser_ui,
 };
@@ -655,7 +658,7 @@ pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameI
     // The navigable and every navigable inside it are gone - unloaded, their
     // documents destroyed: the Browser's navigation observer hears it,
     // children first (CDP frameDetached).
-    if (integration.browsing_context) |bc| reportDestroyedTree(bc);
+    if (integration.browsing_context) |bc| reportDestroyed(bc, null);
     // Its realm ends at a task of its own.
     if (integration.state != .discarded) queueRemovedFrameRealmEnd(container, integration);
     integration.onRemovedFromDocument();
@@ -665,8 +668,9 @@ pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameI
 }
 
 /// html_core.navigation.observer `navigable_destroyed` for `bc` and every
-/// navigable inside it, children first.
-fn reportDestroyedTree(bc: *BrowsingContext) void {
+/// navigable inside it, children first; `with`, the navigable whose document
+/// they went with.
+pub fn reportDestroyed(bc: *BrowsingContext, with: ?u64) void {
     const navigables = bc.navigables orelse return;
     if (navigables.observer == null) return;
     // The Browser's allocator, read once: the walk below can end
@@ -679,7 +683,7 @@ fn reportDestroyedTree(bc: *BrowsingContext) void {
     var i = tree.items.len;
     while (i > 0) {
         i -= 1;
-        html_core.navigation.observer.notify(navigables, .{ .navigable_id = tree.items[i].id, .event = .navigable_destroyed });
+        html_core.navigation.observer.notify(navigables, .{ .navigable_id = tree.items[i].id, .event = .{ .navigable_destroyed = .{ .with = with } } });
     }
 }
 

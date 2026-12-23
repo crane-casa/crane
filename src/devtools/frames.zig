@@ -63,6 +63,9 @@ pub const Frames = struct {
         /// A tab's page: the number of its inspector group among the tab's
         /// (Browser.inspectorGroup).
         group: u16 = 0,
+        /// A frame's document: the execution context of its main world, 0
+        /// until the inspector knows it (contexts.zig).
+        context: i64 = 0,
 
         fn is(self: Record, document: *anyopaque, generation: u64) bool {
             return self.document == document and self.generation == generation;
@@ -91,13 +94,14 @@ pub const Frames = struct {
     /// `navigation_id`, in `navigable_id`, a tab when `is_tab`: its document's
     /// loader id is the navigation's - an initial about:blank's one of its
     /// own, and a document's that the back/forward cache shows again the one
-    /// it had.
-    pub fn noteCommitted(self: *Frames, navigable_id: u64, is_tab: bool, navigation_id: u64, committed: anytype) void {
+    /// it had. The execution context that the document a frame left had, if
+    /// it had one.
+    pub fn noteCommitted(self: *Frames, navigable_id: u64, is_tab: bool, navigation_id: u64, committed: anytype) ?i64 {
         const document = committed.document.document;
         const generation = committed.document.generation;
         const left = self.records.get(navigable_id);
         // Another side of the Browser has told already.
-        if (left) |known| if (known.is(document, generation)) return;
+        if (left) |known| if (known.is(document, generation)) return null;
         var record: Record = .{ .document = document, .generation = generation, .loader = 0 };
         if (is_tab) {
             if (left) |page| record.group = page.group;
@@ -112,6 +116,16 @@ pub const Frames = struct {
         if (record.loader == 0) record.loader = if (navigation_id == 0 or committed.restored) self.synthetic() else navigation_id;
         self.records_guard.beforeInsert(&self.records);
         self.records.put(self.allocator, navigable_id, record) catch {};
+        if (is_tab) return null;
+        const context = if (left) |known| known.context else 0;
+        return if (context != 0) context else null;
+    }
+
+    /// The main world of `bc`'s document, a frame's, has execution context
+    /// `context`.
+    pub fn noteContext(self: *Frames, bc: *BrowsingContext, context: i64) void {
+        _ = self.loaderOf(bc);
+        if (self.records.getPtr(bc.id)) |record| record.context = context;
     }
 
     /// Whether the back/forward cache keeps, or is about to keep, the page of
@@ -154,9 +168,12 @@ pub const Frames = struct {
         return null;
     }
 
-    /// The navigable is gone.
-    pub fn forget(self: *Frames, navigable_id: u64) void {
-        if (self.records.remove(navigable_id)) self.records_guard.noteRemoval(&self.records);
+    /// The navigable is gone. The execution context that its document had, a
+    /// frame's, if it had one.
+    pub fn forget(self: *Frames, navigable_id: u64) ?i64 {
+        const gone = self.records.fetchRemove(navigable_id) orelse return null;
+        self.records_guard.noteRemoval(&self.records);
+        return if (gone.value.context != 0) gone.value.context else null;
     }
 
     /// The loader id of `bc`'s active document.
@@ -171,7 +188,8 @@ pub const Frames = struct {
         return loader;
     }
 
-    fn synthetic(self: *Frames) u64 {
+    /// A loader id that no navigation of the Browser's has.
+    pub fn synthetic(self: *Frames) u64 {
         defer self.next_synthetic += 1;
         return synthetic_bit | self.next_synthetic;
     }
@@ -185,6 +203,13 @@ pub fn of(browser: *host_bridge.Browser) ?*Frames {
 /// The records of the Browser whose scope is `scope`.
 pub fn ofScope(scope: *runtime.BrowserScope) ?*Frames {
     return scope.of(Frames) catch null;
+}
+
+/// Whether `navigable` is a top-level traversable: a tab.
+pub fn isTab(scope: *runtime.BrowserScope, navigable_id: u64) bool {
+    const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return false;
+    const bc = navigables.byId(navigable_id) orelse return false;
+    return bc.parent == null;
 }
 
 /// The inspector group that `tab`'s page has in the Browser of `scope`

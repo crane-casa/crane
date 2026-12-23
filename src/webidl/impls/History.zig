@@ -533,9 +533,9 @@ fn initialDocumentAwaitsNavigation(window: *runtime.Instance, bc: *BrowsingConte
 /// document's declarative refresh comes due as (Document.refreshComesDue):
 /// "apply the reload history step" aborts the document once beforeunload
 /// lets it go on, as the navigate the refresh stands for does.
-fn reloadWindowForDeclarativeRefresh(window: *runtime.Instance) void {
+fn reloadWindowForDeclarativeRefresh(window: *runtime.Instance, of_meta: bool) void {
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
-    reloadNavigable(window, bc, .declarative_refresh);
+    reloadNavigable(window, bc, .{ .declarative_refresh = if (of_meta) .meta else .header });
 }
 
 /// dom.history_traversal: navigation.reload()'s borrowed serialized state.
@@ -575,8 +575,8 @@ fn resumeTraversalOfWindow(window: *runtime.Instance, step: u32) void {
 
 /// dom.history_traversal: the URL and history update steps for `window`'s
 /// document - committing an intercepted push or replace navigate event.
-/// `serialized` is BORROWED.
-fn urlAndHistoryUpdateOfWindow(window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling) void {
+/// `serialized` is BORROWED. `opened`: for document.open().
+fn urlAndHistoryUpdateOfWindow(window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling, opened: bool) void {
     const history_instance = interfaces.Window.get_history(window) catch return;
     const internal = getInternal(history_instance) orelse return;
     const bc = activeNavigable(internal) orelse return;
@@ -586,7 +586,7 @@ fn urlAndHistoryUpdateOfWindow(window: *runtime.Instance, url: []const u8, seria
     // both the old serialized state and the History object's cached value.
     const given: joint_history.SerializedState = serialized orelse active.state;
     const data = given.clone(internal.allocator) catch return;
-    urlAndHistoryUpdate(internal, bc, window, url, data, handling, serialized != null) catch |err| {
+    urlAndHistoryUpdate(internal, bc, window, url, data, handling, serialized != null, opened) catch |err| {
         log.debug("history: the URL and history update steps failed: {s}", .{@errorName(err)});
     };
 }
@@ -707,7 +707,7 @@ fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, ur
     // Step 10: "Run the URL and history update steps given document and
     // newURL, with serializedData set to serializedData and historyHandling
     // set to historyHandling."
-    try urlAndHistoryUpdate(internal, still, window, new_url, serialized, handling, true);
+    try urlAndHistoryUpdate(internal, still, window, new_url, serialized, handling, true, false);
 }
 
 /// HTML "URL and history update steps" given the History's document and
@@ -725,6 +725,7 @@ fn urlAndHistoryUpdate(
     serialized: joint_history.SerializedState,
     handling: joint_history.HistoryHandling,
     restore_state: bool,
+    opened: bool,
 ) !void {
     // Step 4: "If document's is initial about:blank is true, then set
     // historyHandling to "replace"." - pushState() on an initial about:blank
@@ -766,7 +767,7 @@ fn urlAndHistoryUpdate(
         .replace => .replace,
     };
     const intercepted = @import("dom").navigation_api.takeInterceptedUrlChange(window, api_kind);
-    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (intercepted) .intercept else switch (effective) {
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (opened) .open else if (intercepted) .intercept else switch (effective) {
         .push => .push,
         .replace => .replace,
     } } } });
@@ -946,7 +947,7 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     // event's commit resumed it (commit step 7.2, "traverse"; GitHub #533).
     if (@import("dom").browser_state.browsingContextOf(window)) |bc| {
         const intercepted = @import("dom").navigation_api.takeInterceptedUrlChange(window, .traverse);
-        html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (intercepted) .intercept else .traverse } } });
+        html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (intercepted) .intercept else .traverse, .traverses = true } } });
     }
     // 6.3: "Restore the history object state given document and entry."
     internal.has_state = false;

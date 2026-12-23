@@ -66,6 +66,8 @@ const host = @import("host");
 /// The page agent's event loop - the host's (HTML 8.1.7).
 const EventLoop = @import("event_loop.zig").EventLoop;
 const NetworkIdleness = @import("network_idleness.zig").NetworkIdleness;
+const CacheReloads = @import("cache_reload.zig").CacheReloads;
+const isolated_worlds = @import("isolated_worlds.zig");
 const FetchDispatch = @import("fetch_dispatch.zig").FetchDispatch;
 const Process = @import("process.zig").Process;
 const platform = @import("platform");
@@ -323,6 +325,8 @@ pub const Browser = struct {
     /// idleness detector, whose milestones the listeners hear
     /// (network_idleness.zig; GitHub #529).
     network_idleness: NetworkIdleness,
+    /// Its reloads past the HTTP cache (cache_reload.zig).
+    cache_reloads: CacheReloads,
     /// The Browser's fetch observer: what this thread's slot of its network
     /// context holds - the count's calls, then a fetch listener's
     /// (fetch_dispatch.zig, `setFetchListener`).
@@ -797,6 +801,7 @@ pub const Browser = struct {
             .cookie_jar = cookie_jar,
             .scope = scope,
             .network_idleness = .init(allocator),
+            .cache_reloads = .init(allocator),
             .fetch_dispatch = undefined,
         };
 
@@ -823,7 +828,7 @@ pub const Browser = struct {
         // fetch's start and end counted for its document's network
         // idleness, and every call passed on to its fetch listener
         // (DevTools) while it has one (fetch_dispatch.zig; GitHub #529).
-        browser.fetch_dispatch = .{ .idleness = &browser.network_idleness };
+        browser.fetch_dispatch = .{ .idleness = &browser.network_idleness, .cache_reloads = &browser.cache_reloads };
         try network.setObserver(browser.fetch_dispatch.observer());
         errdefer network.clearObserver();
         // The agent's inspector client (the engine protocol's
@@ -927,6 +932,7 @@ pub const Browser = struct {
         // (GitHub #529).
         if (self.scope.existing(@import("fetch").network.NetworkContext)) |network| network.clearObserver();
         self.network_idleness.deinit();
+        self.cache_reloads.deinit();
 
         // Cleanup event loop. Platform events stop becoming its tasks first:
         // the platform's observers post until the platform state ends,
@@ -1717,7 +1723,20 @@ pub const Browser = struct {
     /// skipped (History's reload steps for its active window). The page's
     /// own location.reload() is "none" and fires it.
     pub fn reloadTraversable(self: *Browser, id: u64) !void {
+        return self.reloadTraversableWith(id, .{});
+    }
+
+    pub const ReloadOptions = struct {
+        /// The page, and what it loads until its load event is over, is asked
+        /// for past the HTTP cache, which takes the answers: a browser's
+        /// Shift+Reload (cache_reload.zig).
+        ignore_cache: bool = false,
+    };
+
+    /// `reloadTraversable`, with `options`.
+    pub fn reloadTraversableWith(self: *Browser, id: u64, options: ReloadOptions) !void {
         const window = self.traversableWindow(id) orelse return error.NoSuchTraversable;
+        if (options.ignore_cache) try self.cache_reloads.begin(id);
         // The browser's record of the current history step takes the
         // reload transition as the reload begins, its id kept (Chrome's
         // NavigationControllerImpl::Reload: SetTransitionType(RELOAD) on the
@@ -2629,8 +2648,14 @@ pub const Browser = struct {
         if (self.pausedIndex(tab)) |index| _ = self.paused_tabs.orderedRemove(index);
         const was_active = self.active_tab == tab;
         if (was_active) self.active_tab = null;
+        self.forgetWorlds(tab);
         if (self.forgetKnownTab(tab)) self.listeners.emit(.{ .tab_destroyed = .{ .tab = tab } });
         if (was_active) self.focusNextActiveTab();
+    }
+
+    /// The isolated worlds of a navigable that is gone.
+    fn forgetWorlds(self: *Browser, navigable: u64) void {
+        if (isolated_worlds.existing(self.scope)) |worlds| worlds.forgetNavigable(navigable);
     }
 
     fn pausedIndex(self: *Browser, tab: TabId) ?usize {
@@ -2658,6 +2683,7 @@ pub const Browser = struct {
         // over, DOMContentLoaded starts its detector, a navigable's end
         // takes them.
         self.network_idleness.onMilestone(milestone);
+        self.cache_reloads.onMilestone(milestone);
         const id = milestone.navigable_id;
         switch (milestone.event) {
             .navigable_created => |created| if (created.parent_id) |parent| {
@@ -2685,17 +2711,20 @@ pub const Browser = struct {
                     .url = first_url,
                 } });
             },
-            .navigable_destroyed => if (self.forgetKnownTab(id)) {
-                if (self.pausedIndex(id)) |index| _ = self.paused_tabs.orderedRemove(index);
-                self.listeners.emit(.{ .tab_destroyed = .{ .tab = id } });
-                // A tab its page closed (window.close()) that was the active
-                // one: the next has the focus.
-                if (self.active_tab == id) {
-                    self.active_tab = null;
-                    self.focusNextActiveTab();
+            .navigable_destroyed => {
+                self.forgetWorlds(id);
+                if (self.forgetKnownTab(id)) {
+                    if (self.pausedIndex(id)) |index| _ = self.paused_tabs.orderedRemove(index);
+                    self.listeners.emit(.{ .tab_destroyed = .{ .tab = id } });
+                    // A tab its page closed (window.close()) that was the
+                    // active one: the next has the focus.
+                    if (self.active_tab == id) {
+                        self.active_tab = null;
+                        self.focusNextActiveTab();
+                    }
+                } else {
+                    self.listeners.emit(.{ .frame_destroyed = .{ .navigable = id } });
                 }
-            } else {
-                self.listeners.emit(.{ .frame_destroyed = .{ .navigable = id } });
             },
             else => {},
         }
