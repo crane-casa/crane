@@ -862,10 +862,12 @@ extern "C" int64_t v8_Debug_LiveWeakCallbackData() {
     return g_live_weak_callback_data.load(std::memory_order_relaxed);
 }
 
-static void freeWeakData(WeakCallbackData* data) {
-    delete data;
-    g_live_weak_callback_data.fetch_sub(1, std::memory_order_relaxed);
-}
+/// `data` lives from here on: in the process's count, and in its isolate's
+/// (IsolateData::weak_records).
+static void countWeakData(const WeakCallbackData* data);
+
+/// The end of `data`, taken out of both counts.
+static void freeWeakData(WeakCallbackData* data);
 
 /// What happens to the `Global` once its arm is released.
 ///
@@ -1006,7 +1008,7 @@ static void releaseWeakArmRaw(void* handle) {
 /// strands the first record where nothing can reach it.
 static void armWeakData(void* handle, WeakCallbackData* data) {
     releaseWeakArm(reinterpret_cast<Global<Value>*>(handle));
-    g_live_weak_callback_data.fetch_add(1, std::memory_order_relaxed);
+    countWeakData(data);
     std::lock_guard<std::mutex> guard(weakDataLock());
     armedWeakData()[handle] = data;
     // With the entry, under the lock: an entry always has its flag.
@@ -4961,8 +4963,13 @@ struct CraneFinalizerSliceStats {
     /// because the agent had passed a depth-zero safe point since their
     /// collection (`IsolateData::cleared_epoch`; lane finpile1).
     uint64_t cleared_in_callback;
+    /// Weak records alive now (IsolateData::weak_records).
+    uint64_t weak_records;
+    /// The agent's last rounds that collected the heap, a finalizer still
+    /// armed (v8_Isolate_RunLastFinalizers).
+    uint64_t last_collections;
 };
-static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
+static_assert(sizeof(CraneFinalizerSliceStats) == 13 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
 /// The private keys of one [SameObject] attribute's edges (v8_Object_LinkSameObject),
 /// made once per isolate (GitHub #673; [ruling sop673-1]): "crane:SameObject:<attribute>",
@@ -5122,6 +5129,11 @@ struct IsolateData {
     /// (WebIDL, whatwg/webidl#1421). Set by the adapter's agent setup
     /// (v8_Isolate_SetNativeErrorInstancePredicate); null: none has.
     bool (*native_error_instance)(void* instance) = nullptr;
+    /// This isolate's weak records (WeakCallbackData) alive: armed on a
+    /// handle, or queued with their finalizer still to run. What an agent's
+    /// end collects for (v8_Isolate_RunLastFinalizers). On the isolate's
+    /// thread only, as every arm and release is.
+    size_t weak_records = 0;
     /// engine.WeakHold cells of this agent not yet disposed (v8_WeakHold_New,
     /// v8_WeakHold_Dispose; lane rejprom1): on the isolate's thread only, read
     /// by the tests (v8_Debug_LiveWeakHolds).
@@ -5596,6 +5608,25 @@ static void adoptCppHeap(IsolateData* record) {
 /// snapshot creator's).
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
+}
+
+static void countWeakData(const WeakCallbackData* data) {
+    g_live_weak_callback_data.fetch_add(1, std::memory_order_relaxed);
+    if (IsolateData* record = isolateData(data->isolate)) record->weak_records += 1;
+}
+
+static void freeWeakData(WeakCallbackData* data) {
+    if (IsolateData* record = isolateData(data->isolate)) {
+#if CRANE_CHECK_HANDLE_FLAGS
+        if (record->weak_records == 0) {
+            fprintf(stderr, "v8_wrapper: weak record %p ends, and its isolate's count of them did not know it\n", static_cast<void*>(data));
+            abort();
+        }
+#endif
+        record->weak_records -= 1;
+    }
+    delete data;
+    g_live_weak_callback_data.fetch_sub(1, std::memory_order_relaxed);
 }
 
 extern "C++" {
@@ -6378,7 +6409,8 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
 ///     notifyMemoryPressure) - as a browser's test-only gc() finalizes
 ///     before it returns, and as V8 runs its own second pass synchronously
 ///     after a forced collection (src/handles/global-handles.cc:879-889);
-///     the agent's end is its last forced collections;
+///   * v8_Isolate_RunLastFinalizers: the agent's end, which collects only
+///     for a finalizer still armed;
 ///   * v8_Isolate_RunEveryQueuedFinalizer: the outermost binding exit after
 ///     a collection asked for inside a DOM algorithm, which collected and
 ///     ran nothing there (the Owing variants of the two above;
@@ -6771,6 +6803,7 @@ extern "C" void v8_Debug_FinalizerSlices(Isolate* isolate, CraneFinalizerSliceSt
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     *out = record->finalizer_stats;
+    out->weak_records = record->weak_records;
     const uint32_t newest = record->latest_queue_epoch;
     out->latest_batch = record->queued_finalizers.countOf(newest) + record->unjudged_finalizers.countOf(newest);
     out->older_waiting = finalizersBefore(record, newest);
@@ -8319,7 +8352,7 @@ extern "C" bool v8_Isolate_QueueFinalizer(Isolate* isolate, ZigWeakCallbackFn fi
     IsolateData* record = isolateData(isolate);
     if (!record || !finalize) return false;
     WeakCallbackData* data = new WeakCallbackData{nullptr, user_data, nullptr, isolate, finalize};
-    g_live_weak_callback_data.fetch_add(1, std::memory_order_relaxed);
+    countWeakData(data);
     queueFinalizer(isolate, data);
     return true;
 }
@@ -9685,8 +9718,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             endHoldSlab(record);
             // Finalizers still queued run no more: the isolate is not
             // entered here and its realms are gone, so nothing of Zig's is
-            // called. An agent's end drained the queue in its last forced
-            // collections (protocol_agents.endAgent); what a test's own
+            // called. An agent's end drained the queue
+            // (v8_Isolate_RunLastFinalizers); what a test's own
             // isolate leaves is its owners' - each ends what it still holds
             // before this (WrapperCache.deinit, the registries). Only the
             // list goes: the records are freed below, the cancelled ones with
@@ -9775,6 +9808,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
                 WeakCallbackData* data = it->second;
                 if (data->isolate == isolate) {
                     it = pending.erase(it);
+                    // The isolate is gone, and its count with it.
+                    data->isolate = nullptr;
                     freeWeakData(data);
                 } else {
                     ++it;
@@ -18376,6 +18411,14 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
     // stack, so that the caller finds them run as it always did
     // (`runQueuedFinalizers`).
     runQueuedFinalizers(isolate);
+}
+
+/// One of an agent's last rounds (protocol_agents.endAgent): its heap is
+/// collected, and what the collection found dead is finalized.
+void v8_Isolate_RunLastFinalizers(Isolate* isolate) {
+    if (!isolate) return;
+    if (IsolateData* record = isolateData(isolate)) record->finalizer_stats.last_collections += 1;
+    v8_Isolate_RequestGarbageCollection(isolate);
 }
 
 /// The same collection, asked for while a DOM algorithm is on the agent's

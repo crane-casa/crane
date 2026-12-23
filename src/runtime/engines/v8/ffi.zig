@@ -1345,6 +1345,12 @@ pub extern fn v8_Isolate_RequestGarbageCollection(isolate: *Isolate) void;
 /// oweRequestedCollection; `v8_Isolate_RunEveryQueuedFinalizer`). On the
 /// isolate's thread.
 pub extern fn v8_Isolate_RequestGarbageCollectionOwing(isolate: *Isolate) void;
+/// An agent's last finalizers: those queued run now, and the heap is collected
+/// - as v8_Isolate_RequestGarbageCollection collects it - only while one is
+/// still armed. A Debug build collects with none armed too, and stops the
+/// process where that finds a finalizer. For the agent's end
+/// (protocol_agents.endAgent), on the isolate's thread, the isolate entered.
+pub extern fn v8_Isolate_RunLastFinalizers(isolate: *Isolate) void;
 
 // Context management
 pub extern fn v8_Context_New(isolate: *Isolate) ?*Context;
@@ -3609,7 +3615,7 @@ pub extern fn v8_Global_SetWeak(
 /// DOM-algorithm depth zero (`v8_Isolate_RunQueuedFinalizers`) - where it
 /// may do any engine work, in the order V8's first pass found the objects
 /// dead. Disposing the handle before then cancels `finalize`; an agent's end
-/// runs what is queued in its last forced collections, and v8_Isolate_Dispose
+/// runs what is queued or armed (v8_Isolate_RunLastFinalizers), and v8_Isolate_Dispose
 /// drops the rest uncalled (v8_wrapper.cpp `runQueuedFinalizers`, "Why the
 /// first pass queues").
 pub extern fn v8_Global_SetWeakFinalizer(
@@ -3694,10 +3700,16 @@ pub const FinalizerSliceStats = extern struct {
     /// collection (v8_wrapper.cpp `IsolateData::cleared_epoch`; lane
     /// finpile1).
     cleared_in_callback: u64,
+    /// Weak records alive now: armed on a handle, or queued with their
+    /// finalizer still to run (v8_wrapper.cpp `IsolateData::weak_records`).
+    weak_records: u64,
+    /// The agent's last rounds that collected its heap, a finalizer still
+    /// armed (`v8_Isolate_RunLastFinalizers`).
+    last_collections: u64,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(FinalizerSliceStats) == 11 * @sizeOf(u64));
+    std.debug.assert(@sizeOf(FinalizerSliceStats) == 13 * @sizeOf(u64));
 }
 
 /// `isolate`'s FinalizerSliceStats now; all 0 for an isolate with no record.
