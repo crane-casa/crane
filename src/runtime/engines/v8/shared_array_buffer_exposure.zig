@@ -41,6 +41,7 @@ pub fn apply(isolate: *ffi.Isolate, context: *ffi.Context, agent_cluster_cross_o
     // 1. Let global be realm's global object - reached through its
     //    WindowProxy (the context's global proxy), which forwards
     //    [[Delete]] to it.
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = ffi.v8_Context_Global(context) orelse return;
     defer ffi.v8_Object_Dispose(global);
     const key = ffi.v8_String_NewFromUtf8(isolate, name, name.len) orelse return;

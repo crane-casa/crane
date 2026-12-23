@@ -36,8 +36,8 @@
 //! bit for each (Chromium's partition_page.cc, SlotSpanMetadata::SortFreelist).
 //!
 //! WHEN IT GOES. What the maker did not take by its next such safe point goes back to the heap there (`open`), and all of
-//! it when the maker lets go (`letGo`). A safe point that frees what one collection found dead in slices, with script
-//! between them, is one: each slice's join the first's (`openMore`).
+//! it when the maker lets go (`letGo`), after which only what it makes from there leaves any. A safe point that frees what
+//! one collection found dead in slices, with script between them, is one: each slice's join the first's (`openMore`).
 //!
 //! A document's nodes go by two more rules (`openFor`; GitHub #758). A collection that found few, beside what waits, came while
 //! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
@@ -170,8 +170,8 @@ fn StorageOf(comptime Kind: type) type {
         /// How many more the slice under way may leave here, and those after it.
         room: u32 = 0,
         room_after: u32 = 0,
-        /// How many objects the maker made since the last one, or as many as the runs begun since then have: they are counted by
-        /// the run.
+        /// How many objects the maker made since the last one, or since this was let go of, or as many as the runs begun since
+        /// then have: they are counted by the run. While there is any, it is on the list below.
         made: u32 = 0,
         /// What waits reads zero (heap.Engine.freesToZero), which its heap was asked when it began to wait.
         reads_zero: bool = false,
@@ -325,6 +325,8 @@ fn StorageOf(comptime Kind: type) type {
             self.made = 0;
             // All of so few would be too young to issue before the next time.
             if (room <= self.leastAge()) return;
+            // Nobody would find again what it kept.
+            if (@import("builtin").mode == .debug) invariant.assert(self.is_busy or self.busy == null, @src());
             self.dead.ensureTotalCapacity(self.allocator, room) catch return;
             self.room = room;
             self.room_after = 0;
@@ -497,11 +499,13 @@ fn StorageOf(comptime Kind: type) type {
             invariant.assert(to == waits.len, @src());
         }
 
-        /// All of it goes back to the heap, and the list with it: no safe point has to do with it until its maker makes another.
+        /// All of it goes back to the heap, and the list with it: no safe point has to do with it until its maker makes another,
+        /// and what it made before leaves nothing here.
         pub fn letGo(self: *Self) void {
             self.giveBack();
             self.dead.clearAndFree(self.allocator);
             self.room = 0;
+            self.made = 0;
             if (self.is_busy) self.busy.?.leave(self);
             self.runs.clearAndFree(self.allocator);
         }
