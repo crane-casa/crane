@@ -192,6 +192,87 @@ pub fn parseDeclarationList(allocator: Allocator, text: []const u8) Allocator.Er
     return parser.consumeListOfDeclarations();
 }
 
+/// `parseDeclarationList` of a text that is ASCII letters, digits, white space
+/// and the marks `-_.,#%+/!:;`: most style attributes, and most of what is set
+/// as `cssText`. It holds no quote, bracket, escape, comment, function or
+/// at-rule, so each `;` ends a declaration and its `:`s and white space are
+/// where they stand, and nothing is copied out of it or kept in a list. (A
+/// token stream over the rest: a string can hold a `;`, a block one of any
+/// kind.) Whatever the text, the declarations are `parseDeclarationList`'s, in
+/// its order; Debug compares them (declarations.zig `fromPlain`).
+pub const PlainDeclarations = struct {
+    text: []const u8,
+    at: usize = 0,
+    /// The name of the last one that was written with an upper case letter.
+    lowered: [64]u8 = undefined,
+
+    /// Borrowed from the text, a lowered name until the next.
+    pub const Item = struct { name: []const u8, value: []const u8, important: bool };
+
+    /// Null for a text that is not plain.
+    pub fn of(text: []const u8) ?PlainDeclarations {
+        for (text) |c| if (!plain_bytes[c]) return null;
+        return .{ .text = text };
+    }
+
+    pub fn next(self: *PlainDeclarations) ?Item {
+        const text = self.text;
+        while (true) {
+            // White space and `;` between declarations are discarded.
+            while (self.at < text.len and (text[self.at] == ';' or std.mem.indexOfScalar(u8, white_space, text[self.at]) != null)) self.at += 1;
+            if (self.at == text.len) return null;
+            const start = self.at;
+            const end = std.mem.indexOfScalarPos(u8, text, start, ';') orelse text.len;
+            self.at = end;
+            // "Consume a declaration": an ident, white space, a colon. What
+            // is none is the remnants of a bad one, up to the `;`.
+            var stop = start;
+            while (stop < end and isNameByte(text[stop])) stop += 1;
+            const name = text[start..stop];
+            if (name.len == 0 or !tokenizer.startsPlainIdent(name)) continue;
+            while (stop < end and std.mem.indexOfScalar(u8, white_space, text[stop]) != null) stop += 1;
+            if (stop == end or text[stop] != ':') continue;
+            var value = std.mem.trim(u8, text[stop + 1 .. end], white_space);
+            const important = importantOf(&value);
+            return .{ .name = self.lowerCased(name) orelse continue, .value = value, .important = important };
+        }
+    }
+
+    /// A custom property's name is as written. Null for a name longer than any
+    /// property's or descriptor's.
+    fn lowerCased(self: *PlainDeclarations, name: []const u8) ?[]const u8 {
+        if (std.mem.startsWith(u8, name, "--")) return name;
+        for (name) |c| {
+            if (std.ascii.isUpper(c)) break;
+        } else return name;
+        if (name.len > self.lowered.len) return null;
+        return std.ascii.lowerString(&self.lowered, name);
+    }
+
+    /// The last two tokens "!" and "important" make a declaration important,
+    /// and leave its value.
+    fn importantOf(value: *[]const u8) bool {
+        const word = "important";
+        if (!std.ascii.endsWithIgnoreCase(value.*, word)) return false;
+        const before = std.mem.trimEnd(u8, value.*[0 .. value.len - word.len], white_space);
+        if (before.len == 0 or before[before.len - 1] != '!') return false;
+        value.* = std.mem.trimEnd(u8, before[0 .. before.len - 1], white_space);
+        return true;
+    }
+
+    fn isNameByte(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '-' or c == '_';
+    }
+
+    const white_space = " \t\n\r\x0c";
+    const plain_bytes: [256]bool = blk: {
+        var out: [256]bool = @splat(false);
+        for (0..out.len) |c| out[c] = isNameByte(c);
+        for (white_space ++ ".,#%+/!:;") |c| out[c] = true;
+        break :blk out;
+    };
+};
+
 pub fn freeDeclarationList(allocator: Allocator, declarations: []Declaration) void {
     freeDeclarations(allocator, declarations);
 }

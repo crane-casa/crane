@@ -1724,10 +1724,19 @@ pub const Rect = extern struct {
 /// What a size read of a box answers (`boxSize`; GitHub #585): its border
 /// box's size, which offsetWidth and offsetHeight read, and its client box
 /// (`BoxMetrics.client`), which clientTop, clientLeft, clientWidth and
-/// clientHeight read - no position, no offsetParent, no scroll extent.
+/// clientHeight read - no position, no offsetParent, no scroll extent. And its
+/// content box, which an img's width and height and a ResizeObserver read.
 pub const BoxSize = extern struct {
     offset: Size,
     client: Rect,
+    /// The content box: `x` and `y` are its place in the padding box, the used
+    /// left and top padding. The box's own for the root and the body too, whose
+    /// `client` may be the viewport's; all zero for a non-replaced inline box
+    /// (GitHub #875).
+    content: Rect,
+    /// A non-replaced inline box: it has an `offset` size, and no content box
+    /// (`BoxFlags.inline_box`).
+    inline_box: bool,
 };
 
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
@@ -2063,6 +2072,13 @@ pub const LayoutSource = extern struct {
     /// Optional: a source that sets it sets beginPass and endPass too; a
     /// renderer reads null as "never".
     passRanOutOfMemory: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) bool = null,
+    /// The renderer has made the boxes of the open pass and goes on to place
+    /// them: it reads no more computed styles, but a generated text's. Crane
+    /// counts what a pass did before it as the style recalculation of the
+    /// script that waits for the pass (Long Animation Frames 3.2.3), as Blink
+    /// counts its layout tree's update (Document::UpdateStyleAndLayoutTree).
+    /// Optional: a renderer that does not say so leaves its whole pass counted.
+    boxesMade: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) void = null,
     /// Whether any value a layout reads of `node` - what `style` answers
     /// for it, which pseudo-element boxes `children` lists for it, what
     /// `style` and `text` answer for those - may differ from what this
@@ -2073,6 +2089,16 @@ pub const LayoutSource = extern struct {
     /// true. A renderer that keeps boxes asks it before reading a reported
     /// node again in full. Optional: a renderer reads in full when null.
     styleChanged: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) bool = null,
+    /// A number for what `style` would answer for `node`, in the pass that
+    /// is open: two nodes with the same number have the same values, so a
+    /// renderer that keeps the first one's needs neither to read nor to
+    /// compare the second's (GitHub #847). Two nodes with the same values
+    /// may still have two numbers. The first in a pass is 1, and each new
+    /// one is one more than the last; 0 when the source has none to give
+    /// (no pass, no style, a pseudo-element's box, no memory): read `style`.
+    /// A renderer that takes a style by its number has been answered it:
+    /// `styleChanged` compares with it from then on. Optional.
+    styleNumber: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
     /// The inputs of the document's revision that no report names - the
     /// style engine's generation, its style sheets' and slots' versions, the
     /// viewport's size, the host's emulated media and screen - as one

@@ -282,7 +282,7 @@ pub const CSSStyleProperties = struct {
         pub const get_parentRule = CSSStyleDeclaration.kept.get_parentRule;
         pub const css_property_attributes = CSSStylePropertiesImpl.css_property_attributes;
         pub const getCssPropertyAttribute = CSSStylePropertiesImpl.kept_getCssPropertyAttribute;
-        pub const setCssPropertyAttribute = CSSStylePropertiesImpl.kept_setCssPropertyAttribute;
+        pub const setCssPropertyAttribute = runtime.CEReactions.reacting(CSSStylePropertiesImpl.kept_setCssPropertyAttribute);
 
         /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
         /// (bit i = argument i; an attribute setter's value is bit 0).

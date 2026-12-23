@@ -20,7 +20,9 @@
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
 //!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
-//!                node, a shadow root, a custom element definition, an inline style object.
+//!                node, a shadow root, a custom element definition. Not the place an inline style
+//!                object had, which the engine alone kept and the collector took
+//!                (dom.node_rare_data.isSpent): the block goes with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -78,6 +80,7 @@ const NodeBase = node_base.NodeBase;
 const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const ElementData = @import("element_data.zig").ElementData;
+const rare_data = @import("node_rare_data.zig");
 const element_name = @import("element_name.zig");
 const ElementStyle = @import("style/root.zig").ElementStyle;
 const instance_bridge = @import("instance_bridge.zig");
@@ -153,6 +156,9 @@ pub const ElementFields = struct {
     data: usize,
     /// Its `?*ElementStyle`.
     style: usize,
+    /// dom.node_rare_data.releaseKeptObjects, which only a module that links an
+    /// engine may name.
+    release_kept: *const fn (holder: *rare_data.Holder) void,
 };
 
 /// A node type's plain teardown (VTable.plain_teardown).
@@ -297,7 +303,7 @@ pub fn refusedBy(node: *const NodeBase) Words {
         if (plain.keepsObject(node)) words.insert(.object);
     } else words.insert(.type);
     if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) words.insert(.slot);
-    if (node.rare.block != null) words.insert(.rare);
+    if (!rare_data.isSpent(node.rare)) words.insert(.rare);
     if (countsOf(node) & counts_mask != 0) words.insert(.counts);
     return words;
 }
@@ -307,7 +313,7 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
     const plain = Plain.of(instance) orelse return null;
     if (flagsOf(node) & mask != plain.flags) return null;
     if (plain.keepsObject(node)) return null;
-    if (node.rare.block != null) return null;
+    if (!rare_data.isSpent(node.rare)) return null;
     if (countsOf(node) & counts_mask != 0) return null;
     if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return null;
     return plain;
@@ -551,7 +557,7 @@ pub const Slice = struct {
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-        if (style.* != null or data.attrs != null) return false;
+        if (style.* != null or data.attrs != null or node.rare.block != null) return false;
         if (data.name == self.static_name) {
             self.alike = true;
             return true;
@@ -628,7 +634,7 @@ pub const Slice = struct {
 /// its tree cost, by one of its nodes. A shadow host, a node with listeners or an assigned slot, or one that a wrapper still
 /// keeps, takes its whole destruction chain.
 pub fn rootIsPlain(root: *const NodeBase, instance: *const runtime.Instance) bool {
-    return allowed() and Plain.of(instance) != null and root.rare.block == null and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+    return allowed() and Plain.of(instance) != null and rare_data.isSpent(root.rare) and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
 }
 
 /// Free `root`, a garbage tree's root with no children left, the plain way; false, and nothing
@@ -676,6 +682,10 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             }
             const data: *ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
             data.deinit(scope);
+            if (node.rare.block != null) {
+                fields.release_kept(&node.rare);
+                rare_data.freeSpent(rare_data.contextOfScope(scope, &scope.dom_memory), &node.rare);
+            }
         },
     }
     if (audits) audit(node);

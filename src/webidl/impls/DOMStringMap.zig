@@ -144,7 +144,7 @@ pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem
     }
 
     var iter = elem_internal.attributeIterator();
-    while (iter.next()) |entry| {
+    while (iter.nextName()) |entry| {
         const local_name = entry.local_name;
         // Check if attribute name starts with "data-" and contains no uppercase letters
         if (std.mem.startsWith(u8, local_name, "data-")) {

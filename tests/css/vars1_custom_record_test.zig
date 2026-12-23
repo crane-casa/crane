@@ -145,11 +145,11 @@ test "values are shared by reference, not copied" {
     defer name.release();
     const record = try Record.create(testing.allocator, null, &.{.{ .name = name, .value = text }});
     try testing.expectEqual(text, record.get("--x").?);
-    try testing.expectEqual(@as(u32, 2), text.refs);
+    try testing.expectEqual(@as(u31, 2), text.refs.count);
     record.retain();
     record.release();
     record.release();
-    try testing.expectEqual(@as(u32, 1), text.refs);
+    try testing.expectEqual(@as(u31, 1), text.refs.count);
 }
 
 test "Text equality is by bytes and taint" {

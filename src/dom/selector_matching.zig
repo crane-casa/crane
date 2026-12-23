@@ -2420,9 +2420,11 @@ const IndexPlan = struct {
     }
 
     /// An exact value every element compares identically - so its value id
-    /// names exactly the elements with it: no `i`, and not one of HTML's
-    /// case-insensitive values in an HTML document.
+    /// names exactly the elements with it: no `i`, not one of HTML's
+    /// case-insensitive values in an HTML document, and not the style
+    /// attribute's (`namesStyle`).
     fn exactValue(attribute: *const AttributeSelector, matcher: *const Matcher) ?[]const u8 {
+        if (namesStyle(attribute)) return null;
         const value = switch (attribute.matcher) {
             .Exact => |m| m.value,
             else => return null,
@@ -3453,6 +3455,13 @@ pub fn parse(allocator: std.mem.Allocator, selectors: []const u8) Error!Selector
 // Tree walking
 // ============================================================================
 
+/// Whether `attribute` names the style attribute, whose value may be one that nobody has read (attribute_values.ValueId
+/// `unwritten`, GitHub #766). A Browser has no number for a text that was not made yet, so a query compares this one
+/// attribute's value by its text, which reading it makes.
+inline fn namesStyle(attribute: *const AttributeSelector) bool {
+    return std.mem.eql(u8, attribute.lower_name, "style");
+}
+
 /// One query's attribute operands (lane qperf1, GitHub #553): for an
 /// attribute selector in no namespace, the attribute name id each of its two
 /// names has in the query's Browser (attribute_names.find) - the name as
@@ -3512,7 +3521,7 @@ const AttributeOperands = struct {
             else if (attribute_values.tableOf(self.scope)) |table| table.findCounted(m.value) orelse .none else .none,
             else => .none,
         };
-        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact and !namesStyle(attribute) };
         self.len += 1;
         return &self.entries[self.len - 1];
     }
@@ -4758,10 +4767,11 @@ const Matcher = struct {
             return attributeHas(self.html_document, data, attribute);
         }
         var it = data.attributeIterator();
-        while (it.next()) |entry| {
-            if (attribute.namespace == .none and entry.namespace_uri != null) continue;
-            if (!std.mem.eql(u8, entry.local_name, wanted)) continue;
-            // The value's case rule, read only for an attribute that is there.
+        while (it.nextName()) |name| {
+            if (attribute.namespace == .none and name.namespace_uri != null) continue;
+            if (!std.mem.eql(u8, name.local_name, wanted)) continue;
+            // The value, and its case rule, read only for an attribute that is there.
+            const entry: AttributeEntry = .{ .namespace_uri = name.namespace_uri, .prefix = name.prefix, .local_name = name.local_name, .value = it.value() };
             const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
                 self.html_document and isHtml(data));
             if (matchesValue(attribute, &entry, value_html)) return true;

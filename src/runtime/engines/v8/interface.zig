@@ -8529,10 +8529,36 @@ pub fn V8Interface(comptime Interface: type) type {
 
         fn cssPropertyAttributeSetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                if (comptime KeptView != void) if (held.kept) return binding_plumbing.heldSetter(info, &KeptView.css_setter_plumbing, held.of);
+                if (comptime KeptView != void) if (held.kept) return KeptView.keptCssPropertySetter(info, held.of);
                 if (comptime HeldView != void) return binding_plumbing.heldSetter(info, &HeldView.css_setter_plumbing, held.of);
             };
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
+        }
+
+        /// The setter of a kept object's attribute - `element.style.left = '4px'` - with the value a String the argument table
+        /// has or takes (string_caches.zig): converted already, with no handle and no script. `heldSetter` and `cssWrite` are
+        /// the steps of every other value, and these are theirs without what such a value has no use for. It needs no
+        /// binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into V8, so nothing can
+        /// be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
+        /// BORROWED until then, and nothing after reads it (GitHub #766).
+        fn keptCssPropertySetter(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
+            const isolate = v8.v8_layout.isolateOf(info);
+            const index = cssAttributeIndex(info) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
+            const text = string_caches.textArgument(isolate, info, 0) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
+            const algorithm = dom_algorithm.enter(isolate);
+            defer dom_algorithm.leaveToScript(algorithm);
+            Interface.setCssPropertyAttribute(of, index, runtime.DOMString.initInterned(text.bytes())) catch |err| return setterFailed(info, isolate, err);
+            protocol_agents.countReadPath(isolate, "kept_property_writes");
+        }
+
+        noinline fn setterFailed(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, err: anyerror) void {
+            var frame = CallFrame.init(info, false);
+            defer frame.release();
+            if (frame.functionContext()) |realm| {
+                throwMemberError(isolate, realm, err);
+            } else {
+                conv.throwError(isolate, @errorName(err));
+            }
         }
 
         /// The attribute getter: getPropertyValue() of its property.

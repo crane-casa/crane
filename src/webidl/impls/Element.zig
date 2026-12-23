@@ -92,6 +92,7 @@ pub const InternalState = struct {
     pub const plain_teardown: dom.plain_teardown.Level = .{ .element = .{
         .data = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "data") - dom.node_base.offset_in_state,
         .style = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "style") - dom.node_base.offset_in_state,
+        .release_kept = &rare_data.releaseKeptObjects,
     } };
 
     /// An element's State block lives in the heap's node partition with
@@ -210,9 +211,13 @@ pub const InternalState = struct {
             rare_data.releaseKeptObjects(rare);
 
             // The attributes' Attr nodes go before the list with the names.
-            const attributes = self.data.view(scope);
-            var index: usize = 0;
-            while (attributes.nameAt(index)) |name| : (index += 1) detachAttrNode(allocator, null, self, name, attributes.attributeAt(index).?.value);
+            // With none, no value is asked for: a style attribute's may be one
+            // that nobody has read (`styleSetHook`), and is made for no reader.
+            if (attrNodesOf(self) != null) {
+                const attributes = self.data.view(scope);
+                var index: usize = 0;
+                while (attributes.nameAt(index)) |name| : (index += 1) detachAttrNode(allocator, null, self, name, attributes.attributeAt(index).?.value);
+            }
             // Then what the element's fields still own (the Attr node list,
             // the element references, the slottable state, the registry
             // association, the is value's and nonce's bytes), each cleared.
@@ -313,6 +318,8 @@ pub fn installHooks() void {
         .set_parsed = &setParsedAttributesHook,
         .set_scanned = &setScannedAttributesHook,
         .clone_from = &cloneAttributesHook,
+        .style_write = &styleWriteHook,
+        .style_set = &styleSetHook,
     });
     // The list, the ID and classes and the qualified name, read in place by
     // the tree's own algorithms (the selector matcher, getElementById, the
@@ -818,7 +825,7 @@ pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.Cal
 /// together, call_getAttributeNames's.
 pub fn direct_getAttributeNames(element: *const dom.NodeBase, names: *dom.TextList) error{AskGeneric}!void {
     var attributes = dom.element_data.ofElement(element).attributeIterator();
-    while (attributes.next()) |attribute| if (attribute.prefix != null or !names.add(attribute.local_name)) return error.AskGeneric;
+    while (attributes.nextName()) |attribute| if (attribute.prefix != null or !names.add(attribute.local_name)) return error.AskGeneric;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
@@ -1773,6 +1780,9 @@ noinline fn ownAttributeChangeSteps(
 fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index: usize, value: []const u8) !void {
     if (index >= internal.data.getAttributeCount()) return error.InvalidStateError;
     const scope = runtime.BrowserScope.ofInstance(instance);
+    // Its value may be one nobody has read (`styleSetHook`): the steps below
+    // are given the text.
+    _ = try internal.data.view(scope).writtenAt(index);
     const new_value = try dom.attribute_values.intern(scope, value);
     errdefer dom.attribute_values.release(scope, new_value);
 
@@ -1858,6 +1868,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
     // name's and its value's - are this step's until the changes below have
     // read them (they can run script). A shared list is copied first, which
     // can fail (out of memory): then nothing is removed.
+    _ = try internal.data.view(scope).writtenAt(index);
     const entry = try internal.data.takeAttributeAt(scope, index);
     defer ElementData.releaseEntry(scope, entry);
     const tables = AttributeTables.of(scope);
@@ -2132,6 +2143,73 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
         error.OutOfMemory => error.OutOfMemory,
         else => error.InvalidStateError,
     };
+}
+
+/// `dom.element_attributes.styleWrite`: this element, when no step of "handle
+/// attribute changes" would be given the value of its style attribute if CSSOM
+/// set it now. Those that are given one, as `handleAttributeChanges` has them:
+/// the mutation record, when an observer asked for this attribute's (Blink's
+/// Element::InlineStyleChanged writes the text then), and a custom element's
+/// reaction. The steps after them ask what the element's declarations say, and
+/// `styleSetHook` asks those; a debugger is told that the inline style changed,
+/// and reads the attribute when it wants to. No element type has a step of its
+/// own for the style attribute, and no other owner has installed one for it
+/// (dom.attribute_change_steps): HTML, SVG and MathML give it none but CSSOM's.
+fn styleWriteHook(instance: *runtime.Instance) ?dom.element_attributes.StyleWrite {
+    const internal = getInternal(instance) orelse return null;
+    if (!isStyledNamespace(internal.data.name.namespace)) return null;
+    if (internal.bits().customElementState() == .custom) return null;
+    const node = internal.node();
+    const document = node.getNodeDocument() orelse return null;
+    if (document.documentBits().mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(node, .attributes, "style", null)) return null;
+    return .{ .element = instance, .node = node, .document = document, .data = &internal.data, .style = &internal.style };
+}
+
+/// `dom.element_attributes.styleSet`: "set an attribute value" for this
+/// element's style attribute, its value the serialization of its declaration
+/// block - which is made when somebody reads it (dom.element_data
+/// `ElementData.writeOut`) - and the steps of "handle attribute changes" that
+/// read no value, in their order. `styleWriteHook` said that no other one has
+/// anything to do.
+///
+/// Spec: https://drafts.csswg.org/cssom-1/#update-style-attribute-for
+/// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-set-value
+fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) dom.element_attributes.Error!void {
+    const instance = write.element;
+    const node = write.node;
+    const document = write.document;
+    const data = write.data;
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    const name = comptime dom.attribute_names.comptimeLocalId("style");
+    var old = no_value;
+    if (data.view(scope).indexOfLocal("style")) |index| {
+        // "Change an attribute" steps 1 and 2. A second change before anybody
+        // reads the first writes nothing.
+        old = data.storedAt(index).?.value;
+        if (old != .unwritten) old = try data.setValueAt(scope, index, .unwritten);
+    } else {
+        // "Append an attribute" step 1.
+        try data.appendAttribute(scope, .{ .name = name, .value = .unwritten });
+    }
+    // The record of the value it had, if it had one, is these steps' until
+    // they are done.
+    defer if (old != no_value) dom.attribute_values.release(scope, old);
+    // Debug: every step the search by strings finds for this attribute of this
+    // element is one of those below, or one with nothing to do.
+    const key: dom.attribute_change_steps.Key = .inNoNamespace(name);
+    var audit = dom.attribute_change_steps.Audit.begin(data.name, null, "style");
+    defer audit.end();
+    audit.ran(.resource, null);
+    audit.ran(.style, null);
+    if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
+    dom.refcount.attributeChanged(instance, document, name, if (old == no_value) null else old);
+    dom.style.engine.inlineStyleChanged(write, plain, old);
+    if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
+    // A value CSP blocked: its block is CSSOM's from here.
+    if (write.style.*) |state| if (state.inline_state == .blocked) {
+        state.inline_state = .parsed;
+    };
+    if (dom.inspector_probes.active()) dom.inspector_probes.didInvalidateStyleAttr(instance);
 }
 
 /// `dom.element_attributes.remove`: "remove an attribute by namespace and
@@ -2767,7 +2845,8 @@ pub fn call_setAttributeNode(instance: *runtime.Instance, attr: *runtime.Instanc
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-replace
 fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, index: usize, prefix: ?[]const u8, value: []const u8) !void {
     const scope = runtime.BrowserScope.ofInstance(instance);
-    const old_entry = internal.data.storedAt(index) orelse return error.InvalidStateError;
+    if (index >= internal.data.getAttributeCount()) return error.InvalidStateError;
+    const old_entry = try internal.data.view(scope).writtenAt(index);
     const old_name = AttributeTables.of(scope).name(old_entry.name);
     // newAttribute has oldAttribute's namespace and local name: its name id
     // is the same one unless the prefix differs.
@@ -3778,7 +3857,7 @@ pub fn call_getAttributeNames(instance: *runtime.Instance) anyerror!runtime.JSVa
 
     var iter = attrsOf(instance, internal).attributeIterator();
     var index: usize = 0;
-    while (iter.next()) |entry| : (index += 1) {
+    while (iter.nextName()) |entry| : (index += 1) {
         const qualified_name: []const u8 = if (entry.prefix) |prefix| name: {
             try made.ensureUnusedCapacity(allocator, 1);
             const joined = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ prefix, entry.local_name });

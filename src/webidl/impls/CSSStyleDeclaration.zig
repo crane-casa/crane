@@ -264,15 +264,12 @@ fn parseOptions(instance: *runtime.Instance, internal: *InternalState, text: []c
     return .{ .parse = .{ .allocator = if (internal.kind == .detached) internal.kind.detached.allocator else instance.ctx.allocator } };
 }
 
-/// After a change: a rule's sheet is compiled again; an inline block runs
-/// CSSOM "update style attribute for".
-fn changed(internal: *InternalState) !void {
-    if (internal.ruleOf()) |r| {
-        if (r.sheet()) |s| s.changed();
-        return;
-    }
-    const owner = internal.inlineOwner() orelse return;
-    try dom.style.inline_style.updateStyleAttribute(owner);
+/// After a change of a block that is no element's (those are changed through
+/// dom.style.inline_style, which updates the style attribute): a rule's sheet
+/// is compiled again.
+fn changed(internal: *InternalState) void {
+    const rule = internal.ruleOf() orelse return;
+    if (rule.sheet()) |sheet| sheet.changed();
 }
 
 /// What a computed declaration's members read: its element and
@@ -323,14 +320,14 @@ pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) any
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         try rule.data.font_face.setCssText(context.options(), value.asSlice());
-        try changed(internal);
+        changed(internal);
         return;
     };
     if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         try rule.data.page.descriptors.setCssText(context.options(), value.asSlice());
-        try changed(internal);
+        changed(internal);
         return;
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
@@ -339,7 +336,7 @@ pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) any
     var context = try parseOptions(instance, internal, value.asSlice());
     defer context.deinit();
     try block.setCssText(context.options(), value.asSlice());
-    try changed(internal);
+    changed(internal);
 }
 
 /// length: the number of declarations - for a computed declaration, every
@@ -522,14 +519,14 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
         const priority_text = if (priority.wasPassed()) priority.getValue().asSlice() else "";
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
-        if (try rule.data.font_face.setProperty(context.options(), property.asSlice(), value.asSlice(), priority_text)) try changed(internal);
+        if (try rule.data.font_face.setProperty(context.options(), property.asSlice(), value.asSlice(), priority_text)) changed(internal);
         return;
     };
     if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         const prio: []const u8 = if (priority.wasPassed()) priority.getValue().asSlice() else "";
-        if (try rule.data.page.descriptors.setProperty(context.options(), property.asSlice(), value.asSlice(), prio)) try changed(internal);
+        if (try rule.data.page.descriptors.setProperty(context.options(), property.asSlice(), value.asSlice(), prio)) changed(internal);
         return;
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
@@ -538,7 +535,7 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
     const block = (try writableBlock(internal)) orelse return;
     var context = try parseOptions(instance, internal, value.asSlice());
     defer context.deinit();
-    if (try block.setProperty(context.options(), property.asSlice(), value.asSlice(), prio)) try changed(internal);
+    if (try block.setProperty(context.options(), property.asSlice(), value.asSlice(), prio)) changed(internal);
 }
 
 /// removeProperty(property): the readonly check, then 6.6.1's steps; the
@@ -548,14 +545,14 @@ pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOM
     if (internal.ruleOf()) |rule| if (rule.kind() == .font_face) {
         const previous = try instance.ctx.allocator.dupe(u8, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
         defer instance.ctx.allocator.free(previous);
-        if (try rule.data.font_face.setProperty(.{ .allocator = instance.ctx.allocator }, property.asSlice(), "", "")) try changed(internal);
+        if (try rule.data.font_face.setProperty(.{ .allocator = instance.ctx.allocator }, property.asSlice(), "", "")) changed(internal);
         return ownedString(instance.ctx.allocator, previous);
     };
     if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
         const descriptors = &rule.data.page.descriptors;
         var old: std.ArrayList(u8) = .empty;
         defer old.deinit(descriptors.block.allocator);
-        if (try descriptors.removeProperty(property.asSlice(), &old)) try changed(internal);
+        if (try descriptors.removeProperty(property.asSlice(), &old)) changed(internal);
         return ownedString(instance.ctx.allocator, old.items);
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
@@ -563,7 +560,7 @@ pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOM
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     var old: std.ArrayList(u8) = .empty;
     defer old.deinit(block.allocator);
-    if (try block.removeProperty(property.asSlice(), &old)) try changed(internal);
+    if (try block.removeProperty(property.asSlice(), &old)) changed(internal);
     return ownedString(instance.ctx.allocator, old.items);
 }
 
@@ -657,11 +654,7 @@ fn memberTextFor(element: *runtime.Instance, block: *const DeclarationBlock) ?*s
 /// The declarations are replaced by the parse of the value, and the style
 /// attribute updated.
 pub fn kept_set_cssText(element: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
-    const block = (try inline_style.blockOf(element)) orelse return;
-    var context = try inline_style.parseOptions(element, value.asSlice());
-    defer context.deinit();
-    try block.setCssText(context.options(), value.asSlice());
-    try inline_style.updateStyleAttribute(element);
+    return inline_style.setCssText(element, value.asSlice());
 }
 
 pub fn kept_get_length(element: *runtime.Instance) anyerror!u32 {

@@ -101,8 +101,9 @@ const State = enum(u8) {
     seen,
     /// Its answers are recorded.
     recorded,
-    /// Its elements' declarations are not the rules' alone (a style
-    /// attribute, a presentational hint): always matched in full.
+    /// Its elements have presentational hints, which stand between the rules
+    /// of two origins: always matched in full. A style attribute stands after
+    /// all of them, and an element adds its own (engine.replayMatched).
     refused,
 };
 
@@ -304,8 +305,14 @@ pub const Memo = struct {
         }
         if (self.table.len == 0) try self.grow(allocator, 128);
         var h: u64 = (@as(u64, parent) +% @intFromPtr(view.name)) *% 0x9e3779b97f4a7c15;
-        for (entries) |entry| {
-            const kept: u32 = if (self.keptValue(mentions, tables, entry, quirks)) |value| @backingInt(value) else std.math.maxInt(u32);
+        for (entries, 0..) |entry, index| {
+            var kept: u32 = std.math.maxInt(u32);
+            if (self.keptValue(mentions, tables, entry, quirks)) |value| {
+                // A style attribute nobody has read has its value made for the
+                // selector that names it: in `entries`, which the paths keep.
+                kept = @backingInt(if (value == .unwritten) view.entryAt(index).value else value);
+                if (entries[index].value == .unwritten) return error.OutOfMemory;
+            }
             h ^= h >> 32;
             h = (h ^ (@as(u64, @backingInt(entry.name)) << 32 | kept)) *% 0xff51afd7ed558ccd;
         }
@@ -414,7 +421,7 @@ pub const Memo = struct {
     }
 
     /// The recorded element's answers stand for its path, unless something
-    /// but its rules declared for it (`refuse`).
+    /// but its rules and its style attribute declared for it (`refuse`).
     pub fn endRecording(self: *Memo, path: Path, whole: bool) void {
         const entry = self.entryOf(path).?;
         if (!whole or self.refuse) {
@@ -425,6 +432,9 @@ pub const Memo = struct {
             return;
         }
         entry.matched.len = @intCast(self.matched.items.len - entry.matched.start);
+        // A block of the element's own passes to no other: its owner rewrites it
+        // in place, and its address is another's once it goes.
+        if (builtin.mode == .debug) for (entry.matched.of(self.matched.items)) |*declared| invariant.assert(!declared.source.per_element, @src());
         entry.retests.len = @intCast(self.retests.items.len - entry.retests.start);
         entry.generated.len = @intCast(self.generated.items.len - entry.generated.start);
         entry.state = .recorded;

@@ -140,6 +140,8 @@ pub const Implementation = struct {
     set_parsed: *const fn (element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void,
     set_scanned: *const fn (element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void,
     clone_from: *const fn (copy: *runtime.Instance, node: *runtime.Instance) Error!void,
+    style_write: *const fn (element: *runtime.Instance) ?StyleWrite,
+    style_set: *const fn (write: *const StyleWrite, plain: bool) Error!void,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
@@ -268,6 +270,39 @@ pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{Ask
 pub fn setValueDirectly(element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void {
     if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value);
     return error.AskGeneric;
+}
+
+/// An element whose declarations CSSOM is about to change, and what the change
+/// and the steps after it read of it, found once for all of them. BORROWED,
+/// and good until script runs.
+pub const StyleWrite = struct {
+    element: *runtime.Instance,
+    node: *NodeBase,
+    /// Its node document's own node.
+    document: *NodeBase,
+    data: *@import("element_data.zig").ElementData,
+    /// Where its style state is, when it has one.
+    style: *?*@import("style/element_style.zig").ElementStyle,
+};
+
+/// `element`, when nothing would be given the value of its style attribute if
+/// it changed now: `styleSet` may then set it to one that is written for its
+/// first reader. Null for an element that has no style attribute (none of
+/// HTML, SVG or MathML), and with no Element installed.
+pub fn styleWrite(element: *runtime.Instance) ?StyleWrite {
+    const impl = implementation.get() orelse return null;
+    return impl.style_write(element);
+}
+
+/// CSSOM "update style attribute for" the element of `write`, which `styleWrite`
+/// answered before its declaration block changed: its style attribute is set -
+/// appended when it has none - with no text yet (dom.element_data
+/// `ElementData.writeOut` makes it), and "handle attribute changes" runs for
+/// what does not read the text. `plain`: what was written names no resource
+/// (css.plain_values).
+pub fn styleSet(write: *const StyleWrite, plain: bool) Error!void {
+    const impl = implementation.get() orelse return error.InvalidStateError;
+    return impl.style_set(write, plain);
 }
 
 /// "Remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct member: as
