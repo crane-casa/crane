@@ -1482,6 +1482,76 @@ test "a body put before the first one: the other's overflow is its own from then
     try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
 }
 
+test "how far a scroll container scrolls follows its last child, its lines and its own height as they change (CSS Overflow 3 3.3; GitHub #839)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 200, 40);
+    style.overflow_x = .hidden;
+    style.overflow_y = .hidden;
+    style.padding[2] = LayoutLength.fixed(5);
+    style.line_height = .{ .kind = .length, .value = 20 };
+    const box = try f.tree.element(body, "div", style);
+    var row_style = sized(test_tree.block(), null, 50);
+    row_style.margin[2] = LayoutLength.fixed(30);
+    const row = try f.tree.element(box, "div", row_style);
+    try f.start();
+    const height = struct {
+        fn of(fixture: *Fixture, node: u64) f64 {
+            return fixture.layout.layoutBox(TestTree.document, .{ .id = node }).?.scroll_height;
+        }
+    }.of;
+    try testing.expectEqual(@as(f64, 85), height(&f, box));
+    // Its last child as high as the box has room for, and higher again.
+    f.tree.at(row).style.height = LayoutLength.fixed(5);
+    f.restyled(row);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 45), height(&f, box));
+    f.tree.at(row).style.height = LayoutLength.fixed(60);
+    f.restyled(row);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 95), height(&f, box));
+    // A margin alone.
+    f.tree.at(row).style.margin[2] = LayoutLength.fixed(10);
+    f.restyled(row);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 75), height(&f, box));
+    // Its height its content's, and its own again.
+    f.tree.at(box).style.height = .{};
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 75), height(&f, box));
+    f.tree.at(box).style.height = LayoutLength.fixed(30);
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 75), height(&f, box));
+    // Lines in the place of the child.
+    f.tree.remove(row);
+    f.removed(box, row);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 35), height(&f, box));
+    const text = try f.tree.create(.{ .kind = .text, .text = "XXXXXXXXXXXX XXXXXXXXXXXX XXXXXXXXXXXX", .has_style = false });
+    try f.tree.insertBefore(box, text, 0);
+    f.inserted(box, text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 65), height(&f, box));
+    f.tree.at(text).text = "XXXXXXXXXXXX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 35), height(&f, box));
+    // Gone, and its place in the tree another box's.
+    f.tree.at(text).text = "XXXXXXXXXXXX XXXXXXXXXXXX XXXXXXXXXXXX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    f.tree.remove(box);
+    f.removed(body, box);
+    const other = try f.tree.create(.{ .kind = .element, .name = "div", .style = sized(style, null, 40) });
+    try f.tree.insertBefore(body, other, 0);
+    f.inserted(body, other);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 45), height(&f, other));
+}
+
 test "a <br>'s clear changed moves the lines after it, and its block's height, in place (GitHub #709)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1609,7 +1679,8 @@ const Fuzz = struct {
     /// between them; 7: the same changes, from a source that reports what it
     /// resolves while a pass reads it, to a layout that keeps few reports; 8:
     /// from one that numbers its styles, which few of the elements have to
-    /// themselves).
+    /// themselves; 9: a third of the boxes clip or scroll, by the axis, and a
+    /// third are lower than what is in them).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1700,6 +1771,19 @@ const Fuzz = struct {
             if (r.boolean()) s.inset[0] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 400)));
             if (r.boolean()) s.inset[3] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 400)));
         }
+        if (self.version < 9) return s;
+        if (r.uintLessThan(u8, 3) == 0) {
+            const axes = [_][2]LayoutStyle.Overflow{ .{ .hidden, .hidden }, .{ .auto, .scroll }, .{ .clip, .clip }, .{ .clip, .visible }, .{ .visible, .clip } };
+            s.overflow_x, s.overflow_y = axes[r.uintLessThan(usize, axes.len)];
+        }
+        if (r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 20)));
+        if (r.uintLessThan(u8, 6) == 0) s.max_height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 30)));
+        if (r.uintLessThan(u8, 3) == 0) s.line_height = .{ .kind = .length, .value = @floatFromInt(r.uintLessThan(u32, 50)) };
+        if (r.uintLessThan(u8, 3) == 0) {
+            s.margin[1] = LayoutLength.fixed(@floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 200))) - 50));
+            s.margin[2] = LayoutLength.fixed(@floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 60))) - 20));
+        }
+        if (r.uintLessThan(u8, 16) == 0) s.margin_trim_block_end = true;
         return s;
     }
 
@@ -2000,6 +2084,11 @@ test "fuzz (version 7): a source that reports what it resolves in the middle of 
 test "fuzz (version 8): a source that numbers its styles, most of them many elements': every box has the style a read in full gives it (GitHub #847)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x847);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 8);
+}
+
+test "fuzz (version 9): boxes that scroll and boxes that clip, by the axis, lower than what is in them, their margins and line heights changed: every box's overflow is the whole layout's (GitHub #839)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x839);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 9);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

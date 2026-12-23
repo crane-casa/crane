@@ -1483,7 +1483,9 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
     for (overflows, 0..) |overflow, o| for (0..displays.len) |d| {
         errdefer std.debug.print("overflow {t}, display {d}: ", .{ overflow, d });
         try expectScrollSize(&f, boxes[o][d][0], 0, 2000);
-        try expectScrollSize(&f, boxes[o][d][1], 4, 2002);
+        // A scroll container's end padding is scrolled to (GitHub #839).
+        const scrolls = overflow != .visible and overflow != .clip;
+        try expectScrollSize(&f, boxes[o][d][1], 4, if (scrolls) 2004 else 2002);
     };
     try expectScrollSize(&f, inside, 0, 2000);
     try expectScrollSize(&f, around, 200, 100);
@@ -1550,6 +1552,188 @@ test "a block in an inline box adds to the scrollable overflow what it adds besi
         errdefer std.debug.print("{t}, in the {t}: ", .{ case.overflow, case.holder });
         try expectScrollSize(&f, box, 200, case.height);
     }
+}
+
+/// What a test puts in a box: an element with what is in it, or a text.
+const Part = struct {
+    style: platform.LayoutStyle = .{},
+    name: []const u8 = "div",
+    text: []const u8 = "",
+    parts: []const Part = &.{},
+
+    fn add(self: Part, tree: *TestTree, parent: u64) !void {
+        if (self.text.len > 0) {
+            _ = try tree.text(parent, self.text);
+            return;
+        }
+        const node = try tree.element(parent, self.name, self.style);
+        for (self.parts) |part| try part.add(tree, node);
+    }
+};
+
+fn lineHeight(style: platform.LayoutStyle, height: f64) platform.LayoutStyle {
+    var s = style;
+    s.line_height = .{ .kind = .length, .value = height };
+    return s;
+}
+
+test "a scroll container is scrolled to the end of its in-flow and floated content, that content's margins and its own end padding with it; any other box counts neither (CSS Overflow 3 3.3; as Chrome 159 and Safari 27.3, and Firefox 161 for a scroll container; GitHub #839)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const Case = struct {
+        what: []const u8,
+        parts: []const Part,
+        /// The box is 200x100 with its padding, 10 on each side.
+        padding: f64 = 10,
+        border: f64 = 0,
+        line_height: ?f64 = null,
+        /// Its height is its content's, up to 100.
+        auto_height: bool = false,
+        trims_end: bool = false,
+        /// The scroll size of a hidden one and of a visible one; null where
+        /// the last child has no area, which counts in Crane's own way there
+        /// (docs/deviations.md, [ruling bst598-51]).
+        scrolls: [2]f64,
+        visible: ?[2]f64,
+    };
+    const plain = test_tree.block();
+    const x: Part = .{ .text = "X" };
+    const br: Part = .{ .name = "br", .style = test_tree.inlineBox() };
+    const six_lines = [_]Part{ x, br, x, br, x, br, x, br, x, br, x };
+    const tall_atomic: Part = .{ .name = "b", .style = sized(test_tree.inlineBlock(), 10, 200) };
+    const wide_atomic: Part = .{ .name = "b", .style = withMargins(sized(test_tree.inlineBlock(), 300, 10), .{ 0, 50, 0, 0 }) };
+    var top_atomic = withMargins(sized(test_tree.inlineBlock(), 30, 200), .{ 0, 0, 50, 0 });
+    top_atomic.vertical_align = .{ .kind = .top };
+    var absolute = withMargins(sized(plain, 300, 50), .{ 0, 20, 20, 0 });
+    absolute.position = .absolute;
+    absolute.inset[0] = fixed(150);
+    absolute.inset[3] = fixed(0);
+    var clears = plain;
+    clears.clear = .both;
+    var centred = sized(plain, 300, 20);
+    centred.margin[1] = .{};
+    centred.margin[3] = .{};
+    var percent = sized(plain, 300, 150);
+    percent.margin[1] = LayoutLength.percentage(10);
+    percent.margin[2] = LayoutLength.percentage(10);
+    const cases = [_]Case{
+        .{ .what = "margins", .padding = 0, .scrolls = .{ 350, 130 }, .visible = .{ 200, 100 }, .parts = &.{.{ .style = withMargins(sized(plain, 100, 50), .{ 0, 250, 80, 0 }) }} },
+        .{ .what = "a child past the content box", .scrolls = .{ 210, 110 }, .visible = .{ 200, 100 }, .parts = &.{.{ .style = sized(plain, 190, 90) }} },
+        .{ .what = "a child past the padding box", .scrolls = .{ 230, 130 }, .visible = .{ 220, 120 }, .parts = &.{.{ .style = sized(plain, 210, 110) }} },
+        .{ .what = "the same one, moved back", .scrolls = .{ 230, 130 }, .visible = .{ 200, 100 }, .parts = &.{.{ .style = relative(sized(plain, 210, 110), .{ fixed(-20), null, null, fixed(-20) }) }} },
+        .{ .what = "inside its border", .border = 7, .scrolls = .{ 350, 200 }, .visible = .{ 310, 160 }, .parts = &.{.{ .style = withMargins(sized(plain, 300, 150), .{ 0, 30, 30, 0 }) }} },
+        .{ .what = "up to a greatest height", .auto_height = true, .scrolls = .{ 200, 200 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = withMargins(sized(plain, 10, 150), .{ 0, 0, 30, 0 }) }} },
+        .{ .what = "margins in percent", .scrolls = .{ 338, 188 }, .visible = .{ 310, 160 }, .parts = &.{.{ .style = percent }} },
+        .{ .what = "auto margins", .scrolls = .{ 320, 100 }, .visible = .{ 310, 100 }, .parts = &.{.{ .style = centred }} },
+        .{ .what = "a negative end margin", .scrolls = .{ 310, 100 }, .visible = .{ 310, 100 }, .parts = &.{.{ .style = withMargins(sized(plain, 300, 15), .{ 0, -40, 0, 0 }) }} },
+        .{ .what = "a negative bottom margin", .scrolls = .{ 200, 160 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = withMargins(sized(plain, 100, 150), .{ 0, 0, -40, 0 }) }} },
+        .{ .what = "the farthest of two", .scrolls = .{ 420, 100 }, .visible = .{ 360, 100 }, .parts = &.{ .{ .style = withMargins(sized(plain, 300, 10), .{ 0, 100, 0, 0 }) }, .{ .style = sized(plain, 350, 10) } } },
+        .{ .what = "a child with no area", .scrolls = .{ 370, 100 }, .visible = .{ 310, 100 }, .parts = &.{.{ .style = withMargins(sized(plain, 300, 0), .{ 0, 50, 0, 0 }) }} },
+        .{ .what = "a margin alone", .scrolls = .{ 200, 170 }, .visible = .{ 200, 100 }, .parts = &.{.{ .style = withMargins(plain, .{ 0, 0, 150, 0 }) }} },
+        .{ .what = "margins that collapse into one", .scrolls = .{ 200, 170 }, .visible = null, .parts = &.{ .{ .style = withMargins(plain, .{ 150, 0, 150, 0 }) }, .{ .style = withMargins(plain, .{ 20, 0, 20, 0 }) } } },
+        .{ .what = "a grandchild's bottom margin, the child's too", .scrolls = .{ 200, 200 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = plain, .parts = &.{.{ .style = withMargins(sized(plain, 100, 150), .{ 0, 0, 30, 0 }) }} }} },
+        .{ .what = "a grandchild's end margin", .scrolls = .{ 200, 100 }, .visible = .{ 200, 100 }, .parts = &.{.{ .style = plain, .parts = &.{.{ .style = withMargins(sized(plain, 100, 20), .{ 0, 300, 0, 0 }) }} }} },
+        .{ .what = "what reaches out of a child", .scrolls = .{ 310, 160 }, .visible = .{ 310, 160 }, .parts = &.{.{ .style = sized(plain, null, 20), .parts = &.{.{ .style = sized(plain, 300, 150) }} }} },
+        .{ .what = "an absolutely positioned one", .scrolls = .{ 300, 200 }, .visible = .{ 300, 200 }, .parts = &.{.{ .style = absolute }} },
+        .{ .what = "a float", .scrolls = .{ 350, 200 }, .visible = .{ 310, 160 }, .parts = &.{.{ .style = floated(withMargins(sized(plain, 300, 150), .{ 0, 30, 30, 0 }), .left) }} },
+        .{ .what = "a float in a child", .scrolls = .{ 200, 160 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = sized(plain, null, 20), .parts = &.{.{ .style = floated(withMargins(sized(plain, 50, 150), .{ 0, 0, 30, 0 }), .left) }} }} },
+        .{ .what = "a child that clears a float", .scrolls = .{ 200, 200 }, .visible = null, .parts = &.{ .{ .style = floated(withMargins(sized(plain, 20, 150), .{ 0, 0, 30, 0 }), .left) }, .{ .style = clears } } },
+        .{ .what = "a last margin that margin-trim discards", .trims_end = true, .scrolls = .{ 200, 170 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = withMargins(sized(plain, 30, 150), .{ 0, 0, 40, 0 }) }} },
+        .{ .what = "lines", .line_height = 40, .scrolls = .{ 200, 260 }, .visible = .{ 200, 250 }, .parts = &six_lines },
+        .{ .what = "lines that reach out of a child", .scrolls = .{ 200, 250 }, .visible = .{ 200, 250 }, .parts = &.{.{ .style = lineHeight(sized(plain, null, 20), 40), .parts = &six_lines }} },
+        .{ .what = "a line of a tall inline-block, its strut under it", .line_height = 30, .scrolls = .{ 200, 232 }, .visible = .{ 200, 222 }, .parts = &.{tall_atomic} },
+        .{ .what = "the same line, out of a child", .scrolls = .{ 200, 222 }, .visible = .{ 200, 222 }, .parts = &.{.{ .style = lineHeight(sized(plain, null, 20), 30), .parts = &.{tall_atomic} }} },
+        .{ .what = "a line with an inline-block's margins below", .line_height = 0, .scrolls = .{ 200, 270 }, .visible = .{ 200, 260 }, .parts = &.{.{ .name = "b", .style = top_atomic }} },
+        .{ .what = "a line with an inline-block's margins beside", .line_height = 0, .scrolls = .{ 370, 100 }, .visible = .{ 360, 100 }, .parts = &.{wide_atomic} },
+        .{ .what = "the same line, out of a child", .scrolls = .{ 360, 100 }, .visible = .{ 360, 100 }, .parts = &.{.{ .style = lineHeight(plain, 0), .parts = &.{wide_atomic} }} },
+        .{ .what = "the same line, after a block", .line_height = 0, .scrolls = .{ 360, 100 }, .visible = .{ 360, 100 }, .parts = &.{ .{ .style = sized(plain, null, 5) }, wide_atomic } },
+        .{ .what = "a line with an inline box's margin", .line_height = 0, .scrolls = .{ 470, 100 }, .visible = .{ 460, 100 }, .parts = &.{.{ .name = "span", .style = withMargins(test_tree.inlineBox(), .{ 0, 100, 0, 0 }), .parts = &.{wide_atomic} }} },
+        .{ .what = "an inline box's margin, on its last line", .scrolls = .{ 330, 100 }, .visible = .{ 320, 100 }, .parts = &.{.{ .name = "span", .style = withMargins(test_tree.inlineBox(), .{ 0, 300, 0, 0 }), .parts = &.{ .{ .text = "XXXXXX" }, br, x } }} },
+        .{ .what = "a block in an inline box", .line_height = 0, .scrolls = .{ 310, 200 }, .visible = .{ 310, 160 }, .parts = &.{.{ .name = "span", .style = test_tree.inlineBox(), .parts = &.{.{ .style = withMargins(sized(plain, 300, 150), .{ 0, 30, 30, 0 }) }} }} },
+    };
+    const overflows = [_]platform.LayoutStyle.Overflow{ .hidden, .auto, .scroll, .visible, .clip };
+    var boxes: [cases.len][overflows.len]u64 = undefined;
+    for (cases, &boxes) |case, *row| for (overflows, row) |overflow, *box| {
+        var style = relative(sized(plain, 200, 100), .{ null, null, null, null });
+        style.box_sizing = .border_box;
+        style.padding = @splat(fixed(case.padding));
+        style.border = @splat(case.border);
+        if (case.line_height) |height| style = lineHeight(style, height);
+        if (case.auto_height) {
+            style.height = .{};
+            style.max_height = fixed(100);
+        }
+        style.margin_trim_block_end = case.trims_end;
+        // Below what reaches out of the one before it, floats too.
+        style.margin[2] = fixed(900);
+        style.overflow_x = overflow;
+        style.overflow_y = overflow;
+        box.* = try f.tree.element(body, "div", style);
+        for (case.parts) |part| try part.add(&f.tree, box.*);
+    };
+    f.start();
+    var wrong: usize = 0;
+    for (cases, boxes) |case, row| for (overflows, row) |overflow, box| {
+        const scrolls = overflow != .visible and overflow != .clip;
+        const expected = if (scrolls) case.scrolls else case.visible orelse continue;
+        expectScrollSize(&f, box, expected[0], expected[1]) catch {
+            std.debug.print("  {s}, overflow {t}\n", .{ case.what, overflow });
+            wrong += 1;
+        };
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "a box with overflow: clip on an axis adds nothing past its padding box there, and nothing at all when what is left has no area (CSS Overflow 3 3.3 `clipped to their overflow clip edge`; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #839)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const Case = struct { size: [2]f64, clips_x: bool = true, clips_y: bool = true, frame: f64 = 0, expected: [2]f64 };
+    const cases = [_]Case{
+        .{ .size = .{ 10, 10 }, .expected = .{ 510, 310 } },
+        .{ .size = .{ 0, 0 }, .expected = .{ 200, 100 } },
+        .{ .size = .{ 10, 10 }, .clips_y = false, .expected = .{ 510, 400 } },
+        .{ .size = .{ 10, 10 }, .clips_x = false, .expected = .{ 600, 310 } },
+        .{ .size = .{ 0, 10 }, .clips_y = false, .expected = .{ 200, 100 } },
+        .{ .size = .{ 0, 10 }, .clips_x = false, .expected = .{ 600, 310 } },
+        .{ .size = .{ 10, 10 }, .frame = 5, .expected = .{ 530, 330 } },
+    };
+    const overflows = [_]platform.LayoutStyle.Overflow{ .hidden, .visible, .clip };
+    var boxes: [cases.len][overflows.len][2]u64 = undefined;
+    for (cases, &boxes) |case, *row| for (overflows, row) |overflow, *pair| {
+        pair[0] = try scrollBox(&f, body, overflow);
+        var style = relative(sized(test_tree.block(), case.size[0], case.size[1]), .{ fixed(300), null, null, fixed(500) });
+        style.padding = @splat(fixed(case.frame));
+        style.border = @splat(case.frame);
+        if (case.clips_x) style.overflow_x = .clip;
+        if (case.clips_y) style.overflow_y = .clip;
+        pair[1] = try f.tree.element(pair[0], "div", style);
+        _ = try f.tree.element(pair[1], "div", sized(test_tree.block(), 100, 100));
+    };
+    // Its own scroll size is its contents', as a visible box's is; what it
+    // does not contain is not clipped by it.
+    const around = try scrollBox(&f, body, .hidden);
+    var still = sized(test_tree.block(), 10, 10);
+    still.overflow_x = .clip;
+    still.overflow_y = .clip;
+    const clipping = try f.tree.element(around, "div", still);
+    var absolute = sized(test_tree.block(), 10, 10);
+    absolute.position = .absolute;
+    absolute.inset[0] = fixed(150);
+    absolute.inset[3] = fixed(300);
+    _ = try f.tree.element(clipping, "div", absolute);
+    f.start();
+    var wrong: usize = 0;
+    for (cases, boxes, 0..) |case, row, i| for (overflows, row) |overflow, pair| {
+        expectScrollSize(&f, pair[0], case.expected[0], case.expected[1]) catch {
+            std.debug.print("  case {d}, overflow {t}\n", .{ i, overflow });
+            wrong += 1;
+        };
+        try expectScrollSize(&f, pair[1], 100 + case.frame, 100 + case.frame);
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
+    try expectScrollSize(&f, around, 310, 160);
 }
 
 /// A 300px wide block with a 50x80 left float and a 60x110 right one, then
