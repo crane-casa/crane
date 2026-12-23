@@ -14,7 +14,8 @@
 //!   160.0.8195.19, headless. Crane's are to be the same.
 //! - fixtures/client-calls-differences.txt has those that are not, each with its
 //!   issue's number and Crane's line. The list only gets shorter: a step that comes
-//!   to Chrome's line has to leave it, and one that comes to a third line fails.
+//!   to Chrome's line has to leave it, and one that comes to a third line fails. A
+//!   few are `kept`, where Crane is to differ, each with the reason.
 //!
 //! RECORDING the first file: run Chrome for Testing with
 //! `--headless=new --remote-debugging-port=<port> --user-data-dir=<empty dir> about:blank`
@@ -113,18 +114,25 @@ const Calls = struct {
 
     /// `method`'s result; null when it failed, which the step's line says.
     fn send(self: *Calls, method: []const u8, params: anytype) !?std.json.Value {
+        const message = try self.ask(method, params);
+        if (cdp.at(message, "error")) |_| {
+            try self.fails(method, cdp.stringAt(message, "error.message") orelse "?");
+            return null;
+        }
+        return cdp.at(message, "result") orelse .null;
+    }
+
+    /// The whole answer of `method`, an error among them.
+    fn ask(self: *Calls, method: []const u8, params: anytype) !std.json.Value {
         const id = self.next_id;
         self.next_id += 1;
-        try self.client.sendText(try std.fmt.allocPrint(self.arena, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{f}}}", .{ id, method, std.json.fmt(params, .{ .emit_null_optional_fields = false }) }));
+        // An empty literal is a tuple, whose JSON is an array.
+        const none = comptime @typeInfo(@TypeOf(params)).@"struct".field_names.len == 0;
+        const text = if (none) "{}" else try std.fmt.allocPrint(self.arena, "{f}", .{std.json.fmt(params, .{ .emit_null_optional_fields = false })});
+        try self.client.sendText(try std.fmt.allocPrint(self.arena, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}", .{ id, method, text }));
         while (true) {
             const message = try self.next();
-            if (cdp.at(message, "id")) |answered| if (answered == .integer and answered.integer == id) {
-                if (cdp.at(message, "error")) |_| {
-                    try self.fails(method, cdp.stringAt(message, "error.message") orelse "?");
-                    return null;
-                }
-                return cdp.at(message, "result") orelse .null;
-            };
+            if (cdp.at(message, "id")) |answered| if (answered == .integer and answered.integer == id) return message;
         }
     }
 
@@ -167,13 +175,26 @@ const Calls = struct {
 
     /// The value of `expression`, `w` being the page's window, as a string.
     fn script(self: *Calls, expression: []const u8) ![]const u8 {
-        const whole = try std.fmt.allocPrint(self.arena, "(async w => String(await ({s})))({s})", .{ expression, self.where.window() });
-        const answer = try self.send("Runtime.evaluate", .{ .expression = whole, .awaitPromise = true, .returnByValue = true }) orelse return "";
+        const answer = try self.send("Runtime.evaluate", .{ .expression = try self.wrapped(expression), .awaitPromise = true, .returnByValue = true }) orelse return "";
         if (cdp.stringAt(answer, "exceptionDetails.exception.description")) |thrown| {
             try self.fails(expression, thrown);
             return "";
         }
         return cdp.stringAt(answer, "result.value") orelse "";
+    }
+
+    fn wrapped(self: *Calls, expression: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(self.arena, "(async w => String(await ({s})))({s})", .{ expression, self.where.window() });
+    }
+
+    /// Wait until `expression` is `value`, in whatever page is there by then.
+    fn until(self: *Calls, expression: []const u8, value: []const u8) !void {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(expression)) {
+            const message = try self.ask("Runtime.evaluate", .{ .expression = try self.wrapped(expression), .awaitPromise = true, .returnByValue = true });
+            if (std.mem.eql(u8, cdp.stringAt(message, "result.result.value") orelse "", value)) return;
+        }
+        return error.NeverCame;
     }
 
     /// Until what the page does for the last command is done: a rendering update,
@@ -258,30 +279,41 @@ const Calls = struct {
         _ = try self.send("Input.dispatchMouseEvent", .{ .type = "mouseWheel", .x = at.x, .y = at.y, .modifiers = 0, .deltaX = 0, .deltaY = delta_y });
     }
 
+    /// A finger of the client's, by its number: Playwright sends none.
+    const Finger = struct { x: f64, y: f64, id: ?u32 = null, radiusX: ?f64 = null, radiusY: ?f64 = null, force: ?f64 = null };
+
+    fn touch(self: *Calls, comptime kind: enum { touchStart, touchMove, touchEnd, touchCancel }, fingers: []const Finger) !void {
+        _ = try self.send("Input.dispatchTouchEvent", .{ .type = @tagName(kind), .modifiers = 0, .touchPoints = fingers });
+    }
+
     /// In a page of `newContext({ hasTouch: true })`.
     fn tap(self: *Calls, id: []const u8) !void {
         const at = try self.place(id);
         _ = try self.send("Emulation.setTouchEmulationEnabled", .{ .enabled = true });
-        _ = try self.send("Input.dispatchTouchEvent", .{ .type = "touchStart", .modifiers = 0, .touchPoints = [_]Point{at} });
-        _ = try self.send("Input.dispatchTouchEvent", .{ .type = "touchEnd", .modifiers = 0, .touchPoints = [_]Point{} });
+        try self.touch(.touchStart, &.{.{ .x = at.x, .y = at.y }});
+        try self.touch(.touchEnd, &.{});
         _ = try self.send("Emulation.setTouchEmulationEnabled", .{ .enabled = false });
     }
 
-    /// Playwright's drag: the browser is told to hand it over as the pointer moves,
-    /// and the client goes on with drag events.
-    fn dragTo(self: *Calls, from: []const u8, to: []const u8) !void {
-        const start = try self.place(from);
-        const end = try self.place(to);
-        try self.move(start);
-        try self.down(start, .left, 1);
+    const Drag = enum { dragEnter, dragOver, drop, dragCancel };
+
+    fn drag(self: *Calls, comptime kind: Drag, at: Point, data: anytype) !void {
+        _ = try self.send("Input.dispatchDragEvent", .{ .type = @tagName(kind), .x = at.x, .y = at.y, .data = data, .modifiers = 0 });
+    }
+
+    /// The mouse goes down on `from` and is pulled to `to`; what the client is told
+    /// that it drags. Playwright asks for that while the mouse moves, Puppeteer once
+    /// for a page.
+    fn takeDrag(self: *Calls, from: Point, to: Point) !?std.json.Value {
+        try self.move(from);
+        try self.down(from, .left, 1);
         _ = try self.send("Input.setInterceptDrags", .{ .enabled = true });
-        try self.pull(end);
+        try self.pull(to);
         try self.settle();
         _ = try self.send("Input.setInterceptDrags", .{ .enabled = false });
-        const data = self.dragged orelse return self.up(end, .left, 1);
-        for ([_][]const u8{ "dragEnter", "dragOver", "drop" }) |kind| {
-            _ = try self.send("Input.dispatchDragEvent", .{ .type = kind, .x = end.x, .y = end.y, .data = data, .modifiers = 0 });
-        }
+        const data = self.dragged orelse return null;
+        try self.hears("its data {f}", .{std.json.fmt(data, .{})});
+        return data;
     }
 
     // The keyboard -----------------------------------------------------------------
@@ -334,7 +366,12 @@ const Calls = struct {
     fn load(self: *Calls, method: []const u8, params: anytype) !void {
         const before = self.loads;
         _ = try self.send(method, params) orelse return error.LoadsNothing;
-        while (self.loads == before) _ = try self.next();
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the load event")) {
+            if (self.loads != before) return;
+            _ = try self.ask("Page.getNavigationHistory", .{});
+        }
+        return error.NeverLoaded;
     }
 
     fn forget(self: *Calls) !void {
@@ -394,7 +431,15 @@ const steps = [_]Step{
     .{ .call = "page.mouse.wheel(), over the page", .sends = &sends.wheelPage, .shows = "w.scrollY" },
     .{ .call = "page.mouse.down(), move() and up(), over what can be dragged", .sends = &sends.dragByMouse },
     .{ .call = "locator.dragTo()", .sends = &sends.dragTo },
+    .{ .call = "page.keyboard.press('Escape'), in a drag", .sends = &sends.dragAndEscape },
+    .{ .call = "elementHandle.dragAndDrop(), of Puppeteer", .sends = &sends.dragAndDrop },
+    .{ .call = "Input.dispatchDragEvent, with a file", .sends = &sends.dropFile },
+    .{ .call = "Input.dispatchDragEvent, with a file, on a file input", .sends = &sends.dropFileOnInput, .shows = element("file", ".files.length") },
+    .{ .call = "Input.dispatchDragEvent, with text, on a field", .sends = &sends.dropText, .shows = element("text", ".value") },
     .{ .call = "locator.tap()", .sends = &sends.tap, .shows = active },
+    .{ .call = "page.touchscreen.touchStart(), of two fingers", .sends = &sends.twoFingers },
+    .{ .call = "page.touchscreen.touchMove(), where nothing pans", .sends = &sends.swipePad },
+    .{ .call = "page.touchscreen.touchMove(), over the page", .sends = &sends.swipePage, .shows = "w.scrollY > 0" },
     // The keyboard, in a field.
     .{ .call = "locator.pressSequentially('abC')", .sends = &sends.write, .shows = selection },
     .{ .call = "locator.fill()", .sends = &sends.fill, .shows = selection },
@@ -502,12 +547,77 @@ const sends = struct {
         try c.settle();
         try c.up(to, .left, 1);
     }
+    /// One move, and the mouse goes up.
     fn dragTo(c: *Calls) !void {
-        try c.dragTo("source", "target");
-        if (c.dragged) |data| try c.hears("its data {f}", .{std.json.fmt(data, .{})});
+        const from = try c.place("source");
+        const to = try c.place("target");
+        const data = try c.takeDrag(from, to) orelse return c.up(to, .left, 1);
+        try c.drag(.dragEnter, to, data);
+        try c.drag(.drop, to, data);
+    }
+    fn dragAndEscape(c: *Calls) !void {
+        const from = try c.place("source");
+        const to = try c.place("target");
+        const data = try c.takeDrag(from, to) orelse return error.NothingIntercepted;
+        try c.drag(.dragEnter, to, data);
+        try c.drag(.dragCancel, to, .{ .items = [_]u32{}, .dragOperationsMask = 0xFFFF });
+        try c.up(to, .left, 1);
+    }
+    fn dragAndDrop(c: *Calls) !void {
+        const from = try c.place("source");
+        const to = try c.place("target");
+        const data = try c.takeDrag(from, to) orelse return error.NothingIntercepted;
+        try c.drag(.dragEnter, to, data);
+        try c.drag(.dragOver, to, data);
+        try c.drag(.drop, to, data);
+        try c.up(to, .left, 1);
+    }
+    fn dropFrom(c: *Calls, id: []const u8, data: anytype) !void {
+        const at = try c.place(id);
+        try c.drag(.dragEnter, at, data);
+        try c.drag(.dragOver, at, data);
+        try c.drag(.drop, at, data);
+    }
+    fn dropFile(c: *Calls) !void {
+        try dropFrom(c, "target", .{ .items = [_]u32{}, .files = [_][]const u8{c.file}, .dragOperationsMask = 1 });
+    }
+    fn dropFileOnInput(c: *Calls) !void {
+        try dropFrom(c, "file", .{ .items = [_]u32{}, .files = [_][]const u8{c.file}, .dragOperationsMask = 1 });
+    }
+    fn dropText(c: *Calls) !void {
+        const Item = struct { mimeType: []const u8, data: []const u8 };
+        try dropFrom(c, "text", .{ .items = [_]Item{.{ .mimeType = "text/plain", .data = "given" }}, .dragOperationsMask = 1 });
     }
     fn tap(c: *Calls) !void {
         try c.tap("touch");
+    }
+    /// Puppeteer sends a force and a size of a half, and names the finger that lifts.
+    fn finger(at: Point, id: u32) Calls.Finger {
+        return .{ .x = at.x, .y = at.y, .id = id, .radiusX = 0.5, .radiusY = 0.5, .force = 0.5 };
+    }
+    fn twoFingers(c: *Calls) !void {
+        const one = try c.place("touch");
+        const two = try c.place("menu");
+        try c.touch(.touchStart, &.{finger(one, 1)});
+        try c.touch(.touchStart, &.{finger(two, 2)});
+        try c.touch(.touchEnd, &.{finger(two, 2)});
+        try c.touch(.touchEnd, &.{finger(one, 1)});
+    }
+    fn swipe(c: *Calls, id: []const u8, by: Point) !void {
+        const from = try c.place(id);
+        try c.touch(.touchStart, &.{finger(from, 1)});
+        for (1..5) |n| {
+            const part: f64 = @floatFromInt(n);
+            try c.touch(.touchMove, &.{finger(.{ .x = from.x + by.x * part, .y = from.y + by.y * part }, 1)});
+            try c.settle();
+        }
+        try c.touch(.touchEnd, &.{finger(.{ .x = from.x + by.x * 4, .y = from.y + by.y * 4 }, 1)});
+    }
+    fn swipePad(c: *Calls) !void {
+        try swipe(c, "pad", .{ .x = 10, .y = 0 });
+    }
+    fn swipePage(c: *Calls) !void {
+        try swipe(c, "label", .{ .x = 0, .y = -30 });
     }
     fn write(c: *Calls) !void {
         try c.focus("text");
@@ -636,11 +746,7 @@ const sends = struct {
         const entry = cdp.at(history, "entries").?.array.items[at - 1];
         _ = try c.send("Page.navigateToHistoryEntry", .{ .entryId = entry.object.get("id").?.integer });
         // A page of the back/forward cache has loaded long ago.
-        const waiting: give_up.Deadline = .default();
-        while (waiting.on("the page before")) {
-            if (std.mem.eql(u8, try c.script("w.location.pathname + ' ' + w.document.readyState"), "/widgets complete")) return;
-        }
-        return error.NeverCameBack;
+        try c.until("w.location.pathname + ' ' + w.document.readyState", "/widgets complete");
     }
 };
 
@@ -697,7 +803,7 @@ fn runSteps(arena: Allocator, port: u16, site: *events.Site, of_chrome: bool) !L
         var calls: Calls = .{ .arena = own.allocator(), .client = client, .where = where, .origin = origin, .next_id = next_id, .of_chrome = of_chrome, .file = file };
         defer next_id = calls.next_id;
         if (where == .page and i == 0) {
-            _ = try calls.send("Page.enable", .{});
+            _ = try calls.send("Page.enable", .{}) orelse return error.NoPageDomain;
             _ = try calls.send("Emulation.setDeviceMetricsOverride", .{ .width = 1024, .height = 768, .deviceScaleFactor = 1, .mobile = false });
         }
         errdefer std.debug.print("{s}, in the {s}\n", .{ step.call, @tagName(where) });
@@ -721,17 +827,29 @@ fn pagePath(arena: Allocator, port: u16) ![]const u8 {
 }
 
 /// The lines of a file of theirs: `<call> | <line>`, and `<call> | in a frame |
-/// <line>` where it is another in the frame. A line of `#` is the reader's.
+/// <line>` where it is another in the frame. A line of `#` is the reader's. Those of
+/// the differences begin with what owns them: an issue's number, or `kept` for one
+/// that is not to go, under a line that says why.
 fn parse(arena: Allocator, text: []const u8, into: *Lines, issues: ?*Lines) !void {
     var all = std.mem.tokenizeScalar(u8, text, '\n');
+    var said_why = false;
     while (all.next()) |whole| {
         var rest = whole;
         var issue: []const u8 = "";
-        if (issues != null and std.mem.startsWith(u8, rest, "#") and rest.len > 1 and std.ascii.isDigit(rest[1])) {
+        const kept = std.mem.startsWith(u8, rest, "kept | ");
+        if (issues != null and (kept or std.mem.startsWith(u8, rest, "#") and rest.len > 1 and std.ascii.isDigit(rest[1]))) {
+            if (kept and !said_why) {
+                std.debug.print("no line before it says why: {s}\n", .{rest});
+                return error.NoReason;
+            }
+            said_why = kept;
             const end = std.mem.indexOf(u8, rest, " | ") orelse return error.MalformedLine;
             issue = rest[0..end];
             rest = rest[end + 3 ..];
-        } else if (std.mem.startsWith(u8, rest, "#")) continue;
+        } else if (std.mem.startsWith(u8, rest, "#")) {
+            said_why = true;
+            continue;
+        }
         var name_len = std.mem.indexOf(u8, rest, " | ") orelse return error.MalformedLine;
         if (std.mem.startsWith(u8, rest[name_len..], in_a_frame)) name_len += in_a_frame.len;
         const name = rest[0..name_len];

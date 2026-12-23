@@ -8,6 +8,7 @@
   #sub { display: none }
   #scroller { overflow: auto; height: 60px }
   #far { position: absolute; top: 2500px; left: 10px }
+  #pad { touch-action: none }
 </style>
 <div id=all>
   <button id=button style="left: 10px; top: 10px">button</button>
@@ -29,6 +30,7 @@
   <button id=touch style="left: 400px; top: 160px">touch</button>
   <label id=label for=check style="left: 10px; top: 200px; width: 120px; height: 30px">label</label>
   <form id=form style="left: 140px; top: 200px"><input id=sends><button id=send>send</button></form>
+  <div id=pad class=box style="left: 400px; top: 200px">pad</div>
 </div>
 <div id=tall style="height: 3000px"></div>
 <button id=far>far</button>
@@ -41,17 +43,18 @@
     if (e instanceof MouseEvent) s += ' ' + e.clientX + ',' + e.clientY + ' b' + e.button + '/' + e.buttons + (e.detail ? ' d' + e.detail : '');
     if (e instanceof KeyboardEvent) s += ' ' + (e.key === ' ' ? 'Space' : e.key) + ' ' + e.code + (e.shiftKey ? ' shift' : '') + (e.ctrlKey || e.metaKey ? ' control' : '');
     if (e instanceof InputEvent) s += ' ' + e.inputType + ' ' + e.data;
-    if (e.touches) s += ' ' + e.touches.length + '/' + e.changedTouches.length;
+    if (e.touches) s += ' ' + [...e.changedTouches].map(t => t.identifier + '@' + Math.round(t.clientX) + ',' + Math.round(t.clientY)).join('+') + ' of ' + e.touches.length + (e.cancelable ? '' : ' uncancelable');
+    if (e.dataTransfer) s += ' [' + [...e.dataTransfer.types] + '] ' + e.dataTransfer.dropEffect;
     if (!e.isTrusted) s += ' untrusted';
     said.push(s);
   }
-  for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu',
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu',
     'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'change', 'focus', 'blur', 'dragstart', 'drag', 'dragenter', 'dragover', 'dragleave',
-    'drop', 'dragend', 'touchstart', 'touchmove', 'touchend', 'wheel', 'scroll', 'toggle', 'selectionchange', 'mouseover', 'mouseout', 'submit',
+    'drop', 'dragend', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel', 'scroll', 'toggle', 'selectionchange', 'mouseover', 'mouseout', 'submit',
     'invalid', 'select', 'cut', 'copy', 'paste']) addEventListener(type, says, { capture: true, passive: false });
   document.getElementById('asks').onclick = () => { said.push('confirm() is ' + confirm('sure?')) };
   document.getElementById('form').onsubmit = e => e.preventDefault();
   document.getElementById('target').addEventListener('dragover', e => e.preventDefault());
-  document.getElementById('target').addEventListener('drop', e => { said.push('dropped ' + e.dataTransfer.getData('text/plain')) });
+  document.getElementById('target').addEventListener('drop', e => { e.preventDefault(); said.push('dropped ' + e.dataTransfer.getData('text/plain') + [...e.dataTransfer.files].map(file => file.name + ' ' + file.size)) });
   document.getElementById('source').addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'dragged'));
 </script>
