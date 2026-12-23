@@ -133,6 +133,33 @@
   addEventListener('error', (e) => { logError('error: ' + (e.message || describe(e.error))); });
   addEventListener('unhandledrejection', (e) => { logError('unhandled rejection: ' + describe(e.reason)); });
 
+  // One turn of the event loop: what a task left to be done after it - in Crane a slice of the
+  // trees it dropped, in a browser a step of its collector - gets its time, and the page is not
+  // idle meanwhile, so the CPU's clock stays up.
+  const channel = new MessageChannel();
+  let turned = null;
+  channel.port1.onmessage = () => { const f = turned; turned = null; f(); };
+  const turn = () => new Promise((resolve) => { turned = resolve; channel.port2.postMessage(0); });
+
+  // Turns, eight at a time, until eight came within half a millisecond: nothing is left. (Eight
+  // together, because a page's clock ticks only every 0.1 to 1 ms.) At most 20000 turns, for a
+  // page whose own tasks never end.
+  async function emptied() {
+    for (let i = 0; i < 2500; i++) {
+      const t0 = performance.now();
+      for (let j = 0; j < 8; j++) await turn();
+      if (performance.now() - t0 < 0.5) return;
+    }
+  }
+
+  // The runner's counters are read at the `begin` and the `end` mark, so between them stands what
+  // the samples cost and nothing else (GitHub #762). Each run is a task of its own, as a page's
+  // work is: what it dropped is freed before the next one begins, outside its time and inside the
+  // marks. And the loop is emptied before each mark: what the warm-up dropped is freed before the
+  // first, and what the last sample dropped before the second. Without the two, the instructions
+  // between the marks of ten samples were 0.99 to 1.25 of what ten samples cost, six rows and two
+  // builds of Crane, and which side of one a row stood on changed with the build; with them
+  // 0.99 to 1.02 (docs/performance.md, "What stands between the marks").
   async function runOne(w) {
     currentWorkload = w.name;
     const ctx = {};
@@ -150,8 +177,10 @@
         const r = w.run.call(ctx, w.ops);
         if (r && typeof r.then === 'function') await r;
         warmupRuns++;
+        await turn();
       }
       const warmed = { runs: warmupRuns, ms: performance.now() - w0 };
+      await emptied();
       await post('begin', { workload: w.name });
       const samples = [];
       for (let i = 0; i < iterations; i++) {
@@ -159,8 +188,10 @@
         const r = w.run.call(ctx, w.ops);
         if (r && typeof r.then === 'function') await r;
         samples.push(performance.now() - t0);
+        await turn();
       }
-      await post('end', { workload: w.name, ops: w.ops, wall_ms: samples, warmup: warmed });
+      await emptied();
+      await post('end', { workload: w.name, ops: w.ops, wall_ms: samples, warmup: warmed, own_tasks: true });
     } catch (e) {
       await post('error', { workload: w.name, message: describe(e), unsupported: e instanceof Unsupported });
     }

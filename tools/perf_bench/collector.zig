@@ -59,6 +59,9 @@ pub const Mark = struct {
     /// end: the warm-up the page ran before its begin mark (harness.js:
     /// `runs` untimed runs, `ms` from the first's start to the last's end).
     warmup: ?MarkWarmup = null,
+    /// end: the page ran each run as a task of its own and emptied its loop
+    /// before both marks (`journal.Record.own_tasks`).
+    own_tasks: ?bool = null,
     /// mcp (an `mcp` page's run, harness.js `perf.mcp`): the MCP tool the
     /// runner calls `ops` times, and its arguments, a JSON object's text.
     tool: []const u8 = "",
@@ -287,6 +290,7 @@ pub const Collector = struct {
                 .runs = wu.runs,
                 .ms = wu.ms,
             };
+            r.own_tasks = mark.own_tasks;
             const sampled = @max(p.peak, @max(footprint, p.footprint_start));
             const marked = if (p.hw) highWater(reading.peakInterval(), sampled) else null;
             r.memory = .{
@@ -845,7 +849,7 @@ test "timed: the warm-up the page ran is recorded with the run's floor; a page t
     try c.onMark(.{ .type = "loaded", .load_ms = 20 }, 300, &fakeReading(9, 1_000_000, 100));
     // Honoured: 41 runs in 203.5 ms.
     try c.onMark(.{ .type = "begin", .workload = "fetch.a" }, 310, &fakeReading(9, 2_000_000, 150));
-    try c.onMark(.{ .type = "end", .workload = "fetch.a", .ops = 3, .wall_ms = &.{3.2}, .warmup = .{ .runs = 41, .ms = 203.5 } }, 330, &fakeReading(9, 12_000_000, 200));
+    try c.onMark(.{ .type = "end", .workload = "fetch.a", .ops = 3, .wall_ms = &.{3.2}, .warmup = .{ .runs = 41, .ms = 203.5 }, .own_tasks = true }, 330, &fakeReading(9, 12_000_000, 200));
     // Three runs, but not for 200 ms.
     try c.onMark(.{ .type = "begin", .workload = "fetch.b" }, 340, &fakeReading(9, 12_000_000, 200));
     try c.onMark(.{ .type = "end", .workload = "fetch.b", .ops = 3, .wall_ms = &.{4.1}, .warmup = .{ .runs = 3, .ms = 12.4 } }, 350, &fakeReading(9, 22_000_000, 200));
@@ -856,6 +860,9 @@ test "timed: the warm-up the page ran is recorded with the run's floor; a page t
     try testing.expectEqual(@as(usize, 3), rs.len);
     try testing.expectEqual(journal.Status.ok, rs[0].status);
     try testing.expectEqual(journal.Warmup{ .min_runs = 3, .min_ms = 200, .runs = 41, .ms = 203.5 }, rs[0].warmup.?);
+    // Whether its runs were tasks of their own is recorded as the page says it, and not at all where it does not.
+    try testing.expectEqual(@as(?bool, true), rs[0].own_tasks);
+    try testing.expectEqual(@as(?bool, null), rs[1].own_tasks);
     try journal.validate(rs[0]);
     try testing.expectEqual(journal.Status.@"error", rs[1].status);
     try testing.expectEqualStrings("fetch.b: the page warmed up for 3 runs in 12.4 ms, under the floor the run asked for (at least 3 runs and 200 ms)", rs[1].message.?);

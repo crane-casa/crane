@@ -162,6 +162,38 @@ continuous, c2 is the way to add it. (Warming up to the floor and then idling fo
 before the begin mark would keep one pass, but it leaves the clock where it started: the floor
 has to end right before the samples.)
 
+**What stands between the marks** (GitHub #762). The runner reads the counters (CPU time,
+instructions, cycles) when the page says `begin` and when it says `end`. What a run drops is freed
+after its task, in slices, so what falls between the two marks depends on where the page gives its
+event loop a turn. The harness therefore makes each run - of the warm-up and of the samples - a
+task of its own, and before both marks it takes turns, eight at a time, until eight came within
+half a millisecond (`emptied`): what the warm-up dropped is freed before the first mark, and what
+the last sample dropped before the second. A sample's wall time still ends with the sample. Both
+waits are needed.
+The yardstick is a whole launch, which no mark can cut: the instructions of a launch with 100
+samples less those of one with 20, over 80. Measured on six rows (`dom.build-tree`,
+`dom.clone-node`, `dom.insert-adjacent-html`, `parser.document-write`, `parser.dom-parser`,
+`parser.inner-html-large`), two builds of Crane, five launches each, the instructions between the
+marks were this share of it:
+
+| Harness | 10 samples | 20 samples | 100 samples |
+|---|---|---|---|
+| all samples in one task, no wait (until 2026-12-23) | 0.988 to 1.248 | 0.929 to 1.060 | 0.986 to 1.002 |
+| the loop emptied before each mark | 0.978 to 1.198 | 0.924 to 1.015 | 0.986 to 1.001 |
+| each run a task of its own | 0.930 to 1.385 | 0.999 to 1.041 | 0.992 to 1.008 |
+| both (the harness as it is) | 0.991 to 1.016 | 0.988 to 1.022 | 0.995 to 1.003 |
+
+Two rows cost more this way over whole launches too, `parser.dom-parser` and
+`parser.inner-html-large`, 1.20x to 1.29x the instructions a sample; the other four stay within
+1.06x. A page whose work comes in tasks pays that as well: V8's collector gets a turn after each
+(which of its work makes the difference was not measured apart). Over the whole suite, one build
+under both harnesses, three launches each, the median row of 308 reads 1.001x the instructions it
+read before, 62 rows differ by more than 3% and 25 by more than 10%: from 0.72x
+(`query.qsa-attr-presence-large`) to 1.89x (`style.adopted-array-construct`). A journal's row says
+`own_tasks` where it was taken this way, and the report names the round where that begins
+(`ownTasksFrom`); a row from before is not compared with one from after. A cost pair is not
+touched: both its sides run the harness of one tree.
+
 | Workload | What it does | gc_bench row |
 |---|---|---|
 | `overhead.empty` | nothing: the harness's own cost per sample, the floor under every row | |

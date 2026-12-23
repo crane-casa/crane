@@ -285,6 +285,14 @@ pub const Record = struct {
     /// timed: the warm-up before the samples, where the harness reports it
     /// (`Warmup`).
     warmup: ?Warmup = null,
+    /// timed: true where each run of the warm-up and each sample was a task
+    /// of its own and the page emptied its event loop before both marks
+    /// (tests/perf/harness.js, GitHub #762), so that the counters between
+    /// the marks hold what the samples cost, their garbage's freeing
+    /// included, and nothing of the warm-up's. Absent from rows written
+    /// before: those counted part of the warm-up's freeing and missed part
+    /// of their own.
+    own_tasks: ?bool = null,
     /// Wall time of each sample (timed), step (chain) or run (startup,
     /// gc_bench), in milliseconds.
     wall_ms: []const f64 = &.{},
@@ -607,16 +615,18 @@ test "a timed row's warm-up and cycles: written beside their neighbours; a line 
     const plain = try parseLine(arena.allocator(), std.mem.trimEnd(u8, golden_timed, "\n"));
     try testing.expectEqual(@as(?Warmup, null), plain.warmup);
     try testing.expectEqual(@as(?u64, null), plain.cycles);
+    try testing.expectEqual(@as(?bool, null), plain.own_tasks);
     var r = sampleTimed();
     r.instructions = 1_000_000;
     r.cycles = 400_000;
     r.warmup = .{ .min_runs = 3, .min_ms = 200, .runs = 41, .ms = 203.4567891 };
+    r.own_tasks = true;
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try writeLine(&out.writer, r);
     // The warm-up after the operations, before the samples; the cycles after
     // the instructions; the warm-up's time rounded to the microsecond.
-    try testing.expect(std.mem.indexOf(u8, out.written(), "\"ops\":100000,\"warmup\":{\"min_runs\":3,\"min_ms\":200,\"runs\":41,\"ms\":203.457},\"wall_ms\":[12.5,12.25],\"cpu_ms\":25,\"instructions\":1000000,\"cycles\":400000,\"memory\":") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"ops\":100000,\"warmup\":{\"min_runs\":3,\"min_ms\":200,\"runs\":41,\"ms\":203.457},\"own_tasks\":true,\"wall_ms\":[12.5,12.25],\"cpu_ms\":25,\"instructions\":1000000,\"cycles\":400000,\"memory\":") != null);
     const back = try parseLine(arena.allocator(), std.mem.trimEnd(u8, out.written(), "\n"));
     try testing.expectEqual(@as(?u64, 400_000), back.cycles);
     try testing.expectEqual(@as(u32, 41), back.warmup.?.runs);
