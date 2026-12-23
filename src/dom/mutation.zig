@@ -2999,6 +2999,9 @@ pub fn replaceAllDirectly(node: ?*NodeBase, parent: *NodeBase) error{AskGeneric}
 /// "insert" for the node that has a parent, which "adopt" takes it from, and the one that removes the child itself.
 fn exchange(from: *NodeBase, old: ?*NodeBase, parent: *NodeBase, new: ?*NodeBase, reference: ?*NodeBase, algorithm: enum { insert, replace }) error{AskGeneric}!void {
     var around: Around = .of(parent);
+    // What is asked below of `from` and of what goes from it is asked with what `parent`'s document has seen, so one that is in
+    // another document is the generic member's: that one may have a shadow tree in it where `parent`'s never had any.
+    if (from != parent and !around.isNamedBy(from)) return error.AskGeneric;
     const left = askParent(from, .removal, &around) catch return error.AskGeneric;
     const children = if (from == parent) left else askParent(parent, .insertion, &around) catch return error.AskGeneric;
     var going: Going = undefined;
