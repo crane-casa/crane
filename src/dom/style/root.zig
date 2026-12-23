@@ -69,7 +69,7 @@ pub const ComputedFor = struct {
 
 /// A sheet of `document` was made, removed or changed one of its flags.
 pub fn sheetsChanged(document: *@import("runtime").Instance) void {
-    if (hooks.engineOf(document)) |e| e.sheetsChanged();
+    if (hooks.engineOf(document)) |e| e.sheetsChanged(document);
 }
 
 /// A style sheet a load fetched (src/html/style_sheet_loading.zig): `text`

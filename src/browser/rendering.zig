@@ -1214,6 +1214,13 @@ fn updateTheRendering(frames: *Frames) void {
         if (last_realm) |realm| if (realm.hasEngine()) Context.performMicrotaskCheckpoint(realm);
     }
 
+    // While an observer of the tab waits, what changes from here on asks for
+    // the opportunity that tells it (update_the_rendering.changed).
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current()) update_the_rendering.watchObserved(document.document);
+    }
+
     // 15. Let unsafeStyleAndLayoutStartTime be the unsafe shared current time.
     frame.style_and_layout_start_ns = frames.nowNs();
 
