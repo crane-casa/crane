@@ -41,8 +41,9 @@
 //!
 //! A document's nodes go by two more rules (`openFor`; GitHub #758). A collection that found few, beside what waits, came while
 //! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
-//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, or with a
-//! release of memory. And when the page took nearly all that could be issued it wants as many again, and those that were too
+//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, with a
+//! release of memory, or when several collections came one after another and nobody took any or left any between them
+//! (`Busy.collectionOver`): the page does something else now. And when the page took nearly all that could be issued it wants as many again, and those that were too
 //! young are older than any that die now: they are the first of the next period, not the heap's. So a page that draws its rows
 //! again and again asks the heap for next to none, and what waits is never more than what it made in a period and one least age
 //! beside.
@@ -180,6 +181,9 @@ fn StorageOf(comptime Kind: type) type {
         may_order: bool = false,
         /// xorshift64's state; never 0.
         draw: u64,
+        /// How it stood when the last collection was over, and for how many in a row it has stood so (`unused`).
+        stood: Standing = .{},
+        unused_for: u8 = 0,
         /// The list it is on while a safe point has something to do with it, and its place there. BORROWED: it outlives this one.
         busy: ?*Busy = null,
         is_busy: bool = false,
@@ -244,6 +248,20 @@ fn StorageOf(comptime Kind: type) type {
                 }
             }
 
+            /// A collection is over, a young or a full one, and what it found dead has left here what it leaves. One of these that
+            /// nobody took from or left any in for `unused_most` of them gives the heap all it has: a page that makes such nodes
+            /// no more has no other safe point that would ask. How many its maker made stands, for when those die.
+            pub fn collectionOver(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    if (!one.unused() or one.waiting() == 0) continue;
+                    one.unused_for = 0;
+                    one.giveBack();
+                    if (one.made == 0) one.letGo();
+                }
+            }
+
             fn join(self: *Busy, one: *Self) void {
                 one.is_busy = true;
                 one.previous_busy = null;
@@ -284,6 +302,26 @@ fn StorageOf(comptime Kind: type) type {
         /// How many are never issued: the newest ones.
         pub fn leastAge(self: *const Self) u32 {
             return @intCast(@max(least_age_count, least_age_bytes / (SlabAllocator.slot_bytes + SlabAllocator.stateBlockBytes(self.vtable))));
+        }
+
+        /// What changes with each one taken and each one left.
+        const Standing = struct { made: u32 = 0, left: u32 = 0, waits: usize = 0 };
+
+        /// How many collections in a row what waits stays through with nobody using it. The engine may follow one that found
+        /// them with another at once, a young one with a full one, and a page does other things between two renders; the memory
+        /// of the garbage that eight take to come is more than what waits.
+        pub const unused_most = 8;
+
+        /// Whether nobody took one or left one for the last `unused_most` times that this was asked.
+        fn unused(self: *Self) bool {
+            const stands: Standing = .{ .made = self.made, .left = self.left, .waits = self.dead.items.len };
+            if (!std.meta.eql(stands, self.stood)) {
+                self.stood = stands;
+                self.unused_for = 0;
+                return false;
+            }
+            self.unused_for += @intFromBool(self.unused_for < unused_most);
+            return self.unused_for == unused_most;
         }
 
         /// How many wait, for tests and reports.
