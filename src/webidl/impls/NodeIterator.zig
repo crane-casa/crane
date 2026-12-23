@@ -12,14 +12,13 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const NodeIterator = interfaces.NodeIterator;
-
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 // Import DOM module for tree navigation via NodeBase
 const dom_module = @import("dom");
@@ -31,6 +30,7 @@ const node_filter = @import("node_filter");
 const traversal = dom_module.traversal;
 
 pub const State = NodeIterator.State;
+const Own = runtime.OwnState(State, InternalState);
 
 pub const ImplError = error{
     NotImplemented,
@@ -77,28 +77,23 @@ pub const Direction = enum { next, previous };
 /// Internal state for NodeIterator
 /// Spec: https://dom.spec.whatwg.org/#concept-nodeiterator-state
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-
-    /// The root node of the iterator (never changes)
-    root: ?*runtime.Instance,
-
-    /// The reference node (current position in iteration)
-    reference: ?*runtime.Instance,
-
-    /// Whether the pointer is before the reference node
-    pointer_before_reference: bool,
-    candidate: ?*runtime.Instance = null,
-    pointer_before_candidate: bool = false,
+    /// In the iterator's own State (runtime.OwnState), as a tree walker's is.
+    pub const embedded_in_state = true;
 
     /// Bitmask indicating which node types to show
-    what_to_show: u32,
+    what_to_show: u32 = NodeFilter.SHOW_ALL,
+
+    /// Whether the pointer is before the reference node, and before the
+    /// candidate.
+    pointer_before_reference: bool = true,
+    pointer_before_candidate: bool = false,
+
+    /// Active flag to prevent recursive invocations
+    active_flag: bool = false,
 
     /// Optional filter callback
     /// Stored as opaque to support WebIDL callback interface
-    filter: ?*anyopaque,
-
-    /// Active flag to prevent recursive invocations
-    active_flag: bool,
+    filter: ?*anyopaque = null,
 
     /// The document whose iterator list holds this iterator, and its slab
     /// generation when it joined. The list is walked by every node removal
@@ -108,8 +103,10 @@ pub const InternalState = struct {
     document_generation: u64 = 0,
     link: document_internals.LiveObjects.Link = .{},
 
-    /// What keeps the root, the reference and the candidate, for the iterator
-    /// and for script (GitHub #785): one counted reference on each, named to
+    /// The iterator's root, which never changes, the reference node it
+    /// stands at, and the candidate of a step that runs; and what keeps them,
+    /// for the iterator and for script (GitHub #785): one counted reference on
+    /// each, named to
     /// the collector (`traceHeldNodes`), so an iterator script holds keeps
     /// them, and through them their tree and document. A step is a few
     /// counts; nothing is written on the iterator's wrapper, and no wrapper
@@ -125,30 +122,11 @@ pub const InternalState = struct {
     reference_hold: NodeMemberHold = .{},
     candidate_hold: NodeMemberHold = .{},
 
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .root = null,
-            .reference = null,
-            .pointer_before_reference = true,
-            .what_to_show = NodeFilter.SHOW_ALL,
-            .filter = null,
-            .active_flag = false,
-        };
-    }
-
-    pub fn deinit(self: *InternalState) void {
-        // No cleanup needed - we don't own the nodes
-        _ = self;
-    }
-
     /// VTable.trace_held_nodes: what the iterator's wrapper keeps - its root,
     /// its reference and candidate, and its NodeFilter callback (lane rc9,
     /// item 15).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const state = instance.stateAs(State) orelse return;
-        const raw = state.own._internal orelse return;
-        const internal: *const InternalState = @ptrCast(@alignCast(raw));
+        const internal = Own.get(instance) orelse return;
         internal.root_hold.trace(tracer);
         internal.reference_hold.trace(tracer);
         internal.candidate_hold.trace(tracer);
@@ -156,12 +134,8 @@ pub const InternalState = struct {
     }
 };
 
-/// Helper to access internal state from instance
-/// Get internal state from instance using shared accessor (pointer cast variant)
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
-
 fn getInternal(instance: *runtime.Instance) *InternalState {
-    return Accessor.getCast(instance);
+    return Own.get(instance) orelse invariant.fail(@src(), "a NodeIterator without its state");
 }
 
 /// The edges an engine that traces no held node keeps in the holds' place
@@ -177,14 +151,12 @@ const candidate_slot: engine.TracedSlot = .{ .name = "candidate" };
 
 /// Set `instance`'s reference to `node`, and keep it.
 fn setReference(instance: *runtime.Instance, internal: *InternalState, node: ?*runtime.Instance) void {
-    internal.reference = node;
     internal.reference_hold.set(instance, node, reference_slot);
 }
 
 /// The in-flight node pointer is kept as the reference is. Removals may move
 /// it while a filter runs; clear it on every traverse exit.
 fn setCandidate(instance: *runtime.Instance, internal: *InternalState, node: ?*runtime.Instance) void {
-    internal.candidate = node;
     internal.candidate_hold.set(instance, node, candidate_slot);
 }
 
@@ -203,42 +175,29 @@ pub fn init(
     ctx: runtime.Context,
 ) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    // Initialize internal state
-    const internal = try allocator.create(InternalState);
-    internal.* = InternalState.init(allocator);
-
-    // Store internal state in instance
-    const state = instance.getState(State);
-    state.own._internal = internal;
-
+    Own.createFor(StateType, instance).* = .{};
     return instance;
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal_ptr| {
-        const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
-        if (internal.document) |doc| {
-            if (internal.document_generation != 0 and
-                runtime.SlabAllocator.generationOf(doc) == internal.document_generation)
-            {
-                document_internals.unregisterNodeIterator(doc, &internal.link);
-            }
+    const internal = Own.get(instance) orelse return;
+    if (internal.document) |doc| {
+        if (internal.document_generation != 0 and
+            runtime.SlabAllocator.generationOf(doc) == internal.document_generation)
+        {
+            document_internals.unregisterNodeIterator(doc, &internal.link);
         }
-        // One freed unwrapped lets go of the filter that waits for its
-        // wrapper (node_filter.store).
-        engine.forgetUnwrappedTracedOwner(instance);
-        internal.root_hold.release(instance, root_slot);
-        internal.reference_hold.release(instance, reference_slot);
-        internal.candidate_hold.release(instance, candidate_slot);
-        node_filter.release(internal.filter);
-        internal.filter = null;
-        internal.deinit();
-        internal.allocator.destroy(internal);
     }
+    // One freed unwrapped lets go of the filter that waits for its
+    // wrapper (node_filter.store).
+    engine.forgetUnwrappedTracedOwner(instance);
+    internal.root_hold.release(instance, root_slot);
+    internal.reference_hold.release(instance, reference_slot);
+    internal.candidate_hold.release(instance, candidate_slot);
+    node_filter.release(internal.filter);
+    internal.filter = null;
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -253,7 +212,6 @@ fn setUp(
 ) anyerror!void {
     const internal = getInternal(instance);
     // Step 2: Set iterator's root and iterator's reference to root.
-    internal.root = root;
     internal.root_hold.set(instance, root, root_slot);
     setReference(instance, internal, root);
     // Step 3: Set iterator's pointer before reference to true.
@@ -263,7 +221,7 @@ fn setUp(
     // Step 5: Set iterator's filter to filter.
     node_filter.release(internal.filter);
     internal.filter = null;
-    internal.filter = try node_filter.store(internal.allocator, instance, filter);
+    internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
     internal.active_flag = false;
     // The document lists it, and is recorded so that the iterator can leave
     // the list when it is freed.
@@ -294,7 +252,7 @@ pub fn get_referenceNode(instance: *runtime.Instance) anyerror!*runtime.Instance
 // What a page reads of an iterator, as direct members (codegen direct_members.zig): of the iterator's State alone.
 
 fn directState(state: *const State) error{AskGeneric}!*const InternalState {
-    return state.own._internal orelse error.AskGeneric;
+    return Own.ofState(state) orelse error.AskGeneric;
 }
 
 pub fn direct_root(state: *const State) error{AskGeneric}!?*const runtime.Instance {
@@ -411,12 +369,11 @@ inline fn find(comptime direction: Direction, from: Point, root: *const NodeBase
 /// go of a node something else holds, so none is freed. The one thing left once the iterator has moved is a wrapper for a node
 /// that has none: with no memory for it the method, run again, takes another step before it throws.
 inline fn direct(comptime direction: Direction, state: *State) error{AskGeneric}!?*const NodeBase {
-    const internal: *InternalState = state.own._internal orelse return error.AskGeneric;
+    const internal: *InternalState = @constCast(Own.ofState(state) orelse return error.AskGeneric);
     if (internal.filter != null or internal.active_flag) return error.AskGeneric;
     const from = Point.of(internal) orelse return error.AskGeneric;
     const to = find(direction, from, internal.root_hold.treeNode() orelse return error.AskGeneric, internal.what_to_show) orelse return null;
     if (!internal.reference_hold.moveTo(to.node)) return error.AskGeneric;
-    internal.reference = to.node.registeredInstance();
     internal.pointer_before_reference = to.before;
     return to.node;
 }
@@ -443,13 +400,13 @@ fn traverse(instance: *runtime.Instance, comptime direction: Direction) ImplErro
     // Rule 2: newer spec, one shipping browser (Firefox 157); Chrome/Safari
     // lag whatwg/dom 71372741d0's candidate-reference removal adjustment.
     // Step 1: initialize candidate from the externally visible reference.
-    setCandidate(instance, internal, internal.reference);
+    setCandidate(instance, internal, internal.reference_hold.get());
     internal.pointer_before_candidate = internal.pointer_before_reference;
     // Step 4, including the step 3.4 throwing path.
     defer setCandidate(instance, internal, null);
 
     // Steps 2-3: null at the end of the collection; otherwise find an accept.
-    while (internal.candidate) |candidate| {
+    while (internal.candidate_hold.get()) |candidate| {
         switch (direction) {
             .next => {
                 if (!internal.pointer_before_candidate) {
@@ -472,7 +429,7 @@ fn traverse(instance: *runtime.Instance, comptime direction: Direction) ImplErro
         // answers. A counted reference (refcount design 1.2: a stack frame
         // across a step that can run script), as WebKit's traversals' locals
         // are `RefPtr<Node>`s.
-        const node = internal.candidate orelse return null;
+        const node = internal.candidate_hold.get() orelse return null;
         var held: dom_module.node_holds.RefHold = .{};
         held.set(node);
         defer held.release();
@@ -480,7 +437,7 @@ fn traverse(instance: *runtime.Instance, comptime direction: Direction) ImplErro
         const result = try filterNode(instance, node);
         if (result == NodeFilter.FILTER_ACCEPT) {
             // Step 3.5: publish the adjusted tuple but return the filtered node.
-            setReference(instance, internal, internal.candidate);
+            setReference(instance, internal, internal.candidate_hold.get());
             internal.pointer_before_reference = internal.pointer_before_candidate;
             return node;
         }
@@ -574,14 +531,15 @@ fn lastInclusiveDescendant(node: *NodeBase) *NodeBase {
 pub fn preRemoveSteps(instance: *runtime.Instance, to_be_removed: *runtime.Instance) void {
     const internal = getInternal(instance);
 
+    const root = internal.root_hold.get();
     // Pre-remove steps 1-2: adjust both node pointers independently.
-    if (internal.reference) |reference| {
-        const adjusted = adjustNodePointer(.{ .node = reference, .before = internal.pointer_before_reference }, internal.root, to_be_removed);
+    if (internal.reference_hold.get()) |reference| {
+        const adjusted = adjustNodePointer(.{ .node = reference, .before = internal.pointer_before_reference }, root, to_be_removed);
         setReference(instance, internal, adjusted.node);
         internal.pointer_before_reference = adjusted.before;
     }
-    if (internal.candidate) |candidate| {
-        const adjusted = adjustNodePointer(.{ .node = candidate, .before = internal.pointer_before_candidate }, internal.root, to_be_removed);
+    if (internal.candidate_hold.get()) |candidate| {
+        const adjusted = adjustNodePointer(.{ .node = candidate, .before = internal.pointer_before_candidate }, root, to_be_removed);
         setCandidate(instance, internal, adjusted.node);
         internal.pointer_before_candidate = adjusted.before;
     }

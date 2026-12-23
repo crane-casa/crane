@@ -13,6 +13,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -31,9 +32,9 @@ const node_filter = @import("node_filter");
 const dom_module = @import("dom");
 const NodeMemberHold = dom_module.node_holds.NodeMemberHold;
 const NodeBase = dom_module.NodeBase;
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = TreeWalker.State;
+const Own = runtime.OwnState(State, InternalState);
 
 pub const ImplError = error{
     NotImplemented,
@@ -52,25 +53,22 @@ pub const SiblingType = enum { next, previous };
 /// Internal state for TreeWalker
 /// Spec: https://dom.spec.whatwg.org/#concept-treewalker-state
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-
-    /// The root node of the walker (never changes)
-    root: ?*runtime.Instance,
-
-    /// The current node (mutable, can be changed by navigation or setter)
-    current: ?*runtime.Instance,
+    /// In the walker's own State (runtime.OwnState): a page that reads its text makes a walker for each piece of it, and a block of its
+    /// own for this was one more to make and to free with each.
+    pub const embedded_in_state = true;
 
     /// Bitmask indicating which node types to show
-    what_to_show: u32,
+    what_to_show: u32 = NodeFilter.SHOW_ALL,
+
+    /// Active flag to prevent recursive invocations
+    active_flag: bool = false,
 
     /// Optional filter callback
     /// TODO: Proper WebIDL callback support - for now store as opaque pointer
-    filter: ?*anyopaque,
+    filter: ?*anyopaque = null,
 
-    /// Active flag to prevent recursive invocations
-    active_flag: bool,
-
-    /// What keeps the root and the current node, for the walker and for
+    /// The walker's root, which never changes, and its current node, which
+    /// each step and script move; and what keeps them, for the walker and for
     /// script (GitHub #785): one counted reference on each, named to the
     /// collector (`traceHeldNodes`), so a walker script holds keeps them, and
     /// through them their trees and documents. A step is two counts; nothing
@@ -84,40 +82,18 @@ pub const InternalState = struct {
     root_hold: NodeMemberHold = .{},
     current_hold: NodeMemberHold = .{},
 
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .root = null,
-            .current = null,
-            .what_to_show = NodeFilter.SHOW_ALL,
-            .filter = null,
-            .active_flag = false,
-        };
-    }
-
-    pub fn deinit(self: *InternalState) void {
-        // No cleanup needed - we don't own the nodes
-        _ = self;
-    }
-
     /// VTable.trace_held_nodes: what the walker's wrapper keeps - its root,
     /// its current node, and its NodeFilter callback (lane rc9, item 15).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const state = instance.stateAs(State) orelse return;
-        const raw = state.own._internal orelse return;
-        const internal: *const InternalState = @ptrCast(@alignCast(raw));
+        const internal = Own.get(instance) orelse return;
         internal.root_hold.trace(tracer);
         internal.current_hold.trace(tracer);
         node_filter.trace(tracer, internal.filter);
     }
 };
 
-/// Helper to access internal state from instance
-/// Get internal state from instance using shared accessor (pointer cast variant)
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
-
 fn getInternal(instance: *runtime.Instance) *InternalState {
-    return Accessor.getCast(instance);
+    return Own.get(instance) orelse invariant.fail(@src(), "a TreeWalker without its state");
 }
 
 /// The edges an engine that traces no held node keeps in the holds' place
@@ -128,7 +104,6 @@ const current_slot: engine.TracedSlot = .{ .name = "currentNode" };
 /// Set `instance`'s current node to `node`, and keep it. Script can set it to
 /// any node, in any tree.
 fn setCurrent(instance: *runtime.Instance, internal: *InternalState, node: *runtime.Instance) void {
-    internal.current = node;
     internal.current_hold.set(instance, node, current_slot);
 }
 
@@ -147,34 +122,21 @@ pub fn init(
     ctx: runtime.Context,
 ) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    // Initialize internal state
-    const internal = try allocator.create(InternalState);
-    internal.* = InternalState.init(allocator);
-
-    // Store internal state in instance
-    const state = instance.getState(State);
-    state.own._internal = internal;
-
+    Own.createFor(StateType, instance).* = .{};
     return instance;
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal_ptr| {
-        const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
-        // One freed unwrapped lets go of the filter that waits for its
-        // wrapper (node_filter.store).
-        engine.forgetUnwrappedTracedOwner(instance);
-        internal.root_hold.release(instance, root_slot);
-        internal.current_hold.release(instance, current_slot);
-        node_filter.release(internal.filter);
-        internal.filter = null;
-        internal.deinit();
-        internal.allocator.destroy(internal);
-    }
+    const internal = Own.get(instance) orelse return;
+    // One freed unwrapped lets go of the filter that waits for its
+    // wrapper (node_filter.store).
+    engine.forgetUnwrappedTracedOwner(instance);
+    internal.root_hold.release(instance, root_slot);
+    internal.current_hold.release(instance, current_slot);
+    node_filter.release(internal.filter);
+    internal.filter = null;
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -187,7 +149,6 @@ fn setUp(
 ) anyerror!void {
     const internal = getInternal(instance);
     // Step 2: Set walker's root and walker's current to root.
-    internal.root = root;
     internal.root_hold.set(instance, root, root_slot);
     setCurrent(instance, internal, root);
     // Step 3: Set walker's whatToShow to whatToShow.
@@ -195,7 +156,7 @@ fn setUp(
     // Step 4: Set walker's filter to filter.
     node_filter.release(internal.filter);
     internal.filter = null;
-    internal.filter = try node_filter.store(internal.allocator, instance, filter);
+    internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
 }
 
 // ============================================================================
@@ -234,7 +195,7 @@ pub fn get_currentNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
 // The two nodes, as direct members (codegen direct_members.zig): of the walker's State alone.
 
 fn directState(state: *const State) error{AskGeneric}!*const InternalState {
-    return state.own._internal orelse error.AskGeneric;
+    return Own.ofState(state) orelse error.AskGeneric;
 }
 
 pub fn direct_root(state: *const State) error{AskGeneric}!?*const runtime.Instance {
@@ -255,9 +216,8 @@ pub fn set_currentNode(instance: *runtime.Instance, value: *runtime.Instance) an
 /// The same as a direct member (codegen direct_members.zig), of a walker that lets go of a node something else holds, so none
 /// is freed.
 pub fn direct_set_currentNode(state: *State, node: *NodeBase) error{AskGeneric}!void {
-    const internal: *InternalState = state.own._internal orelse return error.AskGeneric;
+    const internal: *InternalState = @constCast(try directState(state));
     if (!internal.current_hold.moveTo(node)) return error.AskGeneric;
-    internal.current = node.registeredInstance();
 }
 
 // ============================================================================
@@ -335,12 +295,11 @@ fn call(comptime step: Step, instance: *runtime.Instance) anyerror!?*runtime.Ins
 /// go of a node something else holds, so none is freed. The one thing left once the walker has moved is a wrapper for a node
 /// that has none: with no memory for it the method, run again, takes another step before it throws.
 inline fn direct(comptime step: Step, state: *State) error{AskGeneric}!?*const NodeBase {
-    const internal: *InternalState = state.own._internal orelse return error.AskGeneric;
+    const internal: *InternalState = @constCast(Own.ofState(state) orelse return error.AskGeneric);
     if (internal.filter != null or internal.active_flag) return error.AskGeneric;
     const nodes = Nodes.of(internal) orelse return error.AskGeneric;
     const node = (try find(step, nodes, Shown{ .what_to_show = internal.what_to_show })) orelse return null;
     if (!internal.current_hold.moveTo(node)) return error.AskGeneric;
-    internal.current = node.registeredInstance();
     return node;
 }
 
