@@ -78,7 +78,7 @@ pub const InternalState = struct {
 
     /// A node with nothing to end but what every node has is freed without
     /// this level's teardown (dom.plain_teardown, which asks the node).
-    pub const plain_teardown: dom_module.plain_teardown.Level = .node;
+    pub const plain_teardown: dom_module.plain_teardown.Level = .{ .node = .{ .release_kept = &dom_module.node_rare_data.releaseKeptObjects } };
 
     /// This is the node's state: an instance whose chain keeps it is a
     /// counted node - its wrapper owns a reference, and its NodeBase holds
@@ -2663,7 +2663,8 @@ const DocumentCounts = enum { with_document_counts, without_document_counts };
 ///    (dom.observer_registrations.releaseList), while the bridge still names
 ///    the node; its event listeners are released, if it has any
 ///    (dom.event_handlers.releaseNodeListeners);
-/// 2. the rare data that held them goes, an owned node name with it;
+/// 2. the rare data that held them goes, with an owned node name and the
+///    holds of the objects that the engine keeps for the node;
 /// 3. its teardown is marked begun (instance_lifecycle.markCleanupStarted,
 ///    which Node.deinit made already; the final sweep's release makes it
 ///    here): the slab generation can outlive the NodeBase, and a hold on
@@ -2694,6 +2695,9 @@ fn releaseNodeBase(instance: *runtime.Instance, internal: *InternalState, counts
     // before the block that names them goes. A test of one word for nearly
     // every node, which has no list.
     if (node_base.hasEventListenerBlock()) dom_module.event_handlers.releaseNodeListeners(instance);
+    // The objects the engine alone keeps for it: its childNodes, a document's
+    // or a fragment's children. (An element's went with Element's own part.)
+    if (!node_base.rare.isEmpty()) dom_module.node_rare_data.releaseKeptObjects(&node_base.rare);
     node_base.deinitRareData();
     _ = runtime.instance_lifecycle.markCleanupStarted(instance);
     if (counts == .with_document_counts) releaseDocumentCounts(internal, node_base);

@@ -1911,7 +1911,7 @@ fn keptAttributeOf(comptime Interface: type, comptime getter_name: []const u8) ?
             .getter = getter_name,
             .Interface = conv.interfaceNamed(row[1]),
             .field = @field(@import("dom").node_rare_data.Field, row[2]),
-            .own = if (row[3].len == 0) null else @field(@import("dom").node_rare_data.Kept, row[3]),
+            .own = held_objects.KeptAttribute.ownNamed(row[3]),
             .number = row[4],
         };
         return null;

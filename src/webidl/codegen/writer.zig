@@ -5949,6 +5949,8 @@ fn writeMembersOf(
     if (comptime kind == .kept) {
         for (overload_ops) |op| if (special_operations.kindOf(op) == .named_getter) {
             try writer.print("        pub const getSupportedPropertyNames = {s}.kept_getSupportedPropertyNames;\n", .{scope});
+            // And of one name, where the impl answers for one (`Meta.special_operations.supported_property_name`).
+            try writer.print("        pub const isSupportedPropertyName = if (@hasDecl({s}, \"isSupportedPropertyName\")) {s}.kept_isSupportedPropertyName else {{}};\n", .{ impl_name, scope });
             break;
         };
         for (own_attributes) |attr| {
@@ -5958,7 +5960,13 @@ fn writeMembersOf(
         var buffer: [32]u8 = undefined;
         for (overload_ops, 0..) |_, at| {
             const name = direct_members.memberName(overload_ops, at, &buffer) orelse continue;
-            if (direct_members.has(&direct_members.entries, interface_name, name)) try writeKeptDirectMember(writer, of, scope, "", name);
+            const entry = direct_members.find(&direct_members.entries, interface_name, name) orelse continue;
+            try writeKeptDirectMember(writer, of, scope, "", name);
+            if (!entry.whole) continue;
+            // What an indexed getter answers of the whole list.
+            var whole: [40]u8 = undefined;
+            try writeKeptDirectMember(writer, of, scope, "", try std.fmt.bufPrint(&whole, "{s}_run", .{name}));
+            try writeKeptDirectMember(writer, of, scope, "", try std.fmt.bufPrint(&whole, "{s}_place", .{name}));
         }
     }
     // Its ancestors' members, which its own objects have too.

@@ -1,7 +1,8 @@
-//! Lane node650 (GitHub #945): the objects of `element.classList`, `relList`, `part`, `attributes` and `dataset` have no native
-//! half, and their element keeps each by a droppable hold of the agent's hold slab, as it keeps its `style`
+//! Lane node650 (GitHub #945): the objects of `element.classList`, `relList`, `part`, `attributes`, `dataset`, `childNodes` and
+//! `children` have no native half, and their element keeps each by a droppable hold of the agent's hold slab, as it keeps its `style`
 //! (src/runtime/engines/v8/held_objects.zig, "Kept objects"; tests/v8/bst598_kept_objects_test.zig). An element with one of the
-//! six has its hold in its own word, one with more in its rare block.
+//! eight has its hold in its own word, one with more in its rare block. (Nodes that are no elements have the last two:
+//! tests/html/sel667_kept_child_lists_test.zig.)
 //!
 //! What must hold, for each of them, in each order that the element's wrapper and its objects can die in:
 //! - the object keeps the element;
@@ -39,6 +40,9 @@ const kinds = [_]Kind{
     .{ .attribute = "dataset", .interface = "DOMStringMap", .field = .dataset_object, .change = "object.y = 1, element.getAttribute('data-y') === '1'" },
     .{ .attribute = "relList", .interface = "DOMTokenList", .field = .rel_list_object, .tag = "a", .makes = &.{ "doc.createElement('a')", "doc.createElement('area')", "doc.createElement('link')", "doc.createElement('form')", "doc.createElementNS('http://www.w3.org/2000/svg', 'a')" }, .change = "object.add('y'), element.rel === 'y'" },
     .{ .attribute = "part", .interface = "DOMTokenList", .field = .part_object, .change = "object.add('y'), element.getAttribute('part') === 'y'" },
+    // A node's lists of its children, which say what the tree is (lane sel667).
+    .{ .attribute = "childNodes", .interface = "NodeList", .field = .child_nodes_object, .change = "element.append('t'), object.length === 1 && object[0] === element.firstChild" },
+    .{ .attribute = "children", .interface = "HTMLCollection", .field = .children_object, .change = "element.append('t', doc.createElement('i')), object.length === 1 && object.item(0) === element.lastChild" },
 };
 
 const WindowHost = struct {
@@ -76,7 +80,7 @@ const Page = struct {
         const page: Page = .{ .agent = agent, .realm = realm, .queue = queue };
         errdefer page.close();
         // One of each made before anything is counted, and kept: the realm's prepared objects, the agent's hold slab.
-        try page.run("globalThis.doc = new Document().implementation.createHTMLDocument(''); globalThis.first = doc.createElement('a'); [first.classList, first.attributes, first.dataset, first.style, first.part, first.relList]; globalThis.MARK = Symbol('mark');");
+        try page.run("globalThis.doc = new Document().implementation.createHTMLDocument(''); globalThis.first = doc.createElement('a'); [first.classList, first.attributes, first.dataset, first.style, first.part, first.relList, first.childNodes, first.children]; globalThis.MARK = Symbol('mark');");
         return page;
     }
 
@@ -230,12 +234,12 @@ test "node650 kept: each is one object with no instance, whatever family the ele
             try page.expect("e." ++ kind.attribute ++ " !== " ++ make ++ "." ++ kind.attribute);
         }
     }
-    // The six of one element: one hold each, in its block, and none is another's.
+    // The eight of one element: one hold each, in its block, and none is another's.
     const before = page.holds();
-    try page.run("globalThis.six = (e) => [e.dataset, e.style, e.classList, e.attributes, e.relList, e.part]; globalThis.e = doc.createElement('a'); globalThis.all = six(e);");
-    try testing.expectEqual(before + 6, page.holds());
+    try page.run("globalThis.eight = (e) => [e.dataset, e.style, e.children, e.classList, e.attributes, e.relList, e.childNodes, e.part]; globalThis.e = doc.createElement('a'); globalThis.all = eight(e);");
+    try testing.expectEqual(before + 8, page.holds());
     try testing.expect(blockBytes(try page.node("e")) > 0);
-    try page.expect("new Set(all).size === 6 && all.every((o, i) => o === six(e)[i])");
+    try page.expect("new Set(all).size === 8 && all.every((o, i) => o === eight(e)[i])");
 }
 
 test "node650 kept: one script cannot tell from the next goes in a young collection, and the next takes its cell" {

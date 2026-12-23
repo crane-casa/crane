@@ -2,7 +2,7 @@
 //!
 //! Two kinds (DOM 4.2.10, "live" and "static"): a static list is the nodes that were found when it was made, querySelectorAll()'s; a live
 //! one is asked of the tree at each read - an element's childNodes and labels, a document's getElementsByName(), the controls or images
-//! of a form that have one name.
+//! of a form that have one name. A page's childNodes has no instance (`kept_child_nodes`).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -235,7 +235,7 @@ pub inline fn direct_length(list: dom.WithState(State)) u32 {
     const internal = Own.ofState(list.state) orelse return 0;
     return switch (internal.items) {
         .fixed => |*nodes| nodes.len,
-        .children => |*of| dom.child_index.lengthHere(of.treeNode() orelse return 0),
+        .children => |*of| kept_child_nodes.kept_direct_length(of.treeNode() orelse return 0),
         else => walkedLength(list.instance),
     };
 }
@@ -246,7 +246,7 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
     const internal = Own.ofState(state) orelse return error.AskGeneric;
     switch (internal.items) {
         .fixed => |*nodes| return nodes.baseAt(index),
-        .children => |*of| return dom.child_index.itemHere(of.treeNode() orelse return null, index),
+        .children => |*of| return kept_child_nodes.itemHere(of.treeNode() orelse return null, index),
         else => {
             const items = countedItems(internal) orelse return error.AskGeneric;
             if (index >= items.len) return null;
@@ -262,7 +262,7 @@ pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeB
     const internal = Own.ofState(state) orelse return 0;
     return switch (internal.items) {
         .fixed => |*fixed| fixed.run(from, nodes),
-        .children => |*of| dom.child_index.run(of.treeNode() orelse return 0, from, nodes),
+        .children => |*of| kept_child_nodes.kept_direct_item_run(of.treeNode() orelse return 0, from, nodes),
         else => live_collections.runOf(countedItems(internal) orelse return 0, from, nodes),
     };
 }
@@ -273,12 +273,7 @@ pub fn direct_item_place(state: *const State, node: *const dom.NodeBase, from: u
     const internal = Own.ofState(state) orelse return error.AskGeneric;
     switch (internal.items) {
         .fixed => |*nodes| return nodes.placeOf(node, from),
-        .children => |*of| {
-            const parent = of.treeNode() orelse return null;
-            if (node.parent_node != parent) return null;
-            const place = dom.child_index.indexOf(parent, @constCast(node));
-            return if (place < from) null else place;
-        },
+        .children => |*of| return kept_child_nodes.kept_direct_item_place(of.treeNode() orelse return null, node, from),
         else => return live_collections.placeOf(countedItems(internal) orelse return error.AskGeneric, node, from),
     }
 }
@@ -292,6 +287,42 @@ inline fn countedItems(internal: *const InternalState) ?[]const live_collections
     return if (named.items.complete and named.cache.fresh(document)) named.items.items.items else null;
 }
 
+/// `childNodes` as the page has it: a list with no instance (codegen held_results.zig, "Kept objects"), each of whose members is a function
+/// of the node it is of. What lasts is the node's own, the number of its children and a place among them (dom.child_index), so a list that
+/// has an instance - an isolated world's - asks here too.
+pub const kept_child_nodes = struct {
+    pub fn kept_get_length(node: *runtime.Instance) anyerror!u32 {
+        return kept_direct_length(dom.node_base.ofState(node.state));
+    }
+
+    pub fn kept_call_item(node: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
+        return (itemHere(dom.node_base.ofState(node.state), index) orelse return null).registeredInstance();
+    }
+
+    pub inline fn kept_direct_length(node: *const dom.NodeBase) u32 {
+        return dom.child_index.lengthHere(@constCast(node));
+    }
+
+    pub inline fn kept_direct_item(node: *const dom.NodeBase, index: u32) error{AskGeneric}!?*const dom.NodeBase {
+        dom.work_counts.add(.list_items);
+        return itemHere(node, index);
+    }
+
+    inline fn itemHere(node: *const dom.NodeBase, index: u32) ?*const dom.NodeBase {
+        return dom.child_index.itemHere(@constCast(node), index);
+    }
+
+    pub fn kept_direct_item_run(node: *const dom.NodeBase, from: u32, nodes: []*const dom.NodeBase) u32 {
+        return dom.child_index.run(@constCast(node), from, nodes);
+    }
+
+    pub fn kept_direct_item_place(node: *const dom.NodeBase, child: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
+        if (child.parent_node != node) return null;
+        const place = dom.child_index.indexOf(@constCast(node), @constCast(child));
+        return if (place < from) null else place;
+    }
+};
+
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return direct_length(.{ .instance = instance, .state = instance.getState(State) });
 }
@@ -301,7 +332,7 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Ins
     const internal = Own.get(instance) orelse return null;
     return switch (internal.items) {
         .fixed => |*nodes| nodes.get(index),
-        .children => |*of| (dom.child_index.item(of.treeNode() orelse return null, index) orelse return null).registeredInstance(),
+        .children => |*of| kept_child_nodes.kept_call_item(of.get() orelse return null, index),
         .labels => |*of| {
             const allocator = runtime.allocatorOf(instance);
             const labels = labelsNow(allocator, of);
@@ -329,7 +360,7 @@ noinline fn walkedLength(of: *const runtime.Instance) u32 {
     const internal = Own.get(list) orelse return 0;
     switch (internal.items) {
         .fixed => |*nodes| return nodes.len,
-        .children => |*parent| return dom.child_index.length(parent.treeNode() orelse return 0),
+        .children => |*parent| return kept_child_nodes.kept_direct_length(parent.treeNode() orelse return 0),
         .labels => |*element| {
             const allocator = runtime.allocatorOf(list);
             const labels = labelsNow(allocator, element);
