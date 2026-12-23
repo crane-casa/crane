@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
@@ -508,6 +509,15 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     send(document, node, reason, null);
 }
 
+/// `changed` for a caller that has the node's document, which is laid out: its
+/// counts say so.
+pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.InvalidationReason) void {
+    const send = style_hooks.layoutChanged() orelse return;
+    const document = document_base.registeredInstance() orelse return;
+    if (builtin.mode == .debug) if (bridge.getNodeBase(node)) |base| if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
+    send(document, node, reason, null);
+}
+
 /// A value the children of `element` inherit or read moved, and `element` has
 /// the pseudo-element boxes `generated` can say (`.inherited`): told where a
 /// layout keeps such a child's style - an element's, a pseudo-element's box's.
@@ -922,9 +932,9 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 }
 
 /// The document's layout input revision (geo-design 3; GitHub #547), in two
-/// parts. `tree`: its DOM tree version, which every mutation moves - and
-/// while the document is laid out each mutation is reported as it happens
-/// (`changed`). `document`: what may change any box and is reported by no
+/// parts. `tree`: its DOM tree version, which every mutation of what is in it
+/// moves (refcount.layoutAsks) - and while the document is laid out each
+/// one is reported as it happens (`changed`). `document`: what may change any box and is reported by no
 /// node - its style engine's generation and sheets version (a style sheet,
 /// a media query, a font), its slot version (an assignment the style
 /// invalidation could not narrow), its style tree version (a mutation the
@@ -937,14 +947,16 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
     const document = resolved.node;
-    out.tree = refcount.treeVersion(document) orelse 0;
+    const version = refcount.treeVersion(document) orelse 0;
+    out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
     const engine = style_hooks.engineOf(document);
     if (engine) |e| {
-        mix = combine(mix, e.styleTreeVersionFrom(out.tree));
+        e.layoutAsks();
+        mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
         // No style engine: no change is narrowed.
-        mix = combine(mix, out.tree);
+        mix = combine(mix, version);
     }
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);

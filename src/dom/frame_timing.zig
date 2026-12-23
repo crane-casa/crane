@@ -1075,10 +1075,9 @@ pub fn recordPseudoTaskEndTime(document: *Instance, unsafe_task_end_ns: i64) voi
     recordTaskEndTime(document, unsafe_task_end_ns, update_the_rendering.renderingExpected(document));
 }
 
-/// `realm`'s relative high resolution coarse time of the moment `moment_ns`
-/// (unsafe, monotonic ns); the unsafe ms where the realm has no Performance.
 /// The relative high resolution coarse time of `moment_ns`, a moment of the unsafe
 /// shared current time, for `realm`'s global (ms): what an entry's getters answer.
+/// The unsafe ms where the realm has no Performance.
 pub fn relativeTimeMs(realm: runtime.Context, moment_ns: i64) f64 {
     return relativeMs(realm, moment_ns);
 }
