@@ -4462,6 +4462,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // cannot answer, the paths below do, from their first step.
                     if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
                     if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
+                    if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
                     return indirect(info);
                 }
 
@@ -4494,11 +4495,16 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// and its wrapper tied to the owner, has nothing more to do.
                 const keeps_child = (plain or of_global) and same_object and direct_members.keeps(Interface, prop_name);
 
+                /// An event handler attribute whose target is the node itself: null where the node has no listener of any kind
+                /// (direct_members.answerNoHandler).
+                const reads_handler = node_interface and plain and LeanPayload == @import("dom").event_handlers.HandlerValue and
+                    std.mem.startsWith(u8, prop_name, "on") and !@import("dom").event_handlers.isWindowReflecting(prop_name);
+
                 /// Whether this getter's template has the interface's as its
                 /// v8::Signature (`signs_receivers`; registerEagerProperties).
                 /// Not an unforgeable attribute's: it is made anew for each
                 /// heir, and for some realm by realm.
-                pub const signed = signs_receivers and (direct or keeps_child) and !isUnforgeableMember(prop_name);
+                pub const signed = signs_receivers and (direct or keeps_child or reads_handler) and !isUnforgeableMember(prop_name);
                 const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) (if (stepless) .own_global else .own_unwatched_global) else if (signed) .signed else .any;
 
                 /// The getter's fast call (direct_members.fastOf), if it has one.

@@ -855,6 +855,18 @@ fn Fast(comptime Interface: type, comptime read: anytype) type {
     };
 }
 
+/// Answer the read of an event handler attribute of a node that has no event listener block: null, in every world, for a handler is a
+/// listener of its target (HTML 8.1.8.1). One function for all of them, a hundred attributes of each interface. False with nothing done for
+/// a node that has one, whose handlers are the generic callback's to look through.
+pub noinline fn answerNoHandler(info: *const ffi.FunctionCallbackInfo) bool {
+    const isolate = layout.isolateOf(info);
+    const node = nodeOfSlot(layout.signedReceiverNodeSlot(isolate, info) orelse return false) catch return false;
+    if (node.hasEventListenerBlock()) return false;
+    layout.returnNull(isolate, info);
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return true;
+}
+
 /// The node an isolated world's wrapper names, for a fast call, which has no callback to leave with a jump to. Out of line.
 noinline fn elsewhere(link: layout.PlatformLink) ?*const NodeBase {
     return world_members.nodeOf(link);
