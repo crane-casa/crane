@@ -3736,12 +3736,32 @@ pub fn convertNodesIntoNode(nodes: anytype, document: *runtime.Instance) !*runti
 /// ends.
 /// One node is the caller's own, or a Text node its insertion took over.
 pub fn dropConvertedNode(node: *runtime.Instance, count: usize) void {
-    if (count == 1) return;
-    const base = instance_bridge.getNodeBase(node) orelse return;
-    if (base.firstChild() == null and base.parent_node == null) {
-        @import("node_creation.zig").releaseIfUnwrapped(node, runtime.SlabAllocator.generationOf(node));
-    } else refcount.releaseCreatorReference(base);
+    if (count != 1) OwnFragment.of(node).drop();
 }
+
+/// A DocumentFragment that a step makes for itself: "converting nodes into a node" does, and a live range's steps (DOM 5.5,
+/// impls/Range.zig). The step drops it at each of its ends, as the end of a `Ref<DocumentFragment>`'s scope does in WebKit
+/// (dom/Range.cpp); Blink's is found by the next collection. One that stays is held by the reference it was born with, and keeps its
+/// document past its realm's end (GitHub #972).
+pub const OwnFragment = struct {
+    node: *runtime.Instance,
+    /// Its slab generation when it was made: script that a reaction ran may have had it by a live range, and dropped it.
+    generation: u64,
+
+    pub fn of(fragment: *runtime.Instance) OwnFragment {
+        return .{ .node = fragment, .generation = runtime.SlabAllocator.generationOf(fragment) };
+    }
+
+    /// The step is done with it, whether its nodes have moved out of it or an error left them in. It goes with that, unless something else
+    /// holds it or what is in it: script a node of it, a live range the place that a node left.
+    pub fn drop(self: OwnFragment) void {
+        if (runtime.SlabAllocator.generationOf(self.node) != self.generation) return;
+        const base = instance_bridge.getNodeBase(self.node) orelse return;
+        if (base.firstChild() == null and base.parent_node == null) {
+            @import("node_creation.zig").releaseIfUnwrapped(self.node, self.generation);
+        } else refcount.releaseCreatorReference(base);
+    }
+};
 
 /// A node of a "converting nodes into a node" list: the node itself, or a new
 /// Text node holding the string, whose node document is `document`.
