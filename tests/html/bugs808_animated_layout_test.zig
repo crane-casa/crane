@@ -33,3 +33,40 @@ fn expect(page: helpers.Page, source: []const u8, expected: []const u8) !void {
 test "a box is laid out with the value it inherits from an animated element" {
     try helpers.onFreshThread(inherited);
 }
+
+fn own() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.style.margin = 0;
+        \\document.head.innerHTML = '<style>#o::before{content:"";display:block;height:5px}#o{transition:width 100s linear}</style>';
+        \\document.body.innerHTML = '<div id=o style="width:10px"></div><p id=p style="margin:0;height:3px"></p>';
+        \\globalThis.size = () => o.getBoundingClientRect().width + ' ' + getComputedStyle(o).width + ' ' + p.getBoundingClientRect().y;
+        \\globalThis.at = (animation, time) => { animation.pause(); animation.currentTime = time; };
+    );
+    try expect(page, "size()", "10 10px 5");
+    // No style is read between the steps: the layout asks what the animation moved.
+    try page.run("globalThis.wide = o.animate({ width: ['100px', '300px'] }, 1000); at(wide, 0);");
+    try expect(page, "size()", "100 100px 5");
+    try page.run("at(wide, 500)");
+    try expect(page, "size()", "200 200px 5");
+    // With one of its pseudo-element beside it.
+    try page.run("globalThis.high = o.animate({ height: ['5px', '45px'] }, { duration: 1000, pseudoElement: '::before' }); at(high, 500);");
+    try expect(page, "size()", "200 200px 25");
+    // Another effect, and none: what it was for is laid out without it.
+    try page.run("wide.effect.setKeyframes({ width: ['0px', '20px'] })");
+    try expect(page, "size()", "10 10px 25");
+    try page.run("wide.effect.target = p; high.cancel()");
+    try expect(page, "size() + ' ' + p.getBoundingClientRect().width", "10 10px 5 10");
+    try page.run("at(wide, 750); wide.cancel()");
+    try expect(page, "size() + ' ' + (p.getBoundingClientRect().width > 100)", "10 10px 5 true");
+    // A transition is one of them.
+    try page.run("getComputedStyle(o).width; o.style.width = '110px'; getComputedStyle(o).width; globalThis.slow = o.getAnimations()[0]; at(slow, 50000);");
+    try expect(page, "size()", "60 60px 5");
+    try page.run("slow.finish()");
+    try expect(page, "size()", "110 110px 5");
+}
+
+test "an animated box is laid out at the time that its animation has" {
+    try helpers.onFreshThread(own);
+}
