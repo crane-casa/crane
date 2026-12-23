@@ -509,9 +509,19 @@ fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []cons
 ///   - `request.one_of_many` (the test executables): the wrapper is compiled
 ///     apart too, as the same static library for every one of them - one
 ///     compile and one cache entry, where its source compiled into each root
-///     module was compiled once per executable (GitHub #445, `addSource`).
+///     module was compiled once per executable (GitHub #445, `addSource`);
+///   - `request.code` (the release programs): the wrapper is compiled to LLVM
+///     code, which the program's optimizer takes with Crane's Zig, so that a
+///     call between the two can be inlined. V8's archives are machine code
+///     and are linked as they are.
 pub fn link(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, request: engine_build.LinkRequest) void {
     const extra = requestFlags(b, request);
+    if (request.code) |code| {
+        code.append(b.allocator, sourceAsCode(b, module, resolved, extra)) catch @panic("OOM");
+        module.link_libc = true;
+        if (request.link) addLinkInputs(b, module, resolved);
+        return;
+    }
     const apart: Apart = if (request.thread_sanitized) .thread_sanitized else if (request.one_of_many) .shared else .no;
     addSource(b, module, resolved, apart, extra);
     if (request.link) addLinkInputs(b, module, resolved);
@@ -591,6 +601,26 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
     addSourceTo(b, wrapper.root_module, resolved, wrapper_source, flags);
     module.linkLibrary(wrapper);
     module.link_libc = true;
+}
+
+/// The wrapper as LLVM code, for the optimizer of the program `module` links
+/// (`request.code`): compiled exactly as into `module` - its target, mode and
+/// C sanitizer - with the compiler stopping before machine code. An object of
+/// one C++ file in Zig's full link-time mode is that code itself.
+fn sourceAsCode(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, extra: []const []const u8) std.Build.LazyPath {
+    const wrapper = b.addObject(.{
+        .name = "v8_wrapper",
+        .root_module = b.createModule(.{
+            .target = module.resolved_target,
+            .optimize = module.optimize orelse .Debug,
+            .link_libc = true,
+            .sanitize_c = module.sanitize_c,
+            .strip = module.strip,
+        }),
+    });
+    wrapper.lto = .full;
+    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, extra);
+    return wrapper.getEmittedBin();
 }
 
 /// The compile of `source`, a C++ file of the adapter's, into `module`:

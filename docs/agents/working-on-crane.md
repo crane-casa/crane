@@ -140,7 +140,7 @@ In 2026-12 the Macs were the pool's binding constraint first: a macOS gate takes
 - every native gate on both OSes: test, test-browser, the wpt-runner build, and check-cross-links when a member's diff needs it;
 - test-verify, plain and under ThreadSanitizer, on Linux, and on macOS where `merge_gate --verify-plan` asks for it;
 - the release smoke;
-- the FULL WPT A/B, with its bug-finding run, timers x3 and WPT verify.
+- the FULL WPT A/B, with its bug-finding run, timers x3 and WPT verify. In that run Crane's modules are Debug under an optimized root, so it makes every check that Crane makes in Debug alone ([#940](https://github.com/crane-casa/crane/issues/940)); they cost no time worth planning for (2,211 files on 16 runners: 54 s with them, 53 s without).
 
 **Nothing is built on the A/B's host from its START to the end of its bug-finding run** ([ruling train-26]; docs/lessons/workflow-a-build-beside-a-wpt-comparison-costs-more-than-it-saves.md): let waiting builds in before it.
 
