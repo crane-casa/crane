@@ -3307,6 +3307,10 @@ pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, contex
 /// that one. Its [[Prototype]] is the realm's interface prototype object, as
 /// theirs is. False when it could not be made.
 pub extern fn v8_FunctionTemplate_PrepareHeir(template: *FunctionTemplate, own: *FunctionTemplate, context: *Context, interface_index: u16) bool;
+/// Give `template`, such an heir whose objects are lists, the `length` that
+/// `own`'s prototype template has: V8 makes an Array of a list in one call only
+/// where the two are one (v8_wrapper.cpp says where it asks).
+pub extern fn v8_FunctionTemplate_TakeLength(template: *FunctionTemplate, own: *FunctionTemplate) void;
 /// The prepared objects `isolate`'s realms have made: one a realm for each
 /// interface it wraps an object of (tests). 0 for an isolate the adapter did
 /// not make.

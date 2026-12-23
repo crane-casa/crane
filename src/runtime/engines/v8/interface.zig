@@ -3812,6 +3812,7 @@ pub fn V8Interface(comptime Interface: type) type {
             defer v8.v8_String_Dispose(name_str);
             v8.v8_FunctionTemplate_SetClassName(template, name_str);
             v8.v8_FunctionTemplate_Inherit(template, own);
+            if (comptime View.list_arrays_of != null) v8.v8_FunctionTemplate_TakeLength(template, own);
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
             // A kept one's second is its hold's number and its kind's.
@@ -4512,7 +4513,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // for the node, with no native half (held_objects.zig).
                     if (comptime keptAttributeOf(Interface, getter_name)) |kept| if (held_objects.returnedKept(kept, info)) return;
                     // A member of an object with none.
-                    if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
+                    if (comptime has_held_view) if (if (comptime signed) held_objects.signedReceiver(info) else held_objects.receiver(info)) |held| {
                         inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.PropertyGetterCallback(iface_name, getter_name).ofKept, .{ info, held.of });
                         if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldGetter(info, &HeldView.PropertyGetterCallback(iface_name, getter_name).plumbing, held.of);
                     };
@@ -4907,7 +4908,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the change.
                     // An object that its node keeps, with no native half, is
                     // most often `this` where there is one: `el.classList.add()`.
-                    if (comptime kept_views.len != 0) if (held_objects.receiver(info)) |held| {
+                    if (comptime kept_views.len != 0) if (if (comptime signed) held_objects.signedReceiver(info) else held_objects.receiver(info)) |held| {
                         inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofKept, .{ info, held.of });
                     };
                     if (comptime direct) {

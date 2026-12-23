@@ -5929,6 +5929,11 @@ struct IsolateData {
     /// long as the interfaces this isolate wraps, not as those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
+    /// The getter of `length`, by the template of the interface whose attribute
+    /// it is: what the interface's heirs give their prototype template too
+    /// (v8_FunctionTemplate_TakeLength). One for each interface that has one
+    /// with a signature, a dozen.
+    std::vector<std::pair<const Global<FunctionTemplate>*, Eternal<FunctionTemplate>>> length_getters;
     /// The slots given out, to those interfaces and to their iterator objects
     /// (iteratorTemplate): `newPreparedSlot`.
     uint16_t prepared_slots_given = 0;
@@ -16518,6 +16523,23 @@ extern "C" bool v8_FunctionTemplate_PrepareHeir(Global<FunctionTemplate>* tpl, G
     return !preparedObject(isolate, record, ctx, tpl, interface_index).IsEmpty();
 }
 
+/// `tpl`, an heir of `own` whose objects are lists (v8_FunctionTemplate_PrepareHeir), gets the `length` of `own`'s prototype template on its
+/// own: the one accessor, with the one getter. No object of a page ever has the prototype object that is made from it. But V8 makes an Array of
+/// a list in one call (list_arrays.zig) only for a list whose constructor's template has a prototype template with a `length`, and while the
+/// `length` that the list inherits is that one (15.7.112.43 src/api/api-natives.cc, set_supports_fast_iterable_to_list;
+/// src/runtime/runtime-object.cc Runtime_CheckFastIterableToListPrototype).
+extern "C" void v8_FunctionTemplate_TakeLength(Global<FunctionTemplate>* tpl, Global<FunctionTemplate>* own) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    for (const auto& [of, getter] : record->length_getters) {
+        if (of != own) continue;
+        tpl->Get(isolate)->PrototypeTemplate()->SetAccessorProperty(String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized), getter.Get(isolate));
+        return;
+    }
+}
+
 Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context, uint16_t interface_index) {
     // The wrapper's Global is this entry point's now: gc_bench's "wrappers
     // made per cycle" reads this count.
@@ -17972,6 +17994,9 @@ void v8_ObjectTemplate_SetMemberAccessor(
     // A built-in function that is no constructor (WebIDL 3.7.6 "create an
     // attribute getter"): no `prototype`, and no object and map for one.
     getter_tpl->RemovePrototype();
+    if (getter->receiver && std::strcmp(prop_name, "length") == 0) {
+        if (IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate)) record->length_getters.emplace_back(getter->receiver, Eternal<FunctionTemplate>(isolate, getter_tpl));
+    }
 
     // Create FunctionTemplate for setter (if provided)
     Local<FunctionTemplate> setter_tpl;

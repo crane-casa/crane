@@ -196,7 +196,15 @@ pub const Receiver = struct { of: *runtime.Instance, kind: u8 };
 /// every other receiver, and for one whose node's wrapper was severed (its agent
 /// has ended).
 pub inline fn receiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
-    const held = layout.receiverHeld(layout.isolateOf(info), info) orelse return null;
+    return receiverOf(layout.receiverHeld(layout.isolateOf(info), info) orelse return null);
+}
+
+/// `receiver` for a member whose v8::Signature V8 checked `this` for.
+pub inline fn signedReceiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
+    return receiverOf(layout.signedReceiverHeld(layout.isolateOf(info), info) orelse return null);
+}
+
+inline fn receiverOf(held: layout.Held) ?Receiver {
     return .{ .of = (nodeOf(held.slot) orelse return null).instance(), .kind = held.kind };
 }
 

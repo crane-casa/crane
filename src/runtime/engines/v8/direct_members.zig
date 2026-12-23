@@ -704,7 +704,10 @@ noinline fn makeWith(comptime make: anytype, isolate: *ffi.Isolate, info: *const
 pub inline fn answerOfKept(comptime read: anytype, node: *const NodeBase, info: *const ffi.FunctionCallbackInfo) bool {
     const isolate = layout.isolateOf(info);
     const left = answerWith(read, node, isolate, info) catch return false;
-    return left == .nothing or out_of_line.give(isolate, info, @ptrFromInt(@backingInt(left)));
+    if (left == .nothing) return true;
+    if (!out_of_line.give(isolate, info, @ptrFromInt(@backingInt(left)))) return false;
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return true;
 }
 
 /// `write` for a member of the kept object of `node`, whose view `Interface` is.
@@ -1203,12 +1206,14 @@ fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
         fn call(receiver: usize, options: usize) callconv(.c) Answer {
             const isolate = layout.isolateOfFast(options);
             const object = layout.objectOfLocal(receiver);
+            // hasdecl: `fastOf` has the same.
+            if (comptime @hasDecl(Interface, "kept_views")) if (layout.signedHeldOf(isolate, object)) |held| return ofKept(isolate, held);
             const of = if (comptime function.param_types[0].? == *const NodeBase) node: {
                 const slot = layout.signedNodeSlot(isolate, object);
                 const node = (if (slot) |main| nodeOfSlot(main) catch null else elsewhere(layout.signedPlatformLink(isolate, object))) orelse return gone;
                 if (comptime checks) invariant.assert(node.instance().implements(Interface.State), @src());
                 break :node node;
-            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return ofKept(isolate, object));
+            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return gone);
             protocol_agents.countReadPath(isolate, "direct_member_calls");
             protocol_agents.countReadPath(isolate, "fast_member_calls");
             return @call(page_call, read, .{of});
@@ -1217,10 +1222,7 @@ fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
         const gone: Answer = if (Answer == bool) false else 0;
 
         /// Of an object of the interface that its node keeps with no instance: what its view says of the node.
-        fn ofKept(isolate: *ffi.Isolate, object: layout.Tagged) Answer {
-            // hasdecl: `fastOf` has the same.
-            if (comptime !@hasDecl(Interface, "kept_views")) return gone;
-            const held = layout.heldOf(isolate, object) orelse return gone;
+        inline fn ofKept(isolate: *ffi.Isolate, held: layout.Held) Answer {
             const node = nodeOfSlot(held.slot) catch return gone;
             inline for (Interface.kept_views) |View| if (held.kind == View.kept_view) {
                 protocol_agents.countReadPath(isolate, "direct_member_calls");
