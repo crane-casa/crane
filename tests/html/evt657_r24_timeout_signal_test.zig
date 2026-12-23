@@ -98,7 +98,9 @@ fn somebodyWaits() !void {
         errdefer std.debug.print("{s}: {d} signals and {d} timers\n", .{ case.make, liveSignals(page.browser) - signals, (waiting(page.browser) catch 0) - timers });
         try testing.expect(liveSignals(page.browser) >= signals + case.signals);
         try testing.expectEqual(timers + 100, try waiting(page.browser));
+        // What script had goes before the next count begins.
         try page.run("kept.length = 0;");
+        try collect(page);
     }
 }
 

@@ -290,12 +290,11 @@ fn newSignal(ctx: runtime.Context) !*runtime.Instance {
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     const allocator = runtime.allocatorOf(instance);
-    if (internal.reason == .traced) {
-        // A signal freed before script saw it is on its realm's list.
-        engine.forgetUnwrappedTracedOwner(instance);
-        internal.reason.release();
-        internal.reason = .undefined;
-    }
+    // A signal freed before script saw it is on its realm's list, with a reason
+    // (`keepReason`) or a source whose time is counted (`link`).
+    if (internal.reason == .traced or internal.source_signals.len != 0) engine.forgetUnwrappedTracedOwner(instance);
+    internal.reason.release();
+    internal.reason = .undefined;
     // A signal that dies unaborted never runs these; their owners gave them to
     // the signal, so it hands each back to be freed.
     while (internal.abort_algorithms.next()) |algorithm| {
@@ -719,10 +718,11 @@ fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *
     try result_internal.source_signals.append(allocator, SignalRef.of(source));
     try appendDependent(source, source_internal, SignalRef.of(result));
     // One that waits for its time to be over is kept by those that follow it:
-    // script may have let go of it, and they are to hear of that.
-    if (source_internal.timeout != .none and source_internal.kept == null) {
-        source_internal.kept = engine.keepValueTraced(source.ctx, .{ .instance = source }) catch return error.OutOfMemory;
-    }
+    // script may have let go of it, and they are to hear of that. A request's
+    // signal, which script may never see, is traced from its realm meanwhile.
+    if (source_internal.timeout == .none) return;
+    if (source_internal.kept == null) source_internal.kept = engine.keepValueTraced(source.ctx, .{ .instance = source }) catch return error.OutOfMemory;
+    engine.noteUnwrappedTracedOwner(result) catch return error.OutOfMemory;
 }
 
 /// Append `dependent` to a source's dependent signals, a weak set: a controller
