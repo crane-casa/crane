@@ -476,6 +476,24 @@ pub fn navigationPlanned(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether the navigable that shows `document` is on its way to another page, or
+/// to this one again: by a navigation, but for a javascript: URL's, by a
+/// traversal, a form's planned navigation aimed at it, or a reload that waits
+/// for its turn (html_core.navigation.apply_history_step.reload).
+pub fn isOnItsWay(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const own: *BrowsingContext = @import("browser_state.zig").browsingContextOf(window) orelse return false;
+    if (integrationOf(own)) |integration| switch (integration.ongoing_navigation) {
+        .traversal => return true,
+        .id => |id| if (own.navigables) |navigables| if (navigables.navigation(id)) |record| {
+            const url = navigationUrl(record) orelse return true;
+            if (!html_core.navigation.navigate_steps.isJavascript(url)) return true;
+        },
+        .none => {},
+    };
+    return html_core.navigation.apply_history_step.reloadPendingFor(own) or @import("form_submission.zig").hasPlannedNavigationTo(own);
+}
+
 /// navigationPlanned's test for any navigable: a queued javascript: URL, or
 /// a planned form navigation aimed at it.
 fn navigablePlanned(browsing_context: *BrowsingContext) bool {
