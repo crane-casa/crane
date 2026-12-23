@@ -316,9 +316,15 @@ pub const TimedElement = struct {
         self.restart = if (std.mem.eql(u8, value, "never")) .never else if (std.mem.eql(u8, value, "whenNotActive")) .when_not_active else .always;
     }
 
-    /// fill (3.3.5): "freeze", or "remove" (the default).
+    /// fill (3.3.5): "freeze", or "remove" (the default). An animation that
+    /// has ended shows its last value from here on, or no longer shows it: its
+    /// timeline has nothing left to update it for, and would never ask.
     pub fn setFill(self: *TimedElement, text: ?[]const u8) void {
         self.fill = if (text != null and std.mem.eql(u8, text.?, "freeze")) .freeze else .remove;
+        if (self.active_state == .active) return;
+        const time = (self.container orelse return).latest_update_time;
+        // (One whose interval has begun waits for the update that begins it.)
+        if (!self.interval.contains(time)) self.active_state = self.determineActiveState(self.interval, time);
     }
 
     fn parseRepeatCount(text: ?[]const u8) RepeatCount {
