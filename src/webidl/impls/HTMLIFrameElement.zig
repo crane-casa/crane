@@ -4536,7 +4536,7 @@ fn commitPopulatedResponse(navigables: *Navigables, id: u64, mode: CommitMode) v
     // origin_to_commit); Firefox makes a new initial document for it
     // (CompleteInitialAboutBlankLoad, principal mismatch or sandboxed).
     const synchronous = mode == .synchronous and group_switch == null and
-        keepsInitialWindow(integration, if (record.final_sandboxing_flags.origin) Origin.createOpaque() else integration.responseOrigin(record.url, response));
+        keepsInitialWindow(integration, newDocumentOrigin(integration, record, response));
     // The document it commits stays the initial about:blank ([ruling
     // blank1-1] M6): IFrameIntegration.next_document_initial_about_blank.
     record.commit_as_initial_about_blank = synchronous;
@@ -4839,7 +4839,7 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // never gets - waits for that global's end. Passed down as an argument
     // to the unload (dom.navigables.destroyWindowDocuments), never kept as
     // state.
-    const new_origin = if (record.final_sandboxing_flags.origin) Origin.createOpaque() else integration.responseOrigin(record.url, response);
+    const new_origin = newDocumentOrigin(integration, record, response);
     const window_fate: WindowFate = if (record.group_switch == null and keepsInitialWindow(integration, new_origin)) .kept_for_next_document else .discarded;
     // Whether the document this commit unloads is the navigable's initial
     // about:blank, asked before it unloads (for the unload times below).
@@ -7461,7 +7461,7 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
     const html = record.javascript_result orelse return;
     const url = record.javascript_url orelse return;
     if (integration.state == .discarded or integration.browsing_context == null) return;
-    integration.realmForDocument(integration.container_origin) catch return endLoadDelayOfScript(integration);
+    integration.realmForDocument(inheritedOrigin(integration, record)) catch return endLoadDelayOfScript(integration);
     // A new realm commits with its document ("create and initialize a
     // Document object" step 10) or is undone, on every way out below.
     defer settleRealmReplacement(integration);
@@ -7670,7 +7670,7 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     // Window runs only the about:blank's document cleanup steps; its global
     // teardown (Reporting §4's registered observers, a BroadcastChannel's
     // keep) waits for the global's end (dom.unloading_cleanup).
-    const window_fate: WindowFate = if (keepsInitialWindow(integration, integration.container_origin)) .kept_for_next_document else .discarded;
+    const window_fate: WindowFate = if (keepsInitialWindow(integration, inheritedOrigin(integration, record))) .kept_for_next_document else .discarded;
     if (active) |old| _ = unloadDocumentTree(old, integration, null, null, window_fate, null);
     if (integration.state == .discarded or integration.browsing_context == null) return;
     // Step 17, handed back to runJavascriptNavigation to commit outside this
@@ -9188,6 +9188,7 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const container_record = (dom_module.document_origin.shareable(owner_doc) catch null) orelse return false;
     const parent_origin_str = container_record.serialized orelse "null";
     integration.container_origin = dom_module.navigables.parseOriginFromString(parent_origin_str);
+    integration.container_origin.identity = container_record.opaqueNonce(parent_window.ctx.browserScope()) catch null;
 
     // The browsing context, a child of the container document's.
     const existing_bc = integration.ensureBrowsingContext(@ptrCast(parent_bc)) orelse return false;
@@ -9648,13 +9649,40 @@ fn realmForNewDocument(integration: *IFrameIntegration, new_origin: html_core.Or
 /// (IsUncommittedInitialDocument and FastEqualsConsideringDomain) and
 /// WebKit's DocumentWriter::begin (isDisplayingInitialEmptyDocument and
 /// isSecureTransitionTo) decide it. An opaque origin is same origin-domain
-/// with no other. As theirs, the document is one that its navigable has not
+/// with itself alone: the frame of a `data:` page has its container's, and so
+/// has its next document that inherits it (GitHub #905). As theirs, the
+/// document is one that its navigable has not
 /// stayed at (dom.document_lifecycle.lendsItsWindow, [ruling parse2-69]).
 fn keepsInitialWindow(integration: *IFrameIntegration, new_origin: html_core.Origin) bool {
     const old_document = activeDocumentOf(integration) orelse return false;
+    if (new_origin.identity) |identity| {
+        const record = dom_module.document_origin.record(old_document) orelse return false;
+        return document_lifecycle.lendsItsWindow(old_document) and record.opaque_nonce == identity;
+    }
     const old_origin = if (integration.window_proxy) |proxy| proxy.document_origin else html_core.Origin.createOpaque();
     return document_lifecycle.lendsItsWindow(old_document) and old_origin.isSameOrigin(new_origin) and
         dom_module.document_origin.domain(old_document) == null;
+}
+
+/// The origin of the document that `response` makes, as the navigation knows
+/// it before the document is there (`navigationParamsOriginRecord` gives the
+/// document its own).
+fn newDocumentOrigin(integration: *IFrameIntegration, record: *const Navigation, response: *const navigation_fetch.NavigationFetchResult) Origin {
+    if (record.final_sandboxing_flags.origin) return Origin.createOpaque();
+    const origin = integration.responseOrigin(record.url, response);
+    // A srcdoc's is its container's, whoever navigated.
+    return if (origin.identity == null or record.srcdoc != null) origin else inheritedOrigin(integration, record);
+}
+
+/// The container's origin, for a document that inherits its initiator's
+/// (about:blank, a javascript: URL's): another opaque one when that has
+/// started the navigation.
+fn inheritedOrigin(integration: *IFrameIntegration, record: *const Navigation) Origin {
+    var origin = integration.container_origin;
+    if (origin.identity != null) if (record.initiator_origin) |initiator| {
+        origin.identity = initiator.opaque_nonce;
+    };
+    return origin;
 }
 
 /// Give the navigable a new realm and Window, keeping its WindowProxy: the
@@ -10974,6 +11002,7 @@ fn createAuxiliaryNavigable(
         allocator.destroy(integration);
         return null;
     };
+    integration.container_origin.identity = creator_record.opaqueNonce(opener_realm.browserScope()) catch null;
     const opener_origin = integration.creator_origin.?;
     const browsing_context = html_core.BrowsingContext.initAuxiliary(allocator, opener_bc, is_popup) catch {
         integration.deinit();

@@ -14,15 +14,16 @@ const Site = @import("mcp_two_pages_site.zig").Site;
 
 const crashed = "Error: The page crashed: its script ran out of memory. Reload it with navigate_page (type \"reload\"), or open another page.";
 
-/// The tabs' memory limit: a loop that keeps what it makes is there in well under a second.
+/// The tabs' memory limit. A page here keeps 64 KB more at each step, so the limit is less than 800 steps away on any machine; a page that
+/// kept small things took 175 seconds to get there on a busy one (GitHub #967).
 const memory_limit = 48 * 1024 * 1024;
 
 /// A tool's `timeout`, in milliseconds: under the launcher's own for a test.
 const limit = "\"timeout\":120000";
 
-const fills_the_heap = "() => { const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i }); }";
+const fills_the_heap = "() => { const keep = []; for (;;) keep.push(new Array(8192).fill(0)); }";
 /// The same in the microtasks behind the function, whose promise never settles.
-const fills_it_later = "() => { function step() { return Promise.resolve().then(step); } step(); return new Promise(() => {}); }";
+const fills_it_later = "() => { function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); return new Promise(() => {}); }";
 
 fn call(h: *Harness, name: []const u8, comptime arguments: []const u8, args: anytype, text: []const u8, is_error: bool) !void {
     const r = try h.tool(name, try std.fmt.allocPrint(h.arena.allocator(), "{{\"pageId\":1" ++ arguments ++ "}}", args));
@@ -55,7 +56,7 @@ test "a navigation to a page that runs out of memory as it loads ends with the c
     var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
     try h.start();
     defer h.stop();
-    try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>full</title><script>const keep = []; for (let i = 0; ; i++) keep.push({{ i, s: 'x' + i }});</script>\"", .{}, crashed, true);
+    try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>full</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script>\"", .{}, crashed, true);
     try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>back</title>\"", .{}, "Successfully navigated to data:text/html,<title>back</title>.", false);
     try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => document.title\"", .{}, "Script ran on page and returned:\n```json\n\"back\"\n```", false);
 }

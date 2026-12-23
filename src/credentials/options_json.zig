@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const dictionaries = @import("dictionaries");
 const base64url = @import("base64url.zig");
 
@@ -22,7 +23,7 @@ const DOMString = runtime.DOMString;
 const BufferSource = @FieldType(dictionaries.PublicKeyCredentialCreationOptions, "challenge");
 const IdlArrayBuffer = @typeInfo(@FieldType(BufferSource, "array_buffer")).pointer.child;
 
-pub const Error = error{ OutOfMemory, Encoding };
+pub const Error = error{Encoding} || engine.Error;
 
 /// The member whose value did not decode.
 pub const Field = enum {
@@ -33,6 +34,7 @@ pub const Field = enum {
     prf_first,
     prf_second,
     large_blob_write,
+    cred_blob,
 
     /// The EncodingError's description of the incompatible value.
     pub fn message(comptime self: Field) []const u8 {
@@ -44,25 +46,35 @@ pub const Field = enum {
             .prf_first => "the prf extension's first value",
             .prf_second => "the prf extension's second value",
             .large_blob_write => "largeBlob.write",
+            .cred_blob => "credBlob",
         } ++ ".";
     }
 };
 
-/// A conversion in progress: its arena, and the member that did not
+/// A conversion in progress: its arena, the realm of the result, how an
+/// `ArrayBuffer` member's value is made there, and the member that did not
 /// decode.
 pub const Converter = struct {
     a: Allocator,
+    realm: runtime.Context,
+    /// The caller's, because this module's own tests link no engine. What it
+    /// returns is the result's to release.
+    newArrayBuffer: *const fn (realm: runtime.Context, bytes: []const u8) engine.Error!runtime.JSValue,
     failure: Field = .challenge,
 
-    /// A Base64URLString as the BufferSource it encodes.
-    fn bytes(self: *Converter, text: DOMString, comptime field: Field) Error!BufferSource {
-        const decoded = base64url.decode(self.a, text.asSlice()) catch |err| switch (err) {
+    fn decode(self: *Converter, text: DOMString, comptime field: Field) Error![]u8 {
+        return base64url.decode(self.a, text.asSlice()) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => {
                 self.failure = field;
                 return error.Encoding;
             },
         };
+    }
+
+    /// A Base64URLString as the BufferSource it encodes.
+    fn bytes(self: *Converter, text: DOMString, comptime field: Field) Error!BufferSource {
+        const decoded = try self.decode(text, field);
         const buffer = try self.a.create(IdlArrayBuffer);
         buffer.* = .{ .data = decoded, .detached = false };
         return .{ .array_buffer = buffer };
@@ -150,6 +162,10 @@ pub const Converter = struct {
                 .write = if (large_blob.write) |write| try self.bytes(write, .large_blob_write) else null,
             };
         }
+        // An `ArrayBuffer` member is a JavaScript value, and one of a returned
+        // dictionary is the binding's to release. So it is made when nothing
+        // of the conversion can fail any more.
+        if (json.credBlob) |blob| out.credBlob = try self.newArrayBuffer(self.realm, try self.decode(blob, .cred_blob));
         return out;
     }
 };
@@ -184,6 +200,7 @@ pub fn creationOptions(c: *Converter, json: dictionaries.PublicKeyCredentialCrea
         .hints = try c.strings(json.hints),
         .attestation = try c.optionalString(json.attestation),
         .attestationFormats = try c.strings(json.attestationFormats),
+        // Last: see credBlob there.
         .extensions = if (json.extensions) |e| try c.extensions(e) else null,
     };
 }
@@ -198,14 +215,21 @@ pub fn requestOptions(c: *Converter, json: dictionaries.PublicKeyCredentialReque
         .allowCredentials = try c.descriptors(json.allowCredentials, .allow_credentials_id),
         .userVerification = try c.optionalString(json.userVerification),
         .hints = try c.strings(json.hints),
+        // Last: see credBlob there.
         .extensions = if (json.extensions) |e| try c.extensions(e) else null,
     };
+}
+
+/// For options with no `ArrayBuffer` member (credBlob, which
+/// tests/html/bugs808_credential_requests_test.zig has).
+fn noArrayBuffer(_: runtime.Context, _: []const u8) engine.Error!runtime.JSValue {
+    return error.OperationFailed;
 }
 
 test "creation options decode every Base64URLString, and name the one that does not" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: Converter = .{ .a = arena.allocator() };
+    var c: Converter = .{ .a = arena.allocator(), .realm = undefined, .newArrayBuffer = noArrayBuffer };
     const json: dictionaries.PublicKeyCredentialCreationOptionsJSON = .{
         .rp = .{ .base = .{ .name = DOMString.initInterned("Example Inc") }, .id = DOMString.initInterned("example.com") },
         .user = .{ .id = DOMString.initInterned("dGVzdA"), .name = DOMString.initInterned("t"), .displayName = DOMString.initInterned("T") },
@@ -229,7 +253,7 @@ test "creation options decode every Base64URLString, and name the one that does 
 test "the CTAP extension inputs' JSON forms reach the extension inputs (GH #475)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: Converter = .{ .a = arena.allocator() };
+    var c: Converter = .{ .a = arena.allocator(), .realm = undefined, .newArrayBuffer = noArrayBuffer };
     // webauthn/public-key-credential-creation-options-from-json.https.window.html
     // "parseCreationOptionsFromJSON() with extensions": the credProtect,
     // hmac-secret and minPinLength inputs come back as they were given.

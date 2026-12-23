@@ -10,4 +10,7 @@ pub const MLOperandDescriptor = struct {
     pub const webidl_dictionary = true;
     dataType: enums.MLOperandDataType,
     shape: []const runtime.JSValue,
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{"shape"};
 };
