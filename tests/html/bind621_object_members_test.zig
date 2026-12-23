@@ -55,6 +55,7 @@ const objects =
 /// One read or call each, and each is one count.
 const direct_members = [_][]const u8{
     "if (!signal.aborted) k++;",
+    "if (signal.throwIfAborted() === undefined) k++;",
     "if (kids.length === 3) k++;",
     "if (kids.item(0) === span) k++;",
     "if (kids.item(3) === null) k++;",
