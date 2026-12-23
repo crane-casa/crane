@@ -1662,17 +1662,30 @@ pub inline fn askIndexed(comptime how: std.builtin.CallModifier, comptime Define
     return @call(how, read, .{ stateOfDefiner(Definer, state), index });
 }
 
+/// Whether `read`, a direct member, answers with a text, or with null.
+pub fn givesText(comptime read: anytype) bool {
+    const Answer = @typeInfo(@TypeOf(read)).@"fn".return_type.?;
+    return (if (@typeInfo(Answer) == .error_union) @typeInfo(Answer).error_union.payload else Answer) == ?[]const u8;
+}
+
 /// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `Definer`'s direct
-/// member of the operation that is `Interface`'s indexed getter (`item`; `definerOf`): the item's own wrapper, or no such
+/// member of the operation that is `Interface`'s indexed getter (`item`; `definerOf`): the item's own wrapper or its text, or no such
 /// index. `list[i]` is the read `list.item(i)` is but for its null, so the one function answers both.
 pub inline fn answerIndexed(comptime Interface: type, comptime holder: Holder, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
     const isolate = layout.isolateOfProperty(info);
-    const list = holderState(Interface, holder, isolate, info, true) catch |why| switch (why) {
+    // A text is every world's; a wrapper is one world's.
+    const is_text = comptime givesText(read);
+    const list = holderState(Interface, holder, isolate, info, !is_text) catch |why| switch (why) {
         error.AskGeneric => return .ask_generic,
         // A kept object is the page's.
-        error.Elsewhere => return if (comptime holder == .kept) .ask_generic else world_members.indexed(Interface, Definer, read, index, info),
+        error.Elsewhere => return if (comptime holder == .kept or is_text) .ask_generic else world_members.indexed(Interface, Definer, read, index, info),
     };
     const item = (askIndexed(page_call, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
+    if (comptime is_text) {
+        binding_plumbing.returnPropertyText(isolate, info, item);
+        protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .answered;
+    }
     // A node, by its own slot; no other list's getter is a direct member's.
     comptime std.debug.assert(@TypeOf(item) == *const NodeBase);
     if (!layout.returnPropertyWrapper(info, &item.wrapper)) {

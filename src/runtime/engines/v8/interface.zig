@@ -3882,7 +3882,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 // [NotEnumerable] named getter).
                 if (special.named_properties_in_own_keys) namedPropertyEnumerator else null,
                 namedPropertyDefiner,
-                namedPropertyDescriptor,
+                if (descriptor_says_more) namedPropertyDescriptor else null,
                 if (masking_named_interceptor) .kOnlyInterceptStrings else .kNonMaskingAndOnlyInterceptStrings,
             );
             // Named properties and no indexed ones: an array index is a
@@ -3898,10 +3898,16 @@ pub fn V8Interface(comptime Interface: type) type {
                     forwardedIndexDeleter,
                     null,
                     forwardedIndexDefiner,
-                    forwardedIndexDescriptor,
+                    if (descriptor_says_more) forwardedIndexDescriptor else null,
                 );
             }
         }
+
+        /// Whether a visible named property's descriptor is another than the one V8 makes of what the query and the getter say
+        /// (15.7.112.43 src/objects/js-objects.cc JSReceiver::GetOwnPropertyDescriptor): it is, by its [[Writable]], where there is
+        /// no named setter, which the query may not say (`namedQuery`). A copy of a data set, its entries: V8 asks for the descriptor
+        /// of each name first, and made one of an object that was made for it.
+        const descriptor_says_more = !has_named_setter;
 
         fn createTemplateCore(isolate: *v8.Isolate) *v8.FunctionTemplate {
             @setEvalBranchQuota(20000);
@@ -5961,10 +5967,10 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Window, no @@iterator.
         const list_arrays_of: ?type = if (!has_indexed_getter or !exposes(Interface, "get_length") or is_global_interface or masking_named_interceptor)
             null
-        else if (direct_item_of) |Definer|
-            list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?))
+        else if (direct_item_of) |Definer| if (direct_members.givesText(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
+            list_arrays.Texts(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)))
         else
-            list_arrays.Items(Interface, is_held_view);
+            list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?)) else list_arrays.Items(Interface, is_held_view);
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
