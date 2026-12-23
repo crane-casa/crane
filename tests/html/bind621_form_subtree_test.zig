@@ -57,11 +57,23 @@ fn instructionsOf(page: Page, others: usize, source: []const u8) !u64 {
         \\// The first form of all may walk the page.
         \\forms.length === 60 && forms[0].nodeType === 1 && forms[0].elements.length === 3 ? 'ok' : 'no form'
     , .{ page, others, page.html() }));
-    try fixture.collect();
+    try collected(&fixture, "forms.concat(...radios, list).every((element) => made.contains(element))");
     var counter = try instruction_count.Counter.start();
     defer counter.deinit();
     try fixture.expectOk(source);
     return counter.read();
+}
+
+/// A collection, and then `look`, which gives the binding each element a count is about to be of, as an argument: that asks no form
+/// for a name, as a read of a member would.
+///
+/// ThreadSanitizer cannot see how V8's threads hand this one what they did in a collection, so it holds the binding's next look at an
+/// address of theirs for a race. It searches the other thread's trace for the place, and then says nothing, for the place is V8's
+/// (tools/test_launcher/tsan_suppressions.txt). It does so once for an address, and only where such a thread, not this one, did that
+/// part of the collection: 1.9 million instructions for each radio button, beside the 400,000 of the two calls that are counted.
+fn collected(fixture: *Fixture, comptime look: []const u8) !void {
+    try fixture.collect();
+    try fixture.expectOk(look ++ " ? 'ok' : 'not there'");
 }
 
 /// Each of the page's forms but the first and the sixth, which a control elsewhere may name.
@@ -113,7 +125,7 @@ fn leaving(count: usize) !u64 {
         \\document.open(); document.write('<!doctype html><table>' + ({s})().repeat({d}) + '</table>'); document.close();
         \\globalThis.going = [...document.querySelectorAll('tr')].slice(20, 60); going.length === 40 ? 'ok' : 'no rows'
     , .{ Page.rows.html(), count }));
-    try fixture.collect();
+    try collected(&fixture, "going.every((row) => document.contains(row))");
     var counter = try instruction_count.Counter.start();
     defer counter.deinit();
     try fixture.expectOk("for (const one of going) one.remove(); going[39].isConnected ? 'still there' : 'ok'");

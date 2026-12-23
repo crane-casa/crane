@@ -3038,7 +3038,7 @@ pub const Engine = struct {
                     @branchHint(.cold);
                     @panic("heap: a cached block left its cache's state (allocator-hardening design 3.3)");
                 }
-                if (builtin.is_test) self.cache_map_writes += 1;
+                if (builtin.is_test) _ = @atomicRmw(usize, &self.cache_map_writes, .Add, 1, .monotonic); // each partition has a lock of its own
             }
             b.blocksFreed(n);
             self.slotsFreed(p, b, index, lowest_slot, n, since);
@@ -3286,7 +3286,7 @@ pub const Engine = struct {
             // 00 to 11. Another agent may move a slot of its own in this word.
             const was = @atomicRmw(u64, &map[first / claim_slots], .Or, taken, .monotonic);
             invariant.assert(was & taken == 0, @src());
-            if (builtin.is_test) self.cache_map_writes += 1;
+            if (builtin.is_test) _ = @atomicRmw(usize, &self.cache_map_writes, .Add, 1, .monotonic); // each partition has a lock of its own
         }
         invariant.assert(n != 0, @src());
         e.hint = @intCast(end);
