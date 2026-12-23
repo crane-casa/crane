@@ -2128,6 +2128,11 @@ pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
 /// The members `isolate` asked an object for one at a time (tests, in the
 /// builds that count: none for a plain object, but the first of a small type).
 pub extern fn v8_Debug_DictionaryMemberGets(isolate: *Isolate) u64;
+/// The members `isolate` read where a plain object has them (tests, in the
+/// builds that count: every one that such an object gives, but for one beyond
+/// the first twelve, or a number that is no small integer on the way that
+/// makes handles).
+pub extern fn v8_Debug_DictionaryMembersInPlace(isolate: *Isolate) u64;
 /// The shapes of options objects `isolate` learned (tests: one for the objects
 /// made alike, between two collections).
 pub extern fn v8_Debug_DictionaryShapesLearned(isolate: *Isolate) u64;

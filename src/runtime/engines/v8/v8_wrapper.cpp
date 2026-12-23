@@ -57,6 +57,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <type_traits>
+#include <utility>
 #include <execinfo.h>  // For backtrace on macOS/Linux
 
 namespace v8::internal {
@@ -4205,16 +4206,17 @@ extern "C++" {
 template <typename V>
 class AddressTable {
  public:
-    V* find(const void* address) {
-        if (places_.empty()) return nullptr;
-        for (size_t at = first(address);; at = (at + 1) & (places_.size() - 1)) {
-            if (places_[at].address == address) return &places_[at].value;
-            if (!places_[at].address) return nullptr;
+    V8_INLINE V* find(const void* address) {
+        if (!places_) return nullptr;
+        for (size_t at = first(address);; at = (at + 1) & last_) {
+            Place& place = places_[at];
+            if (place.address == address) [[likely]] return &place.value;
+            if (!place.address) return nullptr;
         }
     }
 
     V* put(const void* address, V value) {
-        if ((used_ + 1) * 2 > places_.size()) grow();
+        if (!places_ || (used_ + 1) * 2 > last_ + 1) grow();
         return place(address, std::move(value));
     }
 
@@ -4226,12 +4228,12 @@ class AddressTable {
 
     size_t first(const void* address) const {
         const uint64_t bits = reinterpret_cast<uintptr_t>(address);
-        return static_cast<size_t>((bits * 0x9E3779B97F4A7C15u) >> 32) & (places_.size() - 1);
+        return static_cast<size_t>((bits * 0x9E3779B97F4A7C15u) >> 32) & last_;
     }
 
     V* place(const void* address, V value) {
         size_t at = first(address);
-        while (places_[at].address) at = (at + 1) & (places_.size() - 1);
+        while (places_[at].address) at = (at + 1) & last_;
         places_[at].address = address;
         places_[at].value = std::move(value);
         used_++;
@@ -4239,18 +4241,32 @@ class AddressTable {
     }
 
     void grow() {
-        std::vector<Place> old(places_.empty() ? 32 : places_.size() * 2);
-        old.swap(places_);
+        const size_t had = places_ ? last_ + 1 : 0;
+        const size_t has = had == 0 ? 32 : had * 2;
+        std::unique_ptr<Place[]> old = std::exchange(places_, std::make_unique<Place[]>(has));
+        last_ = has - 1;
         used_ = 0;
-        for (Place& kept : old) {
-            if (kept.address) place(kept.address, std::move(kept.value));
+        for (size_t at = 0; at < had; at++) {
+            if (old[at].address) place(old[at].address, std::move(old[at].value));
         }
     }
 
-    std::vector<Place> places_;
+    /// The places, a power of two of them, and the index of the last one.
+    std::unique_ptr<Place[]> places_;
+    size_t last_ = 0;
     size_t used_ = 0;
 };
 }  // extern "C++"
+
+/// Where a data property of a plain object lies (`fieldOf`): the word of the
+/// object that it is, or of the object's property array; 0 for one that V8 is to
+/// be asked for by its name.
+struct FieldPlace {
+    static constexpr uint16_t kInObject = 1u << 15;
+    uint16_t place = 0;
+
+    explicit operator bool() const { return place != 0; }
+};
 
 /// What the objects of one V8 map give of a dictionary type's members ("WHAT AN
 /// OPTIONS OBJECT GIVES"), known until the next collection, which may free a
@@ -4268,6 +4284,9 @@ struct DictionaryShape {
     /// this one, compressed too; 0 for objects with none.
     uint32_t prototype = 0;
     uint32_t prototype_map = 0;
+    /// Where the first of the members lie that `data` has a bit for, in order.
+    static constexpr int kPlaces = 12;
+    FieldPlace places[kPlaces];
 };
 
 /// What an isolate keeps for a dictionary type it converts, from the type's
@@ -4301,8 +4320,16 @@ class DictionaryTypes {
  public:
     /// `dictionary`'s record, or null when its first conversion could not make
     /// the keys (an exception is pending).
-    DictionaryType* of(Isolate* isolate, const Dictionary* dictionary) {
-        if (const auto* kept = table_.find(dictionary)) return kept->get();
+    V8_INLINE DictionaryType* of(Isolate* isolate, const Dictionary* dictionary) {
+        const auto* kept = table_.find(dictionary);
+        return kept ? kept->get() : make(isolate, dictionary);
+    }
+
+    /// The keys made so far.
+    uint64_t keysMade() const { return keys_made_; }
+
+ private:
+    V8_NOINLINE DictionaryType* make(Isolate* isolate, const Dictionary* dictionary) {
         auto type = std::make_unique<DictionaryType>();
         type->keys = std::make_unique<Eternal<String>[]>(static_cast<size_t>(dictionary->count));
         for (int i = 0; i < dictionary->count; i++) {
@@ -4316,10 +4343,6 @@ class DictionaryTypes {
         return table_.put(dictionary, std::move(type))->get();
     }
 
-    /// The keys made so far.
-    uint64_t keysMade() const { return keys_made_; }
-
- private:
     AddressTable<std::unique_ptr<DictionaryType>> table_;
     uint64_t keys_made_ = 0;
 };
@@ -5873,6 +5896,9 @@ struct IsolateData {
     /// The members it asked an object for one at a time, each a Get of V8's
     /// (v8_Debug_DictionaryMemberGets, for tests; COUNT_FOR_TESTS).
     uint64_t dictionary_member_gets = 0;
+    /// The members it read where the object has them, with no question of V8's
+    /// (fieldOf; v8_Debug_DictionaryMembersInPlace, for tests; COUNT_FOR_TESTS).
+    uint64_t dictionary_members_in_place = 0;
     /// The template of each function the binding has installed on a realm's
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
@@ -13971,9 +13997,59 @@ V8_INLINE static internal::Address mapOf(internal::Address object) {
     return internal::Internals::ReadTaggedPointerField(object, internal::Internals::kHeapObjectMapOffset);
 }
 
-/// Whether MapFacts reads this V8's maps, asked once an isolate of three objects
-/// whose facts are known: one with nothing, one with three properties, and one
-/// that V8 makes with a dictionary.
+/// Where an object keeps a property of its own, as its map says it: of each
+/// property the map's descriptors have the name, a small integer that says of
+/// what kind it is and where, and what this is no question of. (15.7.112.43
+/// src/objects/map.h Map: instance_descriptors_ is the third field after
+/// bit_field3; src/objects/descriptor-array.h DescriptorArray: two counts, the
+/// flags and a cache come before the first; src/objects/property-details.h
+/// PropertyDetails, "Bit fields for fast objects": KindField, bit 0, is clear for
+/// data, LocationField, bit 5, for a field of the object; OffsetInWordsField,
+/// bits 19 to 29, counts from the start of the object, or of its property array
+/// where InObjectField, bit 30, is clear.) A map that says so says it for good:
+/// what V8 changes in one in place is what it knows of the values. What it reads
+/// this way it has to have proved first (`readsMapFacts`).
+static_assert(internal::kApiTaggedSize == 4, "a field is a word of four bytes: V8 with compressed pointers");
+static constexpr int kMapDescriptorsOffset = internal::Internals::kMapInstanceTypeOffset + 8 + 2 * internal::kApiTaggedSize;
+static constexpr int kFirstDescriptorOffset = 2 * internal::kApiTaggedSize + 8;
+static constexpr int kDescriptorSize = 3 * internal::kApiTaggedSize;
+/// JSReceiver's properties_or_hash_: the field after the map.
+static constexpr int kPropertyArrayOffset = internal::kApiTaggedSize;
+
+/// Where the objects of `map` keep their data property of the internalized name
+/// whose compressed address is `name`; none when that is no field of theirs.
+static FieldPlace placeOf(internal::Address map, uint32_t name) {
+    const internal::Address descriptors = internal::Internals::ReadTaggedPointerField(map, kMapDescriptorsOffset);
+    const int own = static_cast<int>(MapFacts::of(map).ownNames());
+    for (int at = kFirstDescriptorOffset; at < kFirstDescriptorOffset + own * kDescriptorSize; at += kDescriptorSize) {
+        if (internal::Internals::ReadRawField<uint32_t>(descriptors, at) != name) continue;
+        const uint32_t details = internal::Internals::ReadRawField<uint32_t>(descriptors, at + internal::kApiTaggedSize) >> 1;
+        if ((details & (1u << 0 | 1u << 5)) != 0) return {};
+        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
+        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
+    }
+    return {};
+}
+
+/// The value of `object`'s property at `place`, as its field has it: a number
+/// that is no small integer is the object's own box of it, which V8 writes the
+/// next one into.
+V8_INLINE static internal::Address fieldOf(internal::Address object, FieldPlace place) {
+    const internal::Address from = place.place & FieldPlace::kInObject ? object : internal::Internals::ReadTaggedPointerField(object, kPropertyArrayOffset);
+    return internal::Internals::ReadTaggedPointerField(from, (place.place & ~FieldPlace::kInObject) * internal::kApiTaggedSize);
+}
+
+/// What the word `value` is, for a question that neither runs nor allocates
+/// anything: a Local is the address of such a word, and this one is no handle.
+V8_INLINE static Local<Value> lookAt(const internal::Address* value) {
+    static_assert(sizeof(Local<Value>) == sizeof(value), "a Local is the address of a handle");
+    return *reinterpret_cast<const Local<Value>*>(&value);
+}
+
+/// Whether MapFacts, placeOf and fieldOf read this V8's maps and objects, asked
+/// once an isolate of objects whose facts are known: one with nothing, one with
+/// three properties, one that V8 makes with a dictionary, and one with more
+/// properties than it has room for.
 static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
     using Answer = IsolateData::MapFacts;
     if (record->map_facts != Answer::kNotAsked) [[likely]] return record->map_facts == Answer::kRead;
@@ -13985,13 +14061,28 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
         if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized).ToLocal(&key) || !three->CreateDataProperty(context, key, key).FromMaybe(false)) return false;
     }
     const MapFacts dictionary = factsOf(Object::New(isolate, Null(isolate), nullptr, nullptr, 0));
-    const bool right = none.ownNames() == 0 && !none.inDictionary() && factsOf(three).ownNames() == 3 &&
-                       !factsOf(three).inDictionary() && dictionary.inDictionary();
+    Local<Object> many = Object::New(isolate);
+    Local<String> names[12];
+    for (Local<String>& name : names) {
+        const char text[] = {'n', static_cast<char>('a' + (&name - names)), 0};
+        if (!String::NewFromUtf8(isolate, text, NewStringType::kInternalized).ToLocal(&name) || !many->CreateDataProperty(context, name, name).FromMaybe(false)) return false;
+    }
+    bool right = none.ownNames() == 0 && !none.inDictionary() && factsOf(three).ownNames() == 3 &&
+                 !factsOf(three).inDictionary() && dictionary.inDictionary();
+    int inside = 0;
+    int outside = 0;
+    if (right && factsOf(many).ownNames() == 12 && !factsOf(many).inDictionary()) {
+        for (Local<String> name : names) {
+            const FieldPlace place = placeOf(mapOf(taggedAddress(many)), static_cast<uint32_t>(taggedAddress(name)));
+            if (place && fieldOf(taggedAddress(many), place) == taggedAddress(name)) (place.place & FieldPlace::kInObject ? inside : outside)++;
+        }
+    }
+    right = right && inside > 0 && outside > 0 && inside + outside == 12;
     record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
     // Elsewhere, an object is asked member by member, which is right too.
 #if CRANE_FOR_TESTS
     if (!right) {
-        fprintf(stderr, "v8_wrapper: a map's facts are not where MapFacts reads them\n");
+        fprintf(stderr, "v8_wrapper: a map's facts, or a property, are not where MapFacts and placeOf read them (%d in the object, %d beside it)\n", inside, outside);
         abort();
     }
 #endif
@@ -14076,6 +14167,12 @@ static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> contex
         shape.prototype = as_field(taggedAddress(prototype));
         shape.prototype_map = as_field(mapOf(taggedAddress(prototype)));
     }
+    uint64_t left = data;
+    for (FieldPlace& place : shape.places) {
+        if (left == 0) break;
+        place = placeOf(mapOf(taggedAddress(object)), as_field(taggedAddress(type->keys[static_cast<size_t>(__builtin_ctzll(left))].Get(isolate))));
+        left &= left - 1;
+    }
     record->dictionary_shapes_learned++;
     return &shape;
 }
@@ -14107,7 +14204,15 @@ static void auditShape(Isolate* isolate, Local<Context> context, const Dictionar
         // The agent is ending.
         if (has.IsNothing() || own.IsNothing() || accessor.IsNothing()) return;
         const bool given = (shape.data | shape.accessors) & bit;
-        if (has.FromJust() == given && own.FromJust() == given && accessor.FromJust() == static_cast<bool>(shape.accessors & bit)) continue;
+        if (has.FromJust() == given && own.FromJust() == given && accessor.FromJust() == static_cast<bool>(shape.accessors & bit)) {
+            const int nth = __builtin_popcountll(shape.data & (bit - 1));
+            Local<Value> value;
+            if (!(shape.data & bit) || nth >= DictionaryShape::kPlaces || !shape.places[nth]) continue;
+            if (!object->Get(context, key).ToLocal(&value)) return;
+            const internal::Address field = fieldOf(taggedAddress(object), shape.places[nth]);
+            Local<Value> there = lookAt(&field);
+            if (value->IsNumber() ? there->IsNumber() && value->SameValue(there) : taggedAddress(value) == field) continue;
+        }
         fprintf(stderr, "v8_wrapper: an options object's shape says otherwise than the object of its member %s\n", dictionary->members[i].name);
         abort();
     }
@@ -14126,9 +14231,12 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
     static_assert(kMemberUndefined == 0);
     memset(static_cast<void*>(reads + first), 0, static_cast<size_t>(dictionary->count - first) * sizeof(MemberRead));
     const uint64_t from = ~uint64_t{0} << first;
-    // A Get may collect: `shape` is not read past here.
+    // A Get may collect: what is taken from `shape` here is not read there again.
     const uint64_t accessors = shape.accessors;
-    uint64_t given = (shape.data | accessors) & from;
+    const uint64_t data = shape.data;
+    FieldPlace places[DictionaryShape::kPlaces];
+    std::copy(std::begin(shape.places), std::end(shape.places), places);
+    uint64_t given = (data | accessors) & from;
     // A required member that is not there fails when its turn comes.
     const uint64_t missing = type.required & from & ~given;
     bool one_may_fail = false;
@@ -14139,8 +14247,15 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
         Taken taken = Taken::kNotRead;
         if (!(accessors & bit)) {
             Local<Value> got;
-            // A data property: only an agent that is ending has no answer.
-            if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+            const int nth = __builtin_popcountll(data & (bit - 1));
+            const FieldPlace place = nth < DictionaryShape::kPlaces ? places[nth] : FieldPlace{};
+            const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
+            // The box of a number is the object's: V8 gives a copy of it.
+            if (place && !(internal::Internals::HasHeapObjectTag(field) && lookAt(&field)->IsNumber())) {
+                got = Local<Value>::New(isolate, lookAt(&field));
+                COUNT_FOR_TESTS(isolateData(isolate)->dictionary_members_in_place, 1);
+            } else if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+                // A data property: only an agent that is ending has no answer.
                 reads[i].state = kMemberThrew;
                 return i + 1;
             }
@@ -14219,8 +14334,9 @@ int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* in
 /// conversion is certain and runs nothing - a boolean's, a number's of a primitive,
 /// an `any`'s - or is the caller's, who converts it or asks again another way: an
 /// enumeration's, an interface's. False, and nobody can tell that anything was
-/// asked, otherwise. No handle is made: a value that is no plain data is lent from
-/// the call's own HandleScope, its place there in `reads`.
+/// asked, otherwise. No handle that anybody has to let go of is made: a value that
+/// is no plain data is lent from the call's own HandleScope, its place there in
+/// `reads`.
 bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, MemberRead* reads) {
     static_assert(kMemberUndefined == 0);
     memset(static_cast<void*>(reads), 0, static_cast<size_t>(dictionary->count) * sizeof(MemberRead));
@@ -14237,12 +14353,20 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
 #if CRANE_FOR_TESTS
     auditShape(isolate, context, *type, *shape, object, dictionary);
 #endif
-    for (uint64_t given = shape->data; given != 0; given &= given - 1) {
+    int nth = 0;
+    for (uint64_t given = shape->data; given != 0; given &= given - 1, nth++) {
         const int i = __builtin_ctzll(given);
         const DictionaryMember& member = dictionary->members[i];
         MemberRead& read = reads[i];
         Local<Value> got;
-        if (!object->Get(context, type->keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) return false;
+        const FieldPlace place = nth < DictionaryShape::kPlaces ? shape->places[nth] : FieldPlace{};
+        const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
+        if (place) [[likely]] {
+            got = lookAt(&field);
+            COUNT_FOR_TESTS(record->dictionary_members_in_place, 1);
+        } else if (!object->Get(context, type->keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+            return false;
+        }
         if (got->IsUndefined()) {
             if (member.required) return false;
         } else if (got->IsNull()) {
@@ -14260,7 +14384,7 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
             read.number = got.As<Number>()->Value();
             read.state = kMemberNumber;
         } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
-            read.lent = reinterpret_cast<uintptr_t>(*got);
+            read.lent = reinterpret_cast<uintptr_t>(*(place ? Local<Value>::New(isolate, got) : got));
             read.state = kMemberLent;
         } else {
             return false;
@@ -14279,6 +14403,12 @@ uint64_t v8_Debug_DictionaryReads(Isolate* isolate) {
 uint64_t v8_Debug_DictionaryMemberGets(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->dictionary_member_gets : 0;
+}
+
+/// The members read where their objects have them (IsolateData.dictionary_members_in_place).
+uint64_t v8_Debug_DictionaryMembersInPlace(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_members_in_place : 0;
 }
 
 /// The shapes of options objects this isolate learned (GitHub #843).
