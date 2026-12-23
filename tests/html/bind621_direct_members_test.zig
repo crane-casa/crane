@@ -180,8 +180,8 @@ test "a result with no wrapper yet is given one by the same call, and is read fr
 test "every direct member's answer is the tree's, for every kind of node" {
     var fixture = try Fixture.start();
     defer fixture.stop();
-    // The oracle is `childNodes` (a live list with an index of its own),
-    // `getRootNode` and `compareDocumentPosition`: none is a direct member.
+    // The oracle is `childNodes` (a live list with an index of its own) and
+    // `getRootNode` with an argument, which is no direct member's.
     try fixture.expectOk(
         \\const bad = [];
         \\const kinds = [[Element, 1], [Attr, 2], [CDATASection, 4], [Text, 3], [ProcessingInstruction, 7], [Comment, 8], [Document, 9], [DocumentType, 10], [DocumentFragment, 11]];
@@ -199,6 +199,8 @@ test "every direct member's answer is the tree's, for every kind of node" {
         \\const owners = new Map([[doc, doc], [xml, xml], [fragment, doc], [shadow, doc], [detached, doc], [template.content, template.content.firstChild.getRootNode().firstChild.ownerDocument]]);
         \\const same = (what, got, want) => { if (got !== want) bad.push(what + ': ' + String(got) + ' for ' + String(want)); };
         \\const element = (n) => n.nodeType === 1;
+        \\const parents = new Map();
+        \\const isIn = (n, above) => { for (let at = n; at; at = parents.get(at)) if (at === above) return true; return false; };
         \\let seen = 0;
         \\for (const root of [doc, xml, fragment, shadow, detached, template.content]) {
         \\  const all = [root];
@@ -206,6 +208,7 @@ test "every direct member's answer is the tree's, for every kind of node" {
         \\    seen++;
         \\    const children = [...parent.childNodes];
         \\    all.push(...children);
+        \\    for (const child of children) parents.set(child, parent);
         \\    const name = parent.nodeName;
         \\    same(name + ' nodeType', parent.nodeType, kinds.find(([type]) => parent instanceof type)[1]);
         \\    same(name + ' firstChild', parent.firstChild, children[0] ?? null);
@@ -236,7 +239,7 @@ test "every direct member's answer is the tree's, for every kind of node" {
         \\  same(root.nodeName + ' nextSibling', root.nextSibling, null);
         \\  for (const a of all) for (const b of all) {
         \\    same(a.nodeName + ' isSameNode ' + b.nodeName, a.isSameNode(b), a === b);
-        \\    same(a.nodeName + ' contains ' + b.nodeName, a.contains(b), a === b || (a.compareDocumentPosition(b) & 16) !== 0);
+        \\    same(a.nodeName + ' contains ' + b.nodeName, a.contains(b), isIn(b, a));
         \\  }
         \\}
         \\// A tree's nodes are not in another's; a shadow tree's root is not its host's.

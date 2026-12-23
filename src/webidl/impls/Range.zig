@@ -421,20 +421,6 @@ const DomTree = struct {
     }
 };
 
-/// `DomTree` over the tree's own nodes, for the comparisons (`positionOf`).
-const Links = struct {
-    pub const Node = *const NodeBase;
-    pub fn parent(node: Node) ?Node {
-        return node.parent_node;
-    }
-    pub fn previous(node: Node) ?Node {
-        return node.previousSibling();
-    }
-    pub fn next(node: Node) ?Node {
-        return node.next_sibling;
-    }
-};
-
 /// Helper: Get the index of a child node within its parent
 fn getChildIndex(parent: *runtime.Instance, child: *runtime.Instance) ?u32 {
     const node = baseOf(child);
@@ -452,7 +438,7 @@ fn getRoot(node: *runtime.Instance) *runtime.Instance {
 /// DOM 5.2: the position of the boundary point (node, offset) relative to
 /// (other, other_offset); null when the nodes have different roots.
 fn positionOf(node: *runtime.Instance, offset: u32, other: *runtime.Instance, other_offset: u32) ?boundary_points.Position {
-    return boundary_points.positionInTree(Links, baseOf(node), offset, baseOf(other), other_offset);
+    return boundary_points.positionInTree(boundary_points.Links, baseOf(node), offset, baseOf(other), other_offset);
 }
 
 /// DOM §5.3 - Range.setStart(node, offset)
@@ -561,7 +547,7 @@ fn moveBoundary(comptime which: Boundary, state: *State, node: *NodeBase, offset
     const point: Point = .{ .node = node, .offset = offset };
     const other = if (which == .start) end else start;
     const both = both: {
-        const position = boundary_points.positionInTree(Links, node, offset, other.node, other.offset) orelse break :both true;
+        const position = boundary_points.positionInTree(boundary_points.Links, node, offset, other.node, other.offset) orelse break :both true;
         break :both position == (if (which == .start) .after else .before);
     };
     return place(internal, if (which == .start or both) point else start, if (which == .end or both) point else end);

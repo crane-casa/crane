@@ -167,6 +167,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "hasChildNodes" },
     .{ .definer = "Node", .member = "isSameNode" },
     .{ .definer = "Node", .member = "contains" },
+    .{ .definer = "Node", .member = "compareDocumentPosition" },
     .{ .definer = "Node", .member = "nodeValue" },
     .{ .definer = "Node", .member = "nodeValue", .setter = true },
     .{ .definer = "Node", .member = "textContent" },
@@ -424,7 +425,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -507,7 +508,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     } else if (op.arguments.len > 2 and !changesListeners(op)) return "it takes more than two arguments";
     if (listOfTexts(op.idlType)) return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string, a list of strings, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, a node, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: the
