@@ -130,7 +130,7 @@ fn frames() !void {
     try p.expect("both()", "0 150 0 728");
     try p.press("ArrowUp", .{});
     try p.expect("both()", "0 110 0 728");
-    try p.page.run("x.contentWindow.scrollTo(0, 150); inner = x.contentDocument.documentElement; inner.style.overscrollBehavior = 'contain'");
+    try p.page.run("x.contentWindow.scrollTo(0, 150); globalThis.root = x.contentDocument.documentElement; root.style.overscrollBehavior = 'contain'");
     try p.press("ArrowDown", .{});
     try p.expect("both()", "0 150 0 728");
     // Seven eighths of a low one.
@@ -138,10 +138,10 @@ fn frames() !void {
     try p.press("PageDown", .{});
     try p.expect("both()", "0 175 0 728");
     // What only a script may scroll, and one whose pages go to the side.
-    try p.page.run("inner.style.overflow = 'hidden'");
+    try p.page.run("root.style.overflow = 'hidden'");
     try p.press("PageUp", .{});
     try p.expect("both()", "0 175 0 728");
-    try p.page.run("inner.style.overflow = ''; x.contentWindow.scrollTo(0, 0); inner.style.writingMode = 'vertical-lr'");
+    try p.page.run("root.style.overflow = ''; x.contentWindow.scrollTo(0, 0); root.style.writingMode = 'vertical-lr'");
     try p.press("PageDown", .{});
     try p.expect("both()", "200 0 0 728");
 }
