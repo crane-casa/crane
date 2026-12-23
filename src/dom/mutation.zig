@@ -1391,7 +1391,7 @@ fn insertWithBuffer(
         }
 
         // Step 7.2-3: Insert node into parent's children, before child or after the last child.
-        linkInserted(n, parent_node, child, &around);
+        linkInserted(n, parent_node, child, &around, null);
         linked += 1;
         // A node is connected if its shadow-including root is a Document:
         // the parent is a Document, or its flag says so - exact in shadow
@@ -1450,7 +1450,8 @@ fn insertWithBuffer(
 
 /// "Insert" steps 7.2 and 7.3 for `node`, a root: it is `parent`'s child, before `child` or, for
 /// null, after the last one. The links are the children (NodeBase.children), so this cannot fail.
-inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around) void {
+/// `styles`: `parent`'s, where several children come in one change (`stylesOf`).
+inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around, styles: ?*const style_engine.ChildList) void {
     parent.linkChildBefore(node, child);
     // The parent write, and the holds it moves (refcount, step 3) - its
     // remover's hold ends here; a wrapped root joins its new tree's
@@ -1459,8 +1460,17 @@ inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, ar
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
     // was ever read.
-    if (around.seen.styles_read) style_engine.childListChanged(parent, node, node.previousSibling(), node.next_sibling, true);
+    if (styles) |list| {
+        list.changed(node, node.previousSibling(), node.next_sibling, true);
+    } else if (around.seen.styles_read) style_engine.childListChanged(parent, node, node.previousSibling(), node.next_sibling, true);
     joinedTree(node, parent);
+}
+
+/// What `parent` has to say of its styles when several of its children come or go in one change, asked once; null in a
+/// document whose styles were never read. Asked again when `around` is.
+fn stylesOf(parent: *NodeBase, around: *const Around) ?style_engine.ChildList {
+    if (!around.seen.styles_read) return null;
+    return .of(parent, around.document orelse return null);
 }
 
 /// DOM §4.2.5 - Append
@@ -1970,7 +1980,7 @@ fn removeHeldMoving(
 
     // Step 7: Remove node from its parent's children, with the remover's
     // hold (removeHeld).
-    unlinkRemoved(removed, parent_node, &around, .remover);
+    unlinkRemoved(removed, parent_node, &around, null, .remover);
     errdefer refcount.endRemovalHold(removed);
 
     // Step 11: "Let isParentConnected be parent's connected" - read before
@@ -2018,8 +2028,8 @@ fn removeHeldMoving(
 }
 
 /// "Remove" step 7 for `node`, `parent`'s child: unlink it (the links are the children,
-/// NodeBase.children). `hold`: whether a remover holds it from here on (refcount.unlinkChildHeld).
-inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Around, comptime hold: refcount.UnlinkHold) void {
+/// NodeBase.children). `hold`: whether a remover holds it from here on (refcount.unlinkChildHeld). `styles`: as `linkInserted`.
+inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Around, styles: ?*const style_engine.ChildList, comptime hold: refcount.UnlinkHold) void {
     // Its siblings, as steps 5 and 6 read them.
     const previous = node.previousSibling();
     const next = node.next_sibling;
@@ -2030,7 +2040,9 @@ inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Aroun
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), with the siblings the node
     // had: for a document whose style was ever read.
-    if (around.seen.styles_read) style_engine.childListChanged(parent, node, previous, next, false);
+    if (styles) |list| {
+        list.changed(node, previous, next, false);
+    } else if (around.seen.styles_read) style_engine.childListChanged(parent, node, previous, next, false);
     leftTree(node, parent);
 }
 
@@ -2135,7 +2147,7 @@ const Coming = struct {
         const parent = self.parent;
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
         if (self.old_document) |old| adoptPlainTree(node, old, around);
-        linkInserted(node, parent, self.child, around);
+        linkInserted(node, parent, self.child, around, null);
         if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected);
         // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
         if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, around);
@@ -2207,13 +2219,14 @@ const Going = struct {
         if (self.own == .telling or (dead and self.own != .none)) return error.AskGeneric;
     }
 
-    inline fn do(self: *const Going, around: *const Around) void {
+    /// `styles`: `parent`'s, where several of its children go in one change (`stylesOf`).
+    inline fn do(self: *const Going, around: *const Around, styles: ?*const style_engine.ChildList) void {
         const node = self.node;
         const parent = self.parent;
         // CDP's DOM agents, while node still has its parent, as "remove" tells them.
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, node, .out) else runLiveRangePreRemoveSteps(node);
-        unlinkRemoved(node, parent, around, .none);
+        unlinkRemoved(node, parent, around, styles, .none);
         if (self.leaf) leafLeaves(node, parent, self.attributes) else subtreeLeaves(node, parent);
         // Steps 8 to 10, which signal slots.
         if (around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
@@ -2401,11 +2414,20 @@ noinline fn severalDirectly(given: *const CallNodes, parent: *NodeBase, referenc
 /// The most children that go from their parents in one direct call.
 const most_going = 8;
 
-/// `severalDirectly` where one of the nodes has a parent, or an old child goes, with the nodes' own questions asked.
-noinline fn severalMoving(given: *const CallNodes, parent: *NodeBase, reference: Reference, old: Old, children: node_steps.Telling, listed: *Listed, given_around: Around) error{AskGeneric}!void {
+/// `severalDirectly` where one of the nodes has a parent, or an old child goes, with the nodes' own questions asked. This
+/// function declares the list of those that go and nothing else, unfilled: ReleaseSafe's 0xAA fill would write all of it for
+/// one that goes (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer").
+/// severalMovingWith, which uses it, keeps every check, and reads the part it has just written.
+noinline fn severalMoving(given: *const CallNodes, parent: *NodeBase, reference: Reference, old: Old, children: node_steps.Telling, listed: *Listed, around: Around) error{AskGeneric}!void {
+    @setRuntimeSafety(false);
+    var buffer: [most_going]Going = undefined;
+    return severalMovingWith(&buffer, given, parent, reference, old, children, listed, around);
+}
+
+fn severalMovingWith(buffer: *[most_going]Going, given: *const CallNodes, parent: *NodeBase, reference: Reference, old: Old, children: node_steps.Telling, listed: *Listed, given_around: Around) error{AskGeneric}!void {
     var around = given_around;
     const nodes = given.given();
-    var going: Leaving = .{};
+    var going: Leaving = .{ .nodes = buffer };
     var apart = false;
     for (nodes) |argument| {
         const node = argument orelse continue;
@@ -2448,7 +2470,7 @@ noinline fn severalMoving(given: *const CallNodes, parent: *NodeBase, reference:
 
 /// The children that go in one direct call, in order.
 const Leaving = struct {
-    nodes: [most_going]Going = undefined,
+    nodes: *[most_going]Going,
     count: usize = 0,
     /// The parent asked last, and what its children changed steps are.
     from: ?*NodeBase = null,
@@ -2472,17 +2494,28 @@ const Leaving = struct {
     /// does for several changes, the last of them makes it.
     fn do(self: *Leaving, parent: *NodeBase, more_come: bool, around: *Around) void {
         const one_run = node_steps.oneChildrenRunDoes(parent);
+        var styles: ?style_engine.ChildList = if (self.count > 1) stylesOf(parent, around) else null;
         for (self.nodes[0..self.count], 1..) |*each, at| {
             each.another_comes = one_run and each.parent == parent and (more_come or at != self.count);
-            each.do(around);
+            each.do(around, if (each.parent != parent) null else if (styles) |*list| list else null);
             // As in `exchange`: a quiet step may have given the document a fact.
-            if (each.own == .quiet or (each.children == .quiet and !each.another_comes)) around.* = .of(parent);
+            if (each.own == .quiet or (each.children == .quiet and !each.another_comes)) {
+                around.* = .of(parent);
+                if (styles != null) styles = stylesOf(parent, around);
+            }
         }
     }
 };
 
-/// "Replace all" with nothing within `parent`, which has several children: a few.
+/// "Replace all" with nothing within `parent`, which has several children: a few. The list of them is unfilled, as
+/// `severalMoving`'s is, by the approval cited there.
 noinline fn clearDirectly(parent: *NodeBase) error{AskGeneric}!void {
+    @setRuntimeSafety(false);
+    var buffer: [most_going]Going = undefined;
+    return clearWith(&buffer, parent);
+}
+
+fn clearWith(buffer: *[most_going]Going, parent: *NodeBase) error{AskGeneric}!void {
     // A long list costs its no a few steps along its links.
     var count: usize = 0;
     var at = parent.firstChild();
@@ -2491,7 +2524,7 @@ noinline fn clearDirectly(parent: *NodeBase) error{AskGeneric}!void {
         count += 1;
     }
     var around: Around = .of(parent);
-    var going: Leaving = .{};
+    var going: Leaving = .{ .nodes = buffer };
     try going.askParentOf(parent, &around);
     at = parent.firstChild();
     while (at) |child| : (at = child.next_sibling) try going.ask(child, &around);
@@ -2537,15 +2570,17 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
     if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, nodes.len);
     // Step 7.
     var acted = false;
+    var styles: ?style_engine.ChildList = if (nodes.len > 1) stylesOf(parent, &around) else null;
     for (nodes) |node| {
         if (from) |old_document| adoptPlainTree(node, old_document, &around);
-        linkInserted(node, parent, child, &around);
+        linkInserted(node, parent, child, &around, if (styles) |*list| list else null);
         subtreeJoins(node, parent, connected);
         if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, &around);
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
         if (own == .quiet and runInsertionStepsOf(node, &around)) {
             acted = true;
             around = .of(parent);
+            if (styles != null) styles = stylesOf(parent, &around);
         } else if (node_steps.auditingNow()) auditInserted(node, parent, .quiet, &around);
     }
     // Step 9.
@@ -2567,7 +2602,7 @@ pub fn removeDirectly(node: *NodeBase, parent: *NodeBase) error{AskGeneric}!void
     const children = askParent(parent, .removal, &around) catch return error.AskGeneric;
     var going: Going = undefined;
     try going.ask(node, parent, children, &around);
-    going.do(&around);
+    going.do(&around, null);
 }
 
 /// "Replace" `child`, `parent`'s, with `node`, where nobody is told: "remove" and "insert", as the algorithm has them, with
@@ -2607,7 +2642,7 @@ fn exchange(from: *NodeBase, old: ?*NodeBase, parent: *NodeBase, new: ?*NodeBase
             runLiveRangeInsertSteps(parent, reference.?, 1);
             coming.ranges = .elsewhere;
         }
-        going.do(&around);
+        going.do(&around, null);
         // A quiet step may have given the document a fact, for the steps that are left to be asked again of. It ran no
         // script, so no observer, range, iterator or shadow tree is among them.
         if (going.own == .quiet or (going.children == .quiet and !going.another_comes)) around = .of(parent);
@@ -2668,7 +2703,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
     // Step 4.1. The remover's hold keeps each until its link ends it.
     for (nodes) |node| {
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
-        unlinkRemoved(node, fragment, &within, .remover);
+        unlinkRemoved(node, fragment, &within, null, .remover);
         if (left == .quiet) runQuietSteps(fragment, .removed, &within);
         if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &within);
     }
@@ -3443,6 +3478,9 @@ fn insertionSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around)
         if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "an insertion's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
         return;
     }
+    // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
+    // component somewhere.
+    if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
     shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
@@ -3454,6 +3492,9 @@ fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) 
         if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "a removal's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
         return;
     }
+    // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
+    // component somewhere.
+    if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
     shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
