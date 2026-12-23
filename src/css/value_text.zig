@@ -179,6 +179,10 @@ test "a value's text looked at once: what is plain, and what it holds" {
         // The tokenizer's.
         .{ "", null },
         .{ "\ninherit", null },
+        .{ " \ninherit", null },
+        .{ "\t\r\ninherit ", null },
+        .{ "  inherit red", .{} },
+        .{ "  ", .{} },
         .{ "url(a.png)", null },
         .{ "a(b", null },
         .{ "a b)", null },
@@ -194,6 +198,24 @@ test "a value's text looked at once: what is plain, and what it holds" {
     }) |row| {
         errdefer std.debug.print("{s}\n", .{row[0]});
         try testing.expectEqualDeep(row[1], Plain.of(row[0]));
+    }
+}
+
+test "a CSS-wide keyword is one with a space and a newline before it (GitHub #978)" {
+    const properties = @import("properties.zig");
+    var out: std.ArrayList(properties.Assignment) = .empty;
+    defer out.deinit(testing.allocator);
+    for ([_][]const u8{ "inherit", "\ninherit", " \ninherit", "\t\r\ninherit\n", " \x0c UNSET " }) |text| {
+        errdefer std.debug.print("{f}\n", .{std.json.fmt(text, .{})});
+        for ([_]struct { properties.Property, usize }{ .{ .{ .longhand = .color }, 1 }, .{ .{ .shorthand = .margin }, 4 } }) |case| {
+            defer {
+                for (out.items) |assignment| assignment.value.release();
+                out.clearRetainingCapacity();
+            }
+            try testing.expect(try properties.parseDeclaration(.{ .allocator = testing.allocator }, case[0], text, &out));
+            try testing.expectEqual(case[1], out.items.len);
+            for (out.items) |assignment| try testing.expect(assignment.value == .css_wide);
+        }
     }
 }
 
