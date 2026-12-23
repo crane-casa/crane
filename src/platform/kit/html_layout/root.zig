@@ -210,7 +210,7 @@ pub const Layout = struct {
     /// says (`.count`, a test that makes it fire).
     stale_clean_reads: u64 = 0,
     /// The reads that built a box's whole metrics (`layoutBox`) and those
-    /// that read its sizes alone (`boxSize`, `contentBox`; GitHub #585): what a test reads
+    /// that read its sizes alone (`boxSize`, `contentBox`, `usedBox`; GitHub #585): what a test reads
     /// to see that a size read builds no metrics.
     metrics_reads: u64 = 0,
     size_reads: u64 = 0,
@@ -584,6 +584,13 @@ pub const Layout = struct {
         return fragments.contentOf(&doc.tree, index);
     }
 
+    /// Protocol 6.9 usedBox (fragments.usedBox), another of them.
+    pub fn usedBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        self.size_reads += 1;
+        return fragments.usedBox(&doc.tree, readFrame(doc), index);
+    }
+
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
         return fragments.clientRects(&doc.tree, readFrame(doc), index, allocator) catch error.OutOfMemory;
@@ -620,7 +627,7 @@ pub const Layout = struct {
         doc.clamped_epoch = doc.epoch;
     }
 
-    pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
+    pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
         const doc = self.ensure(document) orelse return allocator.alloc(LayoutNode, 0);
         // CSSOM View 5 step 1: a point outside the viewport hits nothing.
         if (point.x < 0 or point.y < 0 or point.x >= doc.frame.viewport.width or point.y >= doc.frame.viewport.height or doc.tree.root == box_tree.none)
@@ -628,7 +635,7 @@ pub const Layout = struct {
         if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -710,6 +717,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).contentBox(document, node);
         }
 
+        pub fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+            return layoutOf(browser).usedBox(document, node);
+        }
+
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
             return layoutOf(browser).clientRects(document, node, allocator);
         }
@@ -722,8 +733,8 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             layoutOf(browser).setScrollPosition(document, node, point, behavior);
         }
 
-        pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
-            return layoutOf(browser).hitTest(document, point, allocator);
+        pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
+            return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
 
         pub fn isRendered(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) bool {

@@ -64,6 +64,8 @@ test "an absolutely positioned box with a size takes what is left in its automat
         // Of the viewport, 1024 by 768.
         .{ "<div id=t style='position:fixed;inset:0;width:100px;height:50px;margin:auto'></div>", "462 359 100 50" },
         .{ "<div id=t style='position:absolute;inset:0;width:fit-content;height:fit-content;margin:auto;line-height:0'><i></i><i></i></div>", "170 95 60 10" },
+        // Of a box that holds the fixed ones in it.
+        .{ "<div style='position:fixed;left:0;top:0;width:400px;height:200px;contain:layout'><div id=t style='position:fixed;inset:0;width:100px;height:50px;margin:auto'></div></div>", "150 75 100 50" },
         .{ "<div id=t style='position:absolute;inset:0;width:100px;height:50px;margin:auto;box-sizing:border-box;padding:10px;border:1px solid'></div>", "150 75 100 50" },
         .{ "<div id=t style='position:absolute;inset:0;width:50%;height:50%;margin:auto'></div>", "100 50 200 100" },
         .{ "<div id=t style='position:absolute;inset:0;width:100px;aspect-ratio:2;margin:auto'></div>", "150 75 100 50" },
@@ -96,6 +98,8 @@ test "one with no size fills what its insets leave, and what is in it is laid ou
         .{ "<div id=t style='position:absolute;inset:0;aspect-ratio:1'></div>", "0 0 400 400" },
         .{ "<div id=t style='position:absolute;left:0;top:0;bottom:0;aspect-ratio:1'></div>", "0 0 200 200" },
         .{ "<div style='position:fixed;inset:0'><div id=t style='height:100%'></div></div>", "0 0 1024 768" },
+        // Of a box that holds the fixed ones in it.
+        .{ "<div style='position:fixed;left:0;top:0;width:400px;height:200px;contain:layout'><div style='position:fixed;inset:0'><div id=t style='height:100%'></div></div></div>", "0 0 400 200" },
         .{ "<div id=t style='position:absolute;inset:0;display:flex'></div>", "0 0 400 200" },
         .{ "<fieldset id=t style='position:absolute;inset:0;margin:auto;border:0;padding:0'></fieldset>", "0 0 400 200" },
         .{ "<table id=t style='position:absolute;inset:0;border-spacing:0'><tr><td style='padding:0;width:40px;height:20px'></table>", "0 0 40 20" },

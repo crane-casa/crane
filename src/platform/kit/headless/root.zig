@@ -128,6 +128,11 @@ pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutN
     return null;
 }
 
+pub fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+    _ = .{ browser, document, node };
+    return null;
+}
+
 pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.Rect {
     _ = .{ browser, document, node };
     return allocator.alloc(platform.Rect, 0);
@@ -142,8 +147,8 @@ pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: 
     _ = .{ browser, document, node, point, behavior };
 }
 
-pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, allocator: std.mem.Allocator) Error![]LayoutNode {
-    _ = .{ browser, document, point };
+pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
+    _ = .{ browser, document, point, targets };
     return allocator.alloc(LayoutNode, 0);
 }
 

@@ -1745,6 +1745,30 @@ pub const ContentBox = extern struct {
     inline_box: bool,
 };
 
+/// A box's used values (`usedBox`; GitHub #710), in px: what CSSOM 9 answers
+/// for the width and height, the margins, the paddings and the insets, and
+/// what the edges of the box are drawn from. Four sides each: top, right,
+/// bottom, left.
+pub const UsedBox = extern struct {
+    /// The content box's size (`ContentBox.content`): what `box-sizing: border-
+    /// box` adds is the reader's to add. Zero for an inline box.
+    content: Size,
+    /// A percentage and `auto` resolved. Of an over-constrained box (CSS 2
+    /// 10.3.3) the margins that it asks for, not the end one that is left for
+    /// it: Blink's LayoutBox::MarginOutsets and WebKit's marginRight().
+    margin: [4]f64,
+    border: [4]f64,
+    padding: [4]f64,
+    /// Of a positioned box: a percentage resolved, and `auto` what the box's
+    /// place says - for a relatively positioned one the other side's,
+    /// negative. Zero for one that is not positioned, and for `auto` of a
+    /// sticky one, which has none.
+    inset: [4]f64,
+    /// `ContentBox.inline_box`, also of one that holds a block, and of a line
+    /// break: `width` and `height` do not apply to it.
+    inline_box: bool,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -1766,7 +1790,9 @@ pub const BoxFlags = packed struct(u32) {
     /// The box is a scroll container (CSS Overflow 3 3.1: overflow hidden,
     /// scroll or auto).
     scroll_container: bool = false,
-    /// position: fixed (CSSOM View offsetParent step 1).
+    /// position: fixed (CSSOM View offsetParent step 1), its containing block
+    /// the viewport's: not in a box that holds it (LayoutStyle.
+    /// layout_containment).
     fixed_position: bool = false,
     /// A transform applies (CSS Transforms 1 section 3).
     transformed: bool = false,
@@ -1777,6 +1803,11 @@ pub const BoxFlags = packed struct(u32) {
     inline_box: bool = false,
     _: u28 = 0,
 };
+
+/// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
+/// those with `pointer-events: none`, which it passes through (a debugger's
+/// question; GitHub #719).
+pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 
 /// What a LayoutNode names (LayoutSource.kind): a node of the flat tree, or
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
@@ -1871,6 +1902,13 @@ pub const LayoutStyle = extern struct {
     float: Float = .none,
     clear: Clear = .none,
     box_sizing: BoxSizing = .content_box,
+    /// `overflow-clip-margin` (CSS Overflow 3 3.2): the overflow clip edge of
+    /// a box that clips there is its edge `overflow_clip_box`, moved out by
+    /// this many px. Its initial value on a box that does not. A scroll
+    /// container clips at its padding box, whatever this says. (An f32, whose
+    /// steps are finer than a browser's 1/64 px up to a margin of 131,072 px:
+    /// it fits where the struct had padding.)
+    overflow_clip_margin: f32 = 0,
     width: LayoutLength = .{},
     height: LayoutLength = .{},
     min_width: LayoutLength = .{},
@@ -1886,9 +1924,25 @@ pub const LayoutStyle = extern struct {
     border: [4]f64 = @splat(0),
     overflow_x: Overflow = .visible,
     overflow_y: Overflow = .visible,
+    /// Paint containment (CSS Contain 2 3.4: `contain: paint`, `content` or
+    /// `strict`, or `content-visibility`), none on a box it has no effect on
+    /// (an inline box, an internal table box that is no cell): what overflows
+    /// the box is clipped at its overflow clip edge, as by `overflow: clip`.
+    paint_containment: bool = false,
+    /// Layout containment (3.3: `contain: layout`, `content` or `strict`, or
+    /// `content-visibility`), on the boxes that paint containment has an
+    /// effect on: what overflows the box is in no scrollable overflow, and it
+    /// has no baseline. With either of the two the box holds its contents: it
+    /// is an independent formatting context, a stacking context, and the
+    /// containing block of the absolutely and the fixed positioned boxes in
+    /// it. A box that skips its contents (`content_visibility_hidden`) has the
+    /// two set.
+    layout_containment: bool = false,
     visibility: BoxVisibility = .visible,
     pointer_events_none: bool = false,
     z_index_auto: bool = true,
+    /// The edge of the box that `overflow_clip_margin` is measured from.
+    overflow_clip_box: ClipBox = .padding_box,
     z_index: i32 = 0,
     opacity: f32 = 1,
     font_size: f64 = 16,
@@ -1960,6 +2014,23 @@ pub const LayoutStyle = extern struct {
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
 
+    /// Whether the box holds its contents, the fixed positioned ones too: it
+    /// has paint or layout containment. Asked of every box that is laid out.
+    pub inline fn holdsContents(self: *const LayoutStyle) bool {
+        return !self.allZero(&.{ "paint_containment", "layout_containment" });
+    }
+
+    /// Whether these fields, of a byte each, are all zero: they stand beside
+    /// one another, and are read as one word.
+    pub inline fn allZero(self: *const LayoutStyle, comptime fields: []const []const u8) bool {
+        const at = @offsetOf(LayoutStyle, fields[0]);
+        comptime for (fields, 0..) |field, i| {
+            std.debug.assert(@offsetOf(LayoutStyle, field) == at + i and @sizeOf(@FieldType(LayoutStyle, field)) == 1);
+        };
+        const Word = @Int(.unsigned, 8 * fields.len);
+        return std.mem.readInt(Word, std.mem.asBytes(self)[at..][0..fields.len], .native) == 0;
+    }
+
     pub const current_version: u32 = 1;
 
     pub const SizeContainment = enum(u8) { none = 0, inline_size = 1, size = 2 };
@@ -1968,6 +2039,7 @@ pub const LayoutStyle = extern struct {
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };
     pub const Clear = enum(u8) { none = 0, left = 1, right = 2, both = 3 };
     pub const BoxSizing = enum(u8) { content_box = 0, border_box = 1 };
+    pub const ClipBox = enum(u8) { padding_box = 0, content_box = 1, border_box = 2 };
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
@@ -2121,8 +2193,10 @@ pub const LayoutSource = extern struct {
     /// while this number is unmoved, with no revision read: every other
     /// input reaches it as a report (`invalidateLayout`), or, the CSS
     /// environment, from its own platform. Its move also moves the
-    /// revision's `document` part. Optional: a renderer compares the
-    /// revision at every read when null.
+    /// revision's `document` part, or says that a call of `revision` has
+    /// changes to report first (`invalidateLayout`): what an animation moved
+    /// since. Optional: a renderer compares the revision at every read when
+    /// null.
     pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
 };
 
@@ -2271,6 +2345,16 @@ pub inline fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: 
     return impl.contentBox(browser, document, node);
 }
 
+/// The node's box's used values (GitHub #710): what getComputedStyle()
+/// answers for a size, a margin, a padding or an inset. Null: no layout box,
+/// and the computed value stands. Blink's CSSValueFromComputedStyleInternal of
+/// each such property reads its LayoutBox, Gecko's nsComputedDOMStyle the
+/// frame, WebKit's Style::Extractor the renderer.
+pub inline fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?UsedBox {
+    comptime gate(.layout, "usedBox");
+    return impl.usedBox(browser, document, node);
+}
+
 /// getClientRects (CSSOM View 6): the border box of each of the node's box
 /// fragments, in content order, in viewport coordinates (CSS px), OWNED;
 /// empty with no box.
@@ -2294,9 +2378,9 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
-pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, allocator: std.mem.Allocator) Error![]LayoutNode {
+pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, targets: HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
     comptime gate(.layout, "hitTest");
-    return impl.hitTest(browser, document, point, allocator);
+    return impl.hitTest(browser, document, point, targets, allocator);
 }
 
 /// HTML's "being rendered"; false with no layout.

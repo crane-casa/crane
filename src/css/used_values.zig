@@ -1,0 +1,208 @@
+//! The properties whose resolved value is their used value (CSSOM 9: "a
+//! resolved value special case property like height", "... like top"): which of
+//! them ask the element's box, and what its used values say for each (GitHub
+//! #710). The cascade knows no box, so a reader that has a layout hands one in
+//! (ComputedStyle.serializeResolvedProperty); without one the computed value
+//! stands, as it does for an element that has none.
+//!
+//! A computed length answers for itself, so a read of `margin-left: 3px` lays
+//! nothing out. That makes the margins of an over-constrained box the ones it
+//! asks for, as all three browsers have them (Blink's MarginRight::
+//! IsLayoutDependent, Gecko's MarginNeedsUsedValue, WebKit's
+//! rendererCanHaveTrimmedMargin and marginOrPaddingAreEmptyOrFixed; WPT
+//! css/cssom/getComputedStyle-margins-roundtrip.html), where the specification
+//! says the used value whatever it is.
+//!
+//! A transform and the two origins are of the box as well (CSS Transforms 1 3.2,
+//! 4, 5; Transforms 2 10): a percentage in one is of its reference box.
+//!
+//! Spec: https://drafts.csswg.org/cssom-1/#resolved-values
+
+const std = @import("std");
+const properties = @import("properties.zig");
+const values = @import("style_values.zig");
+const transforms = @import("box_transform_values.zig");
+const ComputedStyle = @import("computed_style.zig").ComputedStyle;
+
+const Longhand = properties.Longhand;
+const Shorthand = properties.Shorthand;
+const Property = properties.Property;
+
+/// A box's used values in px, its sides top, right, bottom and left.
+pub const UsedBox = struct {
+    /// The content box's size.
+    width: f64,
+    height: f64,
+    margin: [4]f64,
+    border: [4]f64,
+    padding: [4]f64,
+    inset: [4]f64,
+    /// A non-replaced inline box, to which `width` and `height` do not apply.
+    inline_box: bool,
+};
+
+/// What a physical longhand reads of a box.
+const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin };
+
+fn partOf(l: Longhand) Part {
+    return switch (l) {
+        .width => .width,
+        .height => .height,
+        .margin_top => .{ .margin = 0 },
+        .margin_right => .{ .margin = 1 },
+        .margin_bottom => .{ .margin = 2 },
+        .margin_left => .{ .margin = 3 },
+        .padding_top => .{ .padding = 0 },
+        .padding_right => .{ .padding = 1 },
+        .padding_bottom => .{ .padding = 2 },
+        .padding_left => .{ .padding = 3 },
+        .top => .{ .inset = 0 },
+        .right => .{ .inset = 1 },
+        .bottom => .{ .inset = 2 },
+        .left => .{ .inset = 3 },
+        .transform => .transform,
+        .transform_origin => .transform_origin,
+        .perspective_origin => .perspective_origin,
+        else => .none,
+    };
+}
+
+/// The longhands that may ask, the logical ones too.
+const longhands: std.EnumSet(Longhand) = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: std.EnumSet(Longhand) = .empty;
+    for (std.enums.values(Longhand)) |l| {
+        const may = if (l.logical()) |logical| switch (logical.group) {
+            .margin, .padding, .inset, .size => true,
+            else => false,
+        } else partOf(l) != .none;
+        if (may) out.insert(l);
+    }
+    break :blk out;
+};
+
+/// The shorthands with one of them.
+const shorthands: std.EnumSet(Shorthand) = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var out: std.EnumSet(Shorthand) = .empty;
+    for (std.enums.values(Shorthand)) |s| {
+        if (s == .all) continue;
+        for (s.longhands()) |l| if (longhands.contains(l)) out.insert(s);
+    }
+    break :blk out;
+};
+
+/// Whether only the element's box can tell the resolved value of `property`
+/// of `style`: a reader asks before it lays anything out.
+pub fn asksForBox(style: *const ComputedStyle, property: Property) bool {
+    switch (property) {
+        .longhand => |l| return asks(style, l),
+        .shorthand => |s| {
+            if (!shorthands.contains(s)) return false;
+            for (s.longhands()) |l| if (asks(style, l)) return true;
+            return false;
+        },
+    }
+}
+
+fn asks(style: *const ComputedStyle, l: Longhand) bool {
+    if (!longhands.contains(l)) return false;
+    // No box: it, or an element around it, is not displayed.
+    if (style.box_context == .suppressed) return false;
+    const box = style.display().box;
+    if (box == .none or box == .contents) return false;
+    const physical = style.physical(l);
+    return switch (partOf(physical)) {
+        .none => false,
+        .width, .height => true,
+        .margin, .padding => !isLength(style.get(physical)),
+        .inset => inset: {
+            const position = style.keyword(.position);
+            const value = style.get(physical);
+            if (position == .static or isLength(value)) break :inset false;
+            // A sticky box's `auto` is that: the box sticks to no such side.
+            if (position == .sticky and value.isKeyword(.auto)) break :inset false;
+            // The other side's length, or none, answers.
+            break :inset style.relativeAutoInset(l) == null;
+        },
+        .transform => of: {
+            const value = style.get(l);
+            break :of value == .transform_list and value.transform_list.needsBox();
+        },
+        .transform_origin => of: {
+            const value = style.get(l);
+            break :of value.isKeyword(.center) or (value == .transform_origin and value.transform_origin.needsBox());
+        },
+        .perspective_origin => of: {
+            const value = style.get(l);
+            break :of value.isKeyword(.center) or (value == .image_position and transforms.perspectiveNeedsBox(value.image_position));
+        },
+    };
+}
+
+fn isLength(value: values.Value) bool {
+    return value == .length and value.length.unit == .px;
+}
+
+/// The used value in px of `l` for an element of `style` whose box is `box`;
+/// null where the computed value is its resolved one.
+pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f64 {
+    if (!asks(style, l)) return null;
+    return switch (partOf(style.physical(l))) {
+        .none, .transform, .transform_origin, .perspective_origin => null,
+        // Of the box that `box-sizing` names, as all three browsers have it
+        // (Blink's UsedBoxSize, Gecko's GetAdjustedValuesForBoxSizing).
+        .width => if (box.inline_box) null else box.width + sides(style, box, 1),
+        .height => if (box.inline_box) null else box.height + sides(style, box, 0),
+        .margin => |side| box.margin[side],
+        .padding => |side| box.padding[side],
+        .inset => |side| box.inset[side],
+    };
+}
+
+/// The resolved value of a transform or of one of the two origins that asks for
+/// the box, serialized into `out`; false where `l` is none of them, or does not.
+pub fn serializeTransform(style: *const ComputedStyle, l: Longhand, box: *const UsedBox, out: *std.ArrayList(u8), allocator: std.mem.Allocator) std.mem.Allocator.Error!bool {
+    const part = partOf(l);
+    switch (part) {
+        .transform, .transform_origin, .perspective_origin => {},
+        else => return false,
+    }
+    if (!asks(style, l)) return false;
+    // An inline box is not transformable, and has a reference box of no size
+    // (Chrome and Safari; Firefox measures its first fragment). A box in no SVG
+    // has no other than these two (Transforms 1 7: fill-box is the content box,
+    // stroke-box and view-box the border box).
+    const inner = switch (style.keyword(.transform_box)) {
+        .content_box, .fill_box => true,
+        else => false,
+    };
+    const size: [2]f64 = if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
+    const value = style.get(l);
+    // The initial value of both origins.
+    if (value.isKeyword(.center)) {
+        for (size, 0..) |side, i| {
+            if (i != 0) try out.append(allocator, ' ');
+            try values.appendNumber(side / 2, out, allocator);
+            try out.appendSlice(allocator, "px");
+        }
+        return true;
+    }
+    switch (part) {
+        .transform => try value.transform_list.serializeUsed(size, out, allocator),
+        .transform_origin => try value.transform_origin.serializeUsed(size, out, allocator),
+        .perspective_origin => try transforms.serializePerspectiveUsed(value.image_position, size, out, allocator),
+        else => {},
+    }
+    return true;
+}
+
+/// The paddings and borders of the sides `first` and the one opposite, where
+/// they count in the size.
+fn sides(style: *const ComputedStyle, box: *const UsedBox, first: usize) f64 {
+    return if (style.keyword(.box_sizing) == .border_box) around(box, first) else 0;
+}
+
+fn around(box: *const UsedBox, first: usize) f64 {
+    return box.padding[first] + box.padding[first + 2] + box.border[first] + box.border[first + 2];
+}

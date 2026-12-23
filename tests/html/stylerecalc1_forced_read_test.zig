@@ -2192,7 +2192,7 @@ const snapshot_script =
     \\      const s = getComputedStyle(e);
     \\      const b = getComputedStyle(e, '::before'), a = getComputedStyle(e, '::after');
     \\      out.push((e.dataset.n || e.localName) + ':' + s.color + '|' + s.backgroundColor + '|' + s.display + '|' +
-    \\        s.borderTopColor + '|' + s.opacity + '|' + s.width + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
+    \\        s.borderTopColor + '|' + s.opacity + '|' + s.maxWidth + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
     \\      if (e.shadowRoot) visit(e.shadowRoot);
     \\    }
     \\  };
@@ -2271,7 +2271,7 @@ const exactness_fixture =
     \\  span + span { color: rgb(66, 0, 0); }
     \\  .x ~ span { background-color: rgb(67, 0, 0); }
     \\  div:nth-child(2) i { color: rgb(68, 0, 0); }
-    \\  li { width: calc(sibling-index() * 1px); }
+    \\  li { max-width: calc(sibling-index() * 1px); }
     \\  :dir(rtl) { border-top-color: rgb(69, 0, 0); }
     \\  textarea:placeholder-shown { color: rgb(70, 0, 0); }
     \\  form:invalid { background-color: rgb(71, 0, 0); }
@@ -2560,7 +2560,7 @@ fn parseSnapshot(text: []const u8) !std.StringHashMap(Values) {
         const label = line[0..colon];
         if (label.len == 0 or !std.ascii.isDigit(label[0])) continue;
         const fields = line[colon + 1 ..];
-        // color|background|display|border|opacity|width|::before content;color|::after content;color
+        // color|background|display|border|opacity|max-width|::before content;color|::after content;color
         var bars: [7]usize = undefined;
         var found: usize = 0;
         for (fields, 0..) |c, i| if (c == '|' and found < bars.len) {
@@ -2670,7 +2670,7 @@ const frame_snapshot_script =
     \\    const s = fw.getComputedStyle(e);
     \\    const b = fw.getComputedStyle(e, '::before'), a = fw.getComputedStyle(e, '::after');
     \\    out.push((e.dataset.n || e.localName) + ':' + s.color + '|' + s.backgroundColor + '|' + s.display + '|' +
-    \\      s.borderTopColor + '|' + s.opacity + '|' + s.width + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
+    \\      s.borderTopColor + '|' + s.opacity + '|' + s.maxWidth + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
     \\  }
     \\  return out.join('\n');
     \\})()

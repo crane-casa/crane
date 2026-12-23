@@ -450,7 +450,9 @@ fn computedValue(allocator: std.mem.Allocator, target: Target, out_allocator: st
         if (style.customValue(name)) |value| try css.custom_properties.appendValue(value.bytes, out, out_allocator);
         return;
     }
-    return style.serializeResolvedProperty(properties.lookup(name) orelse return, out, out_allocator, allocator);
+    const property = properties.lookup(name) orelse return;
+    const box = dom.style.used_values.boxFor(target.element, target.pseudo, style, property);
+    return style.serializeResolvedProperty(property, if (box) |*b| b else null, out, out_allocator, allocator);
 }
 
 /// getPropertyPriority(property): "important" or "".

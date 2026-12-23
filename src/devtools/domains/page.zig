@@ -897,8 +897,10 @@ pub fn setFontSizes(session: *PageSession, params: P.setFontSizes.Params) !P.set
 }
 
 /// The viewports, from the tab's viewport (life1's browser/viewport.zig -
-/// the platform's window or an Emulation override). With no layout, the
-/// content is the viewport.
+/// the platform's window or an Emulation override), where the page is scrolled
+/// to; and the size of what can be scrolled, which is never smaller than the
+/// viewport (Blink's InspectorPageAgent::getLayoutMetrics). With no layout, the
+/// page is at its start and no larger than the viewport.
 pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params) !P.getLayoutMetrics.Result {
     _ = params;
     const bc = frames.navigable(session, session.tab) orelse return session.fail("No frame for given id found");
@@ -907,9 +909,23 @@ pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params
     const height: i64 = @intCast(size.height);
     const w: f64 = @floatFromInt(size.width);
     const h: f64 = @floatFromInt(size.height);
-    const layout: P.LayoutViewport = .{ .pageX = 0, .pageY = 0, .clientWidth = width, .clientHeight = height };
-    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = 0, .pageY = 0, .clientWidth = w, .clientHeight = h, .scale = 1, .zoom = 1 };
-    const content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = w, .height = h };
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = w, .height = h };
+    if (@import("dom.zig").topDocument(session)) |document| {
+        const layout_reads = @import("html").layout_reads;
+        // The root element's scrolling area is the viewport's (CSSOM View 6).
+        if (interfaces.Document.get_documentElement(document) catch null) |root| if (layout_reads.layoutBox(root)) |area| {
+            content.width = @max(w, @round(area.scroll_width));
+            content.height = @max(h, @round(area.scroll_height));
+        };
+        if (layout_reads.viewportScrollPosition(document)) |at| {
+            x = at.x;
+            y = at.y;
+        }
+    }
+    const layout: P.LayoutViewport = .{ .pageX = std.math.lossyCast(i64, @round(x)), .pageY = std.math.lossyCast(i64, @round(y)), .clientWidth = width, .clientHeight = height };
+    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = x, .pageY = y, .clientWidth = w, .clientHeight = h, .scale = 1, .zoom = 1 };
     return .{ .layoutViewport = layout, .visualViewport = visual, .contentSize = content, .cssLayoutViewport = layout, .cssVisualViewport = visual, .cssContentSize = content };
 }
 

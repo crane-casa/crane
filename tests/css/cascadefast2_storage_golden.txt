@@ -305,7 +305,7 @@ scroll-padding-inline-start: auto
 scroll-padding-inline-end: auto
 overflow-block: visible
 overflow-inline: visible
-overflow-clip-margin: 0px
+box-decoration-break: slice
 scrollbar-gutter: auto
 text-overflow: clip
 max-lines: auto
@@ -329,7 +329,7 @@ page: auto
 break-before: auto
 break-after: auto
 break-inside: auto
-box-decoration-break: slice
+overflow-clip-margin: 0px
 orphans: 2
 widows: 2
 border-collapse: separate

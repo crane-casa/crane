@@ -109,6 +109,15 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return true;
 }
 
+/// The first value that tells two styles apart, for the message of a check that
+/// found them so.
+pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 {
+    inline for (@typeInfo(LayoutStyle).@"struct".field_names) |name| {
+        if (!std.meta.eql(@field(a, name), @field(b, name))) return name;
+    }
+    return "nothing";
+}
+
 /// A hash of the values `sameStyle` compares: equal styles hash alike.
 pub fn hashStyle(style: *const LayoutStyle) u64 {
     const bytes = std.mem.asBytes(style);

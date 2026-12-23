@@ -204,12 +204,13 @@ fn isActuallyDisabled(element: *Instance) bool {
     return false;
 }
 
-/// HTML "inert": an inclusive ancestor has the inert attribute or is a
-/// select's own button (4.10.6), whose whole subtree is inert.
+/// HTML "inert": an inclusive ancestor in the flat tree (6.3.2) has the inert
+/// attribute or is a select's own button (4.10.6), whose whole subtree is
+/// inert.
 pub fn isHostInert(node: *Instance) bool {
     if (dom.dialog.inertness(node)) |inert| return inert;
     var current: ?*Instance = node;
-    while (current) |n| : (current = form_associated.parentOf(n)) {
+    while (current) |n| : (current = form_associated.flatParentOf(n)) {
         // HTML 6.3.2: inert is an HTML global attribute, not a foreign one.
         const inert_attribute = form_associated.hasAttribute(n, "inert") and html_namespace: {
             var namespace = (interfaces.Element.get_namespaceURI(n) catch null) orelse break :html_namespace false;
@@ -238,6 +239,30 @@ fn isInert(node: *Instance) bool {
     const style = style_hold.style;
     return style.keyword(.interactivity) == .inert;
 }
+
+/// Which of the elements at one point are inert, asked one after the other from
+/// the topmost: most are around the one before, so the way up is gone once.
+pub const InertWalk = struct {
+    /// Not inert, and so nothing around it makes what is in it inert.
+    clear: ?*Instance = null,
+
+    pub fn isInert(self: *InertWalk, element: *Instance) bool {
+        // A modal dialog's contents escape what is around it, which says
+        // nothing of the elements there.
+        const known = self.reached(element) and dom.dialog.inertness(element) == null;
+        if (!known and isHostInert(element)) return true;
+        self.clear = element;
+        const style_hold = (dom.style.engine.computedStyle(element, null) catch null) orelse return false;
+        defer style_hold.release();
+        return style_hold.style.keyword(.interactivity) == .inert;
+    }
+
+    fn reached(self: *const InertWalk, element: *Instance) bool {
+        var current = self.clear;
+        while (current) |n| : (current = form_associated.flatParentOf(n)) if (n == element) return true;
+        return false;
+    }
+};
 
 /// HTML 6.6.2 accepts rendered elements and those delegating rendering to
 /// their children. The style owner checks flat-tree membership and display

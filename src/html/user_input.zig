@@ -470,6 +470,10 @@ pub const Pointer = struct {
     /// The element under the pointer, and the document it is over.
     hit: ?Weak = null,
     hit_document: ?Weak = null,
+    /// What it is over in each page around that document, outermost first: the
+    /// element of the frame that it is in.
+    around: [frame_depth - 1]Weak = undefined,
+    around_count: u8 = 0,
     /// The pressed buttons, as the `buttons` bitmask.
     buttons: u16 = 0,
     /// The current click count the device reports for its next press
@@ -659,6 +663,44 @@ pub const Pointer = struct {
         const fallback = bodyOrDocumentElement(d) orelse return null;
         self.hit = Weak.of(fallback);
         return fallback;
+    }
+
+    /// The pointer is over `target`, and nobody is told (`moveOver` tells the
+    /// pages).
+    pub fn placeOver(self: *Pointer, target: *Instance) void {
+        var buffer: [frame_depth]*Instance = undefined;
+        self.setOver(elementsAround(target, &buffer));
+    }
+
+    fn setOver(self: *Pointer, elements: []const *Instance) void {
+        const target = elements[elements.len - 1];
+        self.hit = Weak.of(target);
+        self.hit_document = if (nodeDocument(target)) |document| Weak.of(document) else null;
+        for (elements[0 .. elements.len - 1], self.around[0 .. elements.len - 1]) |element, *kept| kept.* = .of(element);
+        self.around_count = @intCast(elements.len - 1);
+    }
+
+    /// What the pointer is over, outermost first, as far as it still is: a page
+    /// that is gone from its frame, with every one in it, has the pointer no
+    /// more; the element that is gone from its page is its body (`currentTarget`).
+    fn elementsOver(self: *Pointer, buffer: *[frame_depth]*Instance) []*Instance {
+        var count: usize = 0;
+        for (self.around[0..self.around_count]) |weak| {
+            const frame = weak.get() orelse return buffer[0..count];
+            const document = nodeDocument(frame) orelse return buffer[0..count];
+            if (!isFullyActive(document)) return buffer[0..count];
+            if (!isConnected(frame)) {
+                buffer[count] = bodyOrDocumentElement(document) orelse return buffer[0..count];
+                return buffer[0 .. count + 1];
+            }
+            buffer[count] = frame;
+            count += 1;
+        }
+        if (self.currentTarget()) |target| {
+            buffer[count] = target;
+            count += 1;
+        }
+        return buffer[0..count];
     }
 };
 
@@ -860,6 +902,98 @@ fn ancestors(node: *Instance, out: []*Instance) usize {
     return count;
 }
 
+/// `pointer` is over `target` now: the boundary events of every page that it
+/// goes out of, moves in or goes into. To the page around a frame the pointer is
+/// over the frame's element (`Pointer.over`; Blink's EventHandler::
+/// HandleMouseMoveOrLeaveEvent, which sends a page its boundary events before it
+/// passes the move to the frame in it, and leaves a frame from the inside out).
+fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
+    var old_buffer: [frame_depth]*Instance = undefined;
+    var new_buffer: [frame_depth]*Instance = undefined;
+    const old = pointer.elementsOver(&old_buffer);
+    const new = elementsAround(target, &new_buffer);
+    // How many pages, from the outermost, it was in and stays in.
+    var same: usize = 0;
+    while (same < old.len and same < new.len and nodeDocument(old[same]) == nodeDocument(new[same])) same += 1;
+    // HTML 4.16.3 :hover: the element that the pointing device designates in
+    // each page - set before the boundary events, so their listeners see it. A
+    // page that the pointer left designates nothing.
+    for (old[same..]) |element| if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, null);
+    for (new, 0..) |element, i| if (i >= same or old[i] != element) {
+        if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, element);
+    };
+    pointer.setOver(new);
+    var i = old.len;
+    while (i > same) {
+        i -= 1;
+        fireBoundaries(pointer, old[i], null, modifiers);
+    }
+    // Of the pages that it stays in, the innermost alone can have it over
+    // another element: in the others it is over the same frame.
+    if (same != 0 and old[same - 1] != new[same - 1]) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers);
+    for (new[same..]) |element| fireBoundaries(pointer, null, element, modifiers);
+}
+
+/// How deep frames go here, as in `focus.topLevelDocumentOf`.
+const frame_depth = 64;
+
+/// `target`, and the frame's element in each page around its own, outermost
+/// first.
+fn elementsAround(target: *Instance, buffer: *[frame_depth]*Instance) []*Instance {
+    var from: usize = buffer.len;
+    var current: ?*Instance = target;
+    while (current) |element| {
+        from -= 1;
+        buffer[from] = element;
+        if (from == 0) break;
+        current = focus.containerOf(nodeDocument(element) orelse break);
+    }
+    return buffer[from..];
+}
+
+/// The boundary events of one page whose element under the pointer was `old`
+/// and is `new` (null: the pointer comes into the page, or goes out of it): the
+/// pointer's, then the mouse's. Out and leave at the old one, innermost first,
+/// over and enter at the new, outermost first; leave and enter stop at the
+/// deepest ancestor that the two share.
+fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+    var old_chain: [64]*Instance = undefined;
+    var new_chain: [64]*Instance = undefined;
+    const old_len = if (old) |element| ancestors(element, &old_chain) else 0;
+    const new_len = if (new) |element| ancestors(element, &new_chain) else 0;
+    var common: usize = 0;
+    while (common < old_len and common < new_len and
+        old_chain[old_len - 1 - common] == new_chain[new_len - 1 - common]) : (common += 1)
+    {}
+    const left = old_chain[0 .. old_len - common];
+    const entered = new_chain[0 .. new_len - common];
+    if (old) |element| {
+        _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
+        for (left) |each| _ = firePointerEvent(each, "pointerleave", pointer, modifiers, -1, 0, new);
+    }
+    if (new) |element| {
+        _ = firePointerEvent(element, "pointerover", pointer, modifiers, -1, 0, old);
+        var i = entered.len;
+        while (i > 0) {
+            i -= 1;
+            _ = firePointerEvent(entered[i], "pointerenter", pointer, modifiers, -1, 0, old);
+        }
+    }
+    if (pointer.compatibility_suppressed) return;
+    if (old) |element| {
+        _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
+        for (left) |each| _ = fireMouseEvent(each, "mouseleave", modifiers, 0, pointer, 0, new);
+    }
+    if (new) |element| {
+        _ = fireMouseEvent(element, "mouseover", modifiers, 0, pointer, 0, old);
+        var i = entered.len;
+        while (i > 0) {
+            i -= 1;
+            _ = fireMouseEvent(entered[i], "mouseenter", modifiers, 0, pointer, 0, old);
+        }
+    }
+}
+
 /// Move `pointer` onto `hit` (an element): UI Events and Pointer Events
 /// boundary events when the element under it changes - out and leave at the
 /// old one, over and enter at the new - then pointermove and mousemove; all
@@ -896,52 +1030,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
-    const previous = pointer.currentTarget();
-    if (previous != target) {
-        var old_chain: [64]*Instance = undefined;
-        var new_chain: [64]*Instance = undefined;
-        const old_len = if (previous) |p| ancestors(p, &old_chain) else 0;
-        const new_len = ancestors(target, &new_chain);
-        // The deepest common inclusive ancestor: enter and leave stop there.
-        var common: usize = 0;
-        while (common < old_len and common < new_len and
-            old_chain[old_len - 1 - common] == new_chain[new_len - 1 - common]) : (common += 1)
-        {}
-        const left = if (pointer.hit_document) |weak| weak.get() else null;
-        if (nodeDocument(target)) |document| {
-            pointer.hit_document = Weak.of(document);
-            // HTML 4.16.3 :hover: the element the pointing device designates
-            // - set as the element under it changes, before the boundary
-            // events, so their listeners see it. A document the pointer left
-            // designates nothing.
-            if (left) |old_document| if (old_document != document) dom.pointer_states.set(old_document, .hovered, null);
-            dom.pointer_states.set(document, .hovered, target);
-        }
-        if (previous) |old| {
-            _ = firePointerEvent(old, "pointerout", pointer, modifiers, -1, 0, target);
-            for (old_chain[0 .. old_len - common]) |element| _ = firePointerEvent(element, "pointerleave", pointer, modifiers, -1, 0, target);
-            if (!pointer.compatibility_suppressed) {
-                _ = fireMouseEvent(old, "mouseout", modifiers, 0, pointer, 0, target);
-                for (old_chain[0 .. old_len - common]) |element| _ = fireMouseEvent(element, "mouseleave", modifiers, 0, pointer, 0, target);
-            }
-        }
-        pointer.hit = Weak.of(target);
-        _ = firePointerEvent(target, "pointerover", pointer, modifiers, -1, 0, previous);
-        // Enter events go outermost first.
-        var i = new_len - common;
-        while (i > 0) {
-            i -= 1;
-            _ = firePointerEvent(new_chain[i], "pointerenter", pointer, modifiers, -1, 0, previous);
-        }
-        if (!pointer.compatibility_suppressed) {
-            _ = fireMouseEvent(target, "mouseover", modifiers, 0, pointer, 0, previous);
-            i = new_len - common;
-            while (i > 0) {
-                i -= 1;
-                _ = fireMouseEvent(new_chain[i], "mouseenter", modifiers, 0, pointer, 0, previous);
-            }
-        }
-    }
+    moveOver(pointer, target, modifiers);
     if (how == .found) return;
     const current = pointer.currentTarget() orelse return;
     pointer.takeMovement();
@@ -1316,18 +1405,23 @@ pub const WheelDelta = struct {
 /// listeners, as Chrome's blocking wheel dispatch (content/browser/devtools/
 /// protocol/input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel)
 /// - with the modifiers and the pressed buttons, relatedTarget null.
-/// Whether it was not canceled: its default action, scrolling, is the
-/// renderer's (with no layout, nothing scrolls either way). Nothing fires
-/// into a document that has gone (`inFullyActiveDocument`), and a wheel is
-/// no activation-triggering input event (HTML 6.4.2).
+/// Whether it was not canceled: then its default action scrolls the page
+/// (wheel_scroll.zig; with no layout, nothing scrolls either way). Nothing
+/// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
+/// is no activation-triggering input event (HTML 6.4.2).
 pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
     const task = beginInputTask(target);
     defer dom.script_timing.endInputTask(task);
-    return wheelSteps(pointer, target, delta, modifiers);
+    if (inFullyActiveDocument(target) == null) return true;
+    // The page that was under the pointer: a listener may move the target.
+    const document = nodeDocument(target) orelse return true;
+    const weak = Weak.of(document);
+    if (!wheelSteps(pointer, target, delta, modifiers)) return false;
+    if (weak.get()) |live| if (isFullyActive(live)) @import("wheel_scroll.zig").scroll(live, delta.x, delta.y, delta.mode);
+    return true;
 }
 
 fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
-    if (inFullyActiveDocument(target) == null) return true;
     const init: dictionaries.WheelEventInit = .{
         .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, pointer, 0, null),
         .deltaX = delta.x,
