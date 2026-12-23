@@ -1255,10 +1255,14 @@ inline fn unledgeredDerefIn(node: *NodeBase, comptime who: []const u8, document:
 /// `tree_root`'s word was lowered, or it is a root since just now: when that
 /// left it garbage, it is flagged and queued for teardown (never freed here:
 /// decision D8).
-fn lowered(tree_root: *NodeBase) void {
+inline fn lowered(tree_root: *NodeBase) void {
     // Still held, linked or hosted, or queued already: field tests only (the
     // common case - a removal of a held subtree, a deref that is not the last).
     if (tree_root.subtree_holds != 0 or tree_root.parent_node != null or tree_root.rc_flags.hosted or tree_root.rc_flags.garbage) return;
+    settleTree(tree_root);
+}
+
+noinline fn settleTree(tree_root: *NodeBase) void {
     refcount_teardown.settle(tree_root, if (tree_root.node_type == NodeBase.DOCUMENT_NODE) documentForeignHolds(tree_root) else null);
 }
 
