@@ -2183,7 +2183,7 @@ pub const Moment = struct { since_origin: i64, isolated: bool };
 pub inline fn momentNow(realm: runtime.Context) ?Moment {
     if (realm.relative_clock == null) _ = firstNow(realm);
     const own = if (realm.relative_clock) |*own| own else return null;
-    return .{ .since_origin = if (own.on_process_clock) |origin| clock.monotonicNow() -% @as(i64, @truncate(origin.*)) else own.since_origin(own.origin), .isolated = own.isolated };
+    return .{ .since_origin = if (own.on_process_clock) |origin| @as(i64, @bitCast(@import("platform").monotonicNow().ns)) -% @as(i64, @truncate(origin.*)) else own.since_origin(own.origin), .isolated = own.isolated };
 }
 
 noinline fn firstNow(realm: runtime.Context) ?f64 {
