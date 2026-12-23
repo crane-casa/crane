@@ -1491,9 +1491,11 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 /// collection and calls no other finalizer, so what is asked once holds for
 /// the run. A word with its low bit set is no record of a cache's. All were
 /// found dead by `collection`, and `waiting` such records are left with them.
-/// Inside a callback that began at `fresh_since` on the agent's callback clock
-/// (0 elsewhere), only what was made since then ends (`freshStampOf`).
-fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, fresh_since: u32) callconv(.c) usize {
+///
+/// `innermost` is not 0 where a binding returned into the script of a callback
+/// that began then (`freshStampOf`): the run goes as far as the objects that
+/// were made since.
+fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
     const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
     const holds = &record.teardown_holds;
@@ -1503,13 +1505,27 @@ fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u
     var left: Left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting };
     // The nodes that these were the last to have (`takeLastHold`), before anything else runs.
     defer if (left.queue) |queue| if (queue.last_held != 0) queue.endLastHolds();
+    if (innermost != 0) return endFreshRun(words[0..n], &left, innermost);
     for (words[0..n], 0..) |word, ended| {
         if (word & 1 != 0) return ended;
         const entry: *Cell = @ptrFromInt(word);
-        if (fresh_since != 0 and stampOf(entry, left.queue) < fresh_since) return ended;
         if (!endPlainly(entry.cache(), entry, &left)) return ended;
     }
     return n;
+}
+
+/// `endPlainRun` inside a callback, for what was made since the innermost one
+/// began: the rule is `freshStampOf`'s.
+fn endFreshRun(words: []const usize, left: *Left, innermost: u32) usize {
+    const queue = left.queue orelse return 0;
+    for (words, 0..) |word, ended| {
+        if (word & 1 != 0) return ended;
+        const entry: *Cell = @ptrFromInt(word);
+        const stamp = entry.stampOfMaking();
+        const fresh = if (stamp != 0) stamp >= innermost else queue.madeInCallback(entry.instance, entry.stamp.generation);
+        if (!fresh or !endPlainly(entry.cache(), entry, left)) return ended;
+    }
+    return words.len;
 }
 
 /// Where the objects of a run leave their storage: with their realm, for its
@@ -1654,14 +1670,10 @@ fn auditPlainEnd(entry: *Cell) void {
 pub fn freshStampOf(finalize: v8.WeakCallbackFn, data: ?*anyopaque) u32 {
     if (finalize != &finalizeCollected) return 0;
     const entry: *const Cell = @ptrCast(@alignCast(data orelse return 0));
-    return stampOf(entry, if (entry.stampOfMaking() == 0) entry.cache().deferredQueue() else null);
-}
-
-/// `queue` is its agent's.
-inline fn stampOf(entry: *const Cell, queue: ?*const DeferredTeardown) u32 {
     const stamp = entry.stampOfMaking();
     if (stamp != 0) return stamp;
-    return (queue orelse return 0).freshSerialOf(runtime.SlabAllocator.ownerOf(entry.instance), entry.stamp.generation);
+    const queue = entry.cache().deferredQueue() orelse return 0;
+    return queue.freshSerialOf(runtime.SlabAllocator.ownerOf(entry.instance), entry.stamp.generation);
 }
 
 /// v8_Isolate_TakeQueuedFinalizers' two callbacks for a cache's end: the

@@ -2246,10 +2246,10 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     /// record's address, or - its low bit set - what is no record of a
     /// cache's. It runs no script, no collection and no other finalizer. All
     /// were queued by `collection` (its serial), and `waiting` that it queued
-    /// are left, these with them. Inside a callback, which began at
-    /// `fresh_since` on the agent's callback clock (0 elsewhere), it ends none
-    /// that was made before.
-    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, fresh_since: u32) callconv(.c) usize,
+    /// are left, these with them. `innermost` is not 0 inside a callback: when
+    /// the innermost one began, on the agent's callback clock, and an object
+    /// that was made before that is not ended.
+    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize,
     /// A run of the queued finalizers is over, outside any collection: how
     /// many objects ended plainly in it (`plain_object_ends`).
     drained: *const fn (?*anyopaque) callconv(.c) u64,
