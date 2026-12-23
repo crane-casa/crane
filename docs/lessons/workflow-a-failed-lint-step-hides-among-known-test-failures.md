@@ -10,3 +10,5 @@
 **Fix**: In every gate summary, grep the log for `above the baseline`, `failure` and the failed-step count, and match the count against the failing test steps you can name; a step you cannot name is a new failure.
 
 **Takeaway**: **"N steps failed" must be N named steps: a known test failure never accounts for a failed lint step.**
+
+**Status**: 2026-12-23: seen again (lane str652). A log had one compile error and one failed lint, and the search for `error:` lines found the first alone: a step that fails with a plain message has no `error:` line. The lint stopped the whole train an hour later. Read the list of the steps that the build's own tree names as failed, to its end.
