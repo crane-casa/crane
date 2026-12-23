@@ -128,6 +128,11 @@ pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutN
     return null;
 }
 
+pub fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+    _ = .{ browser, document, node };
+    return null;
+}
+
 pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.Rect {
     _ = .{ browser, document, node };
     return allocator.alloc(platform.Rect, 0);

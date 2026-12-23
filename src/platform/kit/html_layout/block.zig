@@ -1096,9 +1096,9 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
 
 /// The containing block of a positioned box: its padding box, or the viewport,
 /// from the initial containing block's origin.
-const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: LayoutStyle.Direction };
+pub const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: LayoutStyle.Direction };
 
-fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
+pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
     const placed_as = tree.get(index).out_of_flow;
     if (placed_as != .fixed) {
         var at = tree.get(index).parent;
@@ -1125,7 +1125,7 @@ fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
 /// with a natural size, nor a table. The form controls that have a size of
 /// HTML's own are stretched (Chrome, Firefox, Safari), but the bars of a
 /// progress and a meter are not (Chrome and Safari).
-fn fillsInsets(box: *const Box) bool {
+pub fn fillsInsets(box: *const Box) bool {
     return switch (box.replaced) {
         .no => box.style.display.inner != .table,
         .text_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,

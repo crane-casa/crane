@@ -28,6 +28,7 @@ pub const match_sharing = @import("match_sharing.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
 pub const member_values = @import("member_values.zig");
+pub const used_values = @import("used_values.zig");
 pub const inspect = @import("inspect.zig");
 pub const invalidation = @import("invalidation.zig");
 pub const text_facts = @import("text_facts.zig");

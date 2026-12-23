@@ -210,7 +210,7 @@ pub const Layout = struct {
     /// says (`.count`, a test that makes it fire).
     stale_clean_reads: u64 = 0,
     /// The reads that built a box's whole metrics (`layoutBox`) and those
-    /// that read its sizes alone (`boxSize`, `contentBox`; GitHub #585): what a test reads
+    /// that read its sizes alone (`boxSize`, `contentBox`, `usedBox`; GitHub #585): what a test reads
     /// to see that a size read builds no metrics.
     metrics_reads: u64 = 0,
     size_reads: u64 = 0,
@@ -584,6 +584,13 @@ pub const Layout = struct {
         return fragments.contentOf(&doc.tree, index);
     }
 
+    /// Protocol 6.9 usedBox (fragments.usedBox), another of them.
+    pub fn usedBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        self.size_reads += 1;
+        return fragments.usedBox(&doc.tree, readFrame(doc), index);
+    }
+
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
         return fragments.clientRects(&doc.tree, readFrame(doc), index, allocator) catch error.OutOfMemory;
@@ -708,6 +715,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
             return layoutOf(browser).contentBox(document, node);
+        }
+
+        pub fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+            return layoutOf(browser).usedBox(document, node);
         }
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {

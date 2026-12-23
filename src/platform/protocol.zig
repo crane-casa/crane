@@ -1745,6 +1745,30 @@ pub const ContentBox = extern struct {
     inline_box: bool,
 };
 
+/// A box's used values (`usedBox`; GitHub #710), in px: what CSSOM 9 answers
+/// for the width and height, the margins, the paddings and the insets, and
+/// what the edges of the box are drawn from. Four sides each: top, right,
+/// bottom, left.
+pub const UsedBox = extern struct {
+    /// The content box's size (`ContentBox.content`): what `box-sizing: border-
+    /// box` adds is the reader's to add. Zero for an inline box.
+    content: Size,
+    /// A percentage and `auto` resolved. Of an over-constrained box (CSS 2
+    /// 10.3.3) the margins that it asks for, not the end one that is left for
+    /// it: Blink's LayoutBox::MarginOutsets and WebKit's marginRight().
+    margin: [4]f64,
+    border: [4]f64,
+    padding: [4]f64,
+    /// Of a positioned box: a percentage resolved, and `auto` what the box's
+    /// place says - for a relatively positioned one the other side's,
+    /// negative. Zero for one that is not positioned, and for `auto` of a
+    /// sticky one, which has none.
+    inset: [4]f64,
+    /// `ContentBox.inline_box`, also of one that holds a block, and of a line
+    /// break: `width` and `height` do not apply to it.
+    inline_box: bool,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2312,6 +2336,16 @@ pub inline fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: Lay
 pub inline fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?ContentBox {
     comptime gate(.layout, "contentBox");
     return impl.contentBox(browser, document, node);
+}
+
+/// The node's box's used values (GitHub #710): what getComputedStyle()
+/// answers for a size, a margin, a padding or an inset. Null: no layout box,
+/// and the computed value stands. Blink's CSSValueFromComputedStyleInternal of
+/// each such property reads its LayoutBox, Gecko's nsComputedDOMStyle the
+/// frame, WebKit's Style::Extractor the renderer.
+pub inline fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?UsedBox {
+    comptime gate(.layout, "usedBox");
+    return impl.usedBox(browser, document, node);
 }
 
 /// getClientRects (CSSOM View 6): the border box of each of the node's box

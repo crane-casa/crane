@@ -23,6 +23,7 @@ const runtime = @import("runtime");
 const css = @import("css");
 const engine = @import("engine.zig");
 const inline_style = @import("inline_style.zig");
+const used_values = @import("used_values.zig");
 const invariant = @import("invariant");
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
@@ -55,7 +56,8 @@ pub fn computedValue(element: *runtime.Instance, property: Property) engine.Erro
     const text = realm.memberText();
     const held = (try engine.scriptStyle(element, null)) orelse return .initEmpty();
     defer held.release();
-    try held.style.serializeResolvedProperty(property, text, realm.allocator, realm.allocator);
+    const box = used_values.boxFor(element, null, held.style, property);
+    try held.style.serializeResolvedProperty(property, if (box) |*b| b else null, text, realm.allocator, realm.allocator);
     return answer(text);
 }
 

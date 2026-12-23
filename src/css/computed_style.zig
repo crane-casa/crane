@@ -32,12 +32,12 @@
 //! it maps to for this element's writing mode and direction - what the
 //! cascade's mapping (Builder.target) stores for it.
 //!
-//! Resolved values without layout (stated; design section 6.3): CSSOM
-//! makes the resolved value of width, height, the margins and the paddings
-//! the USED value whenever the element has a box, and that needs layout.
-//! With no layout host Crane answers the computed value - an absolute
-//! length is its own used value; `auto` and percentages are answered as
-//! computed, where a browser would answer the layout's number.
+//! Resolved values that a box makes: CSSOM makes the resolved value of width,
+//! height, the margins, the paddings and the insets the USED value whenever
+//! the element has a box, and that needs layout. A reader that has one hands
+//! the box in (used_values.zig); without one, and for an element with none, the
+//! computed value is answered - an absolute length is its own used value,
+//! `auto` and percentages stay as computed.
 //!
 //! Spec: https://drafts.csswg.org/css-cascade-5/#computed
 //! Spec: https://drafts.csswg.org/cssom-1/#resolved-values
@@ -53,6 +53,7 @@ const color_mod = @import("values/color.zig");
 const color_scheme = @import("color_scheme.zig");
 const custom_properties = @import("custom_properties.zig");
 const registered_properties = @import("registered_properties.zig");
+const used_values = @import("used_values.zig");
 
 pub const groups = @import("computed_groups.zig");
 
@@ -1020,17 +1021,24 @@ pub const ComputedStyle = struct {
     /// shorthand cannot represent them). `out` grows through `out_allocator`,
     /// which the serializers' temporaries also take (each freed before they
     /// return); the resolved values a shorthand keeps until it is serialized are
-    /// `allocator`'s.
-    pub fn serializeResolvedProperty(self: *const ComputedStyle, property: properties.Property, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
-        return switch (property) {
-            .longhand => |l| self.serializeResolved(l, out, out_allocator),
-            .shorthand => |s| self.serializeResolvedLonghands(s, out, out_allocator, allocator),
-        };
+    /// `allocator`'s. `box`: the element's, where the property asks for it
+    /// (used_values.asksForBox) and it has one.
+    pub fn serializeResolvedProperty(self: *const ComputedStyle, property: properties.Property, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
+        switch (property) {
+            .longhand => |l| {
+                if (box) |b| if (used_values.valueOf(self, l, b)) |used| {
+                    try values.appendNumber(used, out, out_allocator);
+                    return out.appendSlice(out_allocator, "px");
+                };
+                return self.serializeResolved(l, out, out_allocator);
+            },
+            .shorthand => |s| return self.serializeResolvedLonghands(s, box, out, out_allocator, allocator),
+        }
     }
 
     /// `serializeResolvedProperty` of a shorthand: a function of its own for
     /// the size of its frame, which a longhand's read has no use for.
-    noinline fn serializeResolvedLonghands(self: *const ComputedStyle, s: properties.Shorthand, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
+    noinline fn serializeResolvedLonghands(self: *const ComputedStyle, s: properties.Shorthand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
         if (s == .all) return;
         if (try self.serializeResolvedShorthand(s, out, out_allocator)) return;
         var resolved: [properties.max_non_all_assignments]Value = undefined;
@@ -1053,6 +1061,8 @@ pub const ComputedStyle = struct {
             } else if (self.undrawnBorderWidth(l)) {
                 // Backgrounds 3 §3.3: an undrawn side's resolved width.
                 resolved[i] = Value.px(0);
+            } else if (if (box) |b| used_values.valueOf(self, l, b) else null) |used| {
+                resolved[i] = Value.px(used);
             } else if (self.relativeAutoInset(l)) |inset| {
                 // CSSOM §9: shorthand and longhand use the same resolved inset.
                 resolved[i] = Value.px(inset);
@@ -1095,7 +1105,8 @@ pub const ComputedStyle = struct {
         return null;
     }
 
-    /// CSSOM section 9: the resolved value of `l`, serialized into `out`.
+    /// CSSOM section 9: the resolved value of `l` with no box known, serialized
+    /// into `out`.
     pub fn serializeResolved(self: *const ComputedStyle, l: Longhand, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         const v = self.get(l);
         // CSSOM 9 "resolved value": for width, height and the margins and

@@ -4,6 +4,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const block = @import("block.zig");
 const style_mod = @import("style.zig");
 
 const Box = box_tree.Box;
@@ -139,6 +140,103 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
         .offset = .{ .width = box.width, .height = box.height },
         .inline_box = inline_box,
     };
+}
+
+/// The node's used values (protocol 6.9 usedBox; GitHub #710). A read lays
+/// nothing out: they are what the last layout made of the style, but for what
+/// it keeps no more, the percentages, which are resolved again.
+pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
+    const box = tree.get(index);
+    const style = box.style;
+    const inline_box = isInline(box) or box.kind == .line_break or box.flags.promoted;
+    const around = basisOf(tree, frame.viewport, index);
+    const content = contentBox(box);
+    // A margin has no effect on the boxes in a table (CSS 2 8.3).
+    const in_table = style.display.box == .internal and style.display.internal != .table_caption;
+    var used: platform.UsedBox = .{
+        .content = if (inline_box) .{} else .{ .width = content.width, .height = content.height },
+        .margin = @splat(0),
+        .border = box.border(),
+        .padding = if (inline_box) style_mod.paddings(style, around.width) else box.padding,
+        .inset = usedInsets(tree, frame.viewport, index, around),
+        .inline_box = inline_box,
+    };
+    if (!in_table) for (&used.margin, style.margin, box.margin) |*side, asked, laid_out| {
+        side.* = if (asked.kind != .auto) style_mod.resolveOr(asked, around.width, 0) else if (inline_box) 0 else laid_out;
+    };
+    return used;
+}
+
+/// What the percentages of a box's margins, paddings and insets are of.
+const Basis = struct { width: f64, height: ?f64 };
+
+fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
+    const box = tree.get(index);
+    if (box.out_of_flow.isPositioned()) {
+        const room = block.roomOf(tree, viewport, index);
+        return .{ .width = room.width, .height = room.height };
+    }
+    // What it was laid out in; an inline box keeps none.
+    if (!isInline(box) and box.kind != .line_break) return .{ .width = box.cache.width, .height = given(box.cache.height) };
+    const around = tree.frameOf(index);
+    if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
+    const container = tree.get(around);
+    const content = contentBox(container);
+    const definite: ?f64 = if (container.kind == .anonymous_block or container.flags.promoted)
+        given(container.cache.height)
+    else if (!style_mod.isAuto(container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
+        content.height
+    else
+        null;
+    return .{ .width = content.width, .height = definite };
+}
+
+/// A height that a layout cache keeps, where it has one.
+fn given(height: f64) ?f64 {
+    return if (std.math.isNan(height)) null else height;
+}
+
+/// Whether the insets of an absolutely positioned box make its height.
+fn fillsDown(box: *const Box) bool {
+    return box.style.inset[top].kind != .auto and box.style.inset[bottom].kind != .auto and block.fillsInsets(box);
+}
+
+fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: Basis) [4]f64 {
+    const box = tree.get(index);
+    const style = box.style;
+    var basis = around;
+    if (style.position == .sticky) {
+        // Of what it sticks in (CSS Position 3 3.4): the content box of the
+        // nearest scroll container.
+        basis = .{ .width = viewport.width, .height = viewport.height };
+        var at = tree.containingBlock(index);
+        while (at != box_tree.none) : (at = tree.containingBlock(at)) if (isScrollContainer(tree, at)) {
+            const content = contentBox(tree.get(at));
+            basis = .{ .width = content.width, .height = content.height };
+            break;
+        };
+    }
+    var asked: [4]?f64 = undefined;
+    for (&asked, style.inset, 0..) |*side, inset, i| side.* = style_mod.resolve(inset, if (i % 2 == 0) basis.height else basis.width);
+    var used: [4]f64 = @splat(0);
+    switch (style.position) {
+        .static => {},
+        .sticky => for (&used, asked) |*side, inset| {
+            side.* = inset orelse 0;
+        },
+        .relative => for (&used, asked, 0..) |*side, inset, i| {
+            side.* = inset orelse 0 - (asked[i ^ 2] orelse 0);
+        },
+        .absolute, .fixed => {
+            const room = block.roomOf(tree, viewport, index);
+            const x, const y = tree.absolute(index);
+            used[top] = asked[top] orelse y - box.margin[top] - room.y;
+            used[left] = asked[left] orelse x - box.margin[left] - room.x;
+            used[bottom] = asked[bottom] orelse room.height - used[top] - box.margin[top] - box.height - box.margin[bottom];
+            used[right] = asked[right] orelse room.width - used[left] - box.margin[left] - box.width - box.margin[right];
+        },
+    }
+    return used;
 }
 
 /// Whether the box is a non-replaced inline element's or a text's

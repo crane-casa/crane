@@ -702,6 +702,68 @@ test "a box's content box is its own, less its borders and padding, and placed i
     }
 }
 
+test "a box's used values are its sides as they were laid out, a percentage of what it is in and an automatic one (protocol 6.9 usedBox; GitHub #710)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var around = relative(sized(test_tree.block(), 400, 200), .{ null, null, null, null });
+    around.padding = @splat(LayoutLength.fixed(10));
+    around.border = @splat(5);
+    const outer = try f.tree.element(body, "div", around);
+    const auto: LayoutLength = .{};
+    const percent = LayoutLength.percentage;
+    const px = LayoutLength.fixed;
+
+    var flow = sized(test_tree.block(), 100, 50);
+    flow.margin = .{ percent(10), auto, auto, auto };
+    flow.padding = .{ percent(1), px(2), px(3), px(4) };
+    flow.border = .{ 1, 2, 3, 4 };
+    const centred = try f.tree.element(outer, "div", flow);
+    // Over-constrained: the right margin is what was asked for.
+    flow.margin = .{ auto, percent(10), px(0), px(7) };
+    const over = try f.tree.element(outer, "div", flow);
+    var moved = relative(sized(test_tree.block(), 10, 10), .{ null, percent(25), percent(10), null });
+    moved.margin = @splat(px(0));
+    const pushed = try f.tree.element(outer, "div", moved);
+    var stuck = sized(test_tree.block(), 10, 10);
+    stuck.position = .sticky;
+    stuck.inset = .{ percent(10), auto, auto, px(3) };
+    const sticky = try f.tree.element(outer, "div", stuck);
+    var placed = sized(test_tree.block(), 100, 50);
+    placed.position = .absolute;
+    placed.inset = .{ percent(10), auto, auto, px(20) };
+    placed.margin = @splat(percent(5));
+    const absolute = try f.tree.element(outer, "div", placed);
+    placed.inset = @splat(px(0));
+    placed.margin = @splat(auto);
+    const middle = try f.tree.element(outer, "div", placed);
+    const span = try f.tree.element(outer, "span", test_tree.inlineBox());
+    f.tree.at(span).style.margin = .{ percent(10), auto, px(3), percent(5) };
+    f.tree.at(span).style.padding = @splat(percent(10));
+    _ = try f.tree.text(span, "XX");
+    f.start();
+    const Expected = struct { node: u64, width: f64, height: f64, margin: [4]f64, padding: [4]f64 = @splat(0), inset: [4]f64 = @splat(0), inline_box: bool = false };
+    for ([_]Expected{
+        .{ .node = centred, .width = 100, .height = 50, .margin = .{ 40, 144, 0, 144 }, .padding = .{ 4, 2, 3, 4 } },
+        .{ .node = over, .width = 100, .height = 50, .margin = .{ 0, 40, 0, 7 }, .padding = .{ 4, 2, 3, 4 } },
+        .{ .node = pushed, .width = 10, .height = 10, .margin = @splat(0), .inset = .{ -20, 100, 20, -100 } },
+        // Nothing around it scrolls: of the viewport, 800 by 600.
+        .{ .node = sticky, .width = 10, .height = 10, .margin = @splat(0), .inset = .{ 60, 0, 0, 3 } },
+        // Of the padding box, 420 by 220.
+        .{ .node = absolute, .width = 100, .height = 50, .margin = @splat(21), .inset = .{ 22, 258, 106, 20 } },
+        .{ .node = middle, .width = 100, .height = 50, .margin = .{ 85, 160, 85, 160 } },
+        .{ .node = span, .width = 0, .height = 0, .margin = .{ 40, 0, 3, 20 }, .padding = @splat(40), .inline_box = true },
+    }) |case| {
+        errdefer std.debug.print("node {d}\n", .{case.node});
+        const used = f.layout.usedBox(TestTree.document, .{ .id = case.node }) orelse return error.NoBox;
+        try testing.expectEqual(platform.Size{ .width = case.width, .height = case.height }, used.content);
+        try testing.expectEqual(case.margin, used.margin);
+        try testing.expectEqual(case.padding, used.padding);
+        try testing.expectEqual(case.inset, used.inset);
+        try testing.expectEqual(case.inline_box, used.inline_box);
+    }
+}
+
 test "quirks mode: an auto-height root fills the viewport and the body fills the root, less their margins (Quirks Mode 3.6, 3.7)" {
     var f = try Fixture.init();
     defer f.deinit();

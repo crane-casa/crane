@@ -93,6 +93,18 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
     }
 }
 
+/// The used values of the element's box, or of its pseudo-element's: its size,
+/// margins, borders, paddings and insets in px (protocol 6.9 usedBox; GitHub
+/// #710). Null when it has none, as `layoutBox`.
+pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?platform.UsedBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element) orelse return null;
+        return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
+    }
+}
+
 /// `layoutBox`, saying why there is none (`readLayoutBox`).
 pub const BoxRead = union(enum) {
     box: BoxMetrics,
