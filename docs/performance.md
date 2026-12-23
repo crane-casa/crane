@@ -352,6 +352,8 @@ has to end right before the samples.)
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
+| `dom.attach-shadow` | a div and its empty shadow root, made and dropped (this and the one below: `workloads/components.html`, GitHub #921) | |
+| `dom.component-drop` | the same with a clone of a template's content in the shadow root: a component that script makes and never puts in the page | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
 | `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |

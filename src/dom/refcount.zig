@@ -2212,8 +2212,9 @@ pub const hostedRoots = hostedRootsOf;
 
 fn hostedRootsOf(node: *NodeBase, out: *[2]?*NodeBase) []?*NodeBase {
     const instance = node.registeredInstance() orelse return out[0..0];
-    // No interface derives from HTMLTemplateElement.
-    const is_template = instance.vtable == &interfaces.HTMLTemplateElement.vtable;
+    // No interface derives from HTMLTemplateElement. By its key: the address of its vtable would bring its members, and with
+    // them the engine, into every program that has the counts, this module's own tests among them.
+    const is_template = instance.vtable.interface_key == comptime runtime.interfaceKey(interfaces.HTMLTemplateElement.Meta.name);
     if (!node.is_shadow_host and !is_template) return out[0..0];
     out.* = .{ null, null };
     if (node.is_shadow_host) out[0] = tree_helpers.shadowRootForHost(node);

@@ -92,7 +92,7 @@ src/webidl/impls/MediaList.zig	style.*	CSSOM
 src/webidl/impls/ElementCSSInlineStyle.zig	style.*,dom.*	the style attribute
 src/webidl/impls/HTMLStyleElement.zig	style.*	style sheets
 src/webidl/impls/HTMLLinkElement.zig	style.*,load.*	style sheets
-src/webidl/impls/ShadowRoot.zig	dom.slot-assignment,style.adopted-*	shadow roots
+src/webidl/impls/ShadowRoot.zig	dom.slot-assignment,dom.attach-shadow,dom.component-drop,style.adopted-*	shadow roots
 src/webidl/impls/HTMLSlotElement.zig	dom.slot-assignment	slots
 src/webidl/impls/HTMLTemplateElement.zig	dom.slot-assignment,parser.*	templates
 src/webidl/impls/HTMLDialogElement.zig	dom.dialog-modal	dialogs
