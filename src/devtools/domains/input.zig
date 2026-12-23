@@ -216,11 +216,13 @@ pub fn insertText(session: *PageSession, params: I.insertText.Params) !I.insertT
     return .{};
 }
 
-/// Committed text into the focused text control, else the editing host the
-/// key target is in (beforeinput/input "insertText").
+/// Committed text goes where a key would: into the text control that has the
+/// focus, in the tab's document or in a frame's, else into the editing host that
+/// the key target is in (beforeinput/input "insertText").
 fn insert(document: *runtime.Instance, text: []const u8) void {
-    if (user_input.execInsertIntoTextControl(document, text, "insertText") != null) return;
     const target = user_input.keyTarget(document) orelse return;
+    const focused = (interfaces.Node.get_ownerDocument(target) catch null) orelse document;
+    if (user_input.execInsertIntoTextControl(focused, text, "insertText") != null) return;
     if (html.execcommand.isEditableTarget(target)) html.execcommand.typeByKey(target, text);
 }
 
