@@ -398,6 +398,7 @@ pub fn installHooks() void {
         .mark_ready_for_post_load_tasks = &lifecycleMarkReadyForPostLoadTasks,
         .is_completely_loaded = &lifecycleIsCompletelyLoaded,
         .is_initial_about_blank = &lifecycleIsInitialAboutBlank,
+        .lends_its_window = &lifecycleLendsItsWindow,
         .mark_initial_about_blank = &lifecycleMarkInitialAboutBlank,
         .set_is_initial_about_blank = &lifecycleSetIsInitialAboutBlank,
         .clear_initial_about_blank = &lifecycleClearInitialAboutBlank,
@@ -416,6 +417,7 @@ pub fn installHooks() void {
         .declarative_refresh = &lifecycleDeclarativeRefresh,
         .set_iframe_load_in_progress = &lifecycleSetIframeLoadInProgress,
         .is_iframe_load_muted = &lifecycleIsIframeLoadMuted,
+        .load_initial_about_blank = &lifecycleLoadInitialAboutBlank,
         .show_initial_about_blank = &lifecycleShowInitialAboutBlank,
         .delay_load_event = &lifecycleDelayLoadEvent,
         .undelay_load_event = &lifecycleUndelayLoadEvent,
@@ -5339,6 +5341,30 @@ fn lifecycleIsInitialAboutBlank(document: *runtime.Instance) bool {
     return internal.is_initial_about_blank;
 }
 
+/// dom.document_lifecycle.lendsItsWindow: whether the next document of
+/// `document`'s navigable may have its Window.
+///
+/// Stated deviation, golden rule 2 [ruling parse2-69] (GitHub #889): HTML's
+/// "create and initialize a Document object" step 6 asks whether the
+/// document "is initial about:blank", which it is until something replaces
+/// it. Chrome 160, Firefox 162 and Safari 27.3 lend the Window of a frame or
+/// a popup on its way to its first page alone. One that stayed at
+/// about:blank - its load over, as every other document's is
+/// (`lifecycleLoadInitialAboutBlank`, and the load of a first navigation to
+/// about:blank, committed at once) - gives the next page a new Window, by
+/// src, location, srcdoc or about:blank again: Blink's initial empty document
+/// is gone with the commit of that about:blank (ShouldReuseDOMWindow), Gecko
+/// asks IsUncommittedInitialDocument, WebKit isDisplayingInitialEmptyDocument.
+/// As written, what a script gave the about:blank was there in the page that
+/// came after it: its globals, its listeners, which heard that page's load,
+/// and its `const`, a SyntaxError in the page's own script of that name. WPT
+/// has the browsers' side (window-reuse.tentative.html).
+fn lifecycleLendsItsWindow(document: *runtime.Instance) bool {
+    if (!lifecycleIsInitialAboutBlank(document)) return false;
+    const times = @import("dom").performance_timeline.loadTimingOf(document.ctx) orelse return true;
+    return times.load_event_end == 0;
+}
+
 fn lifecycleSetIframeLoadInProgress(document: *runtime.Instance, in_progress: bool) void {
     const internal = getInternal(document) orelse return;
     internal.iframe_load_in_progress = in_progress;
@@ -5394,6 +5420,65 @@ fn lifecycleMarkInitialAboutBlank(document: *runtime.Instance) void {
     internal.page_showing = true;
 }
 
+/// dom.document_lifecycle: `document`, the initial about:blank that a frame
+/// keeps as it is inserted, or a popup that window.open() leaves at
+/// about:blank, completes its load: DOMContentLoaded at it, load at its
+/// window, and the times of both, before its container's load event steps
+/// and its pageshow (`lifecycleShowInitialAboutBlank`). Whether its window
+/// shows it still.
+///
+/// Stated deviation, golden rule 2 [ruling parse2-68] (GitHub #154), as that
+/// of pageshow and for its reasons: as HTML is written the document is
+/// completely loaded as it is made ("create a new browsing context and
+/// document" step 24), its window hears neither event, and its load timing
+/// info has no time but the first. In Chrome 160, Firefox 162 and Safari
+/// 27.3 its load is any document's (each asked with a frame of no src, src
+/// "", "about:blank" and "about:blank?q", a frame element, a frame moved,
+/// and a popup, Safari's by its code): performance.timing has
+/// domContentLoadedEventStart and -End and loadEventStart when the iframe's
+/// load listeners run, and loadEventEnd - in Firefox after them;
+/// domInteractive and domComplete too in Chrome and Safari; and a document
+/// opened and written over it later keeps them. A script that waits for
+/// loadEventEnd in such a frame waited for ever in Crane, and one that a
+/// host put in every new document (CDP's addScriptToEvaluateOnNewDocument)
+/// never started there if it starts on DOMContentLoaded or load. Page script
+/// hears neither event, which come before a script can reach the window.
+/// Its readiness is "complete" from the start, as the standard has it: Chrome
+/// takes it through "loading" and "interactive", which no page sees.
+fn lifecycleLoadInitialAboutBlank(document: *runtime.Instance) bool {
+    const realm = document.ctx;
+    const had_engine = realm.hasEngine();
+    const generation = runtime.SlabAllocator.generationOf(document);
+    engine.runInRealm(realm, loadInitialAboutBlankSteps, document) catch |err| {
+        log.debug("an initial about:blank's load did not run: {}", .{err});
+    };
+    if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return false;
+    return isShownByItsWindow(document);
+}
+
+fn loadInitialAboutBlankSteps(data: ?*anyopaque) void {
+    const document: *runtime.Instance = @ptrCast(@alignCast(data.?));
+    const internal = getInternal(document) orelse return;
+    if (!isShownByItsWindow(document)) return;
+    const window = (get_defaultView(document) catch null) orelse return;
+    const performance_timeline = @import("dom").performance_timeline;
+    const realm = document.ctx;
+    const had_engine = realm.hasEngine();
+    const generation = runtime.SlabAllocator.generationOf(document);
+    // "The end" steps 3 to 6, for a parser that had nothing to read.
+    performance_timeline.recordLoadTiming(realm, .dom_interactive);
+    domContentLoadedSteps(document);
+    if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation or !isShownByItsWindow(document)) return;
+    // Step 9, up to the container's part (completeLoading).
+    performance_timeline.recordLoadTiming(realm, .dom_complete);
+    performance_timeline.recordLoadTiming(realm, .load_event_start);
+    internal.in_load_event = true;
+    fireAtWindow(document, window, "load");
+    performance_timeline.recordLoadTiming(realm, .load_event_end);
+    reportLifecycle(document, window, .load);
+    endLoadEvent(document, realm, had_engine, generation);
+}
+
 /// dom.document_lifecycle: an iframe's or frame's initial about:blank
 /// `document`, which "process the iframe attributes" step 2.3 (or "process
 /// the frame attributes" step 3) kept on insertion and whose container load
@@ -5432,7 +5517,7 @@ fn lifecycleMarkInitialAboutBlank(document: *runtime.Instance) void {
 /// (lifecycleMarkInitialAboutBlank's deviation), so a later document.open()
 /// and close() fires no second pageshow, as in Firefox and Safari
 /// ([ruling docclose1-1]). The window's load before the container's, and its
-/// timing marks, are queue 192.
+/// times, are `lifecycleLoadInitialAboutBlank`'s.
 ///
 /// The load event is under way while pageshow is dispatched, as in "the
 /// end" (completeLoading's `in_load_event`): a document.open() in one of its
@@ -5457,6 +5542,12 @@ fn showInitialAboutBlankSteps(data: ?*anyopaque) void {
     internal.in_load_event = true;
     firePageShow(document, window);
     endLoadEvent(document, realm, had_engine, generation);
+    if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation or !isShownByItsWindow(document)) return;
+    // "The end" steps 9.12 and 9.13, as completeLoading has them: the
+    // navigable is done loading, unless a listener started a navigation of
+    // it, and the navigation timing entry goes to its observers.
+    if (!@import("dom").content_navigables.isNavigating(document)) reportLifecycle(document, window, .stopped_loading);
+    @import("dom").performance_timeline.queueNavigationTimingEntry(realm);
 }
 
 fn lifecycleIsUnloading(document: *runtime.Instance) bool {

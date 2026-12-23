@@ -470,9 +470,12 @@ fn createDocumentForIframe(runtime_ctx_ptr: ?*anyopaque, browsing_ctx_ptr: *html
         dom_module.document_browsing_context.setWindow(document_instance, window_instance);
         // An initial about:blank document (navigation 0), or the empty
         // document of a commit with no realm to parse in: committed, then
-        // the host's document-start scripts.
+        // the host's document-start scripts, for which a frame's initial
+        // about:blank waits. A popup's does not: open() is about to give its
+        // Window to script.
         reportCommitted(browsing_ctx_ptr, document_instance, "text/html");
-        runDocumentStart(browsing_ctx_ptr, document_instance);
+        const initial = if (integrationOfBrowsingContext(browsing_ctx_ptr)) |integration| integration.committing_kind == .initialization else false;
+        runDocumentStart(browsing_ctx_ptr, document_instance, initial and browsing_ctx_ptr.parent != null);
     }
 
     return document_instance;
@@ -666,7 +669,7 @@ fn createNavigationDocument(
         // before its parser runs: the navigation observer's `committed`,
         // then the host's document-start scripts.
         reportCommitted(browsing_ctx_ptr, document_instance, content_type);
-        runDocumentStart(browsing_ctx_ptr, document_instance);
+        runDocumentStart(browsing_ctx_ptr, document_instance, false);
     } else {
         log.debug("[createNavigationDocument] BC={*} WARNING: No active window, document {*} will NOT be linked!", .{ browsing_ctx_ptr, document_instance });
     }
@@ -4699,9 +4702,10 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     }
     // "Create and initialize a Document object" step 6, decided before the
     // unload: the new document keeps the active Window when the active
-    // document is the initial about:blank and same origin-domain with the
-    // new document's origin (`keepsInitialWindow`, as realmForNewDocument
-    // decides below) - unless a browsing context group switch gives the
+    // document is the initial about:blank, of a navigable on its way to its
+    // first page, and same origin-domain with the new document's origin
+    // (`keepsInitialWindow`, as realmForNewDocument decides below) - unless
+    // a browsing context group switch gives the
     // navigable a new browsing context (step 1), whose initial about:blank
     // is opaque. Such a Window is shared by both documents ("both ... will
     // share the same Window object"), so the about:blank's unload runs only
@@ -4926,7 +4930,7 @@ fn obtainAgentCluster(integration: *IFrameIntegration, record: *Navigation, resp
         if (browsing_context.parent == null and browsing_context.disowned) break :blk false;
         const old_document = activeDocumentOf(integration) orelse break :blk false;
         const old_origin = if (integration.window_proxy) |proxy| proxy.document_origin else Origin.createOpaque();
-        break :blk document_lifecycle.isInitialAboutBlank(old_document) and old_origin.isSameOrigin(new_origin);
+        break :blk document_lifecycle.lendsItsWindow(old_document) and old_origin.isSameOrigin(new_origin);
     };
     const requests_oac = !reuses_window and keys.requestsOAC(
         allocator,
@@ -5878,19 +5882,25 @@ const nobody_knows: observer.NotRestoredReasons = .{};
 /// Window realm is set up and whose parser has not run - Blink's
 /// probe::DidCreateMainWorldContext point (document_start.zig). They may run
 /// script: what they change, the commit goes on with.
-fn runDocumentStart(browsing_context: *html_core.BrowsingContext, document: *runtime.Instance) void {
+///
+/// `wait`: a frame's initial about:blank, which most often is one that no
+/// script ever sees (BrowsingContext.waiting_start; GitHub #887).
+fn runDocumentStart(browsing_context: *html_core.BrowsingContext, document: *runtime.Instance, wait: bool) void {
     const list = browsing_context.navigables orelse return;
     if (list.document_start == null) return;
     const integration = integrationOfBrowsingContext(browsing_context);
     const navigation_id: u64 = if (integration) |i| i.committing_navigation_id else 0;
     const url: []const u8 = if (navigation_id != 0) (if (integration.?.loaded_url) |u| u else "about:blank") else "about:blank";
-    html_core.navigation.document_start.run(list, .{
+    const start: html_core.navigation.document_start.Start = .{
         .navigable_id = browsing_context.id,
         .navigation_id = navigation_id,
         .realm = @ptrCast(document.ctx),
         .document = .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) },
         .url = url,
-    });
+    };
+    if (wait) {
+        browsing_context.waiting_start = start;
+    } else html_core.navigation.document_start.run(list, start);
 }
 
 /// html_core.navigation.observer `committed` for a document the back/forward
@@ -7821,10 +7831,12 @@ fn documentIsNavigating(document: *runtime.Instance) bool {
 
 /// The initial about:blank document of a frame's navigable, as "process the
 /// iframe attributes" step 2.3 and "process the frame attributes" step 3
-/// find it before the container's load event steps run script. `show` gives
-/// it its pageshow after those steps (dom.document_lifecycle
-/// .showInitialAboutBlank, [ruling small8-1]) if their listeners left the
-/// document alive: they may remove the frame, which destroys it.
+/// find it before the container's load event steps run script. `load`
+/// completes its own load before those steps (dom.document_lifecycle
+/// .loadInitialAboutBlank, [ruling parse2-68]), and `show` gives it its
+/// pageshow after them (.showInitialAboutBlank, [ruling small8-1]) if their
+/// listeners left the document alive: they may remove the frame, which
+/// destroys it.
 const InitialAboutBlank = struct {
     document: ?*runtime.Instance = null,
     generation: u64 = 0,
@@ -7839,6 +7851,18 @@ const InitialAboutBlank = struct {
             .realm = document.ctx,
             .had_engine = document.ctx.hasEngine(),
         };
+    }
+
+    /// Whether the frame is there still, for its load event steps. The host's
+    /// document-start scripts, which waited to know that the frame stays
+    /// here, come first (BrowsingContext.waiting_start).
+    fn load(self: InitialAboutBlank, integration: *IFrameIntegration) bool {
+        const document = self.document orelse return true;
+        if (integration.browsing_context) |bc| if (bc.waiting_start != null) {
+            bc.startWaitingDocument();
+            if ((self.had_engine and !self.realm.?.hasEngine()) or runtime.SlabAllocator.generationOf(document) != self.generation) return false;
+        };
+        return document_lifecycle.loadInitialAboutBlank(document);
     }
 
     fn show(self: InitialAboutBlank) void {
@@ -8347,12 +8371,14 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     defer element.ctx.allocator.free(url);
     // Step 2.3: a URL that matches about:blank, on initial insertion, is not
     // navigated to: the frame keeps its initial about:blank document, and
-    // the iframe load event steps run. Then its window's pageshow, as all
-    // three browsers fire it (Document's lifecycleShowInitialAboutBlank,
-    // the stated deviation).
+    // the iframe load event steps run. Before them its window's load, and
+    // after them its pageshow, as all three browsers fire them (Document's
+    // lifecycleLoadInitialAboutBlank and lifecycleShowInitialAboutBlank,
+    // the stated deviations).
     if (navigate_steps.matchesAboutBlank(url) and initial_insertion and internal.integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(internal.integration, url);
         const initial = InitialAboutBlank.of(internal.integration);
+        if (!initial.load(internal.integration)) return;
         runIframeLoadEventSteps(element);
         initial.show();
         return;
@@ -8676,11 +8702,12 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     // Step 3: "If url matches about:blank and initialInsertion is true: fire
     // an event named load at element" - the frame keeps its initial
     // about:blank document, and with the event its navigable no longer
-    // delays its node document's load. Then its window's pageshow, as for
-    // an iframe (processIframeAttributes step 2.3).
+    // delays its node document's load. Its window's load and pageshow
+    // around it, as for an iframe (processIframeAttributes step 2.3).
     if (navigate_steps.matchesAboutBlank(url) and initial_insertion and integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(integration, url);
         const initial = InitialAboutBlank.of(integration);
+        if (!initial.load(integration)) return;
         dom_module.navigables.containerLoadEventSteps(element, integration);
         initial.show();
         return;
@@ -8953,6 +8980,9 @@ pub fn get_contentWindow(instance: *runtime.Instance) anyerror!?typedefs.WindowP
             // the child's Window: a host announces its context now
             // (BrowsingContext.touchedByScript).
             if (internal.integration.browsing_context) |bc| bc.touchedByScript();
+            // The host's script that this may have run (BrowsingContext.
+            // waiting_start) can take the frame away.
+            if (internal.integration.state == .discarded) return null;
             // WindowProxy typedef is *runtime.Instance
             return window;
         }
@@ -9427,8 +9457,9 @@ const FrameWindow = struct {
 /// about to become the navigable's active document.
 ///
 /// Step 6: the active window is reused when the active document is the
-/// initial about:blank one and "same origin-domain with navigationParams's
-/// origin" - both documents then share one Window. The new document has set
+/// initial about:blank one, with no load of its own yet, and "same
+/// origin-domain with navigationParams's origin" - both documents then share
+/// one Window. The new document has set
 /// no domain yet, so that is the same origin with no domain set on the
 /// initial document: one that set document.domain is no longer same
 /// origin-domain with it (HTML "same origin-domain" 2.1), as Blink's
@@ -9457,11 +9488,12 @@ fn realmForNewDocument(integration: *IFrameIntegration, new_origin: html_core.Or
 /// (IsUncommittedInitialDocument and FastEqualsConsideringDomain) and
 /// WebKit's DocumentWriter::begin (isDisplayingInitialEmptyDocument and
 /// isSecureTransitionTo) decide it. An opaque origin is same origin-domain
-/// with no other.
+/// with no other. As theirs, the document is one that its navigable has not
+/// stayed at (dom.document_lifecycle.lendsItsWindow, [ruling parse2-69]).
 fn keepsInitialWindow(integration: *IFrameIntegration, new_origin: html_core.Origin) bool {
     const old_document = activeDocumentOf(integration) orelse return false;
     const old_origin = if (integration.window_proxy) |proxy| proxy.document_origin else html_core.Origin.createOpaque();
-    return document_lifecycle.isInitialAboutBlank(old_document) and old_origin.isSameOrigin(new_origin) and
+    return document_lifecycle.lendsItsWindow(old_document) and old_origin.isSameOrigin(new_origin) and
         dom_module.document_origin.domain(old_document) == null;
 }
 
