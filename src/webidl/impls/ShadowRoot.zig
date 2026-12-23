@@ -636,6 +636,7 @@ fn adoptingSteps(host: *runtime.Instance, old_document: ?*runtime.Instance) void
     const internal = getInternal(shadow) orelse return;
     const document = (interfaces.Node.get_ownerDocument(shadow) catch return) orelse return;
     if (old_document == document) return;
-    if (!preserveTemplateSheetRelation(old_document, document)) @import("dom").style.adopted.clearExisting(shadow);
+    // One with none has nothing on its wrapper, which a collection may have taken: it is not asked for.
+    if (internal.adopted_style_sheets.records.items.len != 0 and !preserveTemplateSheetRelation(old_document, document)) @import("dom").style.adopted.clearExisting(shadow);
     internal.tree_scope_serial = @import("dom").tree_scope.nextForDocument(document);
 }

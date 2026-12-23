@@ -251,6 +251,8 @@ fn staysWithItsHost() !void {
     while (at) |host| : (at = host.next_sibling) died += @intFromBool(dom.tree_helpers.shadowRootForHost(host).?.wrapper.isEmpty());
     errdefer std.debug.print("{d} of the 200 wrappers died\n", .{died});
     try testing.expect(died >= 150);
+    // Its host takes it to another document and back, where nothing looks for a wrapper it has not.
+    try page.run("document.implementation.createHTMLDocument('').body.append(place); document.body.append(place);");
     try page.run("(function () { for (let i = 0; i < 2000; i++) document.createElement('span').attachShadow({ mode: 'closed' }); })();");
     try page.run(
         \\(function () {

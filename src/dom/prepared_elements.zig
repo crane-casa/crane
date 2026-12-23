@@ -422,7 +422,10 @@ pub inline fn keeperOf(document: *const NodeBase) *const NodeBase {
 
 fn madeBy(state: *const DocumentState) ?*const NodeBase {
     const maker = (state.rare orelse return null).made_for_templates_of orelse return null;
-    return if (maker.isLive()) node_base.ofState(maker.instance.state) else null;
+    if (!maker.isLive()) return null;
+    // Its place may stand though its teardown has run.
+    const document = node_base.ofLiveNode(maker.instance) orelse return null;
+    return if (document.live & refcount.document_level == 0) null else document;
 }
 
 /// Where a dead node of `document`, a live Document's node, whose vtable is `vtable` leaves its storage, between `openStorage`
