@@ -259,16 +259,21 @@ fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, registry: *node_wrappers.R
 /// Without memory the interface is learned another time.
 pub fn learn(cache: *WrapperCache, instance: *runtime.Instance, index: u16, isolate: *ffi.Isolate, context: *ffi.Context) void {
     if (instance.vtable.counted == null) return;
-    if (!cache.in_realm_map or cache.world or cache.detached_holder != null) return;
     // Wrapped in its own realm, not in the one that read it because its own
     // has ended.
     if (instance.ctx.engine_ctx != @as(?*anyopaque, @ptrCast(context))) return;
+    learnInterface(cache, instance.vtable, index, isolate, context);
+}
+
+/// `learn` of a node's interface that `context` has a prepared object of.
+fn learnInterface(cache: *WrapperCache, vtable: *const runtime.VTable, index: u16, isolate: *ffi.Isolate, context: *ffi.Context) void {
+    if (!cache.in_realm_map or cache.world or cache.detached_holder != null) return;
     const table = &cache.plain;
-    if (table.objects.knows(instance.vtable)) return;
+    if (table.objects.knows(vtable)) return;
     const registry = node_wrappers.registryOf(isolate) orelse return;
     if (registry.ended) return;
     const prepared = ffi.v8_Context_PreparedObject(context, index) orelse return;
-    table.objects.put(cache.allocator, instance.vtable, prepared, {}) catch {
+    table.objects.put(cache.allocator, vtable, prepared, {}) catch {
         ffi.v8_Object_Dispose(prepared);
         return;
     };
@@ -277,4 +282,24 @@ pub fn learn(cache: *WrapperCache, instance: *runtime.Instance, index: u16, isol
     table.objects.isolate = isolate;
     table.next_open = registry.open_tables;
     registry.open_tables = table;
+}
+
+/// `openTable` of a realm that may have wrapped no node yet: a page of components may make nothing but custom elements, each of which has the
+/// object of its class for its wrapper, and no copy. It is opened with `vtable`'s interface, a node's, whose prepared object is made with
+/// the first object that the binding makes of it. Null for a realm whose nodes take the long way (`learn`). May collect; for an attached
+/// realm of `isolate`, the current one.
+pub inline fn openedTable(isolate: *ffi.Isolate, realm: runtime.Context, vtable: *const runtime.VTable) ?*Table {
+    return openTable(isolate, realm) orelse openWith(isolate, realm, vtable);
+}
+
+noinline fn openWith(isolate: *ffi.Isolate, realm: runtime.Context, vtable: *const runtime.VTable) ?*Table {
+    const isolate_templates = @import("isolate_templates.zig");
+    const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return null));
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const registered = isolate_templates.registeredFor(storage, vtable) orelse return null;
+    const made = ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse return null;
+    ffi.v8_Object_Dispose(made);
+    learnInterface(cache, vtable, registered.index, isolate, context);
+    return openTable(isolate, realm);
 }

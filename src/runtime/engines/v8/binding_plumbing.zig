@@ -611,7 +611,7 @@ fn constructKnownElement(info: *const v8.FunctionCallbackInfo, self: *const Cons
     // Step 1: NewTarget is no interface object, for a script wrote it.
     if (!layout.runsInContext(info, known.context)) return false;
     const isolate = layout.isolateOf(info);
-    const table = plain_node_wrap.openTable(isolate, known.realm) orelse return false;
+    const table = plain_node_wrap.openedTable(isolate, known.realm, self.vtable) orelse return false;
     const element = switch (known.maker.make(known.maker) orelse return false) {
         // 9. A new element: the receiver is its wrapper, and the call's result.
         .created => |element| made: {
