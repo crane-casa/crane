@@ -982,8 +982,8 @@ pub fn agentClusterOf(isolate: *ffi.Isolate, realm: Context) u64 {
 /// is (Long Animation Frames 4.1): `function` is the callback about to run,
 /// BORROWED for the call, in its associated realm `relevant` (null - a realm
 /// the context manager does not host - is no settings object: nothing to
-/// record). One load and a branch for an agent without the hook.
-pub fn recordTimingInfoForUserCallback(isolate: *ffi.Isolate, relevant: ?Context, identifier: []const u8, function: *ffi.Value) void {
+/// record). One load and a branch for an agent without the hook, in line.
+pub inline fn recordTimingInfoForUserCallback(isolate: *ffi.Isolate, relevant: ?Context, identifier: []const u8, function: *ffi.Value) void {
     const realm = relevant orelse return;
     const record = callbackRecordOf(isolate) orelse return;
     const hook = record.hooks.recordTimingInfoForUserCallback orelse return;

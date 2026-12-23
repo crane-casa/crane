@@ -134,8 +134,10 @@ const CallbackRealm = struct {
     /// frame's, walked the Browser's navigables, on every callback). Only
     /// "it may run" is kept. The epoch moves with a realm's parent and its
     /// detached record (protocol_realms.activityChanged) and with its
-    /// document's activity.
-    fn realmRunnable(realm: Context) bool {
+    /// document's activity. In line, as every step of a callback's call is
+    /// that nothing usually stops in (docs/lessons/architecture-the-compiler-
+    /// takes-a-call-behind-ten-early-returns-for-a-cold-one.md).
+    inline fn realmRunnable(realm: Context) bool {
         const scope = realm.browser_scope orelse return findRunnable(realm);
         const epoch = scope.activityEpoch();
         if (realm.activity.epoch == epoch and realm.activity.callbacks_run) {
@@ -145,6 +147,11 @@ const CallbackRealm = struct {
             }
             return true;
         }
+        return findRunnableAt(realm, epoch);
+    }
+
+    /// `realmRunnable`, found where `epoch` stands, and kept for it.
+    noinline fn findRunnableAt(realm: Context, epoch: u64) bool {
         if (!findRunnable(realm)) return false;
         realm.activity.at(epoch).callbacks_run = true;
         return true;
@@ -764,8 +771,11 @@ pub const DeferredReport = struct {
     /// Step 14.6.2 (15.4.2): report an exception completion.[[Value]] for
     /// realm's global object; then what was kept goes. Nothing when the
     /// invocation reported nothing.
-    pub fn run(self: *DeferredReport) void {
-        const value = self.value orelse return;
+    pub inline fn run(self: *DeferredReport) void {
+        if (self.value) |value| self.reportOf(value);
+    }
+
+    noinline fn reportOf(self: *DeferredReport, value: *ffi.Value) void {
         const details = self.details;
         const reporter = self.reporter;
         var info: engine.ErrorInfo = if (details) |d| protocol_scripts.protocolErrorInfo(d, self.realm) else .{
