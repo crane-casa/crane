@@ -21,7 +21,8 @@ const loopOf = bind621_page.loopOf;
 
 const page_start =
     \\globalThis.ev = new Event('ping', { bubbles: true, composed: true });
-    \\globalThis.made = document.createEvent('Event');
+    \\// The first of a kind in a realm, and its constructor, are made the general way.
+    \\globalThis.made = document.createEvent('Event'); document.createEvent('MouseEvents') instanceof MouseEvent;
     \\globalThis.signal = new AbortController().signal;
     \\globalThis.f = () => {};
     \\globalThis.setterOf = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name).set;
