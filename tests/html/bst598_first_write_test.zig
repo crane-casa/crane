@@ -227,13 +227,21 @@ test "bst598 first write: a value in any form is set as its property's grammar r
             .{ "forms('zIndex', ['3', '-4', '1.5', 'auto', '99999999999'])", "3|-4||auto|2147483647" },
             .{ "forms('color', ['red', 'RED', '#0AF', '#00aaff33', 'transparent', 'currentcolor', 'CurrentColor', 'canvastext', 'rgb(1, 2, 3)', '#12345', 'nope'])", "red|red|rgb(0, 170, 255)|rgba(0, 170, 255, 0.2)|transparent|currentcolor|currentcolor|canvastext|rgb(1, 2, 3)||" },
             .{ "forms('display', ['none', 'block', 'inline-block', 'list-item', 'BLOCK', 'inline flow-root', 'bogus'])", "none|block|inline-block|list-item|block|inline-block|" },
+            .{ "forms('transform', ['translate(10px, 2px)', 'TRANSLATE(10px,2px)', 'translate(1em)', 'translate(10px', 'scale(50%)', 'rotate(0)', 'rotate(5)', 'none', 'translateX(calc(1px + 1px)) scale(2)', 'matrix(1,0,0,1,5,6)', 'translate3d(1px, 2px, 0) rotate(-1.5deg)'])", "translate(10px, 2px)|translate(10px, 2px)|translate(1em)|translate(10px)|scale(0.5)|rotate(0deg)||none|translateX(calc(2px)) scale(2)|matrix(1, 0, 0, 1, 5, 6)|translate3d(1px, 2px, 0px) rotate(-1.5deg)" },
+            .{ "forms('backgroundColor', ['rgb(1, 2, 3)', 'rgba(1, 2, 3, 0.5)', 'rgb(1 2 3 / 50%)', 'rgb(10%, 20%, 30%)', 'rgb(300, -5, 1.5)', 'hsl(120, 50%, 50%)', 'hsl(120deg 50 50 / 0.25)', 'rgb(1, 2%, 3)', 'rgb(1, 2)', 'RGB(1,2,3)'])", "rgb(1, 2, 3)|rgba(1, 2, 3, 0.5)|rgba(1, 2, 3, 0.5)|rgb(26, 51, 77)|rgb(255, 0, 2)|rgb(64, 191, 64)|rgba(64, 191, 64, 0.25)|||rgb(1, 2, 3)" },
+            .{ "forms('margin', ['1px 2px', '0 auto', '1px 2px 3px', '1px inherit', '-1em', '1px 1px 1px 1px', 'inherit', '1px, 2px', '1px calc(1px + 1px)'])", "1px 2px|0px auto|1px 2px 3px||-1em|1px|inherit||1px calc(2px)" },
+            .{ "forms('border', ['1px solid red', 'red solid', '1px solid rgba(0, 0, 0, 0.5)', '1px solid red blue', 'thin nope', '1px solid RED'])", "1px solid red|solid red|1px solid rgba(0, 0, 0, 0.5)|||1px solid red" },
+            // Numbers and booleans, by their texts.
+            .{ "forms('opacity', [0.5, 1, 0, -0, 0.1 + 0.2, 1e-7, NaN, Infinity, true])", "0.5|1|0|0|0.3|0|||" },
+            .{ "forms('zIndex', [3, -4, 1.5, 2 ** 31, 1e21])", "3|-4||2147483647|" },
+            .{ "forms('lineHeight', [1.5, 2]) + forms('left', [0, false])", "1.5|20px|" },
         }) |row| {
             const script = try std.mem.concat(testing.allocator, u8, &.{ forms, row[0] });
             defer testing.allocator.free(script);
             try page.expectText(script, row[1]);
         }
-        const script = forms ++ "forms('width', ['5'])";
-        try page.expectText(script, unitless);
+        try page.expectText(forms ++ "forms('width', ['5'])", unitless);
+        try page.expectText(forms ++ "forms('width', [5])", unitless);
         // The same value again is no change: it makes no text wait.
         try page.expectText("const e = made((s) => { s.left = '1px'; }); e.getAttribute('style'); e.style.left = '1px'; globalThis.same = e; e.getAttribute('style')", "left: 1px;");
         try page.run("same.style.left = '1px'; same.style.setProperty('left', '1px');");
@@ -399,6 +407,23 @@ fn aWriteNobodyReadsAllocatesNothing() !void {
     errdefer std.debug.print("2,000 writes: {d} allocations; a loop that writes nothing: {d}\n", .{ written, other });
     try testing.expect(written <= other + 20);
     try page.expectText("e.getAttribute('style')", "color: red; left: auto;");
+    // Nor does a color of numbers, a shorthand of plain parts or a number: what an animation writes at each frame.
+    const numbers = "e.style.backgroundColor = i % 2 ? 'rgb(1, 2, 3)' : 'rgba(4, 5, 6, 0.5)'; e.style.margin = i % 2 ? '1px 2px' : '0 auto'; e.style.opacity = i % 2 ? 0.5 : 1;";
+    try page.run("for (let i = 0; i < 40; i++) { " ++ numbers ++ " }");
+    const numbers_before = counting.allocations.load(.acquire);
+    try page.run("for (let i = 0; i < 1000; i++) { " ++ numbers ++ " }");
+    const numbers_written = counting.allocations.load(.acquire) - numbers_before;
+    errdefer std.debug.print("3,000 writes of numbers: {d} allocations\n", .{numbers_written});
+    try testing.expect(numbers_written <= other + 20);
+    // A transform takes the block of its list, however many functions it has.
+    const transforms = "e.style.transform = i % 2 ? 'translate(1px, 2px)' : 'translate3d(3px, 4px, 0) scale(2)';";
+    try page.run("for (let i = 0; i < 40; i++) { " ++ transforms ++ " }");
+    const transforms_before = counting.allocations.load(.acquire);
+    try page.run("for (let i = 0; i < 1000; i++) { " ++ transforms ++ " }");
+    const transforms_written = counting.allocations.load(.acquire) - transforms_before;
+    errdefer std.debug.print("1,000 writes of a transform: {d} allocations\n", .{transforms_written});
+    try testing.expect(transforms_written <= 1000 + other + 20);
+    try page.expectText("e.getAttribute('style')", "color: red; left: auto; background-color: rgb(1, 2, 3); margin: 1px 2px; opacity: 0.5; transform: translate(1px, 2px);");
 }
 
 test "bst598 first write: a style written again and again allocates nothing while nobody reads the attribute" {
@@ -429,7 +454,7 @@ test "bst598 first write: an element that nobody has any more has no text made f
     try helpers.onFreshThread(theDeadHaveNoTextMade);
 }
 
-test "bst598 first write: a property set with a String takes the short way in, and any other value the usual one" {
+test "bst598 first write: a property set with a String or a Number takes the short way in, and any other value the usual one" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     const page = try Page.open(testing.allocator, markup);
     defer page.close();
@@ -437,8 +462,10 @@ test "bst598 first write: a property set with a String takes the short way in, a
     const before = try page.counter("kept_property_writes");
     try page.run("for (let i = 0; i < 10; i++) { s.left = i + 'px'; s['background-color'] = 'blue'; }");
     try testing.expectEqual(before + 20, try page.counter("kept_property_writes"));
-    try page.run("s.opacity = 0.5; s.left = null; s.top = { toString: () => '1px' }; s.width = '9'.repeat(400) + 'px';");
-    try testing.expectEqual(before + 20, try page.counter("kept_property_writes"));
+    try page.run("s.opacity = 0.5; s.zIndex = 7;");
+    try testing.expectEqual(before + 22, try page.counter("kept_property_writes"));
+    try page.run("s.left = null; s.top = { toString: () => '1px' }; s.width = '9'.repeat(400) + 'px';");
+    try testing.expectEqual(before + 22, try page.counter("kept_property_writes"));
     try page.expectText("s.top + s.opacity + '[' + s.left + ']' + s.backgroundColor", "1px0.5[]blue");
 }
 
