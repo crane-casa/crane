@@ -314,8 +314,10 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         .height = pointer.height,
         // Pointer Events 3.1: "For hardware and platforms that do not
         // support pressure, the value MUST be 0.5 when in the active buttons
-        // state and 0 otherwise."
-        .pressure = pointer.pressure orelse if (pointer.buttons != 0) 0.5 else 0,
+        // state and 0 otherwise." 0 otherwise too for those that do: what does
+        // not press has no pressure, a pointerup's among it (Blink's
+        // GetPointerEventPressure).
+        .pressure = if (pointer.buttons == 0) 0 else pointer.pressure orelse 0.5,
         .tangentialPressure = pointer.tangential_pressure,
         .tiltX = tilt.x,
         .tiltY = tilt.y,
@@ -537,6 +539,11 @@ pub const Pointer = struct {
     /// Where this touch's last tap left the legacy mouse (Pointer Events
     /// 10.1): its next tap's mouse boundary events start there.
     legacy_mouse: ?Weak = null,
+    /// What `Touch.identifier` says of a touch: the embedder's own number for it
+    /// (CDP's touch point id), else its pointer id.
+    touch_identifier: ?i32 = null,
+    /// `Touch.rotationAngle` of a touch, in degrees.
+    rotation_angle: f32 = 0,
     /// The option of a native list box this device last picked without
     /// Shift: a Shift+click's range starts there (select_picker.mouseDown).
     listbox_anchor: ?Weak = null,
@@ -563,6 +570,9 @@ pub const Pointer = struct {
     /// drag-and-drop operation in progress, OWNED (html/drag_and_drop.zig).
     drag_press: ?Weak = null,
     drag: ?*drag_and_drop.DragOperation = null,
+    /// A drag that this pointer begins is the embedder's client's to direct
+    /// (drag_and_drop.direct; GitHub #720).
+    hands_drags_over: bool = false,
 
     /// The pointer is at `position`: the events after this say so. The
     /// embedder says it before each of the pointer's moves, presses, releases
@@ -1032,9 +1042,10 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     // element reference when its node document is not the active document);
     // an embedder that passes one all the same moves nothing.
     if (nodeDocument(hit)) |document| if (!isFullyActive(document)) return;
-    // HTML 6.11.5: a drag in progress takes the move, and so does a move
-    // that begins one; the pointer's own events are suppressed.
-    if ((how == .moved or pointer.drag != null) and drag_and_drop.moved(pointer, hit, modifiers)) return;
+    // HTML 6.11.5: a drag in progress takes the move; the pointer's own events
+    // are suppressed.
+    if (drag_and_drop.moved(pointer, hit, modifiers)) return;
+    const there = Weak.of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
@@ -1046,7 +1057,11 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     _ = firePointerEvent(current, "pointermove", pointer, modifiers, -1, 0, null);
     if (pointer.compatibility_suppressed) return;
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
-    if (goes_on) if (pointer.slider) |held| held.move(pointer.point);
+    if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
+    // The move that begins a drag is heard, and then the drag begins, whether the
+    // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
+    // Playwright counts on it: it looks for a dragstart from the mousemove on.
+    if (there.get()) |still| drag_and_drop.begin(pointer, still, modifiers);
 }
 
 /// The first click-focusable inclusive ancestor of `target`, or null.
@@ -1094,6 +1109,8 @@ pub fn pointerDown(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 }
 
 fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
+    // HTML 6.11.5: during a drag "device input events ... must be suppressed".
+    if (pointer.drag != null) return;
     const hit = pointer.currentTarget() orelse return;
     noteDiscreteInput(hit);
     const bit = buttonBit(button);
@@ -1476,6 +1493,12 @@ fn activePointersOf(node: *Instance) ?*pointer_capture.ActivePointers {
     return &context.getTop().active_pointers;
 }
 
+/// An id for a new touch contact in the tab of `document`'s, which none of its
+/// pointers has.
+pub fn unusedPointerId(document: *Instance) i32 {
+    return pointer_capture.unusedId(activePointersOf(document) orelse return pointer_capture.mouse_id + 1);
+}
+
 /// `pointer`'s entry among the active pointers of `node`'s traversable. A
 /// mouse or a pen is active while it is over the page (made here when it is
 /// first needed); a touch only while it is in contact (`touchFrame`).
@@ -1717,6 +1740,7 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.in_contact = true;
     point.buttons = 1;
     point.touch_start = Weak.of(target);
+    point.press_position = point.position;
     point.not_a_tap = !point.is_primary;
     entry.buttons_active = true;
     if (nodeDocument(target)) |document| {
@@ -1751,12 +1775,24 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.compatibility_suppressed = !firePointerEventOnly(target, "pointerdown", point, modifiers, 0, 0, null);
 }
 
+/// How far from where it went down a contact may go and still be a tap, in CSS
+/// pixels: Chrome's touch slop region (ui/events/gesture_detection,
+/// max_touch_move_in_pixels_for_click). A swipe over one large element is no click
+/// on it.
+const tap_slop = 15;
+
+fn leftSlop(point: *const Pointer) bool {
+    const from = (point.press_position orelse return false).point() orelse return false;
+    const by = (point.point orelse return false).minus(from);
+    return std.math.hypot(by.x, by.y) > tap_slop;
+}
+
 fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
     if (!point.in_contact) return;
     const start = liveTarget(point.touch_start);
     const hit = liveTarget(point.touch_hit) orelse start orelse return;
-    // Leaving the element it went down on makes it no tap.
-    if (start == null or hit != start.?) point.not_a_tap = true;
+    // Leaving the element it went down on makes it no tap, and so does going far.
+    if (start == null or hit != start.? or leftSlop(point)) point.not_a_tap = true;
     const target = pointerEventTarget(point, hit, modifiers, true);
     if (!isReachable(target)) return;
     point.takeMovement();
@@ -1773,6 +1809,7 @@ fn touchLifted(point: *Pointer, modifiers: Modifiers, cancelled: bool) void {
         point.buttons = 0;
         return;
     };
+    if (leftSlop(point)) point.not_a_tap = true;
     // Out of the active buttons state before its pointerup fires: a
     // setPointerCapture() in a pointerup listener does nothing (8.2 step 5).
     point.buttons = 0;
@@ -1831,10 +1868,12 @@ fn fireTouchEvents(points: []const *Pointer, change: TouchChange, comptime event
 }
 
 /// Fire one TouchEvent named `event_type` at `target`: changedTouches the
-/// points changed by `change` that started on `target`, touches every point
-/// still in contact (and, for touchstart and touchmove, those changed),
-/// targetTouches those of touches that started on `target`. Whether it was
-/// not canceled.
+/// points changed by `change`, wherever they started ("every point of contact
+/// which contributed to the event"; Chrome 160, whose event at each of two
+/// elements names both), touches every point still in contact, targetTouches
+/// those of touches that started on `target`. A contact with another document is
+/// none of this one's: its element is not told of (Blink's TouchEventManager
+/// keeps a sequence to one document). Whether it was not canceled.
 fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []const *Pointer, change: TouchChange, modifiers: Modifiers) bool {
     const allocator = target.ctx.allocator;
     var touches: std.ArrayList(*Instance) = .empty;
@@ -1852,6 +1891,7 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
     }
     for (points) |point| {
         const start = liveTarget(point.touch_start) orelse continue;
+        if (nodeDocument(start) != nodeDocument(target)) continue;
         const lifted = point.touch_change == .released or point.touch_change == .cancelled;
         const in_list = point.in_contact or point.touch_change == change;
         if (!in_list) continue;
@@ -1860,7 +1900,7 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
             touch.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(touch));
             continue;
         };
-        if (point.touch_change == change and start == target) changed.append(allocator, touch) catch {};
+        if (point.touch_change == change) changed.append(allocator, touch) catch {};
         // touchend and touchcancel: "must not be included in the touches
         // and targetTouches attributes".
         if (lifted) continue;
@@ -1901,7 +1941,7 @@ fn makeTouch(point: *const Pointer, start: *Instance) ?*Instance {
     const client: [2]f64 = .{ @floatFromInt(at.client[0]), @floatFromInt(at.client[1]) };
     const window = viewOf(start);
     return interfaces.Touch.call_constructor(start.ctx, .{
-        .identifier = point.pointer_id,
+        .identifier = point.touch_identifier orelse point.pointer_id,
         .target = start,
         .clientX = client[0],
         .clientY = client[1],
@@ -1911,6 +1951,7 @@ fn makeTouch(point: *const Pointer, start: *Instance) ?*Instance {
         .pageY = client[1] + if (window) |w| interfaces.Window.get_scrollY(w) catch 0 else 0,
         .radiusX = @as(f32, @floatCast(point.width / 2)),
         .radiusY = @as(f32, @floatCast(point.height / 2)),
+        .rotationAngle = point.rotation_angle,
         .force = point.pressure orelse if (point.in_contact) 0.5 else 0,
         .altitudeAngle = tilt.altitude,
         .azimuthAngle = tilt.azimuth,
@@ -3341,6 +3382,23 @@ pub fn suppressPointerStream(pointer: *Pointer, modifiers: Modifiers) void {
     }
     if (nodeDocument(target)) |document| dom.pointer_states.set(document, .hovered, null);
     pointer.hit = null;
+}
+
+/// What `pointer`'s buttons went down on is forgotten: their release makes no click,
+/// and nothing is being pressed for `:active`.
+pub fn forgetPresses(pointer: *Pointer) void {
+    for (&pointer.down_targets) |*down| {
+        if (down.*) |weak| if (weak.get()) |pressed| if (nodeDocument(pressed)) |document| dom.pointer_states.set(document, .pointed, null);
+        down.* = null;
+    }
+}
+
+/// `pointer`'s buttons are up, and nobody is told: what they did ended with them
+/// (the drop of a drag that a client directs).
+pub fn releaseButtons(pointer: *Pointer) void {
+    forgetPresses(pointer);
+    pointer.buttons = 0;
+    pointer.compatibility_suppressed = false;
 }
 
 /// The cut action's removal in the text control `control` (8.2 step

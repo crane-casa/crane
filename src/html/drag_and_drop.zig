@@ -38,17 +38,25 @@
 //!     the same element compares the offsets from its centre.
 //!   * No application/microdata+json item (step 6): no browser ships
 //!     microdata extraction.
+//!   * Files that the user drops on a file input are its selection
+//!     (`takes`; HTML 4.10.5.1.18 names it as one of the ways, and all three
+//!     browsers do it).
+//!
+//! The browser's client may direct a drag in place of the pointer (`direct`,
+//! `cancel`; CDP's Input.setInterceptDrags and Input.dispatchDragEvent, GitHub
+//! #720): one that began in the page, which the pointer hands over
+//! (`Pointer.hands_drags_over`, `takeHandedOver`), or one that comes from
+//! outside, with data and files of the client's. Its commands take the place of
+//! the timer: each goes on with the processing model at the place that it names.
 //!
 //! What a headless engine has no source for stays out, as host concerns:
-//! drags that begin outside the user agent (files from a file manager, text
-//! from another application), drops into other applications (a non-DOM
-//! current target), drawing the drag feedback, and drags of a text
-//! selection, whose source is the text under the press point - a caret from
-//! a point, which needs layout.
+//! drops into other applications (a non-DOM current target), drawing the drag
+//! feedback, and drags of a text selection, whose source is the text under the
+//! press point - a caret from a point, which needs layout.
 //!
 //! Lifetimes: the source and targets are held weakly (user_input.Weak, a
-//! generation check). The drag data store is owned by a DataTransfer the
-//! operation makes and never exposes (`anchor`), kept alive while the drag
+//! generation check). A drag data store is owned by a DataTransfer the
+//! operation makes and never exposes (`Data.anchor`), kept alive while the drag
 //! lasts (engine.keepPlatformObjectAlive) - its edges keep the store's
 //! Files - and released at the end. Each DND event gets a DataTransfer of its
 //! own, associated with the store only while its event is dispatched.
@@ -64,6 +72,7 @@ const webidl = @import("webidl");
 const dom = @import("dom");
 const user_input = @import("user_input.zig");
 const form_associated = @import("form_associated.zig");
+const file_selection = @import("file_selection.zig");
 
 const Instance = runtime.Instance;
 const Weak = user_input.Weak;
@@ -90,18 +99,63 @@ const drag_threshold = 4;
 /// "Every 350ms (±200ms) thereafter".
 const iteration_interval_ms = 350;
 
-/// A drag-and-drop operation in progress. OWNED by its Pointer
-/// (`Pointer.drag`), freed by `end` or `abandon`.
-pub const DragOperation = struct {
-    allocator: std.mem.Allocator,
-    /// The source node (step 3): the element being dragged.
-    source: Weak,
-    /// The DataTransfer whose drag data store this operation uses. Kept
-    /// alive by a keep of its own (`kept`), never handed to script.
+/// What is dragged: a drag data store (HTML 6.11.2) and its allowed effects
+/// state.
+const Data = struct {
+    /// The DataTransfer whose store it is. Kept alive by a keep of its own
+    /// (`kept`), never handed to script.
     anchor: Weak,
     kept: bool,
-    /// The drag data store allowed effects state.
     allowed_effects: []const u8 = "uninitialized",
+    /// Which data of a client's it is made of (`Given.key`), if any.
+    key: u64 = 0,
+
+    /// "Create a drag data store": a DataTransfer's, emptied to a drag data
+    /// store's defaults - an empty item list, protected mode.
+    fn make(realm: runtime.Context) ?Data {
+        const anchor = interfaces.DataTransfer.call_constructor(realm) catch return null;
+        const kept = realm.hasEngine();
+        const made: Data = .{ .anchor = Weak.of(anchor), .kept = kept };
+        const own = drag_data_store.storeOf(anchor);
+        if (own) |s| s.setMode(.protected);
+        // A drag whose data store could not be kept does not start (lane
+        // traceerr1), as one with no memory for its operation.
+        const held = own != null and (!kept or if (engine.keepPlatformObjectAliveChecked(anchor)) |_| true else |_| false);
+        if (held) return made;
+        anchor.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(anchor));
+        return null;
+    }
+
+    fn store(self: *const Data) ?*drag_data_store.Store {
+        return drag_data_store.storeOf(self.anchor.get() orelse return null);
+    }
+
+    fn release(self: *Data) void {
+        const anchor = self.anchor.get() orelse return;
+        if (self.kept) engine.releasePlatformObject(anchor);
+        anchor.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(anchor));
+    }
+};
+
+/// A drag-and-drop operation in progress. OWNED by its Pointer
+/// (`Pointer.drag`), freed by `finish` or `abandon`.
+pub const DragOperation = struct {
+    allocator: std.mem.Allocator,
+    /// The source node (step 3): the element being dragged. Null for a drag
+    /// that comes from outside the page.
+    source: ?Weak,
+    data: Data,
+    /// What the targets are shown in place of `data`: a client that directs a
+    /// drag of the page's gave other data than it was told of.
+    given: ?Data = null,
+    /// The browser's client moves it and ends it (`direct`), not the pointer
+    /// and no timer.
+    directed: bool = false,
+    /// The client has been told of it (`takeHandedOver`).
+    told: bool = false,
+    /// Its last command came to a new target, whose dragover the next one brings
+    /// (`direct`).
+    over_due: bool = false,
     /// The current target element, and the immediate user selection of the
     /// last iteration.
     current_target: ?Weak = null,
@@ -119,9 +173,9 @@ pub const DragOperation = struct {
     /// Step 1 of an iteration: one at a time.
     in_iteration: bool = false,
 
-    fn store(self: *DragOperation) ?*drag_data_store.Store {
-        const anchor = self.anchor.get() orelse return null;
-        return drag_data_store.storeOf(anchor);
+    /// What its targets are shown.
+    fn shown(self: *DragOperation) *Data {
+        return if (self.given) |*given| given else &self.data;
     }
 };
 
@@ -148,25 +202,33 @@ pub fn pressed(pointer: *Pointer, candidate: ?*Instance) void {
     pointer.press_position = pointer.position;
 }
 
-/// The pointer moved onto `hit`. True when the drag-and-drop model took the
-/// move - a drag in progress, or one this move began - and the pointer's
-/// own events are suppressed.
+/// The pointer moved onto `hit`. True when a drag in progress took the move, and
+/// the pointer's own events are suppressed.
 pub fn moved(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) bool {
-    if (pointer.drag) |operation| {
-        operation.modifiers = modifiers;
-        pointer.placeOver(hit);
-        iterate(operation, false);
-        return true;
-    }
-    const press = pointer.drag_press orelse return false;
-    if (pointer.buttons & 1 == 0) {
-        pointer.drag_press = null;
+    const operation = pointer.drag orelse return false;
+    if (operation.directed) {
+        // The client moves it, unless the page that it began in has gone.
+        if (liveTarget(operation.source) != null) return true;
+        free(operation);
         return false;
     }
-    if (!thresholdExceeded(pointer, hit)) return false;
+    operation.modifiers = modifiers;
+    pointer.placeOver(hit);
+    iterate(operation, false);
+    return true;
+}
+
+/// The pointer has moved, to `hit`, and the page has heard it: past the threshold a
+/// press on something that can be dragged begins a drag.
+pub fn begin(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
+    const press = pointer.drag_press orelse return;
+    if (pointer.buttons & 1 == 0) {
+        pointer.drag_press = null;
+        return;
+    }
+    if (!thresholdExceeded(pointer)) return;
     pointer.drag_press = null;
-    const candidate = press.get() orelse return false;
-    return start(pointer, candidate, hit, modifiers);
+    start(pointer, press.get() orelse return, hit, modifiers);
 }
 
 /// The pointer's `button` went up. True when it ended a drag: the drop (or
@@ -174,8 +236,8 @@ pub fn moved(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) bool {
 pub fn released(pointer: *Pointer, button: u3, modifiers: Modifiers) bool {
     if (button == 0) pointer.drag_press = null;
     const operation = pointer.drag orelse return false;
+    if (button != 0 or operation.directed) return true;
     operation.modifiers = modifiers;
-    if (button != 0) return true;
     // "the user ended the drag-and-drop operation (e.g. by releasing the
     // mouse button in a mouse-driven drag-and-drop interface)": the last
     // iteration.
@@ -192,56 +254,216 @@ pub fn abandon(pointer: *Pointer) void {
 
 /// Whether the pointer moved far enough from where it was pressed for a
 /// drag to begin (see the module comment).
-fn thresholdExceeded(pointer: *Pointer, hit: *Instance) bool {
+fn thresholdExceeded(pointer: *Pointer) bool {
     const from = pointer.press_position orelse return true;
     const to = pointer.position orelse return true;
     const from_origin = from.origin.get() orelse return true;
     const to_origin = to.origin.get() orelse return true;
     if (from_origin != to_origin) return true;
-    _ = hit;
     return @abs(to.x - from.x) >= drag_threshold or @abs(to.y - from.y) >= drag_threshold;
+}
+
+// ============================================================================
+// The client's side (CDP; GitHub #720)
+// ============================================================================
+
+/// What a client drags, as it says so with each of its commands.
+pub const Given = struct {
+    texts: []const Text = &.{},
+    /// Paths on the browser's own disk.
+    files: []const []const u8 = &.{},
+    /// The drag data store allowed effects state (effectAllowed's values).
+    effects: []const u8 = "all",
+
+    pub const Text = struct { type: []const u8, data: []const u8 };
+
+    /// The same for the same data, so that a client's commands, which all
+    /// bring it, make one drag data store.
+    fn key(self: Given) u64 {
+        var hash: std.hash.Wyhash = .init(1);
+        const Field = struct {
+            fn add(h: *std.hash.Wyhash, bytes: []const u8) void {
+                h.update(std.mem.asBytes(&bytes.len));
+                h.update(bytes);
+            }
+        };
+        Field.add(&hash, self.effects);
+        for (self.texts) |text| {
+            Field.add(&hash, text.type);
+            Field.add(&hash, text.data);
+        }
+        hash.update("files");
+        for (self.files) |path| Field.add(&hash, path);
+        return hash.final();
+    }
+
+    /// Whether it is what `data` holds, a File of the page's apart: the client is
+    /// not told of those.
+    fn isIn(self: Given, data: *const Data) bool {
+        const uninitialized = std.mem.eql(u8, data.allowed_effects, "uninitialized") and std.mem.eql(u8, self.effects, "all");
+        if (self.files.len != 0 or !(uninitialized or std.mem.eql(u8, data.allowed_effects, self.effects))) return false;
+        const store = data.store() orelse return false;
+        var texts = self.texts;
+        for (store.items.items) |item| if (item.kind == .text) {
+            if (texts.len == 0 or !std.mem.eql(u8, texts[0].type, item.type_string) or !std.mem.eql(u8, texts[0].data, item.data.text)) return false;
+            texts = texts[1..];
+        };
+        return texts.len == 0;
+    }
+
+    fn make(self: Given, realm: runtime.Context) !Data {
+        var data = Data.make(realm) orelse return error.OutOfMemory;
+        errdefer data.release();
+        const store = data.store() orelse return error.OutOfMemory;
+        store.setMode(.read_write);
+        defer store.setMode(.protected);
+        // A second item of the same type is not one (DataTransferItemList.add).
+        for (self.texts) |text| _ = store.addText(text.data, text.type) catch |err| if (err == error.OutOfMemory) return err;
+        for (self.files) |path| {
+            const file = try file_selection.fileAt(realm, path);
+            const generation = runtime.SlabAllocator.generationOf(file);
+            defer file.releaseIfUnwrapped(generation);
+            _ = try store.addFile(file);
+        }
+        data.allowed_effects = self.effects;
+        data.key = self.key();
+        return data;
+    }
+};
+
+/// What a client is told of a drag that it is to direct.
+pub const HandedOver = struct { store: *const drag_data_store.Store, allowed_effects: []const u8 };
+
+/// The drag that `pointer` has begun and that its client is to direct, once.
+pub fn takeHandedOver(pointer: *Pointer) ?HandedOver {
+    const operation = pointer.drag orelse return null;
+    if (!operation.directed or operation.told) return null;
+    operation.told = true;
+    return .{ .store = operation.data.store() orelse return null, .allowed_effects = operation.data.allowed_effects };
+}
+
+/// The client that directs `pointer`'s drag has it over `hit`, where the pointer
+/// has been placed, with `given`, and lets go of it there or not. With no drag in
+/// progress one comes in from outside.
+///
+/// The page hears what it hears of Chrome's Input.dispatchDragEvent, which the
+/// clients' own tests count (Playwright's "should not send dragover on the first
+/// mousemove", Puppeteer's "should emit a dragEnter" and "can be dropped"): a
+/// command that comes to a new target is its dragenter, and the dragover of that
+/// iteration comes with the next one (Blink's EventHandler::UpdateDragAndDrop,
+/// should_only_fire_drag_over_event_); a drop is a dragover and then the drop,
+/// with no `drag` between. Unlike in Chrome a drop at a new target, or with no
+/// command before it, is taken too: its dragover, not its dragenter, is what
+/// says whether the target takes it.
+pub fn direct(pointer: *Pointer, hit: *Instance, given: Given, modifiers: Modifiers, step: enum { over, drop }) !void {
+    if (liveTarget(Weak.of(hit)) == null) return;
+    const operation = pointer.drag orelse try comeIn(pointer, hit.ctx, given);
+    // Its last command is not done: script waits in it.
+    if (operation.in_iteration) return;
+    operation.directed = true;
+    disarmTimer(operation);
+    operation.modifiers = modifiers;
+    try bring(operation, hit.ctx, given);
+    pointer.placeOver(hit);
+    operation.in_iteration = true;
+    const goes_on = operation.over_due and pointer.currentTarget() == liveTarget(operation.immediate);
+    operation.over_due = false;
+    if (!goes_on) {
+        if (!fireDrag(operation)) return finish(operation);
+        operation.over_due = changeTarget(operation) and step != .drop;
+    }
+    if (!operation.over_due) dragOver(operation);
+    if (step != .drop) {
+        operation.in_iteration = false;
+        return;
+    }
+    finish(operation);
+    // The drop is the release of the button that held the drag. A client need
+    // not say so besides (Playwright does not).
+    user_input.releaseButtons(pointer);
+}
+
+/// Whether a client directs `pointer`'s drag.
+pub fn isDirected(pointer: *const Pointer) bool {
+    return if (pointer.drag) |operation| operation.directed else false;
+}
+
+/// The drag of `pointer` is given up, as by the Escape key: dragleave at its
+/// target and dragend at its source - or for `.source_only` dragend alone, which
+/// is all that Chrome's Input.dispatchDragEvent `dragCancel` comes to and what
+/// Playwright asks for in its tests ("should cancel on escape"). A drag from
+/// outside has no source to hear of it: its target always does.
+pub fn cancel(pointer: *Pointer, modifiers: Modifiers, who: enum { both, source_only }) void {
+    const operation = pointer.drag orelse return;
+    if (operation.in_iteration) return;
+    operation.in_iteration = true;
+    operation.modifiers = modifiers;
+    operation.operation = .none;
+    if (who == .source_only and operation.source != null) operation.current_target = null;
+    finish(operation);
+}
+
+/// A drag from outside the page, which has no source node there.
+fn comeIn(pointer: *Pointer, realm: runtime.Context, given: Given) !*DragOperation {
+    var data = try given.make(realm);
+    errdefer data.release();
+    const operation = try realm.allocator.create(DragOperation);
+    operation.* = .{ .allocator = realm.allocator, .source = null, .data = data, .link_drag = false, .pointer = pointer };
+    pointer.drag = operation;
+    return operation;
+}
+
+/// What the client says that it drags, for the targets in `realm`: the data store
+/// that the page's own drag has, with the Files that the client is not told of,
+/// as long as the client gives back what it was told ("Use this data with
+/// Input.dispatchDragEvent to restore normal drag and drop behavior"); else one of
+/// the client's.
+fn bring(operation: *DragOperation, realm: runtime.Context, given: Given) !void {
+    const slot: *?Data = &operation.given;
+    if (operation.source != null and given.isIn(&operation.data)) {
+        if (slot.*) |*old| old.release();
+        slot.* = null;
+        return;
+    }
+    const now = operation.shown();
+    if (now.key == given.key()) if (now.anchor.get()) |anchor| if (anchor.ctx == realm) return;
+    var made = try given.make(realm);
+    if (operation.source == null) {
+        std.mem.swap(Data, &made, &operation.data);
+        made.release();
+        return;
+    }
+    if (slot.*) |*old| old.release();
+    slot.* = made;
 }
 
 // ============================================================================
 // Beginning a drag (6.11.5, "When the user attempts to begin a drag")
 // ============================================================================
 
-fn start(pointer: *Pointer, candidate: *Instance, hit: *Instance, modifiers: Modifiers) bool {
+fn start(pointer: *Pointer, candidate: *Instance, hit: *Instance, modifiers: Modifiers) void {
     // 1. "It is the first element, going up the ancestor chain, starting at
     // the node that the user tried to drag, that has the IDL attribute
     // draggable set to true. If there is no such element, then nothing is
     // being dragged; return." Found at the press (`candidateAt`); a
     // listener may have made it undraggable since.
-    if (candidate.stateAs(interfaces.HTMLElement.State) == null) return false;
-    if (!(interfaces.HTMLElement.get_draggable(candidate) catch false)) return false;
-    if (liveTarget(Weak.of(candidate)) == null) return false;
+    if (candidate.stateAs(interfaces.HTMLElement.State) == null) return;
+    if (!(interfaces.HTMLElement.get_draggable(candidate) catch false)) return;
+    if (liveTarget(Weak.of(candidate)) == null) return;
     const source = candidate;
     const realm = source.ctx;
-    // 2. "Create a drag data store": the anchor DataTransfer's, emptied to a
-    // drag data store's defaults - an empty item list, protected mode.
-    const anchor = interfaces.DataTransfer.call_constructor(realm) catch return false;
-    const store = drag_data_store.storeOf(anchor) orelse {
-        anchor.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(anchor));
-        return false;
-    };
-    store.setMode(.protected);
-    const kept = realm.hasEngine();
-    // A drag whose data store could not be kept does not start (lane
-    // traceerr1), as one with no memory for its operation.
-    if (kept) engine.keepPlatformObjectAliveChecked(anchor) catch {
-        anchor.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(anchor));
-        return false;
-    };
-    const operation = pointer_allocator(pointer, realm).create(DragOperation) catch {
-        if (kept) engine.releasePlatformObject(anchor);
-        anchor.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(anchor));
-        return false;
+    // What script leaves of it is where the drag begins.
+    const over = Weak.of(hit);
+    // 2. "Create a drag data store".
+    var data = Data.make(realm) orelse return;
+    const operation = realm.allocator.create(DragOperation) catch {
+        data.release();
+        return;
     };
     operation.* = .{
         .allocator = realm.allocator,
         .source = Weak.of(source),
-        .anchor = Weak.of(anchor),
-        .kept = kept,
+        .data = data,
         .link_drag = form_associated.isElementNamed(source, "a") and form_associated.hasAttribute(source, "href"),
         .pointer = pointer,
         .modifiers = modifiers,
@@ -250,21 +472,27 @@ fn start(pointer: *Pointer, candidate: *Instance, hit: *Instance, modifiers: Mod
     // 3-4. The source node, and the list of dragged nodes: the element.
     // 5. Nothing selected, no files. 6. No microdata (module comment).
     // 7. The URLs of the dragged a and img elements, as text/uri-list.
-    addUrls(store, source) catch {};
+    if (data.store()) |store| addUrls(store, source) catch {};
     // 8. The default feedback is the host's.
     // 9. "Fire a DND event named dragstart at the source node. If the event
     // is canceled, then the drag-and-drop operation should not occur;
     // return."
-    if (!fire(operation, "dragstart", source, null).not_canceled) {
+    // It says where the press was, as every browser's does (Blink's
+    // MouseEventManager::TryStartDrag, `mouse_down_`).
+    const now_at = pointer.point;
+    if (pointer.press_position) |pressed_at| pointer.point = pressed_at.point() orelse now_at;
+    const begins = fire(operation, "dragstart", source, null).not_canceled;
+    pointer.point = now_at;
+    if (!begins) {
         free(operation);
-        return false;
+        return;
     }
     // A dragstart listener may have taken the source's document away; one
     // that only removed the source from it leaves the drag going, its events
     // still fired at the source (html/editing/dnd/remove/*.html: Chrome).
     if (liveTarget(operation.source) == null) {
         free(operation);
-        return false;
+        return;
     }
     // 10. "Fire a pointer event at the source node named pointercancel,
     // and fire any other follow-up events as required by Pointer Events":
@@ -273,18 +501,13 @@ fn start(pointer: *Pointer, candidate: *Instance, hit: *Instance, modifiers: Mod
     user_input.suppressPointerStream(pointer, modifiers);
     // The move that began the drag put the pointer over `hit`: the first
     // immediate user selection.
-    pointer.placeOver(hit);
+    if (over.get()) |still| pointer.placeOver(still);
     // 11. "Initiate the drag-and-drop operation": the pointer's moves are
     // the operation's from now on; its first iteration runs at once, the
-    // next every 350ms.
+    // next every 350ms - unless its client is to direct it, who is told now.
     pointer.drag = operation;
-    iterate(operation, false);
-    return true;
-}
-
-fn pointer_allocator(pointer: *Pointer, realm: runtime.Context) std.mem.Allocator {
-    _ = pointer;
-    return realm.allocator;
+    operation.directed = pointer.hands_drags_over;
+    if (!operation.directed) iterate(operation, false);
 }
 
 /// Step 1: the element itself or the first ancestor in the flat tree (its
@@ -325,8 +548,15 @@ fn addUrls(store: *drag_data_store.Store, source: *Instance) !void {
 
 fn armTimer(operation: *DragOperation) void {
     const timer = operation.timer orelse return;
-    if (operation.timer_id) |id| _ = timer.clearTimeout(id);
+    disarmTimer(operation);
+    if (operation.directed) return;
     operation.timer_id = timer.setTimeout(iteration_interval_ms, &timerFired, operation);
+}
+
+fn disarmTimer(operation: *DragOperation) void {
+    const id = operation.timer_id orelse return;
+    if (operation.timer) |timer| _ = timer.clearTimeout(id);
+    operation.timer_id = null;
 }
 
 fn timerFired(data: ?*anyopaque) void {
@@ -342,17 +572,10 @@ fn iterate(operation: *DragOperation, ended: bool) void {
     // the sequence (if any) when the next iteration becomes due, return."
     if (operation.in_iteration) return;
     operation.in_iteration = true;
-    // 2. "Fire a DND event named drag at the source node. If this event is
-    // canceled, the user agent must set the current drag operation to
-    // "none"."
-    var drag_canceled = false;
-    if (liveTarget(operation.source)) |source| {
-        drag_canceled = !fire(operation, "drag", source, null).not_canceled;
-    }
-    if (drag_canceled) operation.operation = .none;
-    if (!drag_canceled and !ended) {
+    if (fireDrag(operation) and !ended) {
         // 3. Check the state of the drag-and-drop operation.
-        updateTargets(operation);
+        _ = changeTarget(operation);
+        dragOver(operation);
         operation.in_iteration = false;
         armTimer(operation);
         return;
@@ -362,24 +585,37 @@ fn iterate(operation: *DragOperation, ended: bool) void {
     finish(operation);
 }
 
-/// Step 3: the element under the pointer is the immediate user selection;
-/// dragenter and dragleave as it changes (module comment, golden rule 2),
-/// then dragover at the current target element, and the current drag
-/// operation from what dragover's listeners did.
-fn updateTargets(operation: *DragOperation) void {
-    const pointer = operation.pointer;
-    const selection = pointer.currentTarget();
+/// Step 2: "Fire a DND event named drag at the source node. If this event is
+/// canceled, the user agent must set the current drag operation to "none"."
+/// Whether the drag goes on.
+fn fireDrag(operation: *DragOperation) bool {
+    const source = liveTarget(operation.source) orelse return true;
+    if (fire(operation, "drag", source, null).not_canceled) return true;
+    operation.operation = .none;
+    return false;
+}
+
+/// Steps 3.1 and 3.2: the element under the pointer is the immediate user
+/// selection; dragenter and dragleave as it changes (module comment, golden rule
+/// 2). Whether it did.
+fn changeTarget(operation: *DragOperation) bool {
+    const selection = operation.pointer.currentTarget();
     const previous = liveTarget(operation.immediate);
-    if (selection != previous) {
-        operation.immediate = if (selection) |s| Weak.of(s) else null;
-        if (selection) |entered| {
-            _ = fire(operation, "dragenter", entered, previous);
-        }
-        if (previous) |left| {
-            if (isReachable(left)) _ = fire(operation, "dragleave", left, liveTarget(operation.immediate));
-        }
-        operation.current_target = operation.immediate;
+    if (selection == previous) return false;
+    operation.immediate = if (selection) |s| Weak.of(s) else null;
+    if (selection) |entered| {
+        _ = fire(operation, "dragenter", entered, previous);
     }
+    if (previous) |left| {
+        if (isReachable(left)) _ = fire(operation, "dragleave", left, liveTarget(operation.immediate));
+    }
+    operation.current_target = operation.immediate;
+    return true;
+}
+
+/// Steps 3.3 and 3.4: dragover at the current target element, and the current
+/// drag operation from what its listeners did.
+fn dragOver(operation: *DragOperation) void {
     // 3.3. "If the current target element is a DOM element, then fire a DND
     // event named dragover at this current target element."
     const target = liveTarget(operation.current_target) orelse {
@@ -393,8 +629,9 @@ fn updateTargets(operation: *DragOperation) void {
         // editing host or editable element, and the drag data store item
         // list has an item with the drag data item type string "text/plain"
         // and the drag data item kind text": copy (Crane drags no
-        // selection, so nothing is moved); otherwise none.
-        operation.operation = if (acceptsTextDrop(operation, target)) .copy else .none;
+        // selection, so nothing is moved); otherwise none. Copy too for
+        // files over a file input.
+        operation.operation = if (takes(operation, target) != .nothing) .copy else .none;
     } else {
         operation.operation = operationFromEffects(result.effects);
     }
@@ -416,12 +653,26 @@ fn oneOf(value: []const u8, choices: []const []const u8) bool {
     return false;
 }
 
-/// Whether `target` is a text control, editing host or editable element
-/// and the store has a text/plain text item.
-fn acceptsTextDrop(operation: *DragOperation, target: *Instance) bool {
-    const store = operation.store() orelse return false;
-    if (store.textIndex("text/plain") == null) return false;
-    return user_input.isMutableTextControl(target) or isEditable(target);
+/// What `target` takes of the drag by itself, with no listener that says so: files,
+/// an input in the File Upload state - as many as it can have (Blink's
+/// DragController::TryDocumentDrag: without `multiple` one, and no drop of two) -
+/// and the text/plain item, a text control, an editing host or an editable element.
+fn takes(operation: *DragOperation, target: *Instance) enum { nothing, files, text } {
+    const store = operation.shown().store() orelse return .nothing;
+    if (store.hasFiles() and isFileInput(target)) {
+        var count: usize = 0;
+        for (store.items.items) |item| count += @intFromBool(item.kind == .file);
+        const room = count == 1 or form_associated.hasAttribute(target, "multiple");
+        return if (room and !form_associated.isDisabled(target)) .files else .nothing;
+    }
+    if (store.textIndex("text/plain") == null) return .nothing;
+    return if (user_input.isMutableTextControl(target) or isEditable(target)) .text else .nothing;
+}
+
+fn isFileInput(target: *Instance) bool {
+    if (!form_associated.isInput(target)) return false;
+    var buffer: [16]u8 = undefined;
+    return std.mem.eql(u8, form_associated.inputType(target, &buffer), "file");
 }
 
 fn isEditable(target: *Instance) bool {
@@ -446,14 +697,15 @@ fn finish(operation: *DragOperation) void {
             // "set the current drag operation to the value of the dropEffect
             // attribute ... as it stood after the event dispatch finished."
             operation.operation = operationNamed(result.effects.drop_effect);
-        } else if (acceptsTextDrop(operation, drop_target)) {
+        } else switch (takes(operation, drop_target)) {
             // The default action: insert the first text/plain item's data
             // into the text control or editing host - at the end of a text
             // control (the spec's own "inserting it at the end of the
             // field"; where the pointer is would need layout).
-            insertTextData(operation, drop_target);
-        } else {
-            operation.operation = .none;
+            .text => insertTextData(operation, drop_target),
+            .files => if (operation.shown().store()) |store| file_selection.setFilesOf(drop_target, store) catch |err|
+                log.debug("dropped files not taken: {}", .{err}),
+            .nothing => operation.operation = .none,
         }
     }
     // 4.2. "Fire a DND event named dragend at the source node."
@@ -463,6 +715,9 @@ fn finish(operation: *DragOperation) void {
     // The pointer's event stream was suppressed when the drag began: its
     // next move enters what it is over afresh (pointerover, pointerenter).
     operation.pointer.hit = null;
+    // The press that began it is no click, though its button may be down still
+    // (Blink's MouseEventManager::InvalidateClick).
+    user_input.forgetPresses(operation.pointer);
     free(operation);
 }
 
@@ -474,7 +729,7 @@ fn operationNamed(name: []const u8) Operation {
 }
 
 fn insertTextData(operation: *DragOperation, target: *Instance) void {
-    const store = operation.store() orelse return;
+    const store = operation.shown().store() orelse return;
     const data = store.textData("text/plain") orelse return;
     // A copy: the insertion runs script, which may change the store.
     const text = operation.allocator.dupe(u8, data) catch return;
@@ -504,17 +759,12 @@ fn insertTextData(operation: *DragOperation, target: *Instance) void {
     _ = @import("execcommand/root.zig").insertFromDrop(document, text, dropped);
 }
 
-/// End the operation: no more iterations, the store's DataTransfer let go.
+/// End the operation: no more iterations, its stores' DataTransfers let go.
 fn free(operation: *DragOperation) void {
-    if (operation.timer_id) |id| if (operation.timer) |timer| {
-        _ = timer.clearTimeout(id);
-    };
-    operation.timer_id = null;
+    disarmTimer(operation);
     if (operation.pointer.drag == operation) operation.pointer.drag = null;
-    if (operation.anchor.get()) |anchor| {
-        if (operation.kept) engine.releasePlatformObject(anchor);
-        anchor.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(anchor));
-    }
+    if (operation.given) |*given| given.release();
+    operation.data.release();
     operation.allocator.destroy(operation);
 }
 
@@ -529,8 +779,12 @@ const Fired = struct {
 };
 
 fn fire(operation: *DragOperation, comptime event_type: []const u8, target: *Instance, related_in: ?*Instance) Fired {
-    const store = operation.store() orelse return .{};
-    const anchor = operation.anchor.get() orelse return .{};
+    // The source's own events have the source's data, a target's what the client
+    // that directs the drag gives (`DragOperation.given`).
+    const at_source = comptime std.mem.eql(u8, event_type, "dragstart") or std.mem.eql(u8, event_type, "drag") or std.mem.eql(u8, event_type, "dragend");
+    const data = if (at_source) &operation.data else operation.shown();
+    const store = data.store() orelse return .{};
+    const anchor = data.anchor.get() orelse return .{};
     const realm = target.ctx;
     // 1. dataDragStoreWasChanged.
     var changed = false;
@@ -554,7 +808,7 @@ fn fire(operation: *DragOperation, comptime event_type: []const u8, target: *Ins
     const data_transfer_generation = runtime.SlabAllocator.generationOf(data_transfer);
     // 6. effectAllowed: the drag data store allowed effects state. 7.
     // dropEffect.
-    drag_data_store.setEffects(data_transfer, .{ .effect_allowed = operation.allowed_effects, .drop_effect = dropEffectFor(operation, event_type) });
+    drag_data_store.setEffects(data_transfer, .{ .effect_allowed = data.allowed_effects, .drop_effect = dropEffectFor(operation, data.allowed_effects, event_type) });
     // 8-11. A DragEvent: it bubbles, is cancelable unless dragleave or
     // dragend, its view the window, its relatedTarget and dataTransfer;
     // the mouse attributes as the input device's state is.
@@ -603,7 +857,7 @@ fn fire(operation: *DragOperation, comptime event_type: []const u8, target: *Ins
     // 13. "Set the drag data store allowed effects state to the current
     // value of dataTransfer's effectAllowed attribute."
     result.effects = drag_data_store.effectsOf(data_transfer);
-    operation.allowed_effects = result.effects.effect_allowed;
+    data.allowed_effects = result.effects.effect_allowed;
     // 15. Break the association; the store's files list is the anchor's
     // again.
     drag_data_store.disassociate(data_transfer);
@@ -616,12 +870,11 @@ fn fire(operation: *DragOperation, comptime event_type: []const u8, target: *Ins
 }
 
 /// Step 7: dropEffect for an event of `event_type`.
-fn dropEffectFor(operation: *DragOperation, comptime event_type: []const u8) []const u8 {
+fn dropEffectFor(operation: *DragOperation, allowed: []const u8, comptime event_type: []const u8) []const u8 {
     if (comptime std.mem.eql(u8, event_type, "dragstart") or std.mem.eql(u8, event_type, "drag") or std.mem.eql(u8, event_type, "dragleave")) return "none";
     if (comptime std.mem.eql(u8, event_type, "drop") or std.mem.eql(u8, event_type, "dragend")) return operation.operation.name();
     // dragenter and dragover: from effectAllowed and the drag-and-drop
     // source (the first of each row's values; no platform override).
-    const allowed = operation.allowed_effects;
     if (std.mem.eql(u8, allowed, "none")) return "none";
     if (oneOf(allowed, &.{ "copy", "copyLink", "copyMove", "all" })) return "copy";
     if (oneOf(allowed, &.{ "link", "linkMove" })) return "link";
