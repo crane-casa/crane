@@ -53,23 +53,28 @@ fn childNodesCacheLetsAFreedListGo() !void {
     // A list native code read and never handed to script. Its owner keeps
     // it as a script read would (binding3 item 9h: the generated [SameObject]
     // getter traces the child it caches, dom.same_object_cache): its wrapper
-    // owns it, kept by an edge from the owner's. With that edge gone, the
-    // collector frees it.
+    // owns it, and the walk of the owner's tree names that wrapper in every
+    // full collection. A young one drops it, for no script has it to tell it
+    // from the next.
     const interfaces = @import("interfaces");
     const list = try interfaces.Node.get_childNodes(parent);
     try testing.expectEqual(list, try interfaces.Node.get_childNodes(parent));
     try expectCount(2, base, "the owner of a childNodes list");
     const generation = runtime.SlabAllocator.generationOf(list);
-    engine.forgetTracedChild(parent, .{ .name = "childNodes", .same_object = true });
-    try page.collect();
+    // Tens of megabytes of garbage: the young generation is collected more than once.
+    try page.run("(() => { let kept; for (let i = 0; i < 3e6; i++) kept = { i }; return kept; })();");
+    _ = try page.browser.runEventLoopBlocking(20);
     try testing.expect(runtime.SlabAllocator.generationOf(list) != generation);
     try expectCount(1, base, "the owner, after its list was freed");
 
     // The owner's caches let the freed list go: a new one answers.
     const again = try interfaces.Node.get_childNodes(parent);
-    try testing.expect(runtime.SlabAllocator.generationOf(again) != runtime.SlabAllocator.dead_generation);
+    const next = runtime.SlabAllocator.generationOf(again);
+    try testing.expect(next != runtime.SlabAllocator.dead_generation);
     try testing.expectEqual(@as(u32, 2), try interfaces.NodeList.get_length(again));
     try expectCount(2, base, "the owner of the new list");
+    try page.collect();
+    try testing.expectEqual(next, runtime.SlabAllocator.generationOf(again));
 }
 
 test "a node's childNodes caches let a freed list go" {

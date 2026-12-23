@@ -608,6 +608,10 @@ pub const NodeBase = extern struct {
         /// wrapper, now or whenever it gets one, stays through
         /// young-generation collections (runtime.lifetime's `keeps_values`).
         values: bool = false,
+        /// Script read a live list of the node's own children, `childNodes` or
+        /// `children`, which its rare data names: the walk names each to the
+        /// collector (dom.same_object_cache, `keepByWalk`). Never cleared.
+        child_lists: bool = false,
         /// Something waits for this node's wrapper: a pending-activity keep
         /// (engine.keepPlatformObjectAlive), an edge or a value traced from
         /// the node before script saw it. The engine's wrap has it to find
@@ -620,11 +624,11 @@ pub const NodeBase = extern struct {
         /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
         /// noteObserved; never cleared.
         observed: bool = false,
-        _: u4 = 0,
+        _: u3 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
-            return self.by_type or self.values;
+            return @as(u8, @bitCast(self)) != 0;
         }
     };
 

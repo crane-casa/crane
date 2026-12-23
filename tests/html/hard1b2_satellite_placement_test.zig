@@ -129,7 +129,7 @@ fn observerSlotAndStylePlacement() !void {
         \\const host = document.createElement('div');
         \\host.id = 'sat-host';
         \\host.style.color = 'red';
-        \\const shadow = host.attachShadow({ mode: 'open' });
+        \\const shadow = host.attachShadow({ mode: 'open', slotAssignment: 'manual' });
         \\const slot = document.createElement('slot');
         \\slot.id = 'sat-slot';
         \\slot.name = 'main-slot';
@@ -139,6 +139,7 @@ fn observerSlotAndStylePlacement() !void {
         \\child.slot = 'main-slot';
         \\host.appendChild(child);
         \\document.body.appendChild(host);
+        \\slot.assign(child);
         \\slot.assignedNodes();
         \\const mo = new MutationObserver(() => {});
         \\mo.observe(host, { attributes: true, childList: true });
@@ -166,8 +167,10 @@ fn observerSlotAndStylePlacement() !void {
     const slot_state = dom.slot_helpers.slotState(slot_base) orelse return error.NoSlotState;
     try testing.expect(slot_state.assigned_nodes.items.len > 0);
     try testing.expectEqual(Range.cage, rangeOf(heap, slot_state.assigned_nodes.items.ptr));
-    try testing.expectEqualStrings("main-slot", slot_state.name);
-    try testing.expectEqual(Range.bytes, rangeOf(heap, slot_state.name.ptr));
+    // Its name is its `name` attribute's value, by number: no copy of its own.
+    const name = dom.attribute_values.bytesIn(dom.attribute_values.tableOf(page.browser.scope), slot_state.name);
+    try testing.expectEqualStrings("main-slot", name);
+    try testing.expectEqual(Range.bytes, rangeOf(heap, name.ptr));
 
     // Row 23: ElementStyle is in the cage.
     const el_style = dom.style.element_style.existingOf(host) orelse return error.NoElementStyle;

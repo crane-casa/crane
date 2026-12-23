@@ -4309,7 +4309,10 @@ class PlatformAnchor : public CraneWrappable {
     ///   owner's wrapper - and so the owner instance - alive as long as this
     ///   anchor: the address cannot be freed and reused by another owner
     ///   while it is here. A link for another owner under the same key
-    ///   overwrites that edge and this field together.
+    ///   overwrites that edge and this field together;
+    /// - with no edge (v8_Value_NoteSameObjectOwner), the child is a live
+    ///   collection, which holds its owner by a counted reference as long as
+    ///   it lives, and a severed anchor answers no read.
     /// A child with several owners (IDBIndex.objectStore) keeps the LAST one:
     /// another owner's read misses and runs the full check, as before.
     ///
@@ -13295,6 +13298,18 @@ bool v8_Value_SameObjectLinkedTo(Isolate* isolate, Global<Value>* child_handle, 
     if (child.IsEmpty() || !child->IsObject()) return false;
     PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
     return anchor && anchor->same_object_owner_ == owner_instance;
+}
+
+/// `child_handle`'s wrapper is kept by the walk of the tree `owner_instance` is
+/// in (engine.TracedSlot.by_walk; dom.wrapper_tracing), and keeps the owner's as
+/// a holder of nodes does (HolderAnchor): the pair is noted as tied, so that no
+/// read draws an edge, and neither wrapper is changed.
+void v8_Value_NoteSameObjectOwner(Isolate* isolate, Global<Value>* child_handle, void* owner_instance) {
+    if (!child_handle) return;
+    HandleScope handle_scope(isolate);
+    Local<Value> child = child_handle->Get(isolate);
+    if (child.IsEmpty() || !child->IsObject()) return;
+    if (PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>())) anchor->same_object_owner_ = owner_instance;
 }
 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
