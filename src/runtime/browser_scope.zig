@@ -297,7 +297,6 @@ pub const BrowserScope = struct {
         html_video_element,
         canvas_rendering_context_2d,
         css_style_declaration,
-        dom_string_map,
         svg_image_element,
         svg_use_element,
         // dom.smil.document_animations (lane dnd1): an animation element's
@@ -342,6 +341,10 @@ pub const BrowserScope = struct {
         /// Window has Event Timing work pending, which "update the
         /// rendering" dispatches (dom.event_timing; lane bindfix2).
         event_timings,
+        /// dom.query_index.Kept: the query indexes of the Browser's
+        /// documents, which an idle loop and a system short of memory free
+        /// ([ruling sel667-49]).
+        query_indexes,
     };
     const table_count = @typeInfo(Table).@"enum".field_names.len;
 

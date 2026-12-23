@@ -167,6 +167,18 @@ pub fn enumFromIdlValue(comptime T: type, string: []const u8) ?T {
     return null;
 }
 
+/// The bytes of the longest value of a generated enum: `enumFromIdlValue`
+/// matches nothing longer.
+fn longestIdlValue(comptime T: type) usize {
+    comptime var longest: usize = 0;
+    if (comptime @hasDecl(T, "idl_values")) {
+        inline for (T.idl_values) |idl_value| longest = @max(longest, idl_value.len);
+    } else {
+        inline for (comptime std.meta.fieldNames(T)) |field_name| longest = @max(longest, field_name.len);
+    }
+    return longest;
+}
+
 /// Check if a runtime enum name matches a comptime Zig enum field name.
 /// Handles the transformation from WebIDL format ("same-origin", "text/html") to Zig format ("_same_origin_", "_text_html_"):
 /// - Hyphens in the runtime name match underscores in the field name
@@ -2910,7 +2922,7 @@ pub fn fromV8LegacyCallbackAttribute(comptime T: type, value: *v8.Value) Convers
 /// is why the conversion adopts its input. Its callback context is recorded
 /// when an impl keeps it (engine.keepCallbackFunction).
 fn borrowedCallbackFunction(value: *v8.Value) runtime.BorrowedCallbackFunction {
-    return .{ .function = .{ .handle = .{ .ptr = @ptrCast(value) } } };
+    return .{ .function = .{ .handle = .{ .ptr = @ptrCast(value) } }, .owner = .binding };
 }
 
 /// `fromV8Value`, where `T`'s interface-typed positions convert to
@@ -3134,49 +3146,38 @@ fn convertValueAs(
     // runtime.JSValue is a special type that wraps JS values for use in impl files
     // We must convert V8 values to the appropriate runtime.JSValue variant
     if (T == runtime.JSValue) {
-        // Check for undefined
-        if (v8.v8_Value_IsUndefined(value)) {
-            return runtime.JSValue{ .undefined = {} };
+        // What it is, and a number itself, asked in one call: an `any` is
+        // the argument of a chunk, a message, a promise's value.
+        var number: f64 = undefined;
+        switch (v8.v8_Value_AnyKind(isolate, value, &number)) {
+            .undefined => return .undefined,
+            .null => return .null,
+            .false => return .{ .boolean = false },
+            .true => return .{ .boolean = true },
+            .number => return .{ .number = number },
+            // A string's text is extracted into a copy.
+            .string => {
+                const string = v8.v8_Value_ToString(value, context) orelse return ConversionError.TypeError;
+                defer v8.v8_String_Dispose(string);
+                const length = v8.v8_String_Utf8Length(string);
+                if (length < 0) return ConversionError.StringError;
+                if (length == 0) {
+                    return runtime.JSValue{ .string = .{ .data = "", .owned = false } };
+                }
+
+                const buffer = try allocator.alloc(u8, @intCast(length));
+                const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
+                if (written != length) {
+                    allocator.free(buffer);
+                    return ConversionError.StringError;
+                }
+                return runtime.JSValue{ .string = .{ .data = buffer, .owned = true } };
+            },
+            // An object, a function, a symbol or a BigInt: the argument's own
+            // handle - a Global<Value>* (v8_FunctionCallbackInfo_GetArgument
+            // makes one), which the impl borrows for the call.
+            .by_handle => return .{ .handle = .{ .ptr = @ptrCast(value) } },
         }
-
-        // Check for null
-        if (v8.v8_Value_IsNull(value)) {
-            return runtime.JSValue{ .null = {} };
-        }
-
-        // Check for boolean
-        if (v8.v8_Value_IsBoolean(value)) {
-            return runtime.JSValue{ .boolean = v8.v8_Value_BooleanValue(value, isolate) };
-        }
-
-        // Check for number
-        if (v8.v8_Value_IsNumber(value)) {
-            return runtime.JSValue{ .number = v8.v8_Value_NumberValue(value, context) };
-        }
-
-        // Check for string - extract and allocate copy
-        if (v8.v8_Value_IsString(value)) {
-            const string = v8.v8_Value_ToString(value, context) orelse return ConversionError.TypeError;
-            defer v8.v8_String_Dispose(string);
-            const length = v8.v8_String_Utf8Length(string);
-            if (length < 0) return ConversionError.StringError;
-            if (length == 0) {
-                return runtime.JSValue{ .string = .{ .data = "", .owned = false } };
-            }
-
-            const buffer = try allocator.alloc(u8, @intCast(length));
-            const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
-            if (written != length) {
-                allocator.free(buffer);
-                return ConversionError.StringError;
-            }
-            return runtime.JSValue{ .string = .{ .data = buffer, .owned = true } };
-        }
-
-        // An object, function or symbol: the argument's own handle - a
-        // Global<Value>* (v8_FunctionCallbackInfo_GetArgument makes one), which
-        // the impl borrows for the call.
-        return runtime.JSValue{ .handle = .{ .ptr = @ptrCast(value) } };
     }
 
     // WebIDL 3.2.19, converting V to a callback function type:
@@ -3205,7 +3206,7 @@ fn convertValueAs(
         //    callback context": the binding's Global, BORROWED for the call
         //    (freed with the value; engine.keepCallbackInterface records the
         //    context when an impl keeps it).
-        return .{ .object = .{ .handle = .{ .ptr = @ptrCast(value) } } };
+        return .{ .object = .{ .handle = .{ .ptr = @ptrCast(value) } }, .owner = .binding };
     }
 
     // WebIDL 3.2.25: a union, by its arms table (`unionFromValue`).
@@ -3229,18 +3230,15 @@ fn convertValueAs(
         // exception is pending then, for the binding to rethrow.
         const string = v8.v8_Value_ToString(value, context) orelse return ConversionError.ExceptionPending;
         defer v8.v8_String_Dispose(string);
-        var dom_string = try fromV8String(allocator, isolate, context, string);
-        defer dom_string.deinit(allocator);
-
-        const enum_name = switch (dom_string) {
-            .empty => "",
-            .interned => |s| s,
-            .owned => |s| s,
-        };
-
         // Step 2: "If S is not one of E's enumeration values, then throw a
-        // TypeError" - the values exactly as the IDL spells them.
-        return enumFromIdlValue(T, enum_name) orelse ConversionError.TypeError;
+        // TypeError" - the values exactly as the IDL spells them. A string
+        // longer than each of them is none, so it is compared from the stack.
+        const length = v8.v8_String_Utf8Length(string);
+        if (length < 0) return ConversionError.StringError;
+        var text: [longestIdlValue(T)]u8 = undefined;
+        if (length > text.len) return ConversionError.TypeError;
+        if (length != 0 and v8.v8_String_WriteUtf8(string, &text, length) != length) return ConversionError.StringError;
+        return enumFromIdlValue(T, text[0..@intCast(length)]) orelse ConversionError.TypeError;
     }
 
     // WebIDL 3.2.15, an interface type: "1. If V implements I, then return

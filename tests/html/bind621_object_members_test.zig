@@ -26,6 +26,11 @@ const objects =
     \\globalThis.listed = [...list];
     \\globalThis.heir = Object.create(kids);
     \\globalThis.classes = el.classList;
+    \\globalThis.bold = el.lastChild;
+    \\globalThis.coll = el.children;
+    \\globalThis.tags = el.getElementsByTagName('b');
+    \\globalThis.attrs = el.attributes;
+    \\globalThis.attr = attrs[1];
     \\globalThis.event = new CustomEvent('hello', { bubbles: true });
     \\el.dispatchEvent(event);
     \\globalThis.walker = document.createTreeWalker(el);
@@ -38,6 +43,8 @@ const objects =
     \\  observer.disconnect();
     \\  el.removeAttribute('data-seen');
     \\}
+    \\// A collection's first read after a change of its document fills it.
+    \\globalThis.made = coll.length + tags.length;
     \\// The text an event's or a record's type is given back as is kept the second time it is asked for.
     \\event.type + event.type + record.type + record.type;
     \\'ok'
@@ -59,6 +66,20 @@ const direct_members = [_][]const u8{
     "if (list[1] === listed[1]) k++;",
     "if (Reflect.get(kids, 0, el) === span) k++;",
     "if (heir[0] === span) k++;",
+    // A collection whose tree stands, and an attribute map: the Attr script has.
+    "if (coll.length === 2) k++;",
+    "if (coll.item(1) === bold) k++;",
+    "if (coll.item(2) === null) k++;",
+    "if (coll.namedItem('none') === null) k++;",
+    "if (coll.namedItem('') === null) k++;",
+    "if (coll[1] === bold) k++;",
+    "if (tags.length === 1) k++;",
+    "if (tags.item(0) === bold) k++;",
+    "if (tags[0] === bold) k++;",
+    "if (attrs.length === 2) k++;",
+    "if (attrs.item(1) === attr) k++;",
+    "if (attrs.item(2) === null) k++;",
+    "if (attrs[1] === attr) k++;",
     "if (classes.length === 1) k++;",
     "if (classes.contains('x')) k++;",
     "if (!classes.contains('y')) k++;",

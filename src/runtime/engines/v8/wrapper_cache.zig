@@ -3206,11 +3206,11 @@ pub const WrapperCache = struct {
         if (self.anchors and !counted and heldByWeakHandle(facts)) {
             // Armed weak from here; `wrapper`, the caller's box, holds the
             // object until this function's end.
-            if (v8.v8_WrapperCell_AttachWeak(isolate, wrapper, entry.raw())) {
+            if (v8.v8_WrapperCell_AttachWeak(isolate, wrapper, entry.raw(), !self.world)) {
                 entry.bits.weak_handle = true;
                 entry.bits.boxed = false;
             }
-        } else if (self.anchors and v8.v8_WrapperCell_Attach(isolate, wrapper, entry.raw())) {
+        } else if (self.anchors and v8.v8_WrapperCell_Attach(isolate, wrapper, entry.raw(), !self.world)) {
             entry.bits.boxed = false;
             // A world's wrapper of a node that keeps values for script (a
             // listener, a registered observer: refcount step 8) is one

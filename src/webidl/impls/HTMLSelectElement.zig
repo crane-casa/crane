@@ -46,7 +46,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The select's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = &dom.form_controls.selectAttributeChanged };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = dom.form_controls.select_attribute_steps };
 
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,

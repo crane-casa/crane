@@ -105,16 +105,19 @@ test "the collector's side of the table is the Zig side's" {
     try testing.expectEqual(ffi.v8_ArgumentKeys_Size(), @sizeOf(ffi.ArgumentKeys));
 }
 
-test "the same String passed again is not read again, and a text answered twice has a String of its own" {
+test "a String passed twice is not read a third time, and a text answered twice has a String of its own" {
     if (!counts) return error.SkipZigTest;
     var page = try open();
     defer page.end();
     try page_mod.ok(page.realm, "el.setAttribute('data-one', 'the value'); 'ok'");
-    // One name, a String of its own, read a hundred times: once from V8, 99 times from the table. Its value: made twice,
-    // kept the second time.
-    try expectHits(&page, 99, 98, "{ const part = 'one', name = 'data-' + part; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
-    // A setter's value: the same String each time.
-    try expectHits(&page, 99, 0, "{ const id = 'the-id'; for (let i = 0; i < 100; i++) el.id = id; 'ok' }");
+    // One name, a String of its own, passed a hundred times: read from V8 twice, since a String made for one call is never
+    // passed again and gets its place in the table the second time (string_caches.zig `Arguments.once`), and 98 times from
+    // there. Its value: made twice, kept the second time.
+    try expectHits(&page, 98, 98, "{ const part = 'one', name = 'data-' + part; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
+    // A setter's value, the same String each time: a direct member's too, and kept the second. One of the generic callback's
+    // is kept the first.
+    try expectHits(&page, 98, 0, "{ const id = 'the-id'; for (let i = 0; i < 100; i++) el.id = id; 'ok' }");
+    try expectHits(&page, 99, 0, "{ const lang = 'en-GB'; for (let i = 0; i < 100; i++) el.lang = lang; 'ok' }");
     // A text of its own each time is never kept: nothing to hit, and nothing held.
     try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i; el.className; } 'ok'");
 }
@@ -138,11 +141,11 @@ test "what any member keeps is at most 32 bytes of UTF-8, and every text is itse
         \\bad.length ? bad.slice(0, 5).join('; ') : 'ok'
     );
     if (!counts) return;
-    // 32 bytes hit; 33 do not, nor 17 characters that are 34 bytes. (A direct member keeps a longer one:
-    // sel667_long_arguments_test.zig.)
-    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.id = s; el.id = s; el.id = s; 'ok' }");
-    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.id = s; el.id = s; el.id = s; 'ok' }");
-    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.id = s; el.id = s; 'ok' }");
+    // 32 bytes hit; 33 do not, nor 17 characters that are 34 bytes. (A direct member, which the setter of `id` is,
+    // keeps a longer one: sel667_long_arguments_test.zig.)
+    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.lang = s; el.lang = s; el.lang = s; 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.lang = s; el.lang = s; el.lang = s; 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.lang = s; el.lang = s; 'ok' }");
 }
 
 test "an address that names another String after a young collection is not taken for the first" {

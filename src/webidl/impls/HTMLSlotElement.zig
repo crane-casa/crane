@@ -29,7 +29,7 @@ pub const ImplError = error{
 /// nodes.
 pub const InternalState = struct {
     /// The slot's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
@@ -60,7 +60,7 @@ pub fn installHooks() void {
     dom.slot_helpers.install(.{ .slot_state = &slotStateOf });
     // DOM 4.2.2.1: "Use these attribute change steps to update a slot's
     // name" - for an HTML slot element, the steps Element runs for its type.
-    dom.attribute_change_steps.install("slot", &attributeChangeSteps);
+    dom.attribute_change_steps.install("slot", InternalState.node_steps.attribute_changed.?);
     // A slot removed from its tree while script held no wrapper of it is an
     // orphan nothing deinits before the browser ends, and its SlotState owns
     // memory of its own (the name and both node lists).
@@ -79,16 +79,12 @@ fn slotStateOf(instance: *runtime.Instance) ?*dom.slot_helpers.SlotState {
     return &internal.slot;
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { name };
+
 /// DOM 4.2.2.1: the attribute change steps that update a slot's name, "if
 /// element is a slot, localName is name, and namespace is null".
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    if (namespace != null or !std.mem.eql(u8, local_name, "name")) return;
+fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     dom.shadow_dom_algorithms.slotNameChanged(element, old_value, value);
 }
 

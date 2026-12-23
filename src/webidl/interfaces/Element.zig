@@ -1955,23 +1955,29 @@ pub const Element = struct {
         } },
     };
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_localName = ElementImpl.direct_localName;
     pub const direct_tagName = ElementImpl.direct_tagName;
     pub const direct_id = ElementImpl.direct_id;
+    pub const direct_set_id = ElementImpl.direct_set_id;
     pub const direct_className = ElementImpl.direct_className;
+    pub const direct_set_className = ElementImpl.direct_set_className;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
     pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
     pub const direct_getAttribute = ElementImpl.direct_getAttribute;
+    pub const direct_setAttribute = ElementImpl.direct_setAttribute;
     pub const direct_removeAttribute = ElementImpl.direct_removeAttribute;
     pub const direct_hasAttribute = ElementImpl.direct_hasAttribute;
     pub const direct_closest = ElementImpl.direct_closest;
     pub const direct_matches = ElementImpl.direct_matches;
+    pub const direct_getElementsByTagName = ElementImpl.direct_getElementsByTagName;
+    pub const direct_getElementsByClassName = ElementImpl.direct_getElementsByClassName;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
+    pub const direct_remove = mixins.ChildNode.direct_remove;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

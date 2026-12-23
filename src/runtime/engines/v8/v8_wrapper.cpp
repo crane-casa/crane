@@ -483,6 +483,18 @@ extern "C" int64_t v8_Debug_CreatedGlobals() {
 #define CRANE_TRACK_GLOBALS 0
 #endif
 
+// The counts of live Global<Object> and Global<Context> handles, and of what
+// made an object's: OFF unless -DCRANE_COUNT_LIVE_HANDLES=1, which the builds
+// that read them have: the test executables (their runner compares the first
+// two before and after every test), the bug-finding WPT runner (its handle gate,
+// after every file) and gc_bench. A browser reads none of them, and paid for
+// each with a locked instruction at every handle, on one variable that every
+// browser of the process writes (GitHub #775). V8's own count of an isolate's
+// handles (`global_handle_bytes`) is in every build.
+#ifndef CRANE_COUNT_LIVE_HANDLES
+#define CRANE_COUNT_LIVE_HANDLES CRANE_TRACK_GLOBALS
+#endif
+
 // Live Global<String> handles (`live_string_globals`): gc_bench's build only,
 // 0 in every other, as `globals_created` is.
 //
@@ -516,8 +528,8 @@ static void rememberStringHandle(Global<String>* handle) {
 #endif
 }
 
-// Live Global<Object> handles (`live_object_globals`), in every build, and
-// counted by HANDLE as the strings are. It used to be counted at six entry
+// Live Global<Object> handles (`live_object_globals`), where they are counted
+// (CRANE_COUNT_LIVE_HANDLES), by HANDLE as the strings are. It used to be counted at six entry
 // points (`This`, `Context::Global`, the prototype getters, NewInstance) and
 // uncounted in v8_Object_Dispose, so it drifted both ways: NEGATIVE by one
 // for every handle an uncounted entry point made (v8_Object_New and its
@@ -536,19 +548,27 @@ static std::atomic<int64_t> g_live_object_globals{0};
 static constexpr uint16_t kCountedObjectClassId = 0x004F;  // 'O'
 
 static void rememberObjectHandle(Global<Object>* handle) {
+#if CRANE_COUNT_LIVE_HANDLES
     handle->SetWrapperClassId(kCountedObjectClassId);
     g_live_object_globals.fetch_add(1, std::memory_order_relaxed);
+#else
+    handle->SetWrapperClassId(0);
+#endif
 }
 
 /// Take a counted handle out of its count, before its node is reset. An
 /// empty handle answers class id 0: it was counted out when it was reset.
 template <typename T>
 static void forgetCountedHandle(Global<T>* handle) {
+#if CRANE_COUNT_LIVE_HANDLES
     const uint16_t class_id = handle->WrapperClassId() & kHandleKindMask;
     if (class_id == kCountedObjectClassId) {
         g_live_object_globals.fetch_sub(1, std::memory_order_relaxed);
         return;
     }
+#else
+    (void)handle;
+#endif
 #if CRANE_TRACK_GLOBALS
     if (class_id == kCountedStringClassId) {
         g_live_string_globals.fetch_sub(1, std::memory_order_relaxed);
@@ -2266,7 +2286,10 @@ static constexpr int kReactionPromiseField = 2;
 /// The reaction's function itself, so that a realm's pool can re-arm it from
 /// its holder (v8_Promise_ReactAgain, batch B1b).
 static constexpr int kReactionFunctionField = 3;
-static constexpr int kReactionFieldCount = 4;
+/// The object the steps run on, when the host names one (`kept`): the promise
+/// keeps it, through the reaction, and nothing roots it.
+static constexpr int kReactionKeptField = 4;
+static constexpr int kReactionFieldCount = 5;
 
 extern "C++" {
 static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
@@ -2288,6 +2311,10 @@ static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     auto callback = reinterpret_cast<ZigReactionCallback>(holder->GetAlignedPointerFromInternalField(isolate, kReactionCallbackField, kCraneEmbedderDataTag));
     Local<Value> promise = holder->GetInternalField(kReactionPromiseField).As<Value>();
     const bool rejected = promise->IsPromise() && promise.As<Promise>()->State() == Promise::kRejected;
+    // Alive until the steps are over: the holder lets go of it when it goes to
+    // its realm's pool, before they run (v8_Reaction_Pool).
+    Local<Value> kept = holder->GetInternalField(kReactionKeptField).As<Value>();
+    (void)kept;
     // Disarmed before calling out, so nothing can reach the record the
     // callback frees. A plain field write: no API call that could checkpoint.
     holder->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
@@ -2306,6 +2333,10 @@ static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
 /// the caller owns - the handle to disarm it by. Strong as made: the caller
 /// weakens it (a strong one would keep the realm alive) or disposes it.
 ///
+/// `kept` (BORROWED), when given, is the object the steps run on: the holder
+/// keeps it, so it lives while the promise can settle and until the steps are
+/// over, and no longer.
+///
 /// The promise `then` derives is marked handled: nothing observes it, and a
 /// throw escaping `callback` must not surface as an unhandled rejection.
 /// v8::Promise::Then always makes it (it calls NewJSPromise; the
@@ -2314,6 +2345,7 @@ static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
 bool v8_Promise_React(
     Global<Context>* context,
     Global<Value>* promise,
+    Global<Value>* kept,
     ZigReactionCallback callback,
     void* data,
     Global<Value>** holder_out
@@ -2327,9 +2359,14 @@ bool v8_Promise_React(
 
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
+    // Read before anything is made: a borrowed wrapper may be held weakly.
+    Local<Value> object;
+    if (kept) object = kept->Get(isolate);
+    if (kept && object.IsEmpty()) return false;
 
     Local<Object> holder;
     if (!reactionHolderTemplate(isolate)->NewInstance(ctx).ToLocal(&holder)) return false;
+    if (kept) holder->SetInternalField(kReactionKeptField, object);
     holder->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
     holder->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
     holder->SetInternalField(kReactionPromiseField, value);
@@ -2344,6 +2381,26 @@ bool v8_Promise_React(
     countReaction(isolate);
     *holder_out = trackHandle(new Global<Value>(isolate, holder));
     return true;
+}
+
+static void returnUndefined(const FunctionCallbackInfo<Value>&) {}
+
+/// PerformPromiseThen(promise, F, undefined, a new capability), F a native
+/// function that returns undefined: the capability's promise, a new Global the
+/// caller owns. Null when `promise` is no promise.
+Global<Value>* v8_Promise_ThenUndefined(Global<Context>* context, Global<Value>* promise) {
+    if (!context || !promise || promise->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Value> value = promise->Get(isolate);
+    if (!value->IsPromise()) return nullptr;
+    Local<Function> step;
+    if (!Function::New(ctx, returnUndefined, Local<Value>(), 1, ConstructorBehavior::kThrow).ToLocal(&step)) return nullptr;
+    Local<Promise> derived;
+    if (!value.As<Promise>()->Then(ctx, step).ToLocal(&derived)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, derived));
 }
 
 /// v8_Promise_React with a function a realm's pool kept (batch B1b, lane
@@ -2361,6 +2418,7 @@ bool v8_Promise_React(
 bool v8_Promise_ReactAgain(
     Global<Context>* context,
     Global<Value>* promise,
+    Global<Value>* kept,
     Global<Value>* holder,
     ZigReactionCallback callback,
     void* data
@@ -2372,6 +2430,9 @@ bool v8_Promise_ReactAgain(
     Context::Scope context_scope(ctx);
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
+    Local<Value> object;
+    if (kept) object = kept->Get(isolate);
+    if (kept && object.IsEmpty()) return false;
     Local<Value> holder_value = holder->Get(isolate);
     if (!holder_value->IsObject()) return false;
     Local<Object> h = holder_value.As<Object>();
@@ -2383,6 +2444,7 @@ bool v8_Promise_ReactAgain(
     h->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
     h->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
     h->SetInternalField(kReactionPromiseField, value);
+    if (kept) h->SetInternalField(kReactionKeptField, object);
     Local<Promise> derived;
     if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         h->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
@@ -2432,6 +2494,8 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
     Local<Object> holder_object = value.As<Object>();
     if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
     holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+    // Another realm's promise may keep the function, and this holder with it.
+    holder_object->SetInternalField(kReactionKeptField, Undefined(isolate));
 }
 
 /// A settled reaction's holder goes to its realm's pool (batch B1b): its
@@ -2455,6 +2519,7 @@ void v8_Reaction_Pool(Global<Value>* holder) {
         Local<Value> value = holder->Get(isolate);
         if (value->IsObject() && value.As<Object>()->InternalFieldCount() == kReactionFieldCount) {
             value.As<Object>()->SetInternalField(kReactionPromiseField, Undefined(isolate));
+            value.As<Object>()->SetInternalField(kReactionKeptField, Undefined(isolate));
         }
     }
     holder->SetWeak();
@@ -4188,11 +4253,14 @@ class StrongWrappers {
 /// header, what V8 15.7's own box for an aligned pointer in an internal field
 /// cost (EmbedderDataSlotWrapper, 15.7.112.43
 /// src/objects/embedder-data-slot-inl.h:209-227). `link_` is one of three:
-/// - the wrapper cache's record (`CraneWrapperCell*`, its low bit set) once
-///   the realm's cache took the wrapper (v8_WrapperCell_Attach): the instance
-///   is the record's, and the anchor's Trace keeps the record's reference to
-///   the wrapper and marks the record (the cache's weak processing);
-/// - the Zig instance itself (its low bit clear: an instance is at least
+/// - the wrapper cache's record (`CraneWrapperCell*`, one of its two low bits
+///   set) once the realm's cache took the wrapper (v8_WrapperCell_Attach): the
+///   instance is the record's, and the anchor's Trace keeps the record's
+///   reference to the wrapper and marks the record (the cache's weak
+///   processing). Which bit says whose record it is, the main world's or an
+///   isolated one's: the binding answers a main-world wrapper alone from the
+///   object itself (v8_layout_reads.zig PlatformLink.isMainWorlds);
+/// - the Zig instance itself (its low bits clear: an instance is at least
 ///   8-aligned), between the bind and the cache's take, and for a wrapper no
 ///   cache holds (a realm made with none; WrapperCache.remove);
 /// - 0: severed. The instance went while the wrapper may live on (its
@@ -4206,18 +4274,22 @@ class PlatformAnchor : public CraneWrappable {
     explicit PlatformAnchor(void* instance) : link_(reinterpret_cast<uintptr_t>(instance)) {}
     const char* GetHumanReadableName() const override { return "Crane PlatformAnchor"; }
 
-    static constexpr uintptr_t kCellBit = 1;
+    static constexpr uintptr_t kMainCellBit = 1;
+    static constexpr uintptr_t kWorldCellBit = 2;
+    static constexpr uintptr_t kCellBits = kMainCellBit | kWorldCellBit;
 
     /// The cache's record, or null while no cache holds the wrapper.
     CraneWrapperCell* cell() const {
-        return (link_ & kCellBit) ? reinterpret_cast<CraneWrapperCell*>(link_ & ~kCellBit) : nullptr;
+        return (link_ & kCellBits) ? reinterpret_cast<CraneWrapperCell*>(link_ & ~kCellBits) : nullptr;
     }
     /// The instance the wrapper reaches, or null once severed.
     void* instance() const {
         if (CraneWrapperCell* record = cell()) return record->instance;
         return reinterpret_cast<void*>(link_);
     }
-    void attach(CraneWrapperCell* record) { link_ = reinterpret_cast<uintptr_t>(record) | kCellBit; }
+    void attach(CraneWrapperCell* record, bool main_world) {
+        link_ = reinterpret_cast<uintptr_t>(record) | (main_world ? kMainCellBit : kWorldCellBit);
+    }
     void sever() { link_ = 0; }
 
     /// The owner instance v8_Object_LinkSameObject last tied this wrapper to
@@ -4485,6 +4557,24 @@ uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value
     return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
 }
 
+/// The tagged value `this` is, as `This()` reads it. Debug comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReceiver(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->This());
+}
+
+/// Whether the tagged `context`, a call's, is the current context itself, or a function's of its realm: no public name of
+/// V8's says what a function's context is, but its map is one of its realm's own, whose map is the realm's (contextful) meta
+/// map - as the map of the realm's context is. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugIsInContext(const FunctionCallbackInfo<Value>* info, uintptr_t context) {
+    const uintptr_t current = *reinterpret_cast<const uintptr_t*>(*info->GetIsolate()->GetCurrentContext());
+    if (context == current) return true;
+    const auto metaMapOf = [](uintptr_t object) {
+        using I = internal::Internals;
+        return I::ReadTaggedPointerField(I::ReadTaggedPointerField(object, I::kHeapObjectMapOffset), I::kHeapObjectMapOffset);
+    };
+    return metaMapOf(context) == metaMapOf(current);
+}
+
 /// The tagged value in the call's return slot, as GetReturnValue reads it.
 /// Debug comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
@@ -4519,6 +4609,22 @@ int v8_FunctionCallbackInfo_DebugArgumentKind(const FunctionCallbackInfo<Value>*
     if (value->IsFalse()) return 4;
     if (value->IsTrue()) return 5;
     return 3;
+}
+
+/// Whether argument `index` is an object, and whether it is callable: what WebIDL's conversions to a callback interface and
+/// to a callback function ask first (3.2.16 and 3.2.19 step 1). Asked of the frame's own value, with no handle.
+bool v8_FunctionCallbackInfo_ArgumentIsObject(const FunctionCallbackInfo<Value>* info, int index) {
+    return (*info)[index]->IsObject();
+}
+bool v8_FunctionCallbackInfo_ArgumentIsCallable(const FunctionCallbackInfo<Value>* info, int index) {
+    return (*info)[index]->IsFunction();
+}
+
+/// Whether argument `index` is the very value `handle` reads
+/// (v8_layout.zig argumentHandle's word). Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugArgumentIs(const FunctionCallbackInfo<Value>* info, int index, Global<Value>* handle) {
+    if (index < 0 || index >= info->Length() || handle->IsEmpty()) return false;
+    return handle->Get(info->GetIsolate()) == (*info)[index];
 }
 
 /// Whether the call's return value is what a v8_layout.zig setter just put
@@ -4592,24 +4698,32 @@ void v8_ResultStrings_Clear(CraneResultStrings* kept) {
 }
 
 /// Keep the String the call returns in `slot`, in place of the one there. False when it returns no String.
-bool v8_ResultStrings_Keep(CraneResultStrings* kept, int slot, const FunctionCallbackInfo<Value>* info) {
-    if (slot < 0 || slot >= 256) return false;
-    Local<Value> value = info->GetReturnValue().Get();
-    if (!value->IsString()) return false;
-    kept->strings[slot].Reset(info->GetIsolate(), value.As<String>());
+static bool keepResultString(CraneResultStrings* kept, int slot, Isolate* isolate, Local<Value> value) {
+    if (slot < 0 || slot >= 256 || !value->IsString()) return false;
+    kept->strings[slot].Reset(isolate, value.As<String>());
     return true;
 }
+bool v8_ResultStrings_Keep(CraneResultStrings* kept, int slot, const FunctionCallbackInfo<Value>* info) {
+    return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
+}
+bool v8_ResultStrings_KeepProperty(CraneResultStrings* kept, int slot, const PropertyCallbackInfo<Value>* info) {
+    return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
+}
 
-/// Whether the call returns a String that is `length` bytes of WTF-8. Debug comparisons only.
-bool v8_FunctionCallbackInfo_DebugReturnIsText(const FunctionCallbackInfo<Value>* info, const char* bytes, int length) {
-    Local<Value> value = info->GetReturnValue().Get();
+/// Whether `value`, what a call returns, is a String of `length` bytes of WTF-8. Debug comparisons only.
+static bool isText(Isolate* isolate, Local<Value> value, const char* bytes, int length) {
     if (!value->IsString()) return false;
-    Isolate* isolate = info->GetIsolate();
     Local<String> string = value.As<String>();
     if (string->Utf8Length(isolate) != static_cast<size_t>(length)) return false;
     std::vector<char> text(static_cast<size_t>(length) + 1);
     string->WriteUtf8(isolate, text.data(), text.size(), String::WriteFlags::kNone, nullptr);
     return memcmp(text.data(), bytes, static_cast<size_t>(length)) == 0;
+}
+bool v8_FunctionCallbackInfo_DebugReturnIsText(const FunctionCallbackInfo<Value>* info, const char* bytes, int length) {
+    return isText(info->GetIsolate(), info->GetReturnValue().Get(), bytes, length);
+}
+bool v8_PropertyCallbackInfo_DebugReturnIsText(const PropertyCallbackInfo<Value>* info, const char* bytes, int length) {
+    return isText(info->GetIsolate(), info->GetReturnValue().Get(), bytes, length);
 }
 
 /// The agent's node anchors, for weak processing (design 4.5): a cppgc
@@ -5042,6 +5156,18 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// Where the agent's message listener is
+    /// (v8_Isolate_AddProtocolPromiseJobExceptionListener). Up to kAdded, a
+    /// checkpoint has nothing to do for it. Isolate's thread only.
+    enum class MessageListener : uint8_t {
+        /// The host hears no promise jobs, or the agent's end took it off.
+        kNone,
+        kAdded,
+        /// Added from ProtocolBeforeCallEntered, which V8 still calls.
+        kAddedInACall,
+        /// V8 gets it before a microtask runs.
+        kDue,
+    } message_listener = MessageListener::kNone;
     /// The isolate's own queue, V8's default, which its API gives nobody:
     /// read off the first context made with no other queue (noteOwnQueue),
     /// null until then. V8 keeps it for the isolate's life. Isolate's thread
@@ -5224,6 +5350,15 @@ struct IsolateData {
     /// v8_Isolate_SetArgumentKeys), BORROWED: emptied as each collection
     /// begins, a young one too.
     CraneArgumentKeys* argument_keys = nullptr;
+    /// context_manager's last answers of a call's realm and of its receiver's (ffi.LastCall): emptied (`forgetLastCall`)
+    /// as each collection begins and when a context gets or loses a global.
+    struct LastCall {
+        uint32_t context = 0;
+        uint32_t global = 0;
+        void* entry = nullptr;
+        void* global_entry = nullptr;
+        uint32_t global_context = 0;
+    } last_call;
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -5553,9 +5688,17 @@ struct IsolateData {
     /// per name list, keyed by the names length-prefixed; at most
     /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
     std::vector<std::pair<std::string, Global<DictionaryTemplate>>> dictionary_templates;
-    /// The objects made from them: the tests' engaged count
+    /// The same for a dictionary whose names are a constant of the host's
+    /// (engine.DictionaryShape), one per constant, found by its address.
+    /// Released with them.
+    AddressTable<Global<DictionaryTemplate>> dictionary_shapes;
+    /// The objects made from either: the tests' engaged count
     /// (v8_Debug_DictionaryTemplateObjects). Isolate's thread only.
     uint64_t dictionary_template_objects = 0;
+    /// Where V8 counts this isolate's global handles (countHandlesApart):
+    /// V8 writes it, as an atomic, and only a test reads it. It outlives the
+    /// isolate's last handle: the record goes after Isolate::Dispose.
+    int global_handle_counter = 0;
 
     /// Take out the entry whose module is `module`, if any.
     SyntheticJsonExport* takeSyntheticExport(Local<Module> module) {
@@ -5586,9 +5729,35 @@ static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
 }
 
+/// V8's CounterLookupCallback: where the current isolate counts its global
+/// handles; no place for any other counter, as without a callback.
+static int* handleCounterOf(const char* name) {
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    return record && std::strcmp(name, "c:V8.GlobalHandles") == 0 ? &record->global_handle_counter : nullptr;
+}
+
+/// Give `isolate` a place of its own to count its global handles in (GitHub
+/// #802). V8 adds one to a statistics counter for every global handle it makes
+/// and takes one away for every one it frees, each a locked instruction
+/// (src/handles/global-handles.cc NodeSpace::Acquire and Release). With no
+/// place given, the counters of every isolate of the process are one variable
+/// of V8's that nobody reads (src/logging/counters.cc unused_counter_dump), so
+/// browsers on threads of their own wait for each other at every handle: a
+/// handle made and freed took 12 ns on one thread, 160 on eight and 300 on
+/// sixteen (x86_64 Linux). The instructions themselves stay V8's.
+///
+/// V8 asks for a counter's place at its first use and keeps the answer: the
+/// handle made here is that use, with this isolate the current one.
+static void countHandlesApart(Isolate* isolate) {
+    Isolate::Scope entered(isolate);
+    HandleScope scope(isolate);
+    isolate->SetCounterFunction(handleCounterOf);
+    Global<Value> first(isolate, Undefined(isolate));
+}
+
 extern "C++" {
 /// `isolate`'s reaction holder template (IsolateData::reaction_holder):
-/// instances with three internal fields (kReactionFieldCount). An isolate
+/// instances with the holder's internal fields (kReactionFieldCount). An isolate
 /// this file did not make (a snapshot creator's) gets a template per call,
 /// which it keeps nowhere.
 static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {
@@ -5823,7 +5992,20 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
         memset(strings->keys, 0, sizeof strings->keys);
         strings->used = 0;
     }
+    // So may a context, and a WindowProxy.
+    record->last_call = {};
     if (full) record->last_full_epoch = record->collection_serial;
+}
+
+/// The isolate's last call (IsolateData::LastCall), or null for an isolate with no record.
+IsolateData::LastCall* v8_Isolate_LastCall(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? &record->last_call : nullptr;
+}
+
+/// A context of `isolate` got its realm, or got, lost or passed on a WindowProxy: what it said is no answer any more.
+static void forgetLastCall(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->last_call = {};
 }
 
 /// Hand the isolate its agent's argument keys (string_caches.zig), or take them back with null. False for an isolate
@@ -5941,6 +6123,13 @@ extern "C" uint64_t v8_Debug_ReactionPoolLive(Isolate* isolate) {
     return record ? record->reaction_pool_live : 0;
 }
 
+/// The global handles V8 counts for `isolate` since it was made
+/// (IsolateData::global_handle_counter). For tests; any thread.
+extern "C" int v8_Debug_GlobalHandleCounter(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? reinterpret_cast<std::atomic<int>*>(&record->global_handle_counter)->load(std::memory_order_relaxed) : 0;
+}
+
 /// The dictionaries `isolate` made from a cached template
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one this file did not make. On the isolate's thread.
@@ -5998,15 +6187,42 @@ static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t cou
     return true;
 }
 
+/// A new object of `ctx` from `templ`, whose names `values` go with, one for
+/// each. Empty for a value that names none.
+static MaybeLocal<Object> objectFromTemplate(Isolate* isolate, IsolateData* record, Local<Context> ctx, Local<DictionaryTemplate> templ, size_t count, const CraneDictionaryValue* values) {
+    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) {
+        const CraneDictionaryValue& v = values[i];
+        switch (v.kind) {
+            case 0: property_values[i] = Undefined(isolate); break;
+            case 1: property_values[i] = Null(isolate); break;
+            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
+            case 3: property_values[i] = Number::New(isolate, v.number); break;
+            case 4:
+                if (!v.handle || v.handle->IsEmpty()) return {};
+                property_values[i] = v.handle->Get(isolate);
+                break;
+            default: return {};
+        }
+    }
+    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
+    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
+    return object;
+}
+
+static Local<DictionaryTemplate> newDictionaryTemplate(Isolate* isolate, const CraneDictionaryName* names, size_t count) {
+    std::string_view views[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
+    return DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+}
+
 /// WebIDL 3.2.17 for a dictionary whose present members are `names` with
-/// `values`, in `ctx`, which is entered: a new object, or empty when this path
+/// `values`, in `ctx`: a new object, or empty when this path
 /// does not take the list (dictionaryTemplateTakes) or the isolate's cache is
 /// full (kDictionaryTemplateCap shapes) - the caller then takes its generic
 /// path. The template for a name list is the isolate's, made at its first use
 /// and kept until v8_Isolate_Dispose; its key is the names, length-prefixed.
-/// `taken`, when given, is told whether the path took the list: an object that
-/// could not be made then is a failure, not another path's to make.
-static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values, bool* taken = nullptr) {
+static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
     if (!dictionaryTemplateTakes(names, count)) return {};
     IsolateData* record = isolateData(isolate);
     if (!record) return {};
@@ -6024,30 +6240,33 @@ static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> c
     }
     if (templ.IsEmpty()) {
         if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return {};
-        std::string_view views[kDictionaryTemplateMembers];
-        for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
-        templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+        templ = newDictionaryTemplate(isolate, names, count);
         record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
     }
-    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
-    for (size_t i = 0; i < count; i++) {
-        const CraneDictionaryValue& v = values[i];
-        switch (v.kind) {
-            case 0: property_values[i] = Undefined(isolate); break;
-            case 1: property_values[i] = Null(isolate); break;
-            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
-            case 3: property_values[i] = Number::New(isolate, v.number); break;
-            case 4:
-                if (!v.handle || v.handle->IsEmpty()) return {};
-                property_values[i] = v.handle->Get(isolate);
-                break;
-            default: return {};
-        }
+    return objectFromTemplate(isolate, record, ctx, templ, count, values);
+}
+
+/// engine.DictionaryShape, field for field: a dictionary's names, a constant
+/// of the host's. What a shape may name is checked where it is made, when the
+/// host is compiled.
+struct CraneDictionaryShape {
+    const CraneDictionaryName* names;
+    size_t count;
+};
+
+/// The same for `shape`'s names, whose template is found by the shape's
+/// address: nothing of the names is read again.
+static MaybeLocal<Object> newShapedObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return {};
+    Local<DictionaryTemplate> templ;
+    if (const auto* kept = record->dictionary_shapes.find(shape)) {
+        templ = kept->Get(isolate);
+    } else {
+        templ = newDictionaryTemplate(isolate, shape->names, shape->count);
+        record->dictionary_shapes.put(shape, Global<DictionaryTemplate>(isolate, templ));
     }
-    if (taken) *taken = true;
-    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
-    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
-    return object;
+    return objectFromTemplate(isolate, record, ctx, templ, shape->count, values);
 }
 
 /// `newDictionaryObject` in `context`, as a Global the caller owns; null where
@@ -6063,19 +6282,18 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
     return trackHandle(new Global<Value>(isolate, object));
 }
 
-/// engine.resolvePromiseWithDictionary: `resolver` resolved with a new
-/// dictionary object of `context`, the promise's. 0 resolved; 1 failed (V8 is
-/// terminating); 2 not taken, and nothing done.
-extern "C" uint8_t v8_PromiseResolver_ResolveWithDictionary(Global<Promise::Resolver>* resolver, Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
-    Isolate* isolate = Isolate::GetCurrent();
+/// engine.createPromiseResolvedWithDictionary: a new promise of `context`
+/// resolved with such an object of `shape`'s, a Global the caller owns; null
+/// when V8 is terminating.
+extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Global<Context>* context, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
-    bool taken = false;
+    Local<Promise::Resolver> resolver;
     Local<Object> object;
-    if (!newDictionaryObject(isolate, ctx, names, count, values, &taken).ToLocal(&object)) return taken ? 1 : 2;
-    return resolver->Get(isolate)->Resolve(ctx, object).FromMaybe(false) ? 0 : 1;
+    if (!Promise::Resolver::New(ctx).ToLocal(&resolver) || !newShapedObject(isolate, ctx, shape, values).ToLocal(&object)) return nullptr;
+    if (!resolver->Resolve(ctx, object).FromMaybe(false)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, resolver));
 }
 
 // ============================================================================
@@ -7276,15 +7494,15 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     }
 
     /// Which kind of anchor a droppable reference's wrapper points at, by its
-    /// last word: a platform anchor's names its cache's record, with its low
-    /// bit set (PlatformAnchor::kCellBit - the record holds the reference, so
+    /// last word: a platform anchor's names its cache's record, with one of
+    /// its bits set (PlatformAnchor::kCellBits - the record holds the reference, so
     /// the anchor is attached); a node anchor's counts the keeps' roots on it,
     /// and is 0 here, for a kept node's slot is not droppable
     /// (v8_NodeWrapper_Root).
     static bool namesCell(const CraneWrappable* anchor) {
         uintptr_t word;
         memcpy(&word, reinterpret_cast<const char*>(anchor) + kPlatformAnchorLinkOffset, sizeof word);
-        return word & PlatformAnchor::kCellBit;
+        return word & PlatformAnchor::kCellBits;
     }
 
     /// ResetRoot for a non-node platform object's wrapper (lane wrap1 b3):
@@ -7913,7 +8131,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
 /// anchor's link. The reference is made by assignment, whose store applies
 /// V8's marking barrier while a collection marks, and the anchor is traced in
 /// that collection's atomic pause, after this.
-extern "C" bool v8_WrapperCell_Attach(Isolate* isolate, Global<Object>* box, CraneWrapperCell* cell) {
+extern "C" bool v8_WrapperCell_Attach(Isolate* isolate, Global<Object>* box, CraneWrapperCell* cell, bool main_world) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get() || !record->platform_wrappers_weak || !record->platform_wrapper_dropped) return false;
     HandleScope scope(isolate);
@@ -7924,7 +8142,7 @@ extern "C" bool v8_WrapperCell_Attach(Isolate* isolate, Global<Object>* box, Cra
     if (!anchor || anchor->cell() || anchor->instance() != cell->instance) return false;
     TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
     traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
-    anchor->attach(cell);
+    anchor->attach(cell, main_world);
     return true;
 }
 
@@ -8157,7 +8375,7 @@ static void armWeakCell(CraneWrapperCell* cell, PlatformAnchor* anchor) {
 /// v8_WrapperCell_Attach's conditions. The caller sets the record's
 /// kWrapperCellWeakHandle bit before anything can collect (nothing here
 /// does: a global-handle node is malloc'd).
-extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box, CraneWrapperCell* cell) {
+extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box, CraneWrapperCell* cell, bool main_world) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get() || !record->platform_wrappers_weak || !record->platform_wrapper_dropped) return false;
     HandleScope scope(isolate);
@@ -8167,7 +8385,7 @@ extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box,
     PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, wrappable, crane_tags::kPlatformObjectAnchorRange);
     if (!anchor || anchor->cell() || anchor->instance() != cell->instance) return false;
     new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
-    anchor->attach(cell);
+    anchor->attach(cell, main_world);
     armWeakCell(cell, anchor);
     return true;
 }
@@ -8488,6 +8706,21 @@ extern "C" void* v8_TracedHold_New(Global<Value>* source) {
     return slab->make(isolate, value);
 }
 
+static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value);
+
+/// v8_TracedHold_New for a callback value of the agent `isolate`, which is current: the hold, and in the same call
+/// `*script_realm`, the realm entry of a script function (v8_Value_ScriptFunctionRealmEntry), null for any other object.
+extern "C" void* v8_TracedHold_NewCallback(Isolate* isolate, Global<Value>* source, void** script_realm) {
+    *script_realm = nullptr;
+    if (!source || source->IsEmpty()) return nullptr;
+    HoldSlab* slab = holdSlabOf(isolate);
+    HandleScope scope(isolate);
+    Local<Value> value = source->Get(isolate);
+    void* hold = slab->make(isolate, value);
+    *script_realm = scriptFunctionRealmEntry(isolate, value);
+    return hold;
+}
+
 /// The hold ends (its owner let the value go, or is torn down): on the
 /// agent's thread, outside a collection - or, for an owner that outlived its
 /// agent, after the agent's end, on whichever thread ends the owner: the
@@ -8508,6 +8741,56 @@ extern "C" void v8_TracedHold_Dispose(void* hold) {
         last = slab->live == 0;
     }
     if (last) delete slab;
+}
+
+// ---- a promise that is a hold (engine.HeldPromise; lane str652) ----
+//
+// A v8::Promise::Resolver is its promise, the same JSPromise, so one cell is
+// both. Each of these takes the promise out of its cell into a local before
+// anything is allocated: from there the scope keeps it, whoever has stopped
+// tracing the cell.
+
+/// A new promise of `context` in a cell, and in `*promise`, for the caller to
+/// hand out and to dispose.
+extern "C" void* v8_HeldPromise_New(Isolate* isolate, Global<Context>* context, Global<Value>** promise) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    // The slab first: making its sweeper can collect.
+    HoldSlab* slab = holdSlabOf(isolate);
+    HandleScope scope(isolate);
+    Local<Promise::Resolver> resolver;
+    if (!Promise::Resolver::New(context->Get(isolate)).ToLocal(&resolver)) return nullptr;
+    HoldCell* cell = slab->make(isolate, resolver);
+    if (cell) *promise = trackHandle(new Global<Value>(isolate, resolver));
+    return cell;
+}
+
+/// `hold`'s promise, in the caller's HandleScope, and the hold over. Empty
+/// when the collector had emptied it.
+static Local<Promise::Resolver> takeHeldPromise(Isolate* isolate, void* hold) {
+    Local<Promise::Resolver> resolver = static_cast<HoldCell*>(hold)->ref.Get(isolate).As<Promise::Resolver>();
+    v8_TracedHold_Dispose(hold);
+    return resolver;
+}
+
+/// The promise resolved with a new object of `shape`'s, `context`'s. False
+/// when V8 is terminating.
+extern "C" bool v8_HeldPromise_ResolveWithDictionary(Isolate* isolate, void* hold, Global<Context>* context, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope scope(isolate);
+    Local<Promise::Resolver> resolver = takeHeldPromise(isolate, hold);
+    if (resolver.IsEmpty()) return true;
+    Local<Context> ctx = context->Get(isolate);
+    Local<Object> object;
+    return newShapedObject(isolate, ctx, shape, values).ToLocal(&object) && resolver->Resolve(ctx, object).FromMaybe(false);
+}
+
+/// The promise as a Global the caller owns; null when the collector had taken
+/// it.
+extern "C" Global<Promise::Resolver>* v8_HeldPromise_Take(Isolate* isolate, void* hold) {
+    HandleScope scope(isolate);
+    Local<Promise::Resolver> resolver = takeHeldPromise(isolate, hold);
+    if (resolver.IsEmpty()) return nullptr;
+    return trackHandle(new Global<Promise::Resolver>(isolate, resolver));
 }
 
 /// Whether the collector took the hold's value (no trace reached it in a
@@ -9590,6 +9873,7 @@ Isolate* v8_Isolate_NewWithOptions(const CraneIsolateOptions* options) {
     isolate->SetData(kIsolateDataSlot, data);
     Isolate::Initialize(isolate, create_params);
     adoptCppHeap(data);
+    countHandlesApart(isolate);
     installGCPauseRecorder(isolate);
     installNodeWrapperRootsHandler(isolate);
     installUseCounter(isolate);
@@ -9717,6 +10001,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.last_state = nullptr;
             record->reaction_holder.Reset();
             record->dictionary_templates.clear();
+            record->dictionary_shapes = {};
         }
 
         // Records that a dispose detached from their Global while V8 still had
@@ -10219,6 +10504,14 @@ extern "C" int64_t v8_Debug_LiveObjectGlobals() {
 // process-wide: a diagnostic count over every isolate of the process (std::atomic, relaxed), read by gc_bench, the WPT runner's per-file deltas and tests that hold the process to themselves (lesson testing-a-test-that-measures-a-process-wide-counter-assumes-it-is-alone); it carries no state any instance reads.
 static std::atomic<int64_t> g_obj_src[6];
 
+static inline void countObjectSource(int source) {
+#if CRANE_COUNT_LIVE_HANDLES
+    g_obj_src[source].fetch_add(1, std::memory_order_relaxed);
+#else
+    (void)source;
+#endif
+}
+
 extern "C" int64_t v8_Debug_ObjSrc(int i) {
     return (i >= 0 && i < 6) ? g_obj_src[i].load(std::memory_order_relaxed) : -1;
 }
@@ -10233,7 +10526,9 @@ extern "C" int64_t v8_Debug_LiveContextGlobals() {
 // getter and method call, among them - made live_context_globals fall by one
 // per call, and by one per worker realm (NewWithGlobalConstructor).
 static inline void countContextGlobal() {
+#if CRANE_COUNT_LIVE_HANDLES
     g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 Global<Context>* v8_Isolate_GetCurrentContext(Isolate* isolate) {
@@ -10247,7 +10542,7 @@ Global<Context>* v8_Isolate_GetCurrentContext(Isolate* isolate) {
     if (ctx.IsEmpty()) {
         return nullptr;
     }
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, ctx));
 }
 
@@ -10263,7 +10558,7 @@ Global<Context>* v8_Isolate_GetEnteredOrMicrotaskContext(Isolate* isolate) {
     }
     // Counted like v8_Isolate_GetCurrentContext's, because v8_Context_Dispose
     // uncounts whichever it is handed.
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, ctx));
 }
 
@@ -10511,6 +10806,55 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+    forgetLastCall(isolate);
+}
+
+/// The realm `context` names in its own slot (v8_Context_SetRealmEntry's `entry`), or null for a context no realm was
+/// registered for.
+static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
+    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+}
+
+/// The entry `context_handle`, and the context script runs in now, name as their realm; null for none, and for no context.
+/// BORROWED, the registry's own pointer, which context_manager.zig says how to read (`hosted`): no handle is made.
+void* v8_Context_RealmEntry(Isolate* isolate, Global<Context>* context_handle) {
+    HandleScope handle_scope(isolate);
+    return realmEntryOf(isolate, context_handle->Get(isolate));
+}
+void* v8_Isolate_CurrentRealmEntry(Isolate* isolate) {
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
+}
+
+/// The current context's id in the registry (v8_Context_GetRawAddress); 0 with no context entered.
+uintptr_t v8_Isolate_CurrentRealmKey(Isolate* isolate) {
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    return context.IsEmpty() ? 0 : reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+}
+/// The realm entry of v8_Isolate_GetIncumbentContext's answer.
+void* v8_Isolate_IncumbentRealmEntry(Isolate* isolate) {
+    if (!isolate->InContext()) return nullptr;
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetIncumbentContext();
+    return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
+}
+
+/// The entry of the realm `value` was made in, when `value` is a function whose code is a script's
+/// (v8_Value_IsScriptFunction): its [[Realm]], and the realm script is in while it runs. Null for any other value, and for
+/// a realm that was never registered.
+static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value) {
+    if (!value->IsFunction()) return nullptr;
+    Local<Function> function = value.As<Function>();
+    if (function->ScriptId() == UnboundScript::kNoScriptId) return nullptr;
+    return function->GetAlignedPointerFromEmbedderDataInCreationContext(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+}
+void* v8_Value_ScriptFunctionRealmEntry(Isolate* isolate, Global<Value>* value) {
+    if (!value || value->IsEmpty()) return nullptr;
+    HandleScope handle_scope(isolate);
+    return scriptFunctionRealmEntry(isolate, value->Get(isolate));
 }
 
 /// The context's realm ends: `origin`, `len` bytes of the host's, stays with
@@ -10650,7 +10994,9 @@ void v8_Context_Dispose(Global<Context>* context) {
     // Snapshot-mode guarded like the other disposals: trackHandle registers these
     // for bulk cleanup while the snapshot is built.
     if (g_snapshot_mode) return;
+#if CRANE_COUNT_LIVE_HANDLES
     g_live_context_globals.fetch_sub(1, std::memory_order_relaxed);
+#endif
     releaseWeakArm(context);
     context->Reset();
     delete context;
@@ -10710,6 +11056,7 @@ void v8_Context_DetachGlobal(Global<Context>* context) {
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
     local_context->DetachGlobal();
+    forgetLastCall(isolate);
 }
 
 /// Tell V8 a context was disposed, and whether it had dependants - Blink's
@@ -10986,7 +11333,7 @@ Global<Value>* v8_Context_IteratorPrototype(Isolate* isolate, Global<Context>* c
 }
 
 Global<Object>* v8_Context_Global(Global<Context>* context) {
-    g_obj_src[2].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(2);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
@@ -11146,6 +11493,24 @@ int32_t v8_Value_TypeOf(Global<Value>* value) {
     if (v->IsNumber()) return 5;
     if (v->IsBoolean()) return 2;
     return v->IsSymbol() ? 4 : 6;
+}
+
+/// What an `any` is to the rest of Crane (ffi.AnyKind), in one call where six
+/// questions were asked, each through a scope of its own: 1 undefined, 2 null,
+/// 3 false, 4 true, 5 a number (`*number` is it), 6 a string, 0 what is kept by
+/// its handle - an object, a function, a symbol, a BigInt.
+int v8_Value_AnyKind(Isolate* isolate, Global<Value>* value, double* number) {
+    HandleScope handle_scope(isolate);
+    Local<Value> v = value->Get(isolate);
+    if (v->IsNumber()) {
+        *number = v.As<Number>()->Value();
+        return 5;
+    }
+    if (v->IsString()) return 6;
+    if (v->IsUndefined()) return 1;
+    if (v->IsNull()) return 2;
+    if (v->IsBoolean()) return v.As<Boolean>()->Value() ? 4 : 3;
+    return 0;
 }
 
 bool v8_Value_IsUndefined(Global<Value>* value) {
@@ -12671,6 +13036,26 @@ Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* o
     Local<Value> value = object->GetInternalField(field).As<Value>();
     if (value->IsUndefined()) return nullptr;
     return trackHandle(new Global<Value>(isolate, value));
+}
+
+/// `wrapper` kept by a local of its own scope, in the caller's `storage`
+/// (ffi.WrapperKeep), until the matching v8_WrapperKeep_Leave: for a caller that
+/// makes another object's wrapper meanwhile, and has the first one from a handle
+/// the collector may empty. Scopes nest, so whatever is entered in between is
+/// left before it.
+struct WrapperKeep {
+    WrapperKeep(Isolate* isolate, Global<Object>* wrapper) : scope(isolate), kept(wrapper->Get(isolate)) {}
+    HandleScope scope;
+    Local<Object> kept;
+};
+
+void v8_WrapperKeep_Enter(Isolate* isolate, void* storage, Global<Object>* wrapper) {
+    static_assert(sizeof(WrapperKeep) <= 48 && alignof(WrapperKeep) <= 8, "ffi.WrapperKeep's storage");
+    ::new (storage) WrapperKeep(isolate, wrapper);
+}
+
+void v8_WrapperKeep_Leave(void* storage) {
+    static_cast<WrapperKeep*>(storage)->~WrapperKeep();
 }
 
 bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
@@ -14356,7 +14741,7 @@ static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local
 Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context, uint16_t interface_index) {
     // The wrapper's Global is this entry point's now: gc_bench's "wrappers
     // made per cycle" reads this count.
-    g_obj_src[5].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(5);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
@@ -14554,8 +14939,7 @@ void* v8_FunctionCallbackInfo_CurrentGlobalEntry(const FunctionCallbackInfo<Valu
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
     if (context.IsEmpty() || info->This() != context->Global()) return nullptr;
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
-    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    return realmEntryOf(isolate, context);
 }
 
 // FunctionCallbackInfo - set a primitive return value straight into the
@@ -14610,21 +14994,22 @@ Global<Value>* v8_FunctionCallbackInfo_GetArgument(const FunctionCallbackInfo<Va
 /// with no decode) or well-formed UTF-8 (NewFromUtf8). WTF-8 with surrogate code
 /// points takes the two-byte path the binding had (conversions.newStringFromWtf8).
 /// Undefined when V8 refuses the length (String::kMaxLength), as before.
-void v8_FunctionCallbackInfo_SetReturnString(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, int length, bool one_byte) {
-    if (length == 0) {
-        info->GetReturnValue().SetEmptyString();
-        return;
-    }
-    Isolate* isolate = info->GetIsolate();
+static Local<Value> newResultString(Isolate* isolate, const uint8_t* bytes, int length, bool one_byte) {
     MaybeLocal<String> made = one_byte
         ? String::NewFromOneByte(isolate, bytes, NewStringType::kNormal, length)
         : String::NewFromUtf8(isolate, reinterpret_cast<const char*>(bytes), NewStringType::kNormal, length);
-    Local<String> str;
-    if (!made.ToLocal(&str)) {
-        info->GetReturnValue().SetUndefined();
-        return;
-    }
-    info->GetReturnValue().Set(str);
+    Local<String> string;
+    if (!made.ToLocal(&string)) return Undefined(isolate);
+    return string;
+}
+void v8_FunctionCallbackInfo_SetReturnString(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, int length, bool one_byte) {
+    if (length == 0) return info->GetReturnValue().SetEmptyString();
+    info->GetReturnValue().Set(newResultString(info->GetIsolate(), bytes, length, one_byte));
+}
+/// The same for the value a named interceptor answers with.
+void v8_PropertyCallbackInfo_SetReturnString(const PropertyCallbackInfo<Value>* info, const uint8_t* bytes, int length, bool one_byte) {
+    if (length == 0) return info->GetReturnValue().SetEmptyString();
+    info->GetReturnValue().Set(newResultString(info->GetIsolate(), bytes, length, one_byte));
 }
 
 /// A null result: the root, no handle.
@@ -14981,7 +15366,7 @@ void v8_Function_SetName(Global<Function>* func, Global<String>* name) {
 
 // FunctionCallbackInfo - get 'this' object
 Global<Object>* v8_FunctionCallbackInfo_This(const FunctionCallbackInfo<Value>* info) {
-    g_obj_src[0].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(0);
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Object> self = info->This();
@@ -15765,7 +16150,7 @@ void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
 
 // ObjectTemplate - create instance from template
 Global<Object>* v8_ObjectTemplate_NewInstance(Global<ObjectTemplate>* tpl, Global<Context>* context) {
-    g_obj_src[5].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(5);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<ObjectTemplate> local_tpl = tpl->Get(isolate);
@@ -15849,6 +16234,16 @@ uint8_t v8_LegacyPlatformObject_NamedPropertyState(const PropertyCallbackInfo<Va
     return bits;
 }
 
+/// Whether the interceptor's holder has an own property `name`, a Local<Name> by value (v8_Name_IsString says how), with no
+/// interceptor asked: bit 0 of the above, for a name V8 has.
+bool v8_PropertyCallbackInfo_HolderHasOwn(const PropertyCallbackInfo<Value>* info, const void* name) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    static_assert(sizeof(Local<Name>) == sizeof(void*));
+    const Local<Name> key = *reinterpret_cast<const Local<Name>*>(&name);
+    return info->Holder()->HasRealNamedProperty(isolate->GetCurrentContext(), key).FromMaybe(false);
+}
+
 // PropertyCallbackInfo - whether the return value set so far is undefined.
 // Reads the return slot; makes no handle.
 bool v8_PropertyCallbackInfo_ReturnValueIsUndefined(const PropertyCallbackInfo<Value>* info) {
@@ -15879,7 +16274,7 @@ void v8_PropertyCallbackInfo_SetReturnValueInt32(const PropertyCallbackInfo<Inte
 // WindowProxy (v8-function-callback.h). Blink reads info.Holder() the same way.
 // Returns nullptr if not available (e.g., accessing property on prototype).
 Global<Object>* v8_PropertyCallbackInfo_Holder(const PropertyCallbackInfo<Value>* info) {
-    g_obj_src[1].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(1);
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Object> holder = info->Holder();
@@ -15890,7 +16285,7 @@ Global<Object>* v8_PropertyCallbackInfo_Holder(const PropertyCallbackInfo<Value>
 // A setter, definer or deleter's info (PropertyCallbackInfo<Boolean> in V8 >= 14)
 // - get holder (v8_PropertyCallbackInfo_Holder says why the holder)
 Global<Object>* v8_PropertyCallbackInfo_Boolean_Holder(const PropertyCallbackInfo<Boolean>* info) {
-    g_obj_src[1].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(1);
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Object> holder = info->Holder();
@@ -16646,6 +17041,27 @@ void v8_Isolate_EnqueueMicrotask(
     isolate->EnqueueMicrotask(callback, data);
 }
 
+/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
+static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
+    uintptr_t count;
+    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
+    return count;
+}
+
+static void settleMessageListener(Isolate* isolate, IsolateData* record, bool something_to_hear);
+
+/// Before a checkpoint of `queue` - null: the isolate's own - in which a
+/// promise job may end with an exception of its own: V8 gets the message
+/// listener due to it, if a microtask waits there at all.
+static inline void beforeCheckpointOf(Isolate* isolate, MicrotaskQueue* queue) {
+    IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(!record || record->message_listener <= IsolateData::MessageListener::kAdded)) return;
+    // The isolate's own queue is known from its first realm on, and a promise
+    // job has a realm.
+    if (!queue) queue = record->own_queue;
+    settleMessageListener(isolate, record, queue && queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) != 0);
+}
+
 /// Perform a microtask checkpoint
 ///
 /// This runs all pending microtasks to completion. If microtasks enqueue
@@ -16654,6 +17070,7 @@ void v8_Isolate_EnqueueMicrotask(
 /// This implements "perform a microtask checkpoint" from HTML spec:
 /// https://html.spec.whatwg.org/#perform-a-microtask-checkpoint
 void v8_Isolate_PerformMicrotaskCheckpoint(Isolate* isolate) {
+    beforeCheckpointOf(isolate, nullptr);
     isolate->PerformMicrotaskCheckpoint();
 }
 
@@ -16771,6 +17188,7 @@ void v8_WindowAgentQueue_Delete(WindowAgentQueueHolder* holder) {
 /// run. The host checks its own gate first (v8_Isolate_HostCheckpointAllowed).
 void v8_MicrotaskQueue_PerformCheckpoint(Isolate* isolate, MicrotaskQueue* queue) {
     if (!isolate || !queue) return;
+    beforeCheckpointOf(isolate, queue);
     queue->PerformCheckpoint(isolate);
 }
 
@@ -16796,13 +17214,6 @@ struct HostMicrotaskRun {
 
 /// ffi.HostMicrotaskQueued.
 enum HostMicrotaskQueued : int { kHostMicrotaskRefused = 0, kHostMicrotaskJoined = 1, kHostMicrotaskStarted = 2 };
-
-/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
-static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
-    uintptr_t count;
-    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
-    return count;
-}
 
 /// How many microtasks have entered `queue` since it was made, less the ones a
 /// termination deleted: those that wait in it, those it finished, and the one
@@ -16914,30 +17325,32 @@ void v8_Isolate_RunHostMicrotasks(bool (*run_next)(void*), void* data) {
     }
 }
 
-/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
-/// over (protocol_agents.enqueueFunctionMicrotask, GitHub #657, #665), when
-/// it is a function whose code is a script's (v8_Value_IsScriptFunction) and
-/// that was made in `realm`. Refused, and nothing done, when it is not. A
-/// Global with a weak arm (v8_Global_TakeOver) is nobody's to move.
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` holds `function`
+/// (protocol_agents.enqueueFunctionMicrotask, GitHub #657, #665), when it is a
+/// function whose code is a script's (v8_Value_IsScriptFunction) and that was
+/// made in `realm`. Refused, and nothing done, when it is not. The hold is the
+/// record's own: `function` is only read, for an argument's is where the
+/// call's frame keeps it, with no Global behind it to move
+/// (interface.zig frameCallback).
 HostMicrotaskQueued v8_MicrotaskQueue_EnqueueFunction(
     Isolate* isolate,
     MicrotaskQueue* queue,
     HostMicrotaskRun* run,
-    Global<Value>* function,
+    const Global<Value>* function,
     Global<Context>* realm,
     Global<Value>* slot,
     void (*callback)(void*),
     void* data
 ) {
     static_assert(sizeof(Global<Value>) == sizeof(void*), "ffi.GlobalSlot is one word");
-    if (function->IsEmpty() || function->IsWeak()) return kHostMicrotaskRefused;
+    if (function->IsEmpty()) return kHostMicrotaskRefused;
     HandleScope handle_scope(isolate);
     Local<Value> held = function->Get(isolate);
     if (!held->IsFunction()) return kHostMicrotaskRefused;
     if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return kHostMicrotaskRefused;
     Local<Context> context;
     if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return kHostMicrotaskRefused;
-    *slot = std::move(*function);
+    slot->Reset(isolate, held);
     return v8_MicrotaskQueue_EnqueueHost(isolate, queue, run, callback, data);
 }
 
@@ -18840,6 +19253,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     isolate->SetData(kIsolateDataSlot, isolate_data);
     Isolate::Initialize(isolate, create_params);
     adoptCppHeap(isolate_data);
+    countHandlesApart(isolate);
     installGCPauseRecorder(isolate);
     installNodeWrapperRootsHandler(isolate);
     installUseCounter(isolate);
@@ -18918,6 +19332,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     TryCatch try_catch(isolate);
 
     Local<Object> proxy = global_proxy->Get(isolate);
+    forgetLastCall(isolate);
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
         isolate, 0,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
@@ -18929,7 +19344,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     if (!maybe_context.ToLocal(&context)) return nullptr;
     noteOwnQueue(isolate, microtask_queue, context);
     // Counted, since v8_Context_Dispose uncounts it.
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
 
@@ -22253,7 +22668,7 @@ Global<Context>* v8_Value_GetFunctionRealm(Global<Value>* value, bool* revoked_p
         // object's creation context, as its own walk does.
         Local<Context> ctx;
         if (!current.As<Object>()->GetCreationContext(isolate).ToLocal(&ctx)) return nullptr;
-        g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+        countContextGlobal();
         return trackHandle(new Global<Context>(isolate, ctx));
     }
 }
@@ -22264,10 +22679,11 @@ Global<Context>* v8_Value_GetFunctionRealm(Global<Value>* value, bool* revoked_p
 Global<Context>* v8_Context_NewWithGlobalTemplateAndProxy(Isolate* isolate, Global<ObjectTemplate>* global_template, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
     if (!isolate || !global_template || !global_proxy) return nullptr;
     HandleScope handle_scope(isolate);
+    forgetLastCall(isolate);
     Local<Context> context = Context::New(isolate, nullptr, global_template->Get(isolate), global_proxy->Get(isolate), DeserializeInternalFieldsCallback(), microtask_queue);
     if (context.IsEmpty()) return nullptr;
     noteOwnQueue(isolate, microtask_queue, context);
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
 
@@ -22631,17 +23047,86 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
     if (terminated) isolate->TerminateExecution();
 }
 
+/// V8 gets the listener now. With the isolate entered: V8 keeps the listeners
+/// in an array on its heap, and writes to a heap only on the thread's current
+/// isolate (Check failed: isolate_ == isolate) - which is another agent's when
+/// a second Browser starts on a thread that has one.
+static void addMessageListener(Isolate* isolate, IsolateData* record) {
+    record->message_listener = IsolateData::MessageListener::kAdded;
+    Isolate::Scope isolate_scope(isolate);
+    isolate->AddMessageListener(ProtocolMessageListener);
+}
+
+/// V8 enters a call of the adapter's, in an agent whose listener is due. V8
+/// performs a checkpoint of its own (kAuto) at the end of such a call where it
+/// is the outermost and none of the adapter's scopes is open
+/// (SuppressHostMicrotasks), so there the listener goes in first: the calls it
+/// ends so are the ones it announces (15.7.112.43 src/api/api-inl.h
+/// CallDepthScope's do_callback). V8 is walking the list this function is in,
+/// so it is taken off later (settleMessageListener).
+static void ProtocolBeforeCallEntered(Isolate* isolate) {
+    using MessageListener = IsolateData::MessageListener;
+    IsolateData* record = isolateData(isolate);
+    if (record->message_listener != MessageListener::kDue || record->host_microtask_suppressions != 0) return;
+    addMessageListener(isolate, record);
+    record->message_listener = MessageListener::kAddedInACall;
+}
+
+/// Between two calls of V8's, in an agent whose listener is due or was added
+/// in one: V8 calls ProtocolBeforeCallEntered no more once it has the listener.
+static void settleMessageListener(Isolate* isolate, IsolateData* record, bool something_to_hear) {
+    using MessageListener = IsolateData::MessageListener;
+    if (record->message_listener == MessageListener::kAddedInACall) {
+        record->message_listener = MessageListener::kAdded;
+    } else if (something_to_hear) {
+        addMessageListener(isolate, record);
+    } else {
+        return;
+    }
+    isolate->RemoveBeforeCallEnteredCallback(ProtocolBeforeCallEntered);
+}
+
 /// Hand `isolate`'s promise jobs' own exceptions to the process's
 /// dispatcher, until its agent's end takes the listener off
 /// (v8_Isolate_RemoveProtocolPromiseJobExceptionListener).
 ///
-/// With the isolate entered: V8 keeps the listeners in an array on its heap,
-/// and writes to a heap only on the thread's current isolate (Check failed:
-/// isolate_ == isolate) - which is another agent's when a second Browser
-/// starts on a thread that has one.
-void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
+/// `when_due`: not now, but before the first microtask that may be a promise
+/// job runs, in the host's checkpoint (beforeCheckpointOf) or in one of V8's
+/// own (ProtocolBeforeCallEntered); outside a checkpoint the listener hears
+/// nothing. For an agent that may end with no such microtask, as many workers
+/// do. V8 makes the listener's Foreign in the young generation, whose external
+/// pointers have a space of their own in the isolate's table: in a worker's
+/// isolate it is the only one there, so V8 makes that space's first segment
+/// for it, 8,192 entries, and the first full collection sweeps the segment and
+/// frees it - 485,000 of the 12.8 million instructions of a worker started and
+/// stopped. A window's isolate has young external pointers of its own, its
+/// WindowProxy templates' access checks, so a window agent has nothing to
+/// gain, and V8 calls nothing before its calls. (Blink gives each isolate its
+/// listeners as it starts: V8Initializer::InitializeMainThread,
+/// InitializeWorker.)
+///
+/// Until then a listener with no function, for messages of no level, has the
+/// place: V8 calls nobody, prints nothing - it prints for a list with no place
+/// in it - and makes no Foreign for a null pointer (15.7.112.43 src/api/
+/// api-inl.h FromCData; src/execution/messages.cc MessageHandler::
+/// ReportMessageNoExceptions).
+void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate, bool when_due) {
+    IsolateData* record = isolateData(isolate);
+    if (!when_due) {
+        addMessageListener(isolate, record);
+        return;
+    }
+    record->message_listener = IsolateData::MessageListener::kDue;
+    isolate->AddBeforeCallEnteredCallback(ProtocolBeforeCallEntered);
     Isolate::Scope isolate_scope(isolate);
-    isolate->AddMessageListener(ProtocolMessageListener);
+    isolate->AddMessageListenerWithErrorLevel(nullptr, 0);
+}
+
+/// Whether V8 has `isolate`'s message listener now - for tests.
+bool v8_Debug_HasMessageListener(Isolate* isolate) {
+    using MessageListener = IsolateData::MessageListener;
+    const IsolateData* record = isolateData(isolate);
+    return record && (record->message_listener == MessageListener::kAdded || record->message_listener == MessageListener::kAddedInACall);
 }
 
 /// Take that listener off, with the isolate entered as above. What a promise
@@ -22653,11 +23138,15 @@ void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
 ///
 /// Not left for the isolate's end to drop: V8 keeps the listener's address in
 /// a Foreign, whose entry holds a segment of the isolate's external pointer
-/// table - 8,192 entries, about 120,000 instructions for every full
-/// collection to sweep - and an agent's end makes eight of those
+/// table - 8,192 entries, about 240,000 instructions for every full
+/// collection to sweep - and an agent's end makes four of those
 /// (protocol_agents.endAgent): 1.09 million of the 13.7 million instructions
 /// of a worker started and stopped.
 void v8_Isolate_RemoveProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    using MessageListener = IsolateData::MessageListener;
+    IsolateData* record = isolateData(isolate);
+    if (record->message_listener > MessageListener::kAdded) isolate->RemoveBeforeCallEnteredCallback(ProtocolBeforeCallEntered);
+    record->message_listener = MessageListener::kNone;
     Isolate::Scope isolate_scope(isolate);
     isolate->RemoveMessageListeners(ProtocolMessageListener);
 }
@@ -23233,7 +23722,7 @@ Global<Context>* v8_Isolate_GetIncumbentContext(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetIncumbentContext();
     if (context.IsEmpty()) return nullptr;
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
 
@@ -23516,7 +24005,8 @@ struct CraneCallbackCall {
     /// HTML "clean up after running script", step 3's checkpoint.
     void (*clean_up)(void* data);
     /// What a normal return leaves in `value`: 0 nothing, 1 the result's
-    /// Global. 2, for a callback whose return type is a promise (a function,
+    /// Global, or null for undefined. 2, for a callback whose return type is a
+    /// promise (a function,
     /// never an operation): `value` is a promise of the callback's realm,
     /// resolved with an object the call returned or rejected with what it
     /// threw, and null for a result that is no object (promiseOfCompletion);
@@ -23731,7 +24221,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         } else {
             call->status = 0;
             completion = result.ToLocalChecked();
-            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 1 && !completion->IsUndefined()) call->value = trackHandle(new Global<Value>(isolate, completion));
         }
     }
     // HTML "clean up after running script", in the callback's realm with the
@@ -23812,7 +24302,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
             call->status = 0;
             completion = result.ToLocalChecked();
-            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 1 && !completion->IsUndefined()) call->value = trackHandle(new Global<Value>(isolate, completion));
         } else if (try_catch.HasCaught() && try_catch.CanContinue() && call->want_result == 2) {
             call->status = 0;
             completion = try_catch.Exception();
@@ -23857,6 +24347,60 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
         return;
     }
     scriptFunctionCallIn(call, context, function);
+}
+
+/// v8_Callback_CallKnownFunction's call: a script function, `this` and the one
+/// argument, each a handle the caller keeps, and the function's realm. What a
+/// CraneCallbackCall says beside these says nothing there: twenty-two fields,
+/// written and read for every listener of a dispatch, where seven are enough
+/// (lane evt657 round 9, GitHub #657).
+struct CraneKnownCall {
+    Isolate* isolate;
+    Global<Value>* function;
+    Global<Context>* context;
+    Global<Value>* receiver;
+    Global<Value>* argument;
+    /// Out, written for status 1 alone: the exception, a new Global of the
+    /// caller's, and where it was thrown (v8_FreeErrorInfo; may be null).
+    Global<Value>* thrown;
+    V8ErrorInfo* site;
+    /// Out: 1 when `context` was the entered and the current one already.
+    int32_t context_was_entered;
+};
+
+/// v8_Callback_CallScriptFunction for the call most listeners get: made below
+/// other script, so with no clean up after it and no backup incumbent anyone
+/// could see (protocol_callbacks.callKnownFunction), for a callback that
+/// returns nothing. Its steps are that function's, in its order. The answer is
+/// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
+/// nothing ran (a handle a collection emptied).
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
+    Isolate* isolate = call->isolate;
+    if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    // Every handle read before anything runs.
+    Local<Function> function = call->function->Get(isolate).As<Function>();
+    Local<Value> receiver = call->receiver->Get(isolate);
+    Local<Value> argument = call->argument->Get(isolate);
+    Local<Context> context = call->context->Get(isolate);
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    TryCatch try_catch(isolate);
+    MaybeLocal<Value> result;
+    const IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
+        // As scriptFunctionCallIn: a scope is open further out on this stack.
+        result = function->Call(isolate, context, receiver, 1, &argument);
+    } else {
+        SuppressHostMicrotasks hold_call_depth(isolate);
+        result = function->Call(isolate, context, receiver, 1, &argument);
+    }
+    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
+    call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+    return 1;
 }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
@@ -24284,6 +24828,8 @@ void v8_Global_TagRealm(Global<Value>* global, uintptr_t realm_key) {
 
 static void taggedHandleCollected(void*, size_t) {}
 
+void v8_Object_KeepWeakly(Global<Value>* holder, Global<Value>* const* handles, int count, const char* key, int key_len);
+
 /// A Window realm that is detached (`realm_key` its context's key): every
 /// handle tagged with it is kept by an edge from `holder` - its retained store,
 /// a member of its private Set `kRetainedTagKey` - instead, and made weak; its
@@ -24294,22 +24840,30 @@ static void taggedHandleCollected(void*, size_t) {}
 /// many it weakened.
 int v8_Object_WeakenTaggedHandles(Global<Value>* holder, uintptr_t realm_key, const char* key, int key_len) {
     if (!holder || holder->IsEmpty() || !realm_key) return 0;
-    std::vector<const void*> handles;
+    std::vector<Global<Value>*> handles;
     {
         // Taken out under the lock; made weak after it - SetWeak takes the
         // weak-arm lock, and nothing here may hold one lock into another.
         std::lock_guard<std::mutex> guard(realmTagLock());
         auto& tagged = realmTaggedHandles();
         for (const auto& kv : tagged) {
-            if (kv.second == realm_key) handles.push_back(kv.first);
+            if (kv.second == realm_key) handles.push_back(const_cast<Global<Value>*>(static_cast<const Global<Value>*>(kv.first)));
         }
-        for (const void* h : handles) {
+        for (const Global<Value>* h : handles) {
             tagged.erase(h);
             if (!handleIsEmpty(h)) clearHandleFlag(h, kRealmTaggedFlag);
         }
         realmTagCount().fetch_sub(handles.size(), std::memory_order_release);
     }
-    if (handles.empty()) return 0;
+    v8_Object_KeepWeakly(holder, handles.data(), static_cast<int>(handles.size()), key, key_len);
+    return static_cast<int>(handles.size());
+}
+
+/// `v8_Object_WeakenTaggedHandles`' step for `count` handles the host itself
+/// knows to be the realm's - its promises' (protocol_agents.zig
+/// `weakenHandlesOf`) - which carry no tag.
+void v8_Object_KeepWeakly(Global<Value>* holder, Global<Value>* const* handles, int count, const char* key, int key_len) {
+    if (!holder || holder->IsEmpty() || count <= 0) return;
     // One record for every handle this weakening keeps, made in the store's
     // isolate (the current one: a realm's detach runs on its agent's thread).
     Isolate* isolate = Isolate::GetCurrent();
@@ -24319,20 +24873,19 @@ int v8_Object_WeakenTaggedHandles(Global<Value>* holder, uintptr_t realm_key, co
         HandleScope handle_scope(isolate);
         store = std::make_shared<RetainedTagStore>(isolate, holder->Get(isolate));
     }
-    for (const void* h : handles) {
-        Global<Value>* global = const_cast<Global<Value>*>(static_cast<const Global<Value>*>(h));
+    for (int i = 0; i < count; i++) {
+        Global<Value>* global = handles[i];
         if (global->IsEmpty()) continue;
         if (store) {
             v8_Object_PrivateSetUpdate(holder, kRetainedTagKey, static_cast<int>(sizeof(kRetainedTagKey) - 1), global, true);
-            record->retained_tags.insert_or_assign(h, store);
+            record->retained_tags.insert_or_assign(static_cast<const void*>(global), store);
             // With the entry: an entry always has its flag.
-            setHandleFlag(h, kRealmRetainedFlag);
+            setHandleFlag(global, kRealmRetainedFlag);
         } else {
             v8_Object_RetainInPrivateArray(holder, key, key_len, global);
         }
         v8_Global_SetWeak(static_cast<void*>(global), nullptr, taggedHandleCollected);
     }
-    return static_cast<int>(handles.size());
 }
 
 /// How many weakened tagged handles the current isolate's detached realms'

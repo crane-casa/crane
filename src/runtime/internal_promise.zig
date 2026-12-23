@@ -28,13 +28,15 @@
 //! sees none, as in Safari (private @then); Chrome shows it one for a write that
 //! waited for room, Firefox by its code both. The turns are the specification's.
 //!
-//! WHO KEEPS WHAT. While a reaction waits it keeps nothing: the promise and the
+//! WHO KEEPS WHAT. While a reaction waits here it keeps nothing: the promise and the
 //! reacting object are expected to reach each other by traced edges, as
 //! Blink's do by its members' Trace, so that a wait nobody can end is collected
 //! with its objects. From the moment it is settled until its steps end, the
 //! reaction holds the object they run on (ObjectHold). A reaction that never
 //! runs - its promise's owner freed, its realm ended, its object collected -
-//! ends in `dropped`. Exactly one of its three steps runs, once.
+//! ends in `dropped`. Exactly one of its three steps runs, once. One that waits
+//! for an engine promise instead (`follow`) is kept by that promise, and keeps
+//! its object by a link (engine.reactToPromiseFor).
 //!
 //! [[PromiseIsHandled]] has no counterpart: whoever makes one of these reacts
 //! to it before control returns to script, so it is always handled and never
@@ -327,24 +329,24 @@ pub const InternalPromise = struct {
 
         /// React to an engine promise (`follow`; a slot script has read).
         /// Script may settle it, and until it does nothing else may reach the
-        /// object: held meanwhile.
+        /// object: the promise keeps it, and nothing roots it, so a promise
+        /// nobody can settle any more takes the object along.
         pub fn followEngine(self: *Reaction, promise: JSValue) void {
             if (SlabAllocator.generationOf(self.object) != self.generation) return self.steps.dropped(self);
-            const hold = ObjectHold.take(self.object) catch return self.steps.dropped(self);
             self.next = null;
             self.rejected = false;
-            self.hold = hold;
-            engine.reactToPromise(self.realm, promise, &following, self) catch return self.end();
+            engine.reactToPromiseFor(self.realm, promise, &following, self, self.object) catch return self.end();
         }
 
-        const following: engine.PromiseReactionSteps = .{ .fulfilled = run, .rejected = runRejected, .dropped = droppedByRealm };
+        const following: engine.PromiseReactionSteps = .{ .fulfilled = runFulfilled, .rejected = runRejected, .dropped = droppedByRealm };
+
+        fn runFulfilled(data: ?*anyopaque, _: JSValue) void {
+            const self: *Reaction = @ptrCast(@alignCast(data.?));
+            self.steps.fulfilled(self);
+        }
 
         fn runRejected(data: ?*anyopaque, reason: JSValue) void {
             const self: *Reaction = @ptrCast(@alignCast(data.?));
-            const hold = self.hold.?;
-            if (!hold.alive()) return self.end();
-            self.hold = null;
-            defer hold.give();
             self.steps.rejected(self, reason);
         }
     };

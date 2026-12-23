@@ -192,6 +192,12 @@ pub const HTMLCollection = struct {
         return try HTMLCollectionImpl.call_item(instance, index);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_length = HTMLCollectionImpl.direct_length;
+    pub const direct_item = HTMLCollectionImpl.direct_item;
+    pub const direct_namedItem = HTMLCollectionImpl.direct_namedItem;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

@@ -5,6 +5,9 @@
 //! resource, and the generic step for documents that have one comes before it, when there was nothing for it to do. The
 //! audit asked it again after the whole dispatch, found that it acted, and ended the process. A page's own case:
 //! tests/html/ins653_style_resources_fact_test.zig.
+//!
+//! And a step that says it has nothing to do with a child's new data (`Generic.reads_data`) is skipped for that whatever its
+//! filter says; the audit of the filters took it for one that the tables miss.
 
 const std = @import("std");
 const testing = std.testing;
@@ -20,7 +23,7 @@ const Fact = struct {
     var due = false;
 
     fn act(node: *NodeBase) bool {
-        if (!node.getNodeDocument().?.documentBits().top_layer_seen) return false;
+        if (!node.getNodeDocument().?.documentBits().use_trees_seen) return false;
         acted += 1;
         return true;
     }
@@ -28,7 +31,7 @@ const Fact = struct {
     fn give(node: *NodeBase) bool {
         if (!due) return false;
         due = false;
-        node.getNodeDocument().?.documentBits().top_layer_seen = true;
+        node.getNodeDocument().?.documentBits().use_trees_seen = true;
         return true;
     }
 
@@ -63,14 +66,14 @@ test "a step skipped for a fact its document has not is audited in its turn, bef
     for ([_]dom.node_steps.Phase{ .before_kind, .after_kind }) |phase| {
         const registries = dom.mutation.overrideRegistriesForTest();
         defer registries.restore();
-        dom.node_steps.registerChildrenChanged(.{ .run = &Fact.childrenChanged, .filter = .{ .top_layer_seen = true }, .phase = .before_kind });
+        dom.node_steps.registerChildrenChanged(.{ .run = &Fact.childrenChanged, .filter = .{ .use_trees_seen = true }, .phase = .before_kind });
         dom.node_steps.registerChildrenChanged(.{ .run = &Fact.giveAtChildrenChanged, .phase = phase });
-        seen.top_layer_seen = false;
+        seen.use_trees_seen = false;
         Fact.acted = 0;
         Fact.due = true;
         const child = try nodes.element(document, "p");
         _ = try interfaces.Node.call_appendChild(html, child);
-        try testing.expect(seen.top_layer_seen);
+        try testing.expect(seen.use_trees_seen);
         try testing.expectEqual(@as(usize, 0), Fact.acted);
         // From the next change on the step is this document's: once a change.
         _ = try interfaces.Node.call_appendChild(html, try nodes.element(document, "p"));
@@ -80,14 +83,59 @@ test "a step skipped for a fact its document has not is audited in its turn, bef
     // A removal's steps, the same.
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
-    dom.node_steps.registerRemoving(.{ .run = &Fact.removing, .filter = .{ .top_layer_seen = true }, .phase = .before_kind });
+    dom.node_steps.registerRemoving(.{ .run = &Fact.removing, .filter = .{ .use_trees_seen = true }, .phase = .before_kind });
     dom.node_steps.registerRemoving(.{ .run = &Fact.giveAtRemoving, .phase = .after_kind });
     const last = try nodes.element(document, "p");
     _ = try interfaces.Node.call_appendChild(html, last);
-    seen.top_layer_seen = false;
+    seen.use_trees_seen = false;
     Fact.acted = 0;
     Fact.due = true;
     _ = try interfaces.Node.call_removeChild(html, last);
-    try testing.expect(seen.top_layer_seen);
+    try testing.expect(seen.use_trees_seen);
     try testing.expectEqual(@as(usize, 0), Fact.acted);
+}
+
+/// A step for a child that came or went, in the documents that have a fact.
+const Children = struct {
+    var acted: usize = 0;
+    var asked: usize = 0;
+
+    fn changed(parent: *NodeBase, change: dom.mutation.ChildrenChange) bool {
+        asked += 1;
+        if (change == .replaced_data or !parent.getNodeDocument().?.documentBits().use_trees_seen) return false;
+        acted += 1;
+        return true;
+    }
+};
+
+test "a step for a child that comes or goes is skipped for a child's new data, where its filter passes" {
+    var nodes: real_nodes.Nodes = undefined;
+    try nodes.open(testing.allocator);
+    defer nodes.close();
+    const document = try nodes.document();
+    const html = try nodes.element(document, "html");
+    try nodes.append(document, html);
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    // The generic member's dispatch.
+    const generic = dom.node_steps.overrideDirectForTest(false);
+    defer generic.restore();
+    for ([_]dom.node_steps.Phase{ .before_kind, .after_kind }) |phase| {
+        dom.node_steps.registerChildrenChanged(.{ .run = &Children.changed, .filter = .{ .connected = true, .use_trees_seen = true }, .phase = phase, .reads_data = false });
+    }
+    Children.acted = 0;
+    for ([_]bool{ false, true }) |seen| {
+        real_nodes.baseOf(document).documentBits().use_trees_seen = seen;
+        const text = try nodes.text(document, "one");
+        const before = Children.acted;
+        // Both phases' steps run for the insertion and the removal where the document has the fact, and act for neither data.
+        try nodes.append(html, text);
+        try testing.expectEqual(before + @as(usize, if (seen) 2 else 0), Children.acted);
+        try interfaces.CharacterData.set_data(text, real_nodes.str("two"));
+        try interfaces.Node.set_nodeValue(text, real_nodes.str("three"));
+        try testing.expectEqual(before + @as(usize, if (seen) 2 else 0), Children.acted);
+        _ = try interfaces.Node.call_removeChild(html, text);
+        try testing.expectEqual(before + @as(usize, if (seen) 4 else 0), Children.acted);
+    }
+    if (dom.node_steps.audits) try testing.expect(Children.asked > Children.acted);
 }

@@ -1893,6 +1893,7 @@ fn livePoints(instance: *runtime.Instance) ?range_boundaries.LivePoints {
         .start_offset = internal.start_offset,
         .end_container = internal.end_container,
         .end_offset = internal.end_offset,
+        .selected = internal.selection != null,
     };
 }
 

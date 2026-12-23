@@ -42,7 +42,7 @@ const ContextMode = enum { none, @"2d" };
 /// bitmap too (GH #411).
 pub const InternalState = struct {
     /// The canvas's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     mode: ContextMode = .none,
     /// The 2D context, made once and handed out by every getContext("2d"),
@@ -119,19 +119,19 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// (they set the bitmap dimensions), and its bitmap as a 2D context's image
 /// source.
 pub fn installHooks() void {
-    dom.attribute_change_steps.install("canvas", &attributeChangeSteps);
+    dom.attribute_change_steps.install("canvas", InternalState.node_steps.attribute_changed.?);
     dom.image_sources.installCanvasElement(canvasUsability);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
+
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { width, height };
 
 /// "Whenever the width and height content attributes are set, removed,
 /// changed, or redundantly set to the value they already have": in the 2d
 /// context mode, set bitmap dimensions to their numeric values; in none, do
 /// nothing.
-fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    _ = .{ old_value, value };
-    if (namespace != null) return;
-    if (!std.mem.eql(u8, local_name, "width") and !std.mem.eql(u8, local_name, "height")) return;
+fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     const internal = internalOf(element) orelse return;
     if (internal.mode != .@"2d") return;
     const context = internal.context() orelse return;

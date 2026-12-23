@@ -21,7 +21,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .moving = &movingSteps,
-        .attribute_changed = &attributeChanged,
+        .attribute_changed = .of(Stepped, attributeChanged),
     };
 
     /// What the state owns, without its element (dom.orphan_states).
@@ -35,7 +35,7 @@ const States = dom.orphan_states.Swept(.html_source_element, InternalState);
 
 pub fn installHooks() void {
     dom.media_elements.installSourceElement(sourceURL);
-    dom.attribute_change_steps.install("source", attributeChanged);
+    dom.attribute_change_steps.install("source", InternalState.node_steps.attribute_changed.?);
     // The states no deinit reached - orphaned sources' - at their Browser's
     // end.
     States.installSweep();
@@ -63,15 +63,16 @@ fn sourceURL(instance: *runtime.Instance) ?[]const u8 {
     const data = instance.getState(State).own._internal orelse return null;
     return data.url;
 }
-fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null) return;
-    // HTML 4.8.4.3.2: every following img sibling in a picture sees these
-    // changes as relevant mutations, even an attribute set to the same value.
-    const picture_attributes = [_][]const u8{ "srcset", "sizes", "media", "type", "width", "height" };
-    for (picture_attributes) |attribute| {
-        if (std.mem.eql(u8, name, attribute)) return updateFollowingImages(instance);
+/// The attributes `attributeChanged` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { srcset, sizes, media, type, width, height, src };
+
+fn attributeChanged(instance: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
+    switch (name) {
+        // HTML 4.8.4.3.2: every following img sibling in a picture sees these
+        // changes as relevant mutations, even an attribute set to the same value.
+        .srcset, .sizes, .media, .type, .width, .height => return updateFollowingImages(instance),
+        .src => {},
     }
-    if (!std.mem.eql(u8, name, "src")) return;
     const data = instance.getState(State).own._internal orelse return;
     // Resource selection, children steps 4–7: the node document WHEN src
     // LAST CHANGED, so adopting a candidate does not silently rebase its URL.

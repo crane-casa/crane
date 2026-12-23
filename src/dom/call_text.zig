@@ -1,79 +1,224 @@
-//! A short string a script passes to a direct member, with what is known of it (lane bind621, GitHub #621).
+//! A string a script passes to a direct member, with what is known of it (lane bind621, GitHub #621).
 //!
 //! `document.getElementById('app')` in a loop passes one String; the V8 adapter keeps such a String's text for the next
-//! call (engines/v8/string_caches.zig). What a member then computes from the text alone - the hash its map is keyed by,
-//! whether it has an ASCII upper alpha to lowercase - is the same each time too, so it is kept beside the text, once
-//! asked. Blink's String is a StringImpl, which keeps its hash and its is-lower-ASCII flag in one word of its header
-//! (platform/wtf/text/string_impl.h, hash_and_flags_); this is the same knowledge for bytes with no header.
+//! call (engines/v8/string_caches.zig). What a member then works out from the text - the number of the attribute value it
+//! is, whether it has an ASCII upper alpha to lowercase, its parse as a selector - is the same each time too, or nearly, so
+//! it is kept with the text, once asked. Blink's String is a StringImpl, which keeps its is-lower-ASCII flag and whether it
+//! is the one AtomicString of its text in its header (platform/wtf/text/string_impl.h, hash_and_flags_).
 const std = @import("std");
+const names = @import("names.zig");
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
+const ValueId = @import("attribute_values.zig").ValueId;
 
-/// The text is BORROWED for the call: a direct member runs nothing that could replace it.
-pub const CallText = struct {
-    bytes: []const u8,
-    /// Where the hash and the case are kept, both of `bytes` once known.
-    known: *Known,
+/// A text of `most` bytes or fewer - a name, an id, a class, an enumerated state: most of what a page asks with - as two
+/// words: the bytes at its start and the bytes at its end, which overlap when it is shorter than both. Two texts of one
+/// length are the same exactly when their words are.
+///
+/// Read once where the text is, they are its hash, its compare and its case with no further load: `getElementById('row-' + i)`
+/// loaded the bytes for each of them in turn, and waited each time for the two stores that had just written them side by side
+/// (lane sel667, GitHub #595).
+pub const Words = extern struct {
+    first: u64 = 0,
+    last: u64 = 0,
 
-    pub const Known = struct {
-        /// `std.hash_map.hashString(bytes)`; 0 while not asked (a text whose hash is 0 is hashed each time).
-        hash: u64 = 0,
-        case: Case = .unknown,
-        /// `bytes` as a selector: the parse a document's cache keeps of it, and that cache's stamp when it was asked
-        /// (selector.SelectorQueryCache.stamp). Read only by a cache whose stamp is still that one: any other may have
-        /// freed the entry, or be a cache that never had it.
-        selector: ?*SelectorQueryCache.Entry = null,
-        selector_stamp: u64 = 0,
-    };
+    pub const most = 16;
+    const each = 0x0101010101010101;
+
+    /// The words of the `length` bytes at `text`, `most` or fewer.
+    pub inline fn of(text: [*]const u8, length: usize) Words {
+        if (length >= 8) return .{ .first = @bitCast(text[0..8].*), .last = @bitCast(text[length - 8 ..][0..8].*) };
+        if (length >= 4) return .{ .first = @as(u32, @bitCast(text[0..4].*)), .last = @as(u32, @bitCast(text[length - 4 ..][0..4].*)) };
+        if (length == 0) return .{};
+        return .{ .first = @as(u64, text[0]) | @as(u64, text[length / 2]) << 8 | @as(u64, text[length - 1]) << 16 };
+    }
+
+    /// `of`, and the bytes copied to `to`. The bytes behind the last one are not touched, on either side.
+    pub inline fn copy(noalias to: [*]u8, noalias from: [*]const u8, length: usize) Words {
+        const words: Words = .of(from, length);
+        if (length >= 8) {
+            to[0..8].* = @bitCast(words.first);
+            to[length - 8 ..][0..8].* = @bitCast(words.last);
+        } else if (length >= 4) {
+            to[0..4].* = @bitCast(@as(u32, @truncate(words.first)));
+            to[length - 4 ..][0..4].* = @bitCast(@as(u32, @truncate(words.last)));
+        } else if (length != 0) {
+            to[0] = @truncate(words.first);
+            to[length / 2] = @truncate(words.first >> 8);
+            to[length - 1] = @truncate(words.first >> 16);
+        }
+        return words;
+    }
+
+    pub inline fn same(self: Words, other: Words) bool {
+        return (self.first ^ other.first) | (self.last ^ other.last) == 0;
+    }
+
+    pub inline fn isAscii(self: Words) bool {
+        return (self.first | self.last) & (each * 0x80) == 0;
+    }
+
+    /// Whether one of the bytes, all ASCII, is an upper alpha: a byte plus 0x3f has its top bit from 'A' on, plus 0x25 from
+    /// '[' on, and carries into no other.
+    fn hasUpper(self: Words) bool {
+        const first = (self.first +% each * 0x3f) & ~(self.first +% each * 0x25);
+        const last = (self.last +% each * 0x3f) & ~(self.last +% each * 0x25);
+        return (first | last) & (each * 0x80) != 0;
+    }
+
+    /// What dom.attribute_values.hashOf answers for the `length` bytes: one multiplication whose halves are mixed (Wyhash's
+    /// own step, `mum`, with its first two secrets). The length keeps "a" and "aa" apart, multiplied first so that it meets
+    /// every byte of the last word: as it was, it met the lowest one alone, and "baaa" and "baaaaaa" were one hash.
+    pub inline fn hash(self: Words, length: usize) u64 {
+        const product = @as(u128, self.first ^ 0xa0761d6478bd642f) *% (self.last ^ 0xe7037ed1a0b428db ^ length *% 0x9E3779B97F4A7C15);
+        return @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
+    }
+};
+
+/// What is known of one text; the bytes are right behind it (`Kept`).
+///
+/// A member is given its address, one word, and nothing else: a slice and a pointer beside it were three, written one by one
+/// where the text was found and read back two at a time (lane sel667, GitHub #689; tests/dom/sel667_one_word_test.zig says
+/// what that costs). BORROWED for the call: a direct member runs nothing that could replace the text.
+pub const CallText = extern struct {
+    /// What the last one that was asked about the text found, and the stamp it had then: a document's cache, the parse it
+    /// keeps of the text as a selector (selector.SelectorQueryCache); an object with named properties, the place of the name
+    /// (name_answers.NameAnswers). A stamp is given once in an agent (agent_hosts.stampsOf) and its owner takes
+    /// another when what it found may be no more, so it says whose the other word is, and that it is so still: read by the
+    /// one whose stamp it is, and by nobody else. No owner has 0.
+    found_stamp: u64 = 0,
+    found: Found = .{ .place = 0 },
+    /// The attribute value with these bytes, as it was found last: a guess, which only
+    /// dom.attribute_values.Table.recall reads - its record may be gone and its number another's.
+    value: ValueId = .empty,
+    /// How many bytes the text has.
+    len: u16,
+    case: Case = .unknown,
+    attribute_name: AttributeName = .unknown,
+    /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
+    words: Words = .{},
+
+    pub const Found = extern union { selector: *SelectorQueryCache.Entry, place: usize };
 
     pub const Case = enum(u8) { unknown, no_upper, has_upper };
+    pub const AttributeName = enum(u8) { unknown, plain, other };
+    pub const Short = Words;
 
-    /// The hash a std.StringHashMap has `bytes` under.
-    pub inline fn hash(self: CallText) u64 {
-        if (self.known.hash == 0) self.known.hash = std.hash_map.hashString(self.bytes);
-        return self.known.hash;
+    /// `text` with nothing known of it but what its bytes are.
+    pub inline fn about(text: []const u8) CallText {
+        return .{ .len = @intCast(text.len), .words = if (text.len <= Words.most) .of(text.ptr, text.len) else .{} };
     }
 
-    /// `bytes` in ASCII lowercase is `bytes`.
-    pub inline fn isLowercase(self: CallText) bool {
-        if (self.known.case == .unknown) self.known.case = caseOf(self.bytes);
-        return self.known.case == .no_upper;
+    /// A text with room for `capacity` bytes behind it.
+    pub fn Kept(comptime capacity: usize) type {
+        return extern struct {
+            text: CallText,
+            room: [capacity]u8,
+
+            comptime {
+                if (@offsetOf(@This(), "room") != @sizeOf(CallText)) @compileError("a text's bytes are right behind what is known of it");
+            }
+
+            /// `content` with nothing known of it (a test's; the adapter reads its Strings into `room`).
+            pub fn of(content: []const u8) @This() {
+                var kept: @This() = .{ .text = .about(content), .room = undefined };
+                @memcpy(kept.room[0..content.len], content);
+                return kept;
+            }
+        };
     }
 
-    noinline fn caseOf(bytes: []const u8) Case {
-        for (bytes) |byte| if (std.ascii.isUpper(byte)) return .has_upper;
+    pub inline fn bytes(self: *const CallText) []const u8 {
+        const start: [*]const u8 = @ptrCast(self);
+        return (start + @sizeOf(CallText))[0..self.len];
+    }
+
+    /// The bytes in ASCII lowercase are the bytes.
+    pub inline fn isLowercase(self: *CallText) bool {
+        if (self.case == .unknown) self.case = caseOf(self);
+        return self.case == .no_upper;
+    }
+
+    noinline fn caseOf(self: *const CallText) Case {
+        if (self.len <= Words.most and self.words.isAscii()) return if (self.words.hasUpper()) .has_upper else .no_upper;
+        for (self.bytes()) |byte| if (std.ascii.isUpper(byte)) return .has_upper;
         return .no_upper;
     }
 
-    /// A std.StringHashMap's context for a lookup by a text whose hash is known.
-    pub const Lookup = struct {
-        hashed: u64,
+    /// The bytes are a valid attribute local name (DOM 1.4) that ASCII lowercase leaves as it is: the name `setAttribute`
+    /// looks for and gives, on every element.
+    pub inline fn isPlainAttributeName(self: *CallText) bool {
+        if (self.attribute_name == .unknown) self.attribute_name = if (self.isLowercase() and names.isValidAttributeLocalName(self.bytes())) .plain else .other;
+        return self.attribute_name == .plain;
+    }
 
-        pub inline fn hash(self: Lookup, _: []const u8) u64 {
-            return self.hashed;
-        }
+    /// dom.attribute_values.hashOf of the bytes.
+    pub inline fn hash(self: *const CallText) u64 {
+        return if (self.len <= Words.most) self.words.hash(self.len) else @import("attribute_values.zig").hashOf(self.bytes());
+    }
 
-        pub inline fn eql(_: Lookup, wanted: []const u8, key: []const u8) bool {
-            return std.mem.eql(u8, wanted, key);
-        }
-    };
+    /// Whether the bytes are `text`'s.
+    pub inline fn is(self: *const CallText, text: []const u8) bool {
+        if (text.len != self.len) return false;
+        return if (text.len <= Words.most) self.words.same(.of(text.ptr, text.len)) else std.mem.eql(u8, self.bytes(), text);
+    }
 };
 
-test "a text's hash is the one its map uses, and its case is read once" {
+test "a text's bytes are behind it, and its case is read once" {
     const testing = std.testing;
-    var map: std.StringHashMapUnmanaged(u32) = .empty;
-    defer map.deinit(testing.allocator);
-    try map.put(testing.allocator, "data-id", 7);
-    var known: CallText.Known = .{};
-    const text: CallText = .{ .bytes = "data-id", .known = &known };
-    try testing.expectEqual(std.hash_map.hashString("data-id"), text.hash());
-    try testing.expectEqual(text.hash(), known.hash);
-    try testing.expectEqual(@as(?u32, 7), map.getAdapted(@as([]const u8, text.bytes), CallText.Lookup{ .hashed = text.hash() }));
+    const Kept = CallText.Kept(32);
+    var kept: Kept = .of("data-id");
+    const text = &kept.text;
+    try testing.expectEqualStrings("data-id", text.bytes());
     try testing.expect(text.isLowercase());
-    try testing.expectEqual(CallText.Case.no_upper, known.case);
-    var other: CallText.Known = .{};
-    try testing.expect(!(CallText{ .bytes = "viewBox", .known = &other }).isLowercase());
-    try testing.expectEqual(CallText.Case.has_upper, other.case);
+    try testing.expectEqual(CallText.Case.no_upper, text.case);
+    var other: Kept = .of("viewBox");
+    try testing.expect(!other.text.isLowercase());
+    try testing.expectEqual(CallText.Case.has_upper, other.text.case);
     // ASCII lowercase leaves every other letter alone: E with an acute accent is its own.
-    var accented: CallText.Known = .{};
-    try testing.expect((CallText{ .bytes = "\xc3\x89", .known = &accented }).isLowercase());
+    var accented: Kept = .of("\xc3\x89");
+    try testing.expect(accented.text.isLowercase());
+    var empty: Kept = .of("");
+    try testing.expectEqualStrings("", empty.text.bytes());
+    // An attribute's name: at least one character, none of them whitespace, NULL, `/`, `=` or `>`, nor to lowercase.
+    for ([_][]const u8{ "", "a b", "a=", "a/b", "a>", "\x00", "ID" }) |other_name| {
+        var kept_name: Kept = .of(other_name);
+        try testing.expect(!kept_name.text.isPlainAttributeName());
+        try testing.expectEqual(CallText.AttributeName.other, kept_name.text.attribute_name);
+    }
+    try testing.expect(text.isPlainAttributeName() and accented.text.isPlainAttributeName());
+    // The adapter keeps one with each text it keeps.
+    try testing.expectEqual(40, @sizeOf(CallText));
+}
+
+test "a short text's words are its bytes, whatever its length" {
+    const testing = std.testing;
+    // The bytes on both sides of the upper alphas, and the first and the last of all.
+    const bytes = "aZ[@A`z{0~\x00\x7fMmQq-_";
+    comptime std.debug.assert(bytes.len > Words.most + 1);
+    for (0..Words.most + 1) |length| {
+        var text = bytes[0..bytes.len].*;
+        var to: [Words.most + 2]u8 = @splat(0xaa);
+        const words: Words = .copy(to[1..].ptr, &text, length);
+        try testing.expectEqualSlices(u8, text[0..length], to[1..][0..length]);
+        try testing.expectEqual(0xaa, to[0]);
+        for (to[1 + length ..]) |byte| try testing.expectEqual(0xaa, byte);
+        try testing.expect(words.isAscii() and words.same(.of(&text, length)));
+        const upper = for (text[0..length]) |byte| {
+            if (std.ascii.isUpper(byte)) break true;
+        } else false;
+        try testing.expectEqual(upper, words.hasUpper());
+        for (0..length) |at| {
+            defer text[at] = bytes[at];
+            text[at] = bytes[at] ^ 1;
+            try testing.expect(!words.same(.of(&text, length)));
+            // Every other a letter in lower case: one upper alpha is seen wherever it is.
+            var alone: [Words.most]u8 = @splat('x');
+            alone[at] = 'Q';
+            try testing.expect(Words.of(&alone, length).hasUpper());
+            alone[at] = '[';
+            try testing.expect(!Words.of(&alone, length).hasUpper());
+            alone[at] = 0x80;
+            try testing.expect(!Words.of(&alone, length).isAscii());
+        }
+    }
 }

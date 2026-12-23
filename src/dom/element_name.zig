@@ -152,6 +152,75 @@ pub fn internNamespace(namespace: []const u8) ?[]const u8 {
     return null;
 }
 
+/// What an element's name says to the style invalidation, which asks it of the
+/// element and of its ancestors at each change of a page whose styles were
+/// read (dom.style invalidation.zig): worked out where the record is made, so
+/// that no text is compared there. Nothing, for any name but HTML's.
+pub const Styling = packed struct(u8) {
+    select: bool = false,
+    textarea: bool = false,
+    bdi: bool = false,
+    /// A change among the children of a slot, a select, an optgroup, an option
+    /// or a datalist is the whole document's.
+    document_wide_parent: bool = false,
+    /// What the element's coming or going reaches.
+    document_wide: DocumentWide = .nothing,
+    _: u2 = 0,
+
+    /// invalidation.zig's `DocumentWide`, by the names it is for.
+    pub const DocumentWide = enum(u2) { nothing, form, document_metadata, root };
+
+    /// Whether a style may read the text under the element by its name alone.
+    pub inline fn readsText(self: Styling) bool {
+        const mask: u8 = comptime @bitCast(Styling{ .select = true, .textarea = true, .bdi = true });
+        return @as(u8, @bitCast(self)) & mask != 0;
+    }
+
+    const document_wide_parents = [_][]const u8{ "slot", "select", "optgroup", "option", "datalist" };
+    const form_names = [_][]const u8{ "form", "button", "fieldset", "legend", "input", "object", "output", "select", "textarea", "option", "optgroup", "datalist" };
+
+    fn of(namespace: Namespace, local_name: []const u8) Styling {
+        if (namespace != .html) return .{};
+        return .{
+            .select = isOneOf(local_name, &.{"select"}),
+            .textarea = isOneOf(local_name, &.{"textarea"}),
+            .bdi = isOneOf(local_name, &.{"bdi"}),
+            .document_wide_parent = isOneOf(local_name, &document_wide_parents),
+            .document_wide = if (isOneOf(local_name, &form_names))
+                .form
+            else if (isOneOf(local_name, &.{ "meta", "base" }))
+                .document_metadata
+            else if (isOneOf(local_name, &.{ "html", "head", "body" }))
+                .root
+            else
+                .nothing,
+        };
+    }
+
+    fn isOneOf(name: []const u8, list: []const []const u8) bool {
+        for (list) |listed| if (std.mem.eql(u8, name, listed)) return true;
+        return false;
+    }
+};
+
+/// The HTML elements that a `name` attribute can make a named element of their document's, or an ID a named object (HTML
+/// 3.1.7; dom.tree_ordered_map).
+pub const NamedType = enum(u8) {
+    other,
+    embed,
+    form,
+    iframe,
+    img,
+    object,
+
+    /// Local names are case-sensitive: an HTML element made as "IMG" by createElementNS is no img element.
+    fn of(namespace: Namespace, local_name: []const u8) NamedType {
+        if (namespace != .html) return .other;
+        inline for (.{ .embed, .form, .iframe, .img, .object }) |named| if (std.mem.eql(u8, local_name, @tagName(named))) return named;
+        return .other;
+    }
+};
+
 /// One element qualified name. Its names are immutable once made; shared by
 /// every element of the name (in its Browser, for an interned one; by every
 /// Browser, for a static one). Borrowed slices: valid while an element that
@@ -185,6 +254,17 @@ pub const ElementName = struct {
     namespace: Namespace,
     /// One of html_core's static records rather than a Browser's.
     is_static: bool,
+    /// What the name says to the style invalidation.
+    styling: Styling = .{},
+    /// What it says to the tree scope's maps.
+    named_type: NamedType = .other,
+    /// Whether an element of this name can be one a form holds, or a form
+    /// (dom.form_watch, which asks it of every element that comes to a
+    /// watched page or leaves it): a listed element (HTML 4.10.2), an image,
+    /// the form itself - and any name in the HTML namespace that is not
+    /// static: a custom element may be a control (HTML 4.13.3), and a prefix
+    /// gives a control's name a record of its own.
+    of_forms: bool,
 
     /// Whether this is an element in the HTML namespace.
     pub fn isHtml(self: *const ElementName) bool {
@@ -229,6 +309,7 @@ pub const ElementName = struct {
     /// A static record: `local_name` in `namespace_uri` with no prefix, its
     /// uppercase computed at compile time. For html_core's tag table.
     pub fn initStatic(comptime namespace_uri: []const u8, comptime local_name: []const u8) ElementName {
+        @setEvalBranchQuota(1_000_000);
         return .{
             .namespace_uri = namespace_uri,
             .prefix = null,
@@ -237,7 +318,17 @@ pub const ElementName = struct {
             .qualified_name_upper = comptime upperComptime(local_name),
             .namespace = comptime namespaceOf(namespace_uri),
             .is_static = true,
+            .styling = comptime .of(namespaceOf(namespace_uri), local_name),
+            .named_type = comptime .of(namespaceOf(namespace_uri), local_name),
+            .of_forms = comptime namespaceOf(namespace_uri) == .html and isFormName(local_name),
         };
+    }
+
+    fn isFormName(comptime local_name: []const u8) bool {
+        for ([_][]const u8{ "button", "fieldset", "form", "img", "input", "object", "output", "select", "textarea" }) |name| {
+            if (std.mem.eql(u8, name, local_name)) return true;
+        }
+        return false;
     }
 
     fn upperComptime(comptime bytes: []const u8) []const u8 {
@@ -259,6 +350,7 @@ pub const unnamed: ElementName = .{
     .qualified_name_upper = "",
     .namespace = .none,
     .is_static = true,
+    .of_forms = false,
 };
 
 fn eqlBytes(a: []const u8, b: []const u8) bool {
@@ -505,6 +597,9 @@ fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]c
         .references = 1,
         .namespace = namespaceOf(own_namespace),
         .is_static = false,
+        .styling = .of(namespaceOf(own_namespace), local),
+        .named_type = .of(namespaceOf(own_namespace), local),
+        .of_forms = namespaceOf(own_namespace) == .html,
     };
     if (debug_checks and stringBytes(record) != string_bytes) @panic("an element name record's string bytes do not follow from its names");
     return record;
@@ -615,6 +710,26 @@ test "a name is interned once per table, exact in every part, its strings in one
     try std.testing.expect(other_ns.matches(try intern(&scope, "urn:x", "q", "x-foo")));
     try std.testing.expect(!other_ns.matches(try intern(&scope, "urn:y", null, "x-foo")));
     try std.testing.expect(a.is(.html, "x-foo") and prefixed.is(.html, "x-foo") and !a.is(.svg, "x-foo"));
+}
+
+test "a name says whether a form can hold its element: a listed element, an image, a form, and any HTML name of the page's own" {
+    var scope = runtime.BrowserScope.init(std.testing.allocator);
+    defer scope.deinit();
+    const html = infra.namespaces.HTML_NAMESPACE;
+    const svg = infra.namespaces.SVG_NAMESPACE;
+    inline for (.{ "button", "fieldset", "form", "img", "input", "object", "output", "select", "textarea" }) |name| {
+        try std.testing.expect(ElementName.initStatic(html, name).of_forms);
+        try std.testing.expect(!ElementName.initStatic(svg, name).of_forms);
+    }
+    inline for (.{ "div", "label", "option", "legend", "p", "image" }) |name| try std.testing.expect(!ElementName.initStatic(html, name).of_forms);
+    try std.testing.expect(!unnamed.of_forms);
+    for ([_]struct { ?[]const u8, ?[]const u8, []const u8, bool }{
+        .{ html, null, "x-control", true }, .{ html, "h", "input", true }, .{ svg, null, "x-control", false }, .{ "urn:x", null, "input", false }, .{ null, null, "input", false },
+    }) |case| {
+        const name = try intern(&scope, case[0], case[1], case[2]);
+        defer release(&scope, name);
+        try std.testing.expectEqual(case[3], name.of_forms);
+    }
 }
 
 test "tagName uppercases only an HTML element of an HTML document" {

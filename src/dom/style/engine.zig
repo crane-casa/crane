@@ -7261,11 +7261,14 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
 /// for every attribute change, after the node document's tree version
-/// moved for it): the style invalidation's (invalidation.zig), and the
-/// transitions gate's (`styleAttributeChanged`).
-pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    invalidation.attributeChanged(element, local_name, old_value, value, namespace);
-    styleAttributeChanged(element, local_name, value, namespace);
+/// moved for it): the style invalidation's (invalidation.zig), in a document
+/// whose styles were read, and the transitions gate's
+/// (`styleAttributeChanged`). `node` is the element's, `name` the attribute's
+/// and `old` and `new` the values' numbers (`.none` for null), whose bytes
+/// `change` has.
+pub inline fn attributeChanged(node: *NodeBase, document: ?*NodeBase, name: @import("../attribute_names.zig").NameId, record: *const @import("../attribute_names.zig").QualifiedName, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId, change: anytype) void {
+    if (document) |known| if (known.documentBits().styles_read) invalidation.attributeChanged(node, known, name, record, old, new);
+    if (name == comptime @import("../attribute_names.zig").comptimeLocalId("style")) styleAttributeChanged(node.instance(), change.newValue());
 }
 
 /// DOM insert and remove steps, at each link and unlink of `node` under
@@ -7299,8 +7302,7 @@ pub fn characterDataChanged(node: *NodeBase) void {
 /// A style attribute whose value mentions a transition or an animation
 /// opens its node document's gate. One scan, of style attribute values
 /// only.
-fn styleAttributeChanged(element: *runtime.Instance, local_name: []const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null or !std.mem.eql(u8, local_name, "style")) return;
+fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
     const text = value orelse return;
     if (!textMentionsAnimation(text)) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;

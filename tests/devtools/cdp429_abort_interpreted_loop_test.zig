@@ -59,19 +59,27 @@
 //! itself still lands at the Browser loop's next task boundary (GH #417 batch
 //! 2), whichever comes first.
 //!
-//! So the native-call tests pin the PROPERTY, never a time (GH #441: a lower
-//! bound of 20 ms failed once, at 11 ms, when the next check was near): the
-//! script the abort was asked in made at least one binding entry after the
-//! ask - it ran on past the check that asked it. The agent's deferred
+//! So the held native-call test pins the PROPERTY, never a time (GH #441: a
+//! lower bound of 20 ms failed once, at 11 ms, when the next check was near):
+//! the script the abort was asked in made at least one binding entry after
+//! the ask - it ran on past the check that asked it. The agent's deferred
 //! teardown queue counts them in test builds (runtime.gc.TeardownProbe:
 //! every call from script into a platform object, the loop's
 //! performance.now() among them, between engine.abortInterruptedScript and
 //! the end of that script). A V8 change that delivered a termination asked
-//! for inside an interrupt at the same check would leave none, and fail both
-//! (the held test in every run; the fifth-start test in every run whose
-//! request comes before the callback's last check, which is nearly all):
-//! then the abort is immediate here too, and these tests and #429 are
-//! updated. The JavaScript-call test pins the other side by the same count:
+//! for inside an interrupt at the same check would leave none, and fail it
+//! in every run: then the abort is immediate here too, and these tests and
+//! #429 are updated.
+//!
+//! The fifth-start test makes no such claim, because two checks can stand
+//! directly behind each other (GH #840; read in V8 15.7.112.43, seen once on a
+//! loaded Mac): a loop in Maglev's code asks at the end of a turn, when its
+//! budget runs out (maglev-ir-arm64.cc ReduceInterruptBudgetForLoop), and the
+//! same node then leaves for Turbofan's code of the loop, if that is ready
+//! (maglev-assembler.cc TryOnStackReplacement), whose first instruction is a
+//! check (bytecode-graph-builder.cc BuildOSREntryStackCheck).
+//!
+//! The JavaScript-call test pins the other side by the same count:
 //! a check comes at every call of `now`, so the termination lands within a
 //! turn or two of the ask - 0 or 2 binding entries in 150 traced runs under
 //! load - never a budget period's (1,116 calls at the shortest traced).
@@ -288,23 +296,17 @@ fn closeDuringCallback(url: []const u8, when: When) !Closed {
     return .{ .begun_after_answer = begun_after_answer, .entries_after_abort = entries };
 }
 
-/// The native-call tests' checks: the script ran on past the check that
-/// asked its abort, and the close came by the task boundary after it. On
-/// the fifth start the request may also land after the callback's last
-/// check - the next is a budget period away, past its end - so no abort is
-/// asked in it and the close comes at the task boundary, #429's other
-/// outcome: that run shows nothing of the asking check. The held callback's
-/// abort is pending at its entry, so it is always asked there.
-fn expectStoppedAtALaterCheck(closed: Closed, when: When) !void {
-    if (closed.entries_after_abort) |entries| {
-        if (entries == 0) std.debug.print("the script made no binding entry after its abort was asked ({d} callbacks began after the close's answer): has V8 started delivering a termination asked for inside an interrupt at the same check? then update this test and GH #429\n", .{closed.begun_after_answer});
-        try testing.expect(entries >= 1);
-    } else if (when == .held_before_a_callback) {
+/// The held native-call test's checks: the script ran on past the check that
+/// asked its abort - pending at the callback's entry, so it is always asked
+/// there, with calls behind it - and the close came by the task boundary
+/// after it.
+fn expectStoppedAtALaterCheck(closed: Closed) !void {
+    const entries = closed.entries_after_abort orelse {
         std.debug.print("no interrupt's abort ended: {d} callbacks began after the close's answer, and none was stopped\n", .{closed.begun_after_answer});
         return error.NoAbortEnded;
-    }
-    // The callback has 150 ms to run: whether or not the termination came
-    // first, the close runs at the boundary after it.
+    };
+    if (entries == 0) std.debug.print("the script made no binding entry after its abort was asked ({d} callbacks began after the close's answer): has V8 started delivering a termination asked for inside an interrupt at the same check? then update this test and GH #429\n", .{closed.begun_after_answer});
+    try testing.expect(entries >= 1);
     try expectClosedAtTheBoundary(closed);
 }
 
@@ -319,12 +321,15 @@ fn expectClosedAtTheBoundary(closed: Closed) !void {
     return error.CloseWaitedBehindTasks;
 }
 
-test "closeTarget of a tab whose timer callback loops on a native call: its script stops at V8's second interrupt check, and the close lands by the next task boundary" {
-    try expectStoppedAtALaterCheck(try closeDuringCallback(native_call_loop_url, .on_fifth_start), .on_fifth_start);
+test "closeTarget of a tab whose timer callback loops on a native call: the close lands by the next task boundary" {
+    // The callback has 150 ms to run. Whether the termination ends it, or the
+    // request lands after its last check and it runs to its end - the next is
+    // a budget period away - the close runs at the boundary after it.
+    try expectClosedAtTheBoundary(try closeDuringCallback(native_call_loop_url, .on_fifth_start));
 }
 
 test "closeTarget asked while a native-call loop's callback is held before it runs: its script stops at the check after the one that asked it" {
-    try expectStoppedAtALaterCheck(try closeDuringCallback(native_call_loop_url, .held_before_a_callback), .held_before_a_callback);
+    try expectStoppedAtALaterCheck(try closeDuringCallback(native_call_loop_url, .held_before_a_callback));
 }
 
 /// The most binding entries the JavaScript-call loop may make between its

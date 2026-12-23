@@ -291,9 +291,7 @@ pub fn make(arena: Allocator, param: Param, now_ms: i64) !Outcome {
         // The Domain attribute, canonical (GetCookieDomainWithString's
         // CanonicalizeHost: lowercase, IDNA); "Store a Cookie" decides
         // whether it stays a Domain cookie (a public suffix that is the
-        // host, steps 5-7). Chrome also makes a Domain attribute naming an
-        // IP address host-only; Crane's store keeps it a Domain cookie
-        // (GH #234).
+        // host, steps 5-7; an IP address, as Chrome).
         try cookie.setDomain(host);
     } else {
         cookie.host_only = true;

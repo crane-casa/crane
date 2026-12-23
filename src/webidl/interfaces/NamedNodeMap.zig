@@ -281,6 +281,12 @@ pub const NamedNodeMap = struct {
         return try NamedNodeMapImpl.call_item(instance, index);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_length = NamedNodeMapImpl.direct_length;
+    pub const direct_item = NamedNodeMapImpl.direct_item;
+    pub const direct_getNamedItem = NamedNodeMapImpl.direct_getNamedItem;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

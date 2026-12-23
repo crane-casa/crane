@@ -490,6 +490,11 @@ pub fn find(name: []const u8) ?Tool {
     return null;
 }
 
+/// What a tool says of a page that crashed, in the call it crashed in and in
+/// every one until it is back (GitHub #831). Crane's own words: Puppeteer's
+/// calls on a crashed page wait for its protocol timeout.
+const page_crashed = "The page crashed: its script ran out of memory. Reload it with navigate_page (type \"reload\"), or open another page.";
+
 /// protocol.Handler.call.
 pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: std.json.Value) anyerror!?protocol.ToolResult {
     const session: *Session = @ptrCast(@alignCast(context));
@@ -538,9 +543,12 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             return try response.finish(session);
         };
         // McpPage.init: focused-page emulation, then the DevTools universe.
-        try pages.emulateFocus(&ctx, resolved);
-        try logpoints.initUniverse(session, resolved);
-        try logpoint_tools.syncSourceMaps(&ctx, resolved);
+        // Not of a crashed page, which answers none of it.
+        if (!resolved.crashed) {
+            try pages.emulateFocus(&ctx, resolved);
+            try logpoints.initUniverse(session, resolved);
+            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed) return err;
+        }
         if (tool.set_page) response.page = resolved;
         response.routed_page = resolved;
         if (tool.blocked_by_dialog) if (resolved.dialog) |d| {
@@ -548,20 +556,29 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             return try response.finish(session);
         };
     }
+    const crashes = if (page) |resolved| resolved.crashes else 0;
     tool.run(&ctx, arguments.object, page, &response) catch |err| switch (err) {
-        error.ToolFailed => {
-            if (ctx.plain) return errorResult(arena, ctx.failure orelse "Error");
-            response.error_message = ctx.failure orelse "Error";
+        error.ToolFailed, error.PageCrashed => {
+            // Whatever the tool made of it, the crash is why.
+            const crashed = err == error.PageCrashed or (page != null and page.?.crashed);
+            const message = if (crashed) page_crashed else ctx.failure orelse "Error";
+            if (ctx.plain) return errorResult(arena, message);
+            response.error_message = message;
         },
         error.OutOfMemory => return error.OutOfMemory,
         else => response.error_message = try std.fmt.allocPrint(arena, "{t}", .{err}),
     };
-    if (page) |resolved| if (!resolved.closed) {
+    // A tool that did what it was asked may have ended by the crash all the same,
+    // in a wait for what its action led to (wait.zig).
+    if (page) |resolved| if (resolved.crashed and resolved.crashes != crashes and response.error_message == null) {
+        response.error_message = page_crashed;
+    };
+    if (page) |resolved| if (!resolved.closed and !resolved.crashed) {
         logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
     };
     // McpResponse.handle's #handleThirdPartyDeveloperTools: the category
     // on, the tool asked, and the response has a page.
-    if (session.category_experimental_third_party and response.list_third_party_tools) if (response.routed_page) |routed| if (!routed.closed) {
+    if (session.category_experimental_third_party and response.list_third_party_tools) if (response.routed_page) |routed| if (!routed.closed and !routed.crashed) {
         if (third_party_tools.section(&ctx, routed)) |section| {
             response.third_party_tools = section.lines;
             response.third_party_json = section.json;

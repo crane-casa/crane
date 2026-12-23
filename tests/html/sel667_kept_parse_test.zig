@@ -1,5 +1,5 @@
 //! Lane sel667 round 6 (GitHub #689): matches() and closest() keep the parse
-//! of their argument beside its text (dom.CallText.Known), so a page that
+//! of their argument beside its text (dom.CallText), so a page that
 //! asks several selectors in turn hashes each once, not once a call.
 //! - The parse is one document's: the same String asked of another document's
 //!   element, whose cache has another stamp, is asked of that cache.

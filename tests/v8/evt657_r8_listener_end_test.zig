@@ -8,6 +8,18 @@
 //! and stopped - for a listener that hears nothing any more by then. The
 //! agent's end takes the listener off first, with its other hooks.
 //!
+//! That repair took back half. The Foreign is made in the young generation,
+//! whose external pointers have a space of their own: in a worker's isolate it
+//! is the only one there, so V8 makes that space's first segment for it, and
+//! the end's first collection sweeps the segment and frees it - 485,000
+//! instructions of a worker's life, 3.8%. So a worker's agent is given its
+//! listener before its first microtask runs, and the tests from the third on
+//! say when that is, and that V8 prints nothing before it either.
+//!
+//! The agents here are workers', with a worker's realm: a window's realm brings
+//! young external pointers of its own, and with them the segment, whoever
+//! listens.
+//!
 //! The first test asks V8 whether it still has the listener, and counts no
 //! instructions: a collection's work is shared with V8's helper threads, so
 //! what the ending thread does of it is whatever a busy host left it to do -
@@ -26,6 +38,7 @@ const engine = @import("engine");
 const interfaces = @import("interfaces");
 const v8 = @import("v8");
 const ffi = v8.ffi;
+const inline_task_loop = @import("inline_task_loop.zig");
 
 const Heard = struct {
     count: usize = 0,
@@ -35,10 +48,6 @@ const Heard = struct {
         self.count += 1;
     }
 };
-
-fn createGlobal(realm: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
-    return interfaces.Window.init(realm.allocator, realm) catch null;
-}
 
 fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
@@ -50,7 +59,7 @@ fn evaluate(realm: runtime.Context, source: []const u8) !void {
 const hearing: engine.HostHooks = .{ .reportPromiseJobException = Heard.report };
 const deaf: engine.HostHooks = .{};
 
-/// An agent and one realm of its, which has run a script.
+/// A worker's agent and its realm, which has run a script.
 const Agent = struct {
     heard: Heard = .{},
     agent: *engine.Agent = undefined,
@@ -58,15 +67,16 @@ const Agent = struct {
 
     fn begin(self: *Agent, hooks: *const engine.HostHooks) !void {
         self.* = .{};
-        self.agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = hooks, .host = &self.heard, .allocator = testing.allocator });
+        self.agent = try engine.createAgent(.{ .can_block = true, .from_snapshot = false, .hooks = hooks, .host = &self.heard, .allocator = testing.allocator });
         errdefer engine.destroyAgent(self.agent);
-        self.realm = try engine.createWindowRealm(&.{ .agent_cluster_cross_origin_isolated = true, .agent = self.agent, .allocator = testing.allocator, .from_snapshot = false, .timer = null, .origin = "https://evt657-r8.test", .create_global_object = createGlobal });
-        errdefer engine.destroyWindowRealm(self.realm, .global_detached);
+        const made = try engine.createWorkerRealm(self.agent, &.{ .agent_cluster_cross_origin_isolated = true, .url = "https://evt657-r8.test/worker.js", .timer = null, .event_loop = inline_task_loop.eventLoop(), .allocator = testing.allocator });
+        self.realm = made.realm;
+        errdefer self.endRealm();
         try evaluate(self.realm, "globalThis.kept = [1, 2, 3].map((n) => ({ n }));");
     }
 
     fn endRealm(self: *Agent) void {
-        engine.destroyWindowRealm(self.realm, .global_detached);
+        engine.destroyWorkerRealm(self.realm, null, null);
     }
 };
 
@@ -191,9 +201,8 @@ test "an agent's end takes the listener of its promise jobs' exceptions off befo
 
 extern fn fflush(stream: ?*anyopaque) c_int;
 
-/// What `source`, run in `realm`, makes the process print to its standard
-/// output.
-fn printedBy(realm: runtime.Context, source: []const u8, buffer: []u8) ![]const u8 {
+/// What `run(realm, source)` makes the process print to its standard output.
+fn printedBy(comptime run: anytype, realm: runtime.Context, comptime source: []const u8, buffer: []u8) ![]const u8 {
     var ends: [2]c_int = undefined;
     if (std.c.pipe(&ends) != 0) return error.PipeFailed;
     defer _ = std.c.close(ends[0]);
@@ -205,7 +214,7 @@ fn printedBy(realm: runtime.Context, source: []const u8, buffer: []u8) ![]const 
         _ = std.c.close(ends[1]);
         defer _ = std.c.dup2(saved, 1);
         defer _ = fflush(null);
-        try evaluate(realm, source);
+        try run(realm, source);
     }
     const n = std.c.read(ends[0], buffer.ptr, buffer.len);
     return buffer[0..@intCast(@max(n, 0))];
@@ -229,18 +238,138 @@ test "a promise job's exception is neither heard nor printed once the listener i
                 try agent.begin(&deaf);
                 defer engine.destroyAgent(agent.agent);
                 defer agent.endRealm();
-                const printed = try printedBy(agent.realm, throwing_job, &buffer);
+                const printed = try printedBy(evaluate, agent.realm, throwing_job, &buffer);
                 try testing.expect(std.mem.indexOf(u8, printed, "nobody hears") != null);
             }
             var agent: Agent = undefined;
             try agent.begin(&hearing);
             defer engine.destroyAgent(agent.agent);
             defer agent.endRealm();
-            try testing.expectEqualStrings("", try printedBy(agent.realm, throwing_job, &buffer));
+            try testing.expectEqualStrings("", try printedBy(evaluate, agent.realm, throwing_job, &buffer));
             try testing.expectEqual(@as(usize, 1), agent.heard.count);
             ffi.v8_Isolate_RemoveProtocolPromiseJobExceptionListener(@ptrCast(@alignCast(agent.agent)));
-            try testing.expectEqualStrings("", try printedBy(agent.realm, throwing_job, &buffer));
+            try testing.expectEqualStrings("", try printedBy(evaluate, agent.realm, throwing_job, &buffer));
             try testing.expectEqual(@as(usize, 1), agent.heard.count);
+        }
+    }.body);
+}
+
+/// Whether V8 has `agent`'s message listener now.
+fn listens(agent: *engine.Agent) bool {
+    return ffi.v8_Debug_HasMessageListener(@ptrCast(@alignCast(agent)));
+}
+
+test "a worker's agent that runs no microtask is given no message listener, and one that runs one is" {
+    try onThread(struct {
+        fn body() anyerror!void {
+            var agent: Agent = undefined;
+            try agent.begin(&hearing);
+            defer engine.destroyAgent(agent.agent);
+            defer agent.endRealm();
+            try testing.expect(!listens(agent.agent));
+            // Checkpoints that find nothing to run.
+            try engine.performMicrotaskCheckpoint(agent.agent);
+            try evaluate(agent.realm, "kept.length");
+            try testing.expect(!listens(agent.agent));
+            try evaluate(agent.realm, "Promise.resolve().then(() => {});");
+            try testing.expect(listens(agent.agent));
+        }
+    }.body);
+}
+
+fn evaluated(realm: runtime.Context, comptime source: []const u8) !engine.Owned {
+    return engine.evaluateClassicScript(realm, .{ .utf8 = source }, "evt657-r8.js", null, .{ .report = ignore });
+}
+
+/// `source` in a function called from the bottom of the stack, in none of the
+/// adapter's scopes: V8 performs a checkpoint of its own as the call returns
+/// (kAuto).
+fn called(realm: runtime.Context, comptime source: []const u8) !void {
+    const function = try evaluated(realm, "(() => { " ++ source ++ " })");
+    defer function.release();
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx.?));
+    var threw = false;
+    const result = ffi.v8_Function_CallCatching(context, @ptrCast(function.value.handle.ptr), null, 0, null, &threw) orelse return error.CallFailed;
+    ffi.v8_Global_Dispose(result);
+    try testing.expect(!threw);
+}
+
+/// `source` in a getter read from the bottom of the stack with no TryCatch
+/// around the Get, after which V8 performs no checkpoint: what the getter
+/// throws is told to V8's message listeners, or printed.
+fn got(realm: runtime.Context, comptime source: []const u8) !void {
+    const holder = try evaluated(realm, "({ get key() { " ++ source ++ " } })");
+    defer holder.release();
+    const key = try evaluated(realm, "'key'");
+    defer key.release();
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx.?));
+    if (ffi.v8_Object_Get(@ptrCast(holder.value.handle.ptr), context, @ptrCast(key.value.handle.ptr))) |value| ffi.v8_Global_Dispose(value);
+}
+
+test "an agent's first promise job is heard, in the host's checkpoint and in one of V8's own" {
+    try onThread(struct {
+        fn body() anyerror!void {
+            {
+                var agent: Agent = undefined;
+                try agent.begin(&hearing);
+                defer engine.destroyAgent(agent.agent);
+                defer agent.endRealm();
+                try evaluate(agent.realm, throwing_job);
+                try testing.expectEqual(@as(usize, 1), agent.heard.count);
+                try testing.expect(listens(agent.agent));
+            }
+            var agent: Agent = undefined;
+            try agent.begin(&hearing);
+            defer engine.destroyAgent(agent.agent);
+            defer agent.endRealm();
+            try called(agent.realm, throwing_job);
+            // Before any checkpoint of the host's.
+            try testing.expectEqual(@as(usize, 1), agent.heard.count);
+            try testing.expect(listens(agent.agent));
+            // Once: V8 has one listener, however many checkpoints follow.
+            try evaluate(agent.realm, throwing_job);
+            try called(agent.realm, throwing_job);
+            try testing.expectEqual(@as(usize, 3), agent.heard.count);
+        }
+    }.body);
+}
+
+const throwing_getter = "throw new Error('the getter');";
+
+test "an agent that has heard nothing yet prints nothing: not an exception that leaves an engine call, nor a job's after the agent began to end" {
+    try onThread(struct {
+        fn body() anyerror!void {
+            var buffer: [1024]u8 = undefined;
+            {
+                // An agent whose host hears nothing: V8 prints it.
+                var agent: Agent = undefined;
+                try agent.begin(&deaf);
+                defer engine.destroyAgent(agent.agent);
+                defer agent.endRealm();
+                const printed = try printedBy(got, agent.realm, throwing_getter, &buffer);
+                try testing.expect(std.mem.indexOf(u8, printed, "the getter") != null);
+            }
+            {
+                var agent: Agent = undefined;
+                try agent.begin(&hearing);
+                defer engine.destroyAgent(agent.agent);
+                defer agent.endRealm();
+                try testing.expectEqualStrings("", try printedBy(got, agent.realm, throwing_getter, &buffer));
+                try testing.expectEqual(@as(usize, 0), agent.heard.count);
+                try testing.expect(!listens(agent.agent));
+            }
+            // The agent's end begun: its hooks go, its listener with them,
+            // and its last checkpoints may still find a job.
+            inline for (.{ evaluate, called }) |run| {
+                var agent: Agent = undefined;
+                try agent.begin(&hearing);
+                defer engine.destroyAgent(agent.agent);
+                defer agent.endRealm();
+                ffi.v8_Isolate_RemoveProtocolPromiseJobExceptionListener(@ptrCast(@alignCast(agent.agent)));
+                try testing.expectEqualStrings("", try printedBy(run, agent.realm, throwing_job, &buffer));
+                try testing.expectEqualStrings("", try printedBy(got, agent.realm, throwing_getter, &buffer));
+                try testing.expectEqual(@as(usize, 0), agent.heard.count);
+            }
         }
     }.body);
 }

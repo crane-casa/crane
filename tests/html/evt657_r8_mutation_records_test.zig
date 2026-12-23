@@ -23,6 +23,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const dom = @import("dom");
 const Browser = @import("browser").Browser;
 const AgentThreadFailures = @import("agent_thread_failures.zig").AgentThreadFailures;
 const h = @import("refcount_holders_helpers.zig");
@@ -103,6 +104,10 @@ fn deliveriesAllocateNothing() !void {
         \\globalThis.unheard = (n, step) => { for (let i = 0; i < n; i++) step(i); };
     );
     const counted: Counted = .{ .memory = &memory, .browser = browser };
+    // A change that an observer hears is the generic member's, whose arguments take a block; the binding's direct writer, which
+    // makes the change nobody hears, takes none (GitHub #653). The two are compared as the generic member makes them.
+    const generic = dom.node_steps.overrideDirectForTest(false);
+    defer generic.restore();
     var wrong: usize = 0;
     inline for (.{
         .{ "an attribute", "steps.name", "{ attributes: true }" },

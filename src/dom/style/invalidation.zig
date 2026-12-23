@@ -99,6 +99,7 @@
 //! only, no code.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -106,6 +107,12 @@ const selector = @import("selector");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const attribute_names = @import("../attribute_names.zig");
+const attribute_values = @import("../attribute_values.zig");
+const invariant = @import("invariant");
+const NameId = attribute_names.NameId;
+const NameSet = attribute_names.NameSet;
+const ValueId = attribute_values.ValueId;
 const slot_helpers = @import("../slot_helpers.zig");
 const refcount = @import("../refcount.zig");
 const element_style = @import("element_style.zig");
@@ -113,6 +120,34 @@ const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
 const engine_mod = @import("engine.zig");
 const layout_source = @import("../layout_source.zig");
+
+/// How often a change asked the invalidation about a name or a value as text: an element's or an attribute's name compared,
+/// a class or an ID looked up by its bytes. A Browser's count, which a Debug build keeps (runtime.BrowserScope) and no other.
+pub const TextQuestions = struct {
+    asked: if (counts_texts) u64 else void = if (counts_texts) 0 else {},
+
+    const counts_texts = builtin.mode == .debug;
+
+    pub fn init(_: Allocator) TextQuestions {
+        return .{};
+    }
+
+    pub fn deinit(_: *TextQuestions) void {}
+
+    inline fn count(scope: *runtime.BrowserScope) void {
+        if (comptime counts_texts) (scope.of(TextQuestions) catch return).asked += 1;
+    }
+
+    /// `scope`'s count so far; 0 outside Debug.
+    pub fn read(scope: *runtime.BrowserScope) u64 {
+        if (comptime !counts_texts) return 0;
+        return if (scope.existing(TextQuestions)) |self| self.asked else 0;
+    }
+};
+
+/// Whether this build asks by text as well, what a change asks by the numbers of names and values, and fails where the two
+/// differ: Debug, the unit tests and the bug-finding runner. `TextQuestions` leaves those questions out.
+const audits = builtin.mode == .debug;
 
 /// Which elements besides the changed one a name's selectors can reach.
 pub const Relation = packed struct(u8) {
@@ -381,6 +416,11 @@ pub const Features = struct {
     /// (Blink's pseudo invalidation sets, scheduled by
     /// Element::PseudoStateChanged).
     pseudo: [@typeInfo(PseudoGroup).@"enum".field_names.len]Relation = @splat(.{}),
+    /// `names` by their numbers, made at the first change that asks
+    /// (`numbersIn`).
+    numbers: ?Numbers = null,
+    /// There was no memory for them: every change asks by text.
+    without_numbers: bool = false,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -390,8 +430,14 @@ pub const Features = struct {
     /// freed and its address reused by another, so a memo naming an address
     /// names the element it was made for.
     walk_epoch: u64 = 1,
-    /// The style serial when the change being handled began (`noteSerial`).
+    /// The style serial of the change being handled (`memo`): read from the
+    /// event loop of `changed`, one of the change's nodes, when it is first
+    /// asked for. No style resolves within a change.
     style_serial: u64 = 0,
+    serial_read: bool = true,
+    changed: *NodeBase = undefined,
+    /// Styles of the document take serials (`countsSerials`), once seen.
+    serials_counted: bool = false,
     /// The roots every set's memo holds under `memo_roots_memo`, for
     /// `noteRemoved`; past its capacity, any removal moves the epoch.
     memo_roots: [memo_roots_capacity]usize = undefined,
@@ -420,13 +466,19 @@ pub const Features = struct {
     const memo_roots_capacity = 16;
 
     /// The memo a walk made now stands under.
-    fn memo(self: *const Features) WalkMemo {
+    fn memo(self: *Features) WalkMemo {
+        if (!self.serial_read) {
+            self.style_serial = styleSerialOf(self.changed);
+            self.serial_read = true;
+        }
         return .{ .epoch = self.walk_epoch, .serial = self.style_serial };
     }
 
-    /// A change begins: the serial its walks' memos stand under.
+    /// A change of `node` begins: its walks' memos stand under the serial its
+    /// loop has now.
     fn noteSerial(self: *Features, node: *NodeBase) void {
-        self.style_serial = styleSerialOf(node);
+        self.changed = node;
+        self.serial_read = false;
     }
 
     fn noteMemoRoot(self: *Features, root: usize) void {
@@ -456,8 +508,8 @@ pub const Features = struct {
     /// steps visit anyway (DOM "remove": each shadow-including descendant's
     /// removing steps).
     fn noteRemoved(self: *Features, removed: *NodeBase) void {
-        if (!self.memo_roots_memo.eql(self.memo())) return;
         if (self.memo_roots_len == 0 and !self.memo_roots_overflow) return;
+        if (!self.memo_roots_memo.eql(self.memo())) return;
         if (self.memo_roots_overflow or self.holdsMemoRootIn(removed)) self.walk_epoch +%= 1;
     }
 
@@ -471,7 +523,23 @@ pub const Features = struct {
         return false;
     }
 
+    /// The names by their numbers in `scope`'s Browser, the document's.
+    inline fn numbersIn(self: *Features, scope: *runtime.BrowserScope) ?*const Numbers {
+        if (self.numbers == null) return self.makeNumbers(scope);
+        return &self.numbers.?;
+    }
+
+    noinline fn makeNumbers(self: *Features, scope: *runtime.BrowserScope) ?*const Numbers {
+        if (self.without_numbers) return null;
+        self.numbers = Numbers.of(self, scope) catch {
+            self.without_numbers = true;
+            return null;
+        };
+        return &self.numbers.?;
+    }
+
     pub fn deinit(self: *Features) void {
+        if (self.numbers) |numbers| numbers.deinit(self.allocator);
         var it = self.names.keyIterator();
         while (it.next()) |key| self.allocator.free(key.*);
         self.names.deinit(self.allocator);
@@ -913,10 +981,88 @@ pub const Features = struct {
         return entry.key_ptr.*;
     }
 
+    /// What a name reaches. One too long to key is no selector's: `note` leaves the features of sheets that have such a name
+    /// out of the model as a whole (`opaque_selector`), and a caller asks these only where they are in it.
     fn lookup(self: *const Features, kind: Kind, name: []const u8) Relation {
         var buffer: [key_capacity]u8 = undefined;
-        const key = keyOf(&buffer, kind, name) orelse return .{ .document = true };
+        const key = keyOf(&buffer, kind, name) orelse return .{};
         return self.names.get(key) orelse .{};
+    }
+};
+
+/// The names of `Features.names` by the numbers they have in the page's Browser: a class and an id as an attribute's value
+/// (dom.attribute_values), an attribute's name (dom.attribute_names). Each number is held, so it stays its name's. A
+/// change of a name that no selector mentions ends after one look here, with nothing built, lowered or hashed, and one
+/// that is mentioned is found the same way. Blink's RuleInvalidationData and WebKit's RuleFeatureSet are maps from the
+/// interned string itself, by its address.
+///
+/// Half of the places are empty, so a look at a number that is not there is short.
+const Numbers = struct {
+    scope: *runtime.BrowserScope,
+    places: []Place,
+
+    /// What a change of one name reaches.
+    const Place = struct {
+        /// The kind and the number; 0 for an empty place.
+        key: u64 = 0,
+        relation: Relation = .{},
+        /// The name's descendant set, for one in an ancestor position.
+        set: ?*Subjects = null,
+    };
+
+    fn of(features: *const Features, scope: *runtime.BrowserScope) Allocator.Error!Numbers {
+        const size = std.math.ceilPowerOfTwo(usize, @max(16, 2 * @as(usize, features.names.count()))) catch return error.OutOfMemory;
+        const self: Numbers = .{ .scope = scope, .places = try features.allocator.alloc(Place, size) };
+        @memset(self.places, .{});
+        errdefer self.deinit(features.allocator);
+        var names = features.names.iterator();
+        while (names.next()) |entry| {
+            const key = entry.key_ptr.*;
+            const kind = std.enums.fromInt(Kind, key[0]).?;
+            const number: u32 = switch (kind) {
+                .attribute => @backingInt(try attribute_names.intern(scope, null, null, key[2..])),
+                .class, .id => @backingInt(try attribute_values.intern(scope, key[2..])),
+                // A type selector's name is a subject's alone.
+                .tag => continue,
+            };
+            self.places[self.placeFor(keyFor(kind, number))] = .{ .key = keyFor(kind, number), .relation = entry.value_ptr.*, .set = features.descendant_sets.getPtr(key) };
+        }
+        return self;
+    }
+
+    fn deinit(self: Numbers, allocator: Allocator) void {
+        for (self.places) |place| if (place.key != 0) {
+            const number: u32 = @truncate(place.key);
+            switch (std.enums.fromInt(Kind, @as(u8, @intCast(place.key >> 32))).?) {
+                .attribute => attribute_names.release(self.scope, @fromBackingInt(number)),
+                .class, .id => attribute_values.release(self.scope, @fromBackingInt(number)),
+                .tag => invariant.fail(@src(), "the name of a type selector has a number"),
+            }
+        };
+        allocator.free(self.places);
+    }
+
+    inline fn keyFor(kind: Kind, number: u32) u64 {
+        return @as(u64, @backingInt(kind)) << 32 | number;
+    }
+
+    /// The place `key` has, or the empty one it would take.
+    inline fn placeFor(self: Numbers, key: u64) usize {
+        const last = self.places.len - 1;
+        var at: usize = @intCast((key *% 0x9E37_79B9_7F4A_7C15) >> 32 & last);
+        while (self.places[at].key != 0 and self.places[at].key != key) at = (at + 1) & last;
+        return at;
+    }
+
+    /// Whether a :has() argument names the name `number` of `kind`.
+    inline fn isArgument(self: Numbers, kind: Kind, number: u32) bool {
+        return if (self.find(kind, number)) |place| place.relation.in_has else false;
+    }
+
+    /// What a change of the name `number` of `kind` reaches; null when no selector mentions it.
+    inline fn find(self: Numbers, kind: Kind, number: u32) ?*const Place {
+        const place = &self.places[self.placeFor(keyFor(kind, number))];
+        return if (place.key == 0) null else place;
     }
 };
 
@@ -981,6 +1127,121 @@ const PseudoGroups = packed struct(u32) {
     _: u14 = 0,
 };
 
+/// One attribute's change, by numbers: the attribute's name, and the values it had and has, `.none` for null. The name and
+/// the values are held by others for as long as the change is handled.
+const AttributeChange = struct {
+    node: *NodeBase,
+    scope: *runtime.BrowserScope,
+    name: NameId,
+    /// What `name` names.
+    record: *const attribute_names.QualifiedName,
+    old: ValueId,
+    new: ValueId,
+
+    const class_name = attribute_names.comptimeLocalId("class");
+    const id_name = attribute_names.comptimeLocalId("id");
+    const style_name = attribute_names.comptimeLocalId("style");
+
+    /// The names in no namespace that `readersOf` has a row for. Any other is read by the selectors that mention it alone.
+    const rows: NameSet = .of(&.{
+        "class",   "id",       "style",       "lang",        "dir",      "href",        "headingoffset",   "headingreset",   "link",  "vlink",   "alink",     "name",
+        "content", "border",   "cellpadding", "cellspacing", "rules",    "frame",       "contenteditable", "exportparts",    "open",  "popover", "disabled",  "type",
+        "checked", "selected", "value",       "required",    "readonly", "placeholder", "min",             "max",            "step",  "pattern", "minlength", "maxlength",
+        "low",     "high",     "optimum",     "multiple",    "size",     "form",        "novalidate",      "formnovalidate", "label", "list",
+    });
+    /// The static names in no namespace that ASCII lowercase changes, SVG's: a sheet's names are in lower case.
+    const mixed_case: NameSet = .of(mixed: {
+        @setEvalBranchQuota(1_000_000);
+        var list: []const []const u8 = &.{};
+        for (attribute_names.names) |name| {
+            for (name) |byte| if (std.ascii.isUpper(byte)) {
+                list = list ++ .{name};
+                break;
+            };
+        }
+        break :mixed list;
+    });
+
+    fn textOf(self: *const AttributeChange, value: ValueId) ?[]const u8 {
+        return if (value == ValueId.none) null else attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
+    }
+
+    /// Whether the name is a static one in no namespace, whose answers are in the sets above.
+    inline fn isStaticLocal(self: *const AttributeChange) bool {
+        return self.name.isStatic() and @backingInt(self.name) < attribute_names.names.len;
+    }
+
+    /// `readersOf`: by text for a name that has a row, or is in a namespace.
+    inline fn readers(self: *const AttributeChange) Readers {
+        const found: Readers = if (self.name == class_name)
+            .{ .which = .class }
+        else if (self.name == id_name)
+            .{ .which = .id }
+        else if (self.name == style_name)
+            .{ .which = .style }
+        else if (if (self.isStaticLocal()) rows.has(self.name) else self.name.isStatic() or !self.record.plain)
+            self.readersByText()
+        else
+            .{};
+        if (audits and !std.meta.eql(found, self.readersAsBefore())) invariant.fail(@src(), "who reads an attribute is not what its name as text says");
+        return found;
+    }
+
+    noinline fn readersByText(self: *const AttributeChange) Readers {
+        TextQuestions.count(self.scope);
+        return self.readersAsBefore();
+    }
+
+    fn readersAsBefore(self: *const AttributeChange) Readers {
+        return readersOf(self.node.instance(), self.record.local_name, self.record.namespace_uri, self.textOf(self.old), self.textOf(self.new));
+    }
+
+    /// The name's number among the sheets' names; null for a name that has none, which is asked for as text.
+    inline fn nameNumber(self: *const AttributeChange) ?u32 {
+        if (self.isStaticLocal()) {
+            if (mixed_case.has(self.name)) return null;
+        } else if (self.name.isStatic() or !self.record.plain) return null;
+        return @backingInt(self.name);
+    }
+
+    /// Whether what `value` names, an ID or classes, has numbers among the sheets' names: not with an upper-case letter, for
+    /// those are in lower case.
+    inline fn hasNumbers(value: ValueId) bool {
+        return value.isLowercase();
+    }
+
+    /// The classes of `value`, by number: null where they have none (`hasNumbers`), and without the memory for the list.
+    /// `alone` is the room for one.
+    inline fn classesOf(self: *const AttributeChange, value: ValueId, alone: *[1]ValueId) ?[]const ValueId {
+        if (value == ValueId.none or value == .empty) return &.{};
+        if (!hasNumbers(value)) return null;
+        if (value.isOneToken()) {
+            alone[0] = value;
+            return alone;
+        }
+        const table = attribute_values.classTable(self.scope) orelse return null;
+        return (table.classNames(value) catch return null).tokens();
+    }
+
+    /// Whether some selector may mention the attribute's name, or a class or an ID that it had or has: a look at each by
+    /// its number. False is the answer for nearly every change.
+    inline fn isMentioned(self: *const AttributeChange, numbers: *const Numbers, which: Modelled) bool {
+        if (numbers.find(.attribute, self.nameNumber() orelse return true) != null) return true;
+        switch (which) {
+            .class => for ([_]ValueId{ self.old, self.new }) |value| {
+                var alone: [1]ValueId = undefined;
+                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, @backingInt(class)) != null) return true;
+            },
+            .id => for ([_]ValueId{ self.old, self.new }) |value| {
+                if (value == ValueId.none or value == .empty) continue;
+                if (!hasNumbers(value) or numbers.find(.id, @backingInt(value)) != null) return true;
+            },
+            .style, .other => {},
+        }
+        return false;
+    }
+};
+
 /// What reads an attribute of an element ([ruling stylerecalc1-13], the
 /// audited reader table; it replaces ruling stylerecalc1-2's allowlist,
 /// whose default was the whole document). Every attribute is read by the
@@ -1008,6 +1269,11 @@ const Readers = struct {
     auto_dir_ancestor: bool = false,
     /// The whole document reads it.
     document: bool = false,
+
+    /// Whether nothing reads it but the selectors that mention it.
+    inline fn isNobodyElse(self: *const Readers) bool {
+        return @as(u32, @bitCast(self.pseudo)) == 0 and !self.subtree and !self.form and !self.auto_dir_ancestor and !self.document;
+    }
 };
 
 const html_ns = "http://www.w3.org/1999/xhtml";
@@ -1173,9 +1439,44 @@ fn autoDirectionAncestor(node: *NodeBase) ?*NodeBase {
     return null;
 }
 
-/// What a change of `local_name` from `old` to `new` reaches through the
-/// sheets' names (`Change`).
-fn changeOf(features: *const Features, which: Modelled, local_name: []const u8, old: ?[]const u8, new: ?[]const u8) Change {
+/// What the change `of` reaches through the sheets' names (`Change`), each asked for by its number where it has one.
+fn changeOf(features: *const Features, numbers: ?*const Numbers, which: Modelled, of: *const AttributeChange) Change {
+    const found = byNumber: {
+        const known = numbers orelse break :byNumber null;
+        var change: Change = .{};
+        change.addFound(known.find(.attribute, of.nameNumber() orelse break :byNumber null));
+        switch (which) {
+            .class => {
+                var alone_before: [1]ValueId = undefined;
+                var alone_after: [1]ValueId = undefined;
+                const before = of.classesOf(of.old, &alone_before) orelse break :byNumber null;
+                const after = of.classesOf(of.new, &alone_after) orelse break :byNumber null;
+                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, @backingInt(class)));
+                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, @backingInt(class)));
+            },
+            .id => for ([_]ValueId{ of.old, of.new }) |value| {
+                if (value == ValueId.none or value == .empty) continue;
+                if (!AttributeChange.hasNumbers(value)) break :byNumber null;
+                change.addFound(known.find(.id, @backingInt(value)));
+            },
+            .style, .other => {},
+        }
+        break :byNumber change;
+    };
+    if (found) |change| {
+        if (audits and !change.eql(&changeAsBefore(features, which, of))) invariant.fail(@src(), "what an attribute's change reaches by the names' numbers is not what it reaches by their texts");
+        return change;
+    }
+    TextQuestions.count(of.scope);
+    return changeAsBefore(features, which, of);
+}
+
+fn changeAsBefore(features: *const Features, which: Modelled, of: *const AttributeChange) Change {
+    return changeByText(features, which, of.record.local_name, of.textOf(of.old), of.textOf(of.new));
+}
+
+/// `changeOf` by the texts of the names.
+fn changeByText(features: *const Features, which: Modelled, local_name: []const u8, old: ?[]const u8, new: ?[]const u8) Change {
     var change: Change = .{};
     change.add(features, .attribute, local_name);
     switch (which) {
@@ -1216,13 +1517,23 @@ const Change = struct {
     /// change reaches more sets than `SetList` holds.
     whole: bool = false,
 
+    /// What a name reaches that was looked for by its number: `place`, or nothing for null.
+    fn addFound(self: *Change, place: ?*const Numbers.Place) void {
+        const reached = place orelse return;
+        self.relation = self.relation.merge(reached.relation);
+        if (!reached.relation.ancestor or self.whole) return;
+        const set = reached.set orelse return;
+        if (set.whole or !self.sets.add(set)) self.whole = true;
+    }
+
+    /// Debug: whether the two reach the same.
+    fn eql(self: *const Change, other: *const Change) bool {
+        return @as(u8, @bitCast(self.relation)) == @as(u8, @bitCast(other.relation)) and self.whole == other.whole and std.mem.eql(*Subjects, self.sets.items[0..self.sets.len], other.sets.items[0..other.sets.len]);
+    }
+
     fn add(self: *Change, features: *const Features, kind: Kind, name: []const u8) void {
         var buffer: [key_capacity]u8 = undefined;
-        const key = keyOf(&buffer, kind, name) orelse {
-            // Too long to key: not modelled (`Features.lookup`).
-            self.relation.document = true;
-            return;
-        };
+        const key = keyOf(&buffer, kind, name) orelse return; // no selector's (`Features.lookup`)
         const relation = features.names.get(key) orelse return;
         self.relation = self.relation.merge(relation);
         if (!relation.ancestor or self.whole) return;
@@ -1274,12 +1585,21 @@ fn hasToken(list: []const u8, token: []const u8) bool {
 /// markAncestorsForInvalidatedStyle). False when an ancestor has no style
 /// state to mark: the caller leaves the document's styles stale instead.
 fn invalidate(node: *NodeBase, subject_only: bool) bool {
-    const element = node.registeredInstance() orelse return false;
+    return invalidateIn(node, node.getNodeDocument(), subject_only);
+}
+
+/// `invalidate` of a node whose document is `document_base`.
+inline fn invalidateIn(node: *NodeBase, document_base: ?*NodeBase, subject_only: bool) bool {
+    if (node.registeredInstance() == null) return false;
     // A laid-out document's layout reads the element's style again at its
     // next read; what reaches no box (a colour) changes nothing there
     // (GitHub #547). One bit test on a document never laid out.
-    layout_source.changedNode(node, .style);
-    const state = element_style.existingOf(element) orelse return true;
+    if (document_base) |document| layoutHears(node, document);
+    const state = styleOf(node) orelse return true;
+    return invalidateState(node, state, subject_only);
+}
+
+fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_only: bool) bool {
     // Nothing cached: the next read resolves it anyway, and no update since
     // the last one that resolved everything has (see engine.recalculateStyles).
     const cached = if (state.cached) |*c| c else return true;
@@ -1294,13 +1614,30 @@ fn invalidate(node: *NodeBase, subject_only: bool) bool {
     state.walk.subtree = true;
     var at = node;
     while (shadowIncludingParentElement(at)) |parent| {
-        const parent_element = parent.registeredInstance() orelse return false;
-        const parent_state = element_style.existingOf(parent_element) orelse return false;
+        if (parent.registeredInstance() == null) return false;
+        const parent_state = styleOf(parent) orelse return false;
         if (parent_state.walk.descendants) break;
         parent_state.walk.descendants = true;
         at = parent;
     }
     return true;
+}
+
+/// `node`'s style state if one was made for it, which the node says itself
+/// first (NodeBase.ChildFacts.styled): most elements of a page that script
+/// changes have none.
+inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
+    if (!node.child_facts.styled) {
+        if (audits) if (node.registeredInstance()) |element| if (element_style.existingOf(element) != null) invariant.fail(@src(), "an element with a style state does not say so");
+        return null;
+    }
+    return element_style.existingOf(node.registeredInstance() orelse return null);
+}
+
+/// The layout of `document`, `node`'s, if it was laid out, reads its style again.
+inline fn layoutHears(node: *NodeBase, document: *NodeBase) void {
+    const counts = refcount.countsOfDocumentNode(document) orelse return;
+    if (counts.version.layout_watch) layout_source.changedNode(node, .style);
 }
 
 /// The parent element in the shadow-including tree: a shadow root's host
@@ -1332,14 +1669,16 @@ fn elementSibling(node: *NodeBase, comptime forward: bool) ?*NodeBase {
 /// change's cached styles invalidated, and the change handled - unless it
 /// reaches what this does not model, when the tree version's move stands
 /// and every style of the document is stale, as before.
-pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old: ?[]const u8, new: ?[]const u8, namespace: ?[]const u8) void {
-    const node = instance_bridge.getNodeBase(element) orelse return;
+///
+/// `node` is the element's, `document` its node document's, and `old` and `new`
+/// are the values' numbers (`AttributeChange`).
+///
+/// `record`: what `name` names, which the change has at hand, as it has the document.
+pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId, record: *const attribute_names.QualifiedName, old: ValueId, new: ValueId) void {
     // A document whose style was never read has none cached: the move
     // costs nothing, and nothing here is looked up (NodeBase.DocumentBits.
     // styles_read; tests/perf's dom.setter-loop, dom.class-list).
-    if (node.getNodeDocument()) |document_base| {
-        if (!document_base.documentBits().styles_read) return;
-    } else return;
+    if (!document_base.documentBits().styles_read) return;
     // An element out of the document has no style a read uses (Blink's
     // ShouldSkipInvalidationFor: !InActiveDocument), and the insertion that
     // brings it back invalidates it (markInserted): handled with nothing to
@@ -1348,16 +1687,16 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old:
     // the document. First, and before any lookup but the cheap ones
     // (`readEngine`): tests/perf's dom.setter-loop and dom.class-list build
     // detached trees attribute by attribute.
-    if (!node.is_connected) return detachedChangeHandled(node);
-    const reads = readersOf(element, local_name, namespace, old, new);
+    if (!node.is_connected) return detachedChangeHandled(document_base);
+    const element = node.registeredInstance() orelse return;
+    const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(element), .name = name, .record = record, .old = old, .new = new };
+    const reads = of.readers();
     if (reads.document) return;
     const which = reads.which;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
+    const engine = engineOfNode(document_base) orelse return;
     // A document whose style was never read has none cached: the move
     // costs nothing.
     if (!engine.hasActiveSheets()) return;
-    if (refcount.treeVersion(document) == null) return;
     // A change made while a style of the document resolves (an animated
     // attribute) is not modelled: Blink skips invalidation in style recalc
     // (StyleEngine::ShouldSkipInvalidationFor).
@@ -1377,7 +1716,7 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old:
     // invalidate unconditionally), and a relative URL in it resolves
     // against the base URL in force - so may a CSSOM change that serializes
     // to the text it had (css/cssom/css-style-attr-decl-block.html).
-    if (which != .style and sameValue(old, new)) {
+    if (which != .style and old == new) {
         handled(engine);
         return;
     }
@@ -1396,19 +1735,27 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old:
     // worker's realm, which has no styled document). There every serial is
     // 0, the chain never moves, and a parent resolved again would leave its
     // children cached - so every change stays document-wide, as before.
-    if (@import("../animations/registry.zig").of(document.ctx) == null) return;
+    if (!countsSerials(engine, document_base)) return;
     // An element of a use element's shadow tree matches another tree's
     // sheets (svg_use_shadow.ruleSourceOf): its instance tree, whole
     // (invalidateUseTree).
-    if (inUseShadowTree(node)) {
+    if (inUseShadowTreeOf(node, document_base)) {
         if (invalidateUseTree(node)) handled(engine);
         return;
     }
     const features = featuresOf(engine) orelse return;
     if (features.opaque_selector) return;
+    const numbers = features.numbersIn(of.scope);
+    // No selector mentions the name or the values, and nothing else reads the
+    // attribute: the element's own style is all there is.
+    if (reads.isNobodyElse()) if (numbers) |known| if (!of.isMentioned(known, which)) {
+        if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
+        if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
+        return;
+    };
     // The serial this change's walk memos stand under (WalkMemo).
     features.noteSerial(node);
-    var change = changeOf(features, which, local_name, old, new);
+    var change = changeOf(features, numbers, which, &of);
     // What reads the attribute beyond the selectors naming it: the states
     // of the pseudo-classes it drives, where the sheets read them, and the
     // element's subtree for an inherited one (`readersOf`).
@@ -1438,7 +1785,7 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old:
         // descendant's :has() anchors - the element among them; WPT's
         // css/selectors/invalidation/heading-pseudo-class-in-has-with-
         // headingoffset.html, `#ancestor:has(:heading(1)) ~ #x`).
-        if (reads.subtree) if (element_style.existingOf(element)) |state| if (!invalidateHasAnchor(features, node, state.structure)) return;
+        if (reads.subtree) if (styleOf(node)) |state| if (!invalidateHasAnchor(features, node, state.structure)) return;
         const parent = node.parent_node orelse return;
         if (!walkHasAnchors(features, parent, elementSibling(node, false))) return;
     }
@@ -1576,12 +1923,6 @@ fn featuresOf(engine: *engine_mod.StyleEngine) ?*Features {
     return rare.invalidation.features;
 }
 
-fn sameValue(old: ?[]const u8, new: ?[]const u8) bool {
-    const a = old orelse return new == null;
-    const b = new orelse return false;
-    return std.mem.eql(u8, a, b);
-}
-
 /// The descendant sets one change reaches; more than fit is the whole
 /// subtree.
 const SetList = struct {
@@ -1596,6 +1937,45 @@ const SetList = struct {
         return true;
     }
 };
+
+/// The style engine of the Document whose own node `document` is: both are in its State block, so it is found from the node,
+/// as refcount.countsOfDocumentNode finds its counts. Null before the Document's state is made, and once it is torn down.
+inline fn engineOfNode(document: *const NodeBase) ?*engine_mod.StyleEngine {
+    const engine: ?*engine_mod.StyleEngine = if (document.live & refcount.document_level == 0) null else @ptrFromInt(@intFromPtr(document) + engine_from_node);
+    if (audits) if (document.registeredInstance()) |instance| {
+        if (hooks.engineOf(instance) != engine) invariant.fail(@src(), "a Document's style engine found from its node is not the one its own accessor answers");
+    };
+    return engine;
+}
+
+const engine_from_node: usize = @offsetOf(interfaces.Document.State, "_embedded") +
+    @offsetOf(@FieldType(interfaces.Document.State, "_embedded"), "style_engine") -
+    @import("../node_base.zig").offset_in_state;
+
+/// An attribute of a connected element of `document` changed, whose name can bring no style resource: the ones the document
+/// uses are looked for again at its next rendering turn (what resource_loading.attributeChanged does for such a name).
+pub inline fn usedResourcesStale(document: *const NodeBase) void {
+    if ((engineOfNode(document) orelse return).resourceState()) |state| state.invalidate();
+}
+
+/// Whether the styles of the document whose own node is `document_base`, and whose engine is `engine`, take serials
+/// (attributeChanged says who counts them): a realm that has a counter keeps
+/// it, and the document's features remember that it was there.
+inline fn countsSerials(engine: *engine_mod.StyleEngine, document_base: *const NodeBase) bool {
+    const features = if (engine.rare) |rare| rare.invalidation.features else null;
+    if (features) |known| if (known.serials_counted) {
+        if (audits and !realmCountsSerials(document_base)) invariant.fail(@src(), "a document's styles took serials, and its realm has no counter");
+        return true;
+    };
+    if (!realmCountsSerials(document_base)) return false;
+    if (features) |known| known.serials_counted = true;
+    return true;
+}
+
+noinline fn realmCountsSerials(document_base: *const NodeBase) bool {
+    const document = document_base.registeredInstance() orelse return false;
+    return @import("../animations/registry.zig").of(document.ctx) != null;
+}
 
 /// A change handled (StyleEngine.domChangeHandled).
 fn handled(engine: *engine_mod.StyleEngine) void {
@@ -1791,6 +2171,19 @@ fn invalidateUseTree(node: *NodeBase) bool {
 }
 
 fn inUseShadowTree(node: *NodeBase) bool {
+    return if (node.getNodeDocument()) |document| inUseShadowTreeOf(node, document) else isInUseShadowTree(node);
+}
+
+/// `inUseShadowTree` of a node of `document`, which says whether it ever had one.
+inline fn inUseShadowTreeOf(node: *NodeBase, document: *const NodeBase) bool {
+    if (!document.documentBitsConst().use_trees_seen) {
+        if (audits and isInUseShadowTree(node)) invariant.fail(@src(), "a use element's shadow tree in a document that says it never had one");
+        return false;
+    }
+    return isInUseShadowTree(node);
+}
+
+fn isInUseShadowTree(node: *NodeBase) bool {
     var root = node;
     while (root.parent_node) |parent| root = parent;
     return @import("../svg_use_shadow.zig").ruleSourceOf(root) != null;
@@ -1800,31 +2193,29 @@ fn inUseShadowTree(node: *NodeBase) bool {
 // Child-list and text changes (queue 211)
 // ============================================================================
 
-/// The document of `parent` whose styles a change under it can make stale,
-/// with its engine and features - null when the change is left to the
+/// `document_base`, a document whose styles a change in it can make stale:
+/// its engine and features - null when the change is left to the
 /// document-wide answer (the tree version's move stands). Cheap returns
 /// first, before any lookup: a document whose style was never read, or a
 /// realm with no animation registry (main's condition for every mutation's
 /// hook; tests/perf's dom.* rows mutate documents never read).
-fn styledDocument(node: *NodeBase) ?struct { engine: *engine_mod.StyleEngine, features: *Features } {
-    const engine = readEngine(node) orelse return null;
+fn styledDocument(document_base: *NodeBase) ?struct { engine: *engine_mod.StyleEngine, features: *Features } {
+    const engine = readEngine(document_base) orelse return null;
     const features = featuresOf(engine) orelse return null;
     if (features.opaque_selector) return null;
     return .{ .engine = engine, .features = features };
 }
 
-/// The style engine of `node`'s node document when a style of it was read
+/// The style engine of the document `document_base` when a style of it was read
 /// and could be handled (attributeChanged's conditions), else null: the
 /// cheap checks alone, no features.
-fn readEngine(node: *NodeBase) ?*engine_mod.StyleEngine {
-    const document_base = node.getNodeDocument() orelse return null;
+fn readEngine(document_base: *NodeBase) ?*engine_mod.StyleEngine {
     // A document whose style was never read: no call at all.
     if (!document_base.documentBits().styles_read) return null;
-    const document = document_base.registeredInstance() orelse return null;
-    const engine = hooks.engineOf(document) orelse return null;
+    const engine = engineOfNode(document_base) orelse return null;
     if (!engine.hasActiveSheets()) return null;
     // As attributeChanged: no registry, no serial chain (every serial 0).
-    if (@import("../animations/registry.zig").of(document.ctx) == null) return null;
+    if (!countsSerials(engine, document_base)) return null;
     if (engine.resolving) return null;
     return engine;
 }
@@ -1834,8 +2225,8 @@ fn readEngine(node: *NodeBase) ?*engine_mod.StyleEngine {
 /// style a read uses (an element out of the document resolves none:
 /// engine.flatParent), and the insertion that brings it back marks it
 /// (markInserted). Handled with nothing to invalidate.
-fn detachedChangeHandled(node: *NodeBase) void {
-    const engine = readEngine(node) orelse return;
+fn detachedChangeHandled(document_base: *NodeBase) void {
+    const engine = readEngine(document_base) orelse return;
     handled(engine);
 }
 
@@ -1931,17 +2322,37 @@ pub fn invalidateShadowScope(root: *NodeBase) bool {
     return invalidateTree(root);
 }
 
-/// Every element under `root`, and under each shadow root a host among them
-/// has, invalidated with its subtree.
+/// Every element under `root`, a shadow root, and under each shadow root a host
+/// among them has, invalidated with its subtree. One loop over the links, with
+/// no frame a level: both kinds of tree are as deep as a page's script makes
+/// them (GitHub #796).
 fn invalidateTree(root: *NodeBase) bool {
-    var child = root.firstChild();
-    while (child) |c| : (child = c.next_sibling) {
-        if (c.node_type != NodeBase.ELEMENT_NODE) continue;
-        if (!invalidate(c, false)) return false;
-        if (c.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(c)) |shadow| if (!invalidateTree(shadow)) return false;
-        if (!invalidateTree(c)) return false;
+    var at = nextUnderShadowRoot(root, root);
+    while (at) |node| : (at = nextUnderShadowRoot(node, root)) {
+        if (node.node_type == NodeBase.ELEMENT_NODE and !invalidate(node, false)) return false;
     }
     return true;
+}
+
+/// The node after `node` in shadow-including tree order under `root`, a shadow
+/// root: a host's shadow tree, then its children. The shadow roots under it are
+/// passed over.
+fn nextUnderShadowRoot(node: *NodeBase, root: *NodeBase) ?*NodeBase {
+    if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| {
+        if (shadow.firstChild()) |child| return child;
+    };
+    if (node.firstChild()) |child| return child;
+    var up = node;
+    while (up != root) {
+        if (up.next_sibling) |next| return next;
+        up = up.parent_node orelse above: {
+            // The end of a shadow tree: its host's children come next.
+            const host = shadowHostOf(up) orelse return null;
+            if (host.firstChild()) |child| return child;
+            break :above host;
+        };
+    }
+    return null;
 }
 
 /// HTML elements a child-list change must leave to the whole document when
@@ -1988,7 +2399,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     // The slot's flat-tree children changed: a laid-out document's layout
     // generates its boxes again (GitHub #547).
     layout_source.changedNode(slot, .tree);
-    _ = styledDocument(slot) orelse return false;
+    _ = styledDocument(slot.getNodeDocument() orelse return false) orelse return false;
     if (!invalidate(slot, !slot.is_shadow_host)) return false;
     for ([_][]const slot_helpers.NodeRef{ old, new }, [_][]const slot_helpers.NodeRef{ new, old }) |list, other| {
         for (list) |ref| {
@@ -2006,7 +2417,21 @@ fn listHolds(list: []const slot_helpers.NodeRef, node: *NodeBase) bool {
     return false;
 }
 
-fn documentWideElement(element: *runtime.Instance) ?DocumentWide {
+fn documentWideElement(node: *NodeBase) ?DocumentWide {
+    const view = element_data.ofNode(node) orelse return null;
+    const found: ?DocumentWide = switch (view.name.styling.document_wide) {
+        .form => .form,
+        .document_metadata => .document_metadata,
+        .root => .root,
+        // A form-associated custom element's name says nothing of it.
+        .nothing => if (node.element.customElementState() == .custom and @import("../custom_elements.zig").isFormAssociated(node.instance())) .form else null,
+    };
+    if (audits and found != documentWideElementByText(node.instance())) invariant.fail(@src(), "what an element's name says of its insertion is not what the name as text says");
+    return found;
+}
+
+/// Debug: `documentWideElement` by the names' texts.
+fn documentWideElementByText(element: *runtime.Instance) ?DocumentWide {
     const data = element_data.of(element) orelse return null;
     const ns = data.namespaceSlice() orelse return null;
     if (!std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml")) return null;
@@ -2065,7 +2490,15 @@ fn metaReachesDocument(data: element_data.View) bool {
     return false;
 }
 
-fn documentWideParent(element: *runtime.Instance) bool {
+fn documentWideParent(node: *NodeBase) bool {
+    const view = element_data.ofNode(node) orelse return true;
+    const found = view.name.styling.document_wide_parent;
+    if (audits and found != documentWideParentByText(node.instance())) invariant.fail(@src(), "what an element's name says of its children is not what the name as text says");
+    return found;
+}
+
+/// Debug: `documentWideParent` by the names' texts.
+fn documentWideParentByText(element: *runtime.Instance) bool {
     const data = element_data.of(element) orelse return true;
     const ns = data.namespaceSlice() orelse return false;
     if (!std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml")) return false;
@@ -2080,7 +2513,7 @@ fn subtreeIsDocumentWide(features: *const Features, root: *NodeBase) bool {
     var at: ?*NodeBase = root;
     while (at) |node| {
         if (node.node_type == NodeBase.ELEMENT_NODE) {
-            if (node.registeredInstance()) |element| if (documentWideElement(element)) |kind| if (insertionReachesDocument(features, element, kind)) return true;
+            if (node.registeredInstance()) |element| if (documentWideElement(node)) |kind| if (insertionReachesDocument(features, element, kind)) return true;
             if (node.firstChild()) |child| {
                 at = child;
                 continue;
@@ -2121,6 +2554,57 @@ const TextReaders = union(enum) {
 };
 
 fn textReaders(parent: *NodeBase) TextReaders {
+    const found = textReadersByName(parent);
+    if (audits and !std.meta.eql(found, textReadersByText(parent))) invariant.fail(@src(), "who reads the text under an element is not what the names of its ancestors as text say");
+    return found;
+}
+
+/// The `dir` attribute, by its number.
+const dir_name = attribute_names.comptimeLocalId("dir");
+
+fn textReadersByName(parent: *NodeBase) TextReaders {
+    if (parent.node_type != NodeBase.ELEMENT_NODE) return .none;
+    const elements = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(parent.registeredInstance() orelse return .document_wide)) orelse return textReadersByText(parent);
+    // Its light children are assigned to slots: a dir=auto slot reads
+    // the text of what is assigned to it. Changed among the children
+    // themselves, any such slot of its shadow tree may.
+    if (parent.is_shadow_host and hasAutoDirectionSlot(parent)) return .document_wide;
+    var found: TextReaders = .none;
+    var node = parent;
+    var direction_settled = false;
+    // Every element above a text that changes, and above a child that comes or goes: what nearly none of them is, is asked
+    // by one test, and a node says the next one.
+    while (true) {
+        const view = elements.viewOf(node);
+        const styling = view.name.styling;
+        if (styling.readsText()) {
+            if (styling.select) return .document_wide;
+            if (styling.textarea and node == parent) found = .{ .element = node };
+        }
+        const above = node.parent_node;
+        // A host's light child: its text is read by the slot it is assigned
+        // to when that slot's direction is auto.
+        if (above) |host| if (host.is_shadow_host) if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot()) |slot| if (autoDirection(slot)) return .document_wide;
+        if (!direction_settled) {
+            const dir = for (view.data.stored(), 0..) |entry, index| {
+                if (entry.name == dir_name) break index;
+            } else null;
+            if (dir) |index| {
+                direction_settled = true;
+                if (std.ascii.eqlIgnoreCase(view.attributeAt(index).?.value, "auto")) found = .{ .element = node };
+            } else if (styling.bdi) {
+                direction_settled = true;
+                found = .{ .element = node };
+            }
+        }
+        node = above orelse break;
+        if (node.node_type != NodeBase.ELEMENT_NODE) break;
+    }
+    return found;
+}
+
+/// Debug: `textReaders` by the names' texts.
+fn textReadersByText(parent: *NodeBase) TextReaders {
     var found: TextReaders = .none;
     var at: ?*NodeBase = parent;
     var direction_settled = false;
@@ -2257,10 +2741,10 @@ fn invalidatePositional(features: *Features, element: *NodeBase, relation: Relat
 /// Element::insertedIntoAncestor -> invalidateStyleForSubtree), so a CSS
 /// animation on it starts there. False when its ancestors cannot be marked.
 fn markInserted(node: *NodeBase) bool {
-    const element = node.registeredInstance() orelse return false;
+    if (node.registeredInstance() == null) return false;
     // A laid-out document's layout reads its style again: an element moved
     // keeps its boxes, which its new place may restyle (GitHub #547).
-    layout_source.changedNode(node, .style);
+    if (node.getNodeDocument()) |document| layoutHears(node, document);
     // An element never styled carries no mark and gets no style state here
     // ([ruling stylerecalc1-18]): a control's first ElementStyle is its first
     // style (its style-state-created hook, read by
@@ -2268,7 +2752,7 @@ fn markInserted(node: *NodeBase) bool {
     // state-less element it reaches under a marked ancestor as a whole
     // subtree (engine.collectMarked) - Blink's inserted node carries its own
     // NeedsStyleRecalc flag (Node::SetNeedsStyleRecalc), no ComputedStyle.
-    if (element_style.existingOf(element)) |state| {
+    if (styleOf(node)) |state| {
         if (state.cached) |*cached| {
             cached.keep_serial = false;
             cached.invalidated = true;
@@ -2283,8 +2767,8 @@ fn markInserted(node: *NodeBase) bool {
     var at = node;
     while (shadowIncludingParentElement(at)) |parent| {
         at = parent;
-        const parent_element = parent.registeredInstance() orelse return false;
-        const parent_state = element_style.existingOf(parent_element) orelse continue;
+        if (parent.registeredInstance() == null) return false;
+        const parent_state = styleOf(parent) orelse continue;
         if (parent_state.walk.descendants) break;
         parent_state.walk.descendants = true;
     }
@@ -2300,7 +2784,7 @@ fn markInserted(node: *NodeBase) bool {
 /// WebKit's ChildChangeInvalidation::invalidateForChangedElement keyed by
 /// makePseudoClassInvalidationKeys). A text or comment child reaches an
 /// argument only by position (:empty, :first-child and the rest).
-fn hasArgumentsReach(features: *const Features, node: *NodeBase) bool {
+fn hasArgumentsReach(features: *Features, node: *NodeBase) bool {
     if (features.has_universal or features.has_structural) return true;
     var at: ?*NodeBase = node;
     while (at) |n| {
@@ -2328,15 +2812,44 @@ fn hasArgumentsReach(features: *const Features, node: *NodeBase) bool {
 
 /// Whether a :has() argument names `node`'s type, id, a class of its or an
 /// attribute it has.
-fn elementHasArgumentNames(features: *const Features, node: *NodeBase) bool {
+fn elementHasArgumentNames(features: *Features, node: *NodeBase) bool {
     const element = node.registeredInstance() orelse return true;
     const data = element_data.of(element) orelse return true;
     if (features.has_tags.count() != 0) {
+        TextQuestions.count(data.scope);
         var buffer: [key_capacity]u8 = undefined;
         const name = data.localName();
         if (name.len > buffer.len) return true;
         if (features.has_tags.contains(std.ascii.lowerString(buffer[0..name.len], name))) return true;
     }
+    if (features.numbersIn(data.scope)) |numbers| if (attributesAreArguments(numbers, node, data)) |found| {
+        if (audits and found != attributesAreArgumentsByText(features, data)) invariant.fail(@src(), "whether a :has() argument names an attribute, a class or an ID of an element is not what their texts say");
+        return found;
+    };
+    TextQuestions.count(data.scope);
+    return attributesAreArgumentsByText(features, data);
+}
+
+/// Whether a :has() argument names an attribute, a class or the ID of the element whose attributes `data` has, by their
+/// numbers. Null when one of them has none.
+fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: element_data.View) ?bool {
+    const names = attribute_names.tableOf(data.scope);
+    for (data.data.stored()) |entry| {
+        const of: AttributeChange = .{ .node = node, .scope = data.scope, .name = entry.name, .record = attribute_names.record(names, entry.name), .old = .none, .new = entry.value };
+        if (!of.isStaticLocal() and (entry.name.isStatic() or of.record.namespace_uri != null)) continue;
+        if (numbers.isArgument(.attribute, of.nameNumber() orelse return null)) return true;
+        if (entry.name == AttributeChange.class_name) {
+            var alone: [1]ValueId = undefined;
+            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, @backingInt(class))) return true;
+        } else if (entry.name == AttributeChange.id_name and entry.value != .empty) {
+            if (!AttributeChange.hasNumbers(entry.value)) return null;
+            if (numbers.isArgument(.id, @backingInt(entry.value))) return true;
+        }
+    }
+    return false;
+}
+
+fn attributesAreArgumentsByText(features: *const Features, data: element_data.View) bool {
     var index: usize = 0;
     while (data.attributeAt(index)) |attribute| : (index += 1) {
         if (attribute.namespace_uri != null) continue;
@@ -2383,12 +2896,13 @@ fn walkHasAnchors(features: *Features, from: *NodeBase, before: ?*NodeBase) bool
         const host: ?*NodeBase = if (parent.node_type == NodeBase.ELEMENT_NODE) null else shadowHostOf(parent);
         if (parent.node_type != NodeBase.ELEMENT_NODE and host == null) return true;
         const holder = host orelse parent;
-        if (element_style.existingOf(holder.registeredInstance() orelse return false)) |holder_state| {
+        if (holder.registeredInstance() == null) return false;
+        if (styleOf(holder)) |holder_state| {
             if (scan) |first| if (holder_state.structure.sibling_has_anchors) {
                 var at: ?*NodeBase = first;
                 while (at) |sibling| : (at = elementSibling(sibling, false)) {
-                    const sibling_element = sibling.registeredInstance() orelse return false;
-                    const sibling_state = element_style.existingOf(sibling_element) orelse continue;
+                    if (sibling.registeredInstance() == null) return false;
+                    const sibling_state = styleOf(sibling) orelse continue;
                     if (!invalidateHasAnchor(features, sibling, sibling_state.structure)) return false;
                 }
             };
@@ -2462,16 +2976,17 @@ fn invalidateHasAnchor(features: *Features, anchor: *NodeBase, structure: elemen
 pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) void {
     // A change in a tree out of the document (a fragment, a removed
     // subtree, a template's contents in this document).
-    if (!parent.is_connected) return detachedChangeHandled(parent);
-    const styled = styledDocument(parent) orelse return;
+    const document = parent.getNodeDocument() orelse return;
+    if (!parent.is_connected) return detachedChangeHandled(document);
+    const styled = styledDocument(document) orelse return;
     // The serial this change's walk memos stand under, and a removed walked
     // root forgets them all before it can be freed (WalkMemo).
     styled.features.noteSerial(parent);
     if (!inserted) styled.features.noteRemoved(node);
-    if (childListInvalidation(styled.features, parent, node, previous, next, inserted)) handled(styled.engine);
+    if (childListInvalidation(styled.features, document, parent, node, previous, next, inserted)) handled(styled.engine);
 }
 
-fn childListInvalidation(features: *Features, parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) bool {
+fn childListInvalidation(features: *Features, document: *const NodeBase, parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) bool {
     // Document-wide, by what the change reaches (each a reason above):
     // a :has() whose argument can match above its anchor;
     if (features.has_opaque) return false;
@@ -2482,13 +2997,13 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, node: *NodeBase
     if (parent.node_type != NodeBase.ELEMENT_NODE and !shadow_root) return false;
     // a use element's instances match another tree's sheets: its
     // instance tree, whole (invalidateUseTree);
-    if (inUseShadowTree(parent)) return invalidateUseTree(parent);
-    const parent_element = parent.registeredInstance() orelse return false;
+    if (inUseShadowTreeOf(parent, document)) return invalidateUseTree(parent);
+    if (parent.registeredInstance() == null) return false;
     // a slot's children are its fallback content, shown or not by its
     // assignment; a select's, an optgroup's, an option's or a datalist's
     // are the options and the button whose states and inheritance
     // (engine.isSelectButton) follow their order;
-    if (!shadow_root and documentWideParent(parent_element)) return false;
+    if (!shadow_root and documentWideParent(parent)) return false;
     // the elements whose insertion or removal reaches a style outside the
     // selectors (`DocumentWide`);
     if (node.node_type == NodeBase.ELEMENT_NODE and subtreeIsDocumentWide(features, node)) return false;
@@ -2520,7 +3035,7 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, node: *NodeBase
         .backward = true,
         .direct_adjacent = true,
         .indirect_adjacent = true,
-    } else if (element_style.existingOf(parent_element)) |state| state.structure else .{};
+    } else if (styleOf(parent)) |state| state.structure else .{};
     // The :has() anchors the change may reach: when an argument reads
     // positions or any element, or names something in the inserted or
     // removed subtree (Blink's StyleEngine::
@@ -2611,22 +3126,27 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, node: *NodeBase
 /// its own path). Blink's CharacterData::DidModifyData ->
 /// ContainerNode::ChildrenChanged(kTextChanged).
 pub fn characterDataChanged(node: *NodeBase) void {
-    const parent = node.parent_node orelse return detachedChangeHandled(node);
+    const document = node.getNodeDocument() orelse return;
+    const engine = readEngine(document) orelse return;
+    const parent = node.parent_node orelse return handled(engine);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by
     // no auto direction above the root (a Document has no text child).
     if (!parent.is_connected or (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.CDATA_SECTION_NODE) or
-        parent.node_type != NodeBase.ELEMENT_NODE) return detachedChangeHandled(node);
-    const engine = readEngine(node) orelse return;
-    if (inUseShadowTree(parent)) {
+        parent.node_type != NodeBase.ELEMENT_NODE) return handled(engine);
+    if (inUseShadowTreeOf(parent, document)) {
         if (invalidateUseTree(parent)) handled(engine);
         return;
     }
     switch (textReaders(parent)) {
         .none => {},
-        .document_wide => return,
-        .element => |reader| if (!invalidate(reader, false)) return,
+        // A style changed by a text may bring a resource; no other element's does.
+        .document_wide => return usedResourcesStale(document),
+        .element => |reader| {
+            usedResourcesStale(document);
+            if (!invalidate(reader, false)) return;
+        },
     }
     handled(engine);
 }

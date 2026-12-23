@@ -60,7 +60,7 @@ fn childNodesCacheLetsAFreedListGo() !void {
     try testing.expectEqual(list, try interfaces.Node.get_childNodes(parent));
     try expectCount(2, base, "the owner of a childNodes list");
     const generation = runtime.SlabAllocator.generationOf(list);
-    engine.forgetTracedChild(parent, .{ .name = "SameObject:childNodes" });
+    engine.forgetTracedChild(parent, .{ .name = "childNodes", .same_object = true });
     try page.collect();
     try testing.expect(runtime.SlabAllocator.generationOf(list) != generation);
     try expectCount(1, base, "the owner, after its list was freed");

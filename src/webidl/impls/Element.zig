@@ -269,6 +269,13 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return Registry.get(instance);
 }
 
+/// A generic children changed step: the style resources that the document uses are looked for again where a child came or went
+/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and the
+/// style invalidation, which finds that one, says so itself (invalidation.characterDataChanged).
+fn resourcesFollowChildren(parent: *dom.NodeBase, change: dom.mutation.ChildrenChange) bool {
+    return change != .replaced_data and dom.style.engine.resource_loading.childrenChanged(parent, change);
+}
+
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
@@ -276,10 +283,12 @@ pub fn installHooks() void {
     // The insertion steps every element shares that read its attributes, each asked for by the
     // names it reads (lane ins653 D14 and D19, [ruling ins653-20]): style resources act on a
     // `style` or `background` attribute or an SVG presentation attribute
-    // (resource_loading.resource_names), autofocus on an `autofocus` attribute.
-    dom.node_steps.registerInsertion(.{ .run = &dom.style.engine.resource_loading.insertionSteps, .filter = .{ .elements = true, .connected = true, .named = dom.style.engine.resource_loading.resource_names }, .phase = .before_kind });
+    // (resource_loading.resource_names), autofocus on an `autofocus` attribute. The first notes
+    // that the document may use a resource and asks for a frame: nobody is told.
+    dom.node_steps.registerInsertion(.{ .run = &dom.style.engine.resource_loading.insertionSteps, .filter = .{ .elements = true, .connected = true, .named = dom.style.engine.resource_loading.resource_names }, .phase = .before_kind, .tells_nobody = true });
     dom.node_steps.registerInsertion(.{ .run = &autofocusInsertionSteps, .filter = .{ .elements = true, .connected = true, .named = .of(&.{"autofocus"}) }, .phase = .before_kind });
-    dom.node_steps.registerChildrenChanged(.{ .run = &dom.style.engine.resource_loading.childrenChanged, .filter = .{ .connected = true, .style_resources_seen = true }, .phase = .before_kind });
+    // It marks the selection of the used resources stale and asks for a frame: nobody is told.
+    dom.node_steps.registerChildrenChanged(.{ .run = &resourcesFollowChildren, .filter = .{ .connected = true, .style_resources_seen = true }, .phase = .before_kind, .tells_nobody = true, .reads_data = false });
     // A moved style sheet owner takes its new place in the sheets' tree order.
     dom.node_steps.registerMoving(.{ .run = &dom.style.engine.movingSteps, .phase = .before_kind });
     // Its states left at its Browser's end (Browser.deinit).
@@ -292,6 +301,7 @@ pub fn installHooks() void {
         .append = &appendAttributeHook,
         .change = &changeAttributeHook,
         .set = &setAttributeHook,
+        .set_directly = &setDirectly,
         .remove = &removeAttributeHook,
         .node_at = &attrNodeAtHook,
         .existing_node_at = &existingAttrNodeAtHook,
@@ -565,12 +575,13 @@ fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_ch
 /// (setScannedIn): an element just made, whose list was given to it whole.
 fn runNewAttributeSteps(element: *runtime.Instance, internal: *InternalState, copies: *dom.attribute_change_steps.Copies, comptime by_cloning: bool) void {
     const scope = runtime.BrowserScope.ofInstance(element);
-    const type_steps = if (dom.node_steps.ofInstance(element)) |steps| steps.attribute_changed != null else false;
+    const type_steps = if (dom.node_steps.ofInstance(element)) |steps| steps.attribute_changed else null;
     const tables = AttributeTables.of(scope);
     var index: usize = 0;
     while (internal.data.storedAt(index)) |entry| : (index += 1) {
-        if (!type_steps and !dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry)) continue;
         const record = tables.name(entry.name);
+        const own = if (type_steps) |*steps| steps.takes(.of(entry.name, record)) else false;
+        if (!own and !dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry)) continue;
         // Held: a step can change the list (handleSetAttributes).
         ElementData.retainEntry(scope, entry);
         defer ElementData.releaseEntry(scope, entry);
@@ -779,34 +790,201 @@ pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8
 
 /// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
 /// others: call_getAttribute's.
-pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
+pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?[]const u8 {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
-    const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
     return attributes.valueAt(index).?;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
-pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
+pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!bool {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes) != null;
+    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes()) != null;
 }
 
-/// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that
-/// is there is the generic call's to remove.
-pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!void {
-    if (try direct_hasAttribute(element, qualifiedName)) return error.AskGeneric;
+// ----------------------------------------------------------------------------
+// Direct writers (lane ins653, GitHub #653): the change of one attribute from
+// script, where nothing is told of it. The attribute list, the ID's place in
+// its tree scope's map, the document's version with what is kept against it,
+// and the style invalidation follow, through the functions the generic call
+// has ("handle attribute changes", `attributeChanges`); no script hears of
+// them, so there is none to run, nothing to free that script has, and nothing
+// for the binding to set up or put away.
+// ----------------------------------------------------------------------------
+
+const id_attribute = dom.attribute_names.comptimeLocalId("id");
+
+/// Whether a change of the attribute `name`, in no namespace, of `element` tells nobody but its tree: every question a
+/// direct writer asks of the element, its document and the name, and all of them before it writes. A no is
+/// error.AskGeneric, and the generic call begins at its first step.
+///
+/// The arguments' own questions are their callers': a String at all, of a length the binding keeps (the engine's
+/// adapter), a name that is an attribute's and has nothing to lowercase (`direct_setAttribute`).
+inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data.View, document: *const dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName) bool {
+    const seen = document.documentBitsConst();
+    // "Handle attribute changes" step 1, the mutation record: an observer wants it.
+    if (seen.mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(@constCast(element), .attributes, record.local_name, null)) return false;
+    // Step 2, attributeChangedCallback.
+    if (element.element.customElementState() == .custom) return false;
+    // Step 3, the attribute change steps of the name: Element's own but the ID map's, a form owner that is kept, those
+    // installed for every element of a namespace. (heading_offsets' fact of the document with them.)
+    if (dom.attribute_change_steps.mayTell(name, seen)) return false;
+    // ... and of the element's type.
+    if (dom.node_steps.ofInstance(element.instance())) |steps| if (steps.attribute_changed) |*own| if (own.takes(.inNoNamespace(name))) return false;
+    // The document's named properties, which the engine keeps: an ID or a name of one of five kinds of element.
+    if (name == id_attribute and dom.tree_ordered_map.mayNameDocument(attributes)) return false;
+    // An Attr node script was handed: it is told when its attribute goes.
+    return element.rare.block == null or rare_data.get(element.rare, .attr_nodes) == null;
 }
+
+pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return setDirectly(element, id_attribute, value);
+}
+
+pub fn direct_set_className(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return setDirectly(element, comptime dom.attribute_names.comptimeLocalId("class"), value);
+}
+
+/// DOM "set an attribute value" of the static name `name` in no namespace, for a direct writer: also
+/// `dom.element_attributes.setDirectly`.
+fn setDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: *dom.CallText) error{AskGeneric}!void {
+    const attributes = dom.element_data.ofElement(element);
+    return writeDirectly(element, attributes, attributes.indexOfStatic(name), name, dom.attribute_names.staticRecord(name), value);
+}
+
+/// DOM 4.9 setAttribute(qualifiedName, value).
+pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void {
+    // Step 1 throws for a name that is none, and step 2 lowercases one for some elements.
+    if (!qualifiedName.isPlainAttributeName()) return error.AskGeneric;
+    const attributes = dom.element_data.ofElement(element);
+    const text = qualifiedName.bytes();
+    // Step 3, "get trusted type compliant attribute value", returns the value as it is for a name Trusted Types has no
+    // data for, on every page; each name it has data for is one `tellsNobody` says no to
+    // (tests/dom/ins653_direct_writers_test.zig holds the two together).
+    //
+    // Steps 4 and 5: "the first attribute in this's attribute list whose qualified name is qualifiedName".
+    const index = attributes.indexOfQualifiedName(text);
+    const name = if (index) |at|
+        attributes.data.storedAt(at).?.name
+    else
+        // Steps 6 and 7: a new one, with the name as its local name, counted for the list that takes it.
+        dom.attribute_names.intern(attributes.scope, null, null, text) catch return error.AskGeneric;
+    const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
+    // One in a namespace has other steps, and may have this name before the one in none.
+    if (record.namespace_uri != null) return error.AskGeneric;
+    writeDirectly(element, attributes, index, name, record, value) catch |err| {
+        if (index == null) dom.attribute_names.release(attributes.scope, name);
+        return err;
+    };
+}
+
+/// DOM "change an attribute", the one at `index` of `element`'s list, or for null "append an attribute": `name`, in no
+/// namespace, whose record is `record` and whose value is `value`'s text. The list takes a reference on `name` that the
+/// caller has.
+inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
+    const document = element.documentBase() orelse return error.AskGeneric;
+    if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
+    const scope = attributes.scope;
+    const data: *ElementData = @constCast(attributes.data);
+    // Every byte the write needs, before its first store: the value's record, then the list's room - each of the two
+    // list writes below allocates before it changes anything.
+    const new_value = dom.attribute_values.internText(scope, value) catch return error.AskGeneric;
+    if (index) |at| {
+        const old_value = data.setValueAt(scope, at, new_value) catch {
+            dom.attribute_values.release(scope, new_value);
+            return error.AskGeneric;
+        };
+        changedDirectly(element, data, scope, document, name, record, old_value, new_value);
+        // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
+        dom.attribute_values.release(scope, old_value);
+        return;
+    }
+    data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch {
+        dom.attribute_values.release(scope, new_value);
+        return error.AskGeneric;
+    };
+    changedDirectly(element, data, scope, document, name, record, no_value, new_value);
+}
+
+/// DOM 4.9 removeAttribute(qualifiedName).
+pub fn direct_removeAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!void {
+    if (!qualifiedName.isLowercase()) return error.AskGeneric;
+    const attributes = dom.element_data.ofElement(element);
+    // "If attr is non-null, then remove attr."
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return;
+    const name = attributes.data.storedAt(index).?.name;
+    const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
+    if (record.namespace_uri != null) return error.AskGeneric;
+    const document = element.documentBase() orelse return error.AskGeneric;
+    if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
+    const scope = attributes.scope;
+    const data: *ElementData = @constCast(attributes.data);
+    // A shared list is copied first, or nothing is removed.
+    const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
+    changedDirectly(element, data, scope, document, name, record, entry.value, no_value);
+    ElementData.releaseEntry(scope, entry);
+}
+
+/// "Handle attribute changes" for the change of `name`, whose record is `record`, a direct writer has just made in `data`,
+/// `element`'s: `no_value` for a value that is null.
+inline fn changedDirectly(
+    element: *dom.NodeBase,
+    data: *ElementData,
+    scope: *runtime.BrowserScope,
+    document: *dom.NodeBase,
+    name: dom.element_data.NameId,
+    record: *const dom.attribute_names.QualifiedName,
+    old_value: dom.attribute_values.ValueId,
+    new_value: dom.attribute_values.ValueId,
+) void {
+    const instance = element.instance();
+    const internal: *InternalState = @alignCast(@fieldParentPtr("data", data));
+    const before: Told = .now(instance, internal);
+    attributeChanges(.nobody, instance, internal, element, document, name, record, Numbered{ .values = dom.attribute_values.tableOf(scope), .old = old_value, .new = new_value });
+    before.expectNow(instance, internal);
+}
+
+/// Debug: what a change that tells nobody leaves as it was: the agent's queue of trees to tear down, its mutation
+/// observers to notify, and the element's custom element reactions.
+const Told = if (@import("builtin").mode == .debug) struct {
+    queued: usize,
+    observers_idle: bool,
+    enqueued: bool,
+
+    fn now(instance: *runtime.Instance, internal: *InternalState) Told {
+        const queue = dom.refcount_teardown.queueOf(instance);
+        const observers = dom.mutation_observer_algorithms.agentOf(instance.ctx);
+        return .{
+            .queued = if (queue) |trees| trees.queued_total else 0,
+            .observers_idle = if (observers) |agent| agent.isIdle() else true,
+            .enqueued = internal.bits().custom_element_ever_enqueued,
+        };
+    }
+
+    fn expectNow(self: Told, instance: *runtime.Instance, internal: *InternalState) void {
+        invariant.assert(std.meta.eql(self, now(instance, internal)), @src());
+    }
+} else struct {
+    inline fn now(_: *runtime.Instance, _: *InternalState) Told {
+        return .{};
+    }
+    inline fn expectNow(_: Told, _: *runtime.Instance, _: *InternalState) void {}
+};
 
 // Matching runs no script and makes no object: it reads the tree, and may keep a parse or an index with the document. A text
 // that is no selector is the generic call's to throw for.
 
-pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
-    return dom.selector_matching.matchesText(element, selectors) catch error.AskGeneric;
+pub fn direct_matches(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!bool {
+    const answer = dom.selector_matching.matchesText(element, selectors);
+    if (answer == .ask) return error.AskGeneric;
+    return answer == .yes;
 }
 
-pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
-    return dom.selector_matching.closestText(element, selectors) catch error.AskGeneric;
+pub fn direct_closest(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    const found = dom.selector_matching.closestText(element, selectors);
+    if (found == .ask) return error.AskGeneric;
+    return found.node();
 }
 
 /// Getter for classList
@@ -1175,7 +1353,7 @@ fn lookupName(instance: *runtime.Instance, internal: *const InternalState, name:
 }
 
 /// DOM "handle attribute changes" for the attribute whose name is `id` and
-/// whose name record is `name`, with this element, oldValue - its id
+/// whose name record is `name`, with this element, oldValue - its number
 /// `old_id` too, null with it - and newValue.
 ///
 /// Every attribute the parser, a clone or script gives an element comes
@@ -1194,37 +1372,126 @@ fn handleAttributeChanges(
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
-    const namespace = name.namespace_uri;
-    const local_name = name.local_name;
-    const key = dom.attribute_change_steps.Key.of(id, name);
-    const own = key.own();
-    var audit = dom.attribute_change_steps.Audit.begin(internal.data.name, namespace, local_name);
-    defer audit.end();
     const node = internal.node();
     // Null for a document freed under its element.
     const document = node.getNodeDocument();
+    attributeChanges(.whoever, instance, internal, node, document, id, name, Given{ .old = old_id orelse no_value, .old_bytes = old_value, .new_bytes = new_value });
+}
+
+/// Whom "handle attribute changes" has to tell.
+const Hearers = enum {
+    /// Whoever there is: every step asks.
+    whoever,
+    /// Nobody, as `tellsNobody` answered: the steps it asked about are left out, and each that is
+    /// left does its work on the element's tree and its document's books alone.
+    nobody,
+};
+
+/// The number of a value that is null, in one word (dom.attribute_values).
+const no_value = dom.attribute_values.ValueId.none;
+
+/// oldValue and newValue as `handleAttributeChanges` is given them: held, their bytes at hand. `old` is oldValue's
+/// number, or `no_value`.
+const Given = struct {
+    old: dom.attribute_values.ValueId,
+    old_bytes: ?[]const u8,
+    new_bytes: ?[]const u8,
+
+    /// newValue's number: its record is held while the steps run, by the element's list or by `Hold`.
+    fn newId(self: Given, instance: *runtime.Instance) dom.attribute_values.ValueId {
+        const text = self.new_bytes orelse return no_value;
+        if (text.len == 0) return .empty;
+        const found = if (dom.attribute_values.tableOf(runtime.BrowserScope.ofInstance(instance))) |values| values.find(text) else null;
+        return found orelse invariant.fail(@src(), "a changed attribute's new value has no record, though the element's list or the change's own hold names it");
+    }
+    inline fn oldValue(self: Given) ?[]const u8 {
+        return self.old_bytes;
+    }
+    pub inline fn newValue(self: Given) ?[]const u8 {
+        return self.new_bytes;
+    }
+};
+
+/// ... and as a direct writer has them: numbers, whose bytes only a document with styles asks for.
+const Numbered = struct {
+    values: ?*const dom.attribute_values.Table,
+    old: dom.attribute_values.ValueId,
+    new: dom.attribute_values.ValueId,
+
+    inline fn newId(self: Numbered, _: *runtime.Instance) dom.attribute_values.ValueId {
+        return self.new;
+    }
+    inline fn oldValue(self: Numbered) ?[]const u8 {
+        return if (self.old == no_value) null else dom.attribute_values.bytesIn(self.values, self.old);
+    }
+    pub inline fn newValue(self: Numbered) ?[]const u8 {
+        return if (self.new == no_value) null else dom.attribute_values.bytesIn(self.values, self.new);
+    }
+};
+
+/// `handleAttributeChanges`, given the element's node and its node document. A step written here
+/// runs for a direct writer's change too, unless it asks whom it is for: then `tellsNobody` has to
+/// have asked first, and a Debug build holds the change to that (`Audit`: every step the search by
+/// strings finds for the name must have been accounted for).
+inline fn attributeChanges(
+    comptime hearers: Hearers,
+    instance: *runtime.Instance,
+    internal: *InternalState,
+    node: *dom.NodeBase,
+    document: ?*dom.NodeBase,
+    id: dom.element_data.NameId,
+    name: *const dom.attribute_names.QualifiedName,
+    change: anytype,
+) void {
+    const namespace = name.namespace_uri;
+    const local_name = name.local_name;
+    const key: dom.attribute_change_steps.Key = if (hearers == .nobody) .inNoNamespace(id) else .of(id, name);
+    const own = key.own();
+    var audit = dom.attribute_change_steps.Audit.begin(internal.data.name, namespace, local_name);
+    defer audit.end();
+    // Where the parent's `children` collection found a name is no answer any
+    // more (NodeBase.ChildFacts.names_known).
+    if (own.id or own.name) if (node.parent_node) |parent| {
+        parent.child_facts.names_known = false;
+    };
     // Without a document nothing is known: each step asks for itself.
     const seen: ?dom.NodeBase.DocumentBits = if (document) |d| d.documentBits().* else null;
 
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document);
-    // Used style resources are reconsidered at the next rendering turn.
-    // Names are filtered before values; no style resolution occurs here.
-    if (own.background) {
+    dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
+    // Used style resources are reconsidered at the next rendering turn, in a
+    // document that has any or by a name that can bring one. Names are
+    // filtered before values; no style resolution occurs here.
+    if (hearers == .whoever and own.background) {
         audit.ran(.background, null);
         dom.style.engine.resource_loading.backgroundChanged(instance);
     }
     if (own.resource) audit.ran(.resource, null);
-    if (node.is_connected) if (document) |d| dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, new_value, own.resource);
+    // The value is read for a name that can bring one alone.
+    if (node.is_connected and (own.resource or if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
+        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else dom.style.invalidation.usedResourcesStale(d);
+    };
     // The style invalidation (dom.style invalidation.zig): a class, id,
     // style, data-* or aria-* change invalidates the styles it reaches and
     // leaves the rest cached; any other keeps the tree version's move, which
     // makes every style of the document stale. A document whose styles were
     // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(instance, local_name, old_value, new_value, namespace);
+    if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
 
+    if (hearers == .nobody) {
+        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, a use
+        // element's shadow tree that shows the element (SVG 2 5.5.1), which a task builds again, and CDP's DOM agents,
+        // one of which is enabled for as long as an agent drives a page.
+        if (own.id) idChanged(node, internal, instance, change.old, &audit);
+        if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
+        if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, change.oldValue(), change.newValue());
+        if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, own, internal.data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
+        return;
+    }
+    const old_value = change.oldValue();
+    const new_value = change.newValue();
     // Step 1: "Queue a mutation record of "attributes" for element with
     // attribute's local name, attribute's namespace, oldValue, « », « »,
     // null, and null." The record counts what it keeps. A failure to queue
@@ -1232,7 +1499,7 @@ fn handleAttributeChanges(
     // changed, and its caches must follow. A document none of whose nodes
     // was ever observed queues none (mutation_observer_algorithms.
     // observersPossible).
-    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(node, id, name, old_id) catch |err| {
+    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(node, id, name, if (change.old == no_value) null else change.old) catch |err| {
         std.log.scoped(.element).warn("attributes mutation record not queued: {}", .{err});
     };
 
@@ -1248,7 +1515,7 @@ fn handleAttributeChanges(
     // type's own come last of these and can run script (an image fires load
     // or error at once), so nothing read above is used below: the element
     // may be in another document, or in none.
-    attributeChangeSteps(instance, internal, node, key, own, local_name, old_value, new_value, namespace, &audit);
+    attributeChangeSteps(instance, internal, node, document, key, own, local_name, change.old, old_value, new_value, namespace, &audit);
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
     // one bit of the document when it never had a use tree.
@@ -1271,16 +1538,19 @@ fn handleAttributeChanges(
         }
     }
 
-    // CDP's DOM agents (dom.inspector_probes; one load while none is
-    // enabled): Blink's probe::DidModifyDOMAttr / DidRemoveDOMAttr after
-    // Element::AttributeChanged, and for a styled element's style attribute
-    // its DidInvalidateStyleAttr (StyleAttributeChanged). The namespace
-    // prefix is only theirs: the qualified name Blink reports.
-    if (dom.inspector_probes.active()) {
-        const styled = isStyledNamespace(internal.data.name.namespace);
-        const cssom_update = styled and own.style and dom.style.inline_style.updatingStyleAttribute(instance);
-        dom.inspector_probes.attributeChanged(instance, namespace, name.prefix, local_name, old_value, new_value, styled, cssom_update);
-    }
+    if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, old_value, new_value);
+}
+
+/// CDP's DOM agents (dom.inspector_probes; one load while none is enabled) hear
+/// of the change of the attribute `name`, whose steps ran: Blink's
+/// probe::DidModifyDOMAttr / DidRemoveDOMAttr after Element::AttributeChanged,
+/// and for a styled element's style attribute its DidInvalidateStyleAttr
+/// (StyleAttributeChanged). The namespace prefix is only theirs: the qualified
+/// name Blink reports.
+noinline fn tellAgents(instance: *runtime.Instance, internal: *const InternalState, own: dom.attribute_change_steps.OwnSteps, name: *const dom.attribute_names.QualifiedName, old_value: ?[]const u8, new_value: ?[]const u8) void {
+    const styled = isStyledNamespace(internal.data.name.namespace);
+    const cssom_update = styled and own.style and dom.style.inline_style.updatingStyleAttribute(instance);
+    dom.inspector_probes.attributeChanged(instance, name.namespace_uri, name.prefix, name.local_name, old_value, new_value, styled, cssom_update);
 }
 
 /// Blink's IsStyledElement: an HTML, SVG or MathML element - the elements
@@ -1305,15 +1575,17 @@ inline fn attributeChangeSteps(
     instance: *runtime.Instance,
     internal: *InternalState,
     node: *dom.NodeBase,
+    document: ?*dom.NodeBase,
     key: dom.attribute_change_steps.Key,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     namespace: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
 ) void {
-    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_value, value, audit);
+    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_id, old_value, value, audit);
 
     // The steps installed for the attribute, for every element of a
     // namespace: nonce, popover, an SVG href. One that takes the attribute
@@ -1323,7 +1595,10 @@ inline fn attributeChangeSteps(
     // SVGURIReference::isKnownAttribute; Gecko SVGImageElement::AfterSetAttr
     // takes kNameSpaceID_None or kNameSpaceID_XLink).
     const own_name = internal.data.name;
-    dom.attribute_change_steps.runForAttribute(instance, own_name.namespace, own_name.namespace_uri, key, local_name, old_value, value, namespace, audit);
+    // No step before these ran script: `document` is the element's still, and its facts are read
+    // again, since one of them may have given it one.
+    const seen: ?dom.NodeBase.DocumentBits = if (document) |d| d.documentBits().* else null;
+    dom.attribute_change_steps.runForAttribute(instance, own_name.namespace, own_name.namespace_uri, seen, key, local_name, old_value, value, namespace, audit);
 
     // The steps the element's own type declares (an iframe's src and srcdoc:
     // dom.node_steps), found through its vtable - so a foreign element named
@@ -1332,10 +1607,41 @@ inline fn attributeChangeSteps(
     // namespace and say which (an animation element's and feImage's
     // xlink:href).
     const type_steps = dom.node_steps.ofInstance(instance) orelse return;
-    const run = type_steps.attribute_changed orelse return;
+    const steps = if (type_steps.attribute_changed) |*steps| steps else return;
     if (namespace != null and own_name.namespace != .svg) return;
-    audit.ran(.element_type, run);
-    run(instance, local_name, old_value, value, namespace);
+    audit.ran(.element_type, @ptrCast(steps.run));
+    // For the attributes it names, and no other (TypeSteps).
+    if (steps.takes(key)) steps.run(instance, key, local_name, old_value, value, namespace);
+}
+
+/// The change steps of the element's ID.
+///
+/// DOM §4.9: "If localName is id, namespace is null, and value is null or
+/// the empty string, then unset element's ID. Otherwise, if localName is
+/// id, namespace is null, then set element's ID to value." The ID and the
+/// classes are READ from the list through the two indices its header
+/// keeps (lane nd2 N3: ElementData.idValue / classValue), which the
+/// list's own append and remove re-derive - so they already say the new
+/// value here, and nothing is left to set. Blink's ElementData keeps
+/// `id_for_style_resolution_` and `class_names_` beside its attributes,
+/// updated by Element::AttributeChanged.
+inline fn idChanged(node: *dom.NodeBase, internal: *InternalState, instance: *runtime.Instance, old_id: dom.attribute_values.ValueId, audit: *dom.attribute_change_steps.Audit) void {
+    audit.ran(.id, null);
+    // domindex1: the element's tree scope's maps follow its ID - out
+    // under the old one, in under the new one (Blink Element::UpdateId,
+    // WebKit Element::updateId). The old ID is the attribute's old value
+    // (the list already reads the new one). An unchanged value changes
+    // nothing: `nameChanged` sees one number twice.
+    //
+    // From the list write to here - the refcount, resource-loading and
+    // style steps, the mutation record, the custom element reaction and
+    // the element references above - `idValue()` already reads the new
+    // ID while the tree scope's maps still hold the element under the
+    // old one. None of those steps reads the maps (appendix-nd2.md F8);
+    // a step added there that asks getElementById must be given the old
+    // ID, or it finds nothing where the maps expect the element and
+    // degrades them.
+    dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = if (old_id == no_value) .empty else old_id });
 }
 
 /// The steps of this file for a changed attribute in no namespace.
@@ -1345,6 +1651,7 @@ noinline fn ownAttributeChangeSteps(
     node: *dom.NodeBase,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
@@ -1354,39 +1661,15 @@ noinline fn ownAttributeChangeSteps(
         if (rare_data.get(internal.rareHolder().*, .references)) |refs| refs.attributeChanged(runtime.allocatorOf(instance), local_name);
     }
 
-    // DOM §4.9: "If localName is id, namespace is null, and value is null or
-    // the empty string, then unset element's ID. Otherwise, if localName is
-    // id, namespace is null, then set element's ID to value." The ID and the
-    // classes are READ from the list through the two indices its header
-    // keeps (lane nd2 N3: ElementData.idValue / classValue), which the
-    // list's own append and remove re-derive - so they already say the new
-    // value here, and nothing is left to set. Blink's ElementData keeps
-    // `id_for_style_resolution_` and `class_names_` beside its attributes,
-    // updated by Element::AttributeChanged.
     if (own.id) {
-        audit.ran(.id, null);
-        // domindex1: the element's tree scope's maps follow its ID - out
-        // under the old one, in under the new one (Blink Element::UpdateId,
-        // WebKit Element::updateId). The old ID is the attribute's old value
-        // (the list already reads the new one). An unchanged value changes
-        // nothing (and keeps a known order).
-        //
-        // From the list write to here - the refcount, resource-loading and
-        // style steps, the mutation record, the custom element reaction and
-        // the element references above - `idValue()` already reads the new
-        // ID while the tree scope's maps still hold the element under the
-        // old one. None of those steps reads the maps (appendix-nd2.md F8);
-        // a step added there that asks getElementById must be given the old
-        // ID, or it finds nothing where the maps expect the element and
-        // degrades them.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
+        idChanged(node, internal, instance, old_id, audit);
     } else if (own.name) {
         audit.ran(.name, null);
         // domindex1: and its name attribute, which names embed, form,
         // iframe, img and object elements (Blink Element::UpdateName, WebKit
         // Element::updateName) - an img's ID too, while the name is
         // non-empty.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = if (old_id == no_value) .empty else old_id });
     } else if (own.slot) {
         audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
@@ -1405,14 +1688,6 @@ noinline fn ownAttributeChangeSteps(
         audit.ran(.style, null);
         styleAttributeChangeSteps(instance, internal, value);
     }
-}
-
-/// Whether an attribute change left its value as it was (both absent, or
-/// equal strings).
-fn sameAttributeValue(old_value: ?[]const u8, value: ?[]const u8) bool {
-    const old = old_value orelse return value == null;
-    const new = value orelse return false;
-    return std.mem.eql(u8, old, new);
 }
 
 /// DOM "change an attribute" - the one at `index` - to `value`.
@@ -2555,6 +2830,19 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
     // The same collection for the same argument while it lives and this
     // element's node document's type is unchanged (collectionFor).
     return dom.live_collections.collectionFor(instance, .{ .qualified_name = qualifiedName.asSlice() });
+}
+
+/// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
+/// while it lives. A new one is call_getElementsByTagName's to make.
+pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
+    return kept;
+}
+
+/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
+    return kept;
 }
 
 /// Operation: closest

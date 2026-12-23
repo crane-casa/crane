@@ -394,6 +394,10 @@ pub const IsolateTemplates = struct {
     /// The short Strings the agent passes to DOM members and is given back
     /// (string_caches.zig): made at the first.
     strings: ?*@import("string_caches.zig").StringCaches = null,
+    /// Where the isolate keeps the last call's context, realm and global
+    /// (context_manager.callRealm, currentGlobal): the bridge's own record of
+    /// the isolate, which outlives this storage. Null before the first asks.
+    last_call: ?*v8.LastCall = null,
     /// The names a collection's enumerator listed behind its indices, while
     /// V8 goes over them (listed_names.zig).
     listed_names: @import("listed_names.zig").ListedNames = .{},

@@ -178,6 +178,11 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.node-type-kinds-used` | `el.nodeType` over elements of eight kinds in turn, which is what a walk of a page's tree gives a read: each kind is a shape of object of its own to the engine, and it compiles a read for a few shapes only. In a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, a form has a property of a script's own and a control elsewhere names it (GitHub #621; workloads/used-page-kinds.html) | |
+| `dom.first-child-kinds-used` | `el.firstChild`, over the same elements | |
+| `dom.get-attribute-kinds-used` | `el.getAttribute('role')`, over the same elements | |
+| `dom.walk-kinds-used` | a walk of a part of that page by `firstChild`, `nextSibling` and `parentNode`, eighteen kinds of elements and their texts, reading an element's name and two attributes and a text's length; one op is one node | |
+| `dom.form-named-used` | a form's controls by their names, while an attribute elsewhere in that page changes once in sixteen reads | |
 | `dom.document-read` | `document` alone: a Window attribute of the global object (GitHub #556; workloads/document-reads.html) | |
 | `dom.document-body` | `d.body` with `d = document` hoisted: a Document attribute read through Document's named-property handling (GitHub #559) | |
 | `dom.document-get-element-by-id` | `document.getElementById(id)`, 16 ids in turn: the global read, the method's lookup and the call (GitHub #551) | |
@@ -191,6 +196,10 @@ has to end right before the samples.)
 | `dom.insert-remove` | `removeChild` + `insertBefore` in a 100-item list | |
 | `dom.text-content` | reading a subtree's `textContent` and replacing a child's | |
 | `dom.clone-node` | `cloneNode(true)` of a 1,000-node tree | |
+| `dom.insert-remove-used` | `dom.insert-remove` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, a style sheet has a `url()`, an observer watches another subtree, a `<use>` draws an icon (`workloads/used-page.html`, GitHub #653). A document keeps each of these facts for good and none is about the nodes that change, so the row's bar is the clean row's | |
+| `dom.text-content-used` | `dom.text-content` in that page | |
+| `dom.setter-loop-used` | `el.id = ...` in that page, of an element in the document | |
+| `dom.set-get-attribute-used` | `setAttribute` then `getAttribute` in that page, of an element in the document | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |

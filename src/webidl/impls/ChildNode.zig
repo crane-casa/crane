@@ -12,7 +12,8 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const mixins = @import("mixins");
-const mutation = @import("dom").mutation;
+const dom = @import("dom");
+const mutation = dom.mutation;
 
 pub const State = interfaces.ChildNode.State;
 
@@ -128,6 +129,12 @@ pub fn call_remove(instance: *runtime.Instance) anyerror!void {
 
     // Step 2: "Remove this."
     try mutation.removeNode(instance);
+}
+
+/// `call_remove` of a node with no child, where nobody is told (dom.mutation removeDirectly, which
+/// asks). A direct member: src/webidl/codegen/direct_members.zig.
+pub fn direct_remove(node: *dom.NodeBase) error{AskGeneric}!void {
+    try mutation.removeDirectly(node, node.parent_node orelse return);
 }
 
 // =============================================================================

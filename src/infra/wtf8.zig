@@ -104,6 +104,45 @@ pub fn positionOfCodeUnit(bytes: []const u8, unit: usize) Position {
     return .{ .byte = bytes.len };
 }
 
+/// The order of two strings by their code units: Infra's "code unit less than" (4.6), as ECMAScript's `<` compares two
+/// Strings.
+///
+/// Their bytes are in that order but for one case. They sort as the code points do, and so do the code units, except that
+/// a code point above U+FFFF is two of them, D800 to DBFF and DC00 to DFFF: it comes before U+E000 to U+FFFF, and among the
+/// surrogates that are alone.
+pub fn order(a: []const u8, b: []const u8) std.math.Order {
+    const at = sharedStart(a, b);
+    if (at == a.len or at == b.len) return std.math.order(a.len, b.len);
+    const x = a[at];
+    const y = b[at];
+    // Within a sequence the two have one lead byte, and one length.
+    if (x < 0xED or y < 0xED or (x >= 0xF0) == (y >= 0xF0)) return std.math.order(x, y);
+    return if (x >= 0xF0) orderPairToUnit(a[at..], b[at..]) else orderPairToUnit(b[at..], a[at..]).invert();
+}
+
+/// How many bytes `a` and `b` start with alike.
+inline fn sharedStart(a: []const u8, b: []const u8) usize {
+    const shorter = @min(a.len, b.len);
+    var at: usize = 0;
+    while (at + lanes <= shorter) : (at += lanes) {
+        if (!@reduce(.And, @as(Block, a[at..][0..lanes].*) == @as(Block, b[at..][0..lanes].*))) break;
+    }
+    while (at < shorter and a[at] == b[at]) at += 1;
+    return at;
+}
+
+/// The order of a string that starts with a pair's four-byte sequence and of one that starts with the three-byte sequence
+/// of one code unit, U+D000 or above. By the lead byte where either is cut short, or is no such sequence (ill-formed input).
+noinline fn orderPairToUnit(pair: []const u8, unit: []const u8) std.math.Order {
+    if (unit[0] != 0xED) return .lt;
+    if (pair.len < 4 or unit.len < 3 or unit[1] < 0xA0) return .gt;
+    const high = decodeSurrogate(&pairHalves(pair).high);
+    const alone = decodeSurrogate(unit[0..3]);
+    if (high != alone) return std.math.order(high, alone);
+    // The pair's low surrogate, DC00 to DFFF, against what follows a high one that is alone: no low one, or the two were a pair.
+    return if (unit.len > 3 and (unit[3] == 0xEE or unit[3] == 0xEF)) .lt else .gt;
+}
+
 /// The three-byte encoding of a surrogate code unit.
 fn encodeSurrogate(unit: u16) [3]u8 {
     return .{

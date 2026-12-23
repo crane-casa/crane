@@ -7,6 +7,7 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
+const dom = @import("dom");
 const HTMLFormControlsCollection = interfaces.HTMLFormControlsCollection;
 
 pub const State = HTMLFormControlsCollection.State;
@@ -56,6 +57,13 @@ pub fn call_namedItem(instance: *runtime.Instance, name: runtime.DOMString) anye
         return .{ .radio_node_list = list };
     }
     return if (first) |element| .{ .element = element } else null;
+}
+
+/// `namedItem(name)` and `controls[name]`, a direct member (src/webidl/codegen/direct_members.zig; lane bind621, GitHub #621):
+/// the one control with the name. HTMLCollection keeps where it was found, and asks for the generic callback when more than
+/// one has it: the RadioNodeList of step 4 is made there.
+pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    return interfaces.HTMLCollection.direct_namedItem(&state.base, name);
 }
 
 /// Get supported property names for named property enumeration

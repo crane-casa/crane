@@ -471,7 +471,12 @@ fn wantsRecord(
 pub fn hasInterestedObservers(target: *NodeBase, mutation_type: MutationType, name: ?[]const u8, namespace: ?[]const u8) bool {
     // No observer was ever registered on a node of the target's document: none can be on its
     // inclusive ancestors, which share it (lane ins653 D6).
-    if (!observersPossible(target)) return false;
+    return observersPossible(target) and isObserved(target, mutation_type, name, namespace);
+}
+
+/// `hasInterestedObservers`, where the caller has read that some node of the target's document was observed
+/// (NodeBase.DocumentBits.mutation_observers_seen).
+pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const u8, namespace: ?[]const u8) bool {
     var current: ?*NodeBase = target;
     var visited: usize = 0;
     while (current) |node| : (current = node.parent_node) {
@@ -494,6 +499,21 @@ pub fn hasInterestedObservers(target: *NodeBase, mutation_type: MutationType, na
         // what a walk of about 33 ancestors does (measured below).
         visited += 1;
         if (visited == walk_before_asking and !anyObserverMade(target)) return false;
+    }
+    return false;
+}
+
+/// Whether an observer hears of a child that comes to `parent`, or `goes` from it, some node of whose document was observed
+/// (NodeBase.DocumentBits.mutation_observers_seen): it wants the record ("queue a tree mutation record"), or it observes the
+/// subtree that the child leaves and follows the child ("remove" step 15, the transient registered observers).
+pub fn observesChildren(parent: *NodeBase, goes: bool) bool {
+    var current: ?*NodeBase = parent;
+    while (current) |node| : (current = node.parent_node) {
+        var entries = node.registeredObservers();
+        while (entries.next()) |registered| {
+            if (goes and registered.options.subtree) return true;
+            if (wantsRecord(registered.options, node == parent, .child_list, null, null)) return true;
+        }
     }
     return false;
 }

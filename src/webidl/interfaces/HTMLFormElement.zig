@@ -715,6 +715,12 @@ pub const HTMLFormElement = struct {
         return try HTMLFormElementImpl.call_checkValidity(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_length = HTMLFormElementImpl.direct_length;
+    pub const direct_getter = HTMLFormElementImpl.direct_getter;
+    pub const direct_getter__1 = HTMLFormElementImpl.direct_getter__1;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

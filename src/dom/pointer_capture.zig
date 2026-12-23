@@ -151,6 +151,7 @@ pub fn setPointerCapture(pointers: *ActivePointers, id: i32, element: *runtime.I
     // Step 6: "set the pending pointer capture target override to the
     // Element on which this method was invoked."
     pointer.pending = refOf(element);
+    @import("pointer_states.zig").markDesignation(doc, element);
 }
 
 /// 8.3 "Releasing pointer capture", `element.releasePointerCapture(id)`.
@@ -177,23 +178,33 @@ pub fn releasePointerCapture(pointers: *ActivePointers, id: i32, element: *runti
 /// and Firefox 160 pass 1/1 on the aligned runs at 2358bd4835; Blink's
 /// PointerEventManager::ElementRemoved). DOM "move" runs no removing steps:
 /// a moved element keeps it.
-pub fn removingSteps(document: *runtime.Instance, removed: *@import("node_base.zig").NodeBase) void {
-    const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return;
-    const context = @import("browser_state.zig").browsingContextOf(window) orelse return;
+///
+/// Whether an override named a node of the subtree.
+pub fn removingSteps(document: *runtime.Instance, removed: *@import("node_base.zig").NodeBase) bool {
+    const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
+    const context = @import("browser_state.zig").browsingContextOf(window) orelse return false;
     const pointers = &context.getTop().active_pointers;
     const pointer_states = @import("pointer_states.zig");
     const instance_bridge = @import("instance_bridge.zig");
+    var acted = false;
     for (pointers.items[0..pointers.count]) |*entry| {
         if (get(entry.pending)) |pending| {
             const base = instance_bridge.getNodeBase(pending) orelse continue;
-            if (pointer_states.isShadowIncludingInclusiveDescendant(base, removed)) entry.pending = null;
+            if (pointer_states.isShadowIncludingInclusiveDescendant(base, removed)) {
+                entry.pending = null;
+                acted = true;
+            }
         }
         if (get(entry.override)) |override| {
             if (override == document) continue;
             const base = instance_bridge.getNodeBase(override) orelse continue;
-            if (pointer_states.isShadowIncludingInclusiveDescendant(base, removed)) entry.override = refOf(document);
+            if (pointer_states.isShadowIncludingInclusiveDescendant(base, removed)) {
+                entry.override = refOf(document);
+                acted = true;
+            }
         }
     }
+    return acted;
 }
 
 /// 4.1 hasPointerCapture(pointerId): "returns true if the pending pointer

@@ -1,8 +1,8 @@
 //! Lane qperf1 (GitHub #553, [ruling qperf1-4] design B): querySelector and
 //! querySelectorAll read a document's query index (dom.query_index) - the
 //! elements with a class, with an attribute of a name, with a name and an
-//! exact value - built on the second query at a tree version and valid only
-//! at that version. Every answer must be the general walk's
+//! exact value - built on the second query, and right through the changes of
+//! the page after it (sel667_index_follows_test.zig). Every answer must be the general walk's
 //! (`querySelectorAllGeneral`: a fresh parse, every descendant walked).
 //!
 //! Each round queries every selector TWICE at one version (the first walks,
@@ -323,9 +323,12 @@ test "the index holds only the lists queries asked for: a token's or a name's el
     // second query: .card (12 cards and the svg) and [role] (12 cards).
     try twice(&f, "article.card[role]");
     try testing.expectEqual(dom.query_index.Stats{ .lists = 4, .nodes = 15 + 13 + 12, .values = 12 }, stats(&f));
-    // A change to the tree drops it all: the first query at the new
-    // version finds nothing made.
+    // A change is noted on the lists it touches alone: .k1's, and a value of data-testid moves none of its elements.
     try set(f.get("card4"), "data-extra", "x");
-    try firstAsk(&f, ".k1");
-    try testing.expectEqual(dom.query_index.Stats{}, stats(&f));
+    try testing.expectEqual(dom.query_index.Stats{ .lists = 4, .nodes = 15 + 13 + 12, .values = 12 }, stats(&f));
+    try set(f.get("card4"), "class", "card k1");
+    try set(f.get("card4"), "data-testid", "renamed");
+    try testing.expectEqual(dom.query_index.Stats{ .lists = 4, .nodes = 15 + 13 + 12, .notes = 1 }, stats(&f));
+    try testing.expectEqual(4, dom.tree_ordered_map.auditQueryIndex(f.document).lists);
+    try testing.expectEqual(dom.query_index.Stats{ .lists = 4, .nodes = 16 + 13 + 12 }, stats(&f));
 }

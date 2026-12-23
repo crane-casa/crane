@@ -338,27 +338,42 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return @intCast(internal.held.holds.len);
 }
 
-/// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds, and a node's
-/// childNodes, whose parent keeps the count and a place (dom.child_index). The other live lists walk or allocate: the
-/// generic callback's.
-fn directList(state: *const State) error{AskGeneric}!*InternalState {
-    const internal = state.own._internal orelse return error.AskGeneric;
-    return if (!internal.is_live or internal.live_type == .children) internal else error.AskGeneric;
-}
+// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds; a node's
+// childNodes, whose parent keeps the count and a place (dom.child_index); and getElementsByName's, while nothing has
+// changed since its items were counted. The other live lists walk or allocate: the generic callback's. `inline`: "an
+// item, no item, or ask the generic callback" is three answers, which a function returns through memory.
 
 /// `get_length`, a direct member.
-pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    const internal = try directList(state);
+pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
-    return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
+    if (internal.live_type == .children) return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
+    const counted = countedItems(internal) orelse return error.AskGeneric;
+    return @intCast(counted.items.items.len);
 }
 
 /// `call_item`, a direct member.
-pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
-    const internal = try directList(state);
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+    const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return internal.held.get(index);
-    const parent = internal.root_hold.liveBase() orelse return null;
-    return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
+    if (internal.live_type == .children) {
+        const parent = internal.root_hold.liveBase() orelse return null;
+        return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
+    }
+    const counted = countedItems(internal) orelse return error.AskGeneric;
+    const items = counted.items.items;
+    if (index >= items.len) return null;
+    if (items[index].get()) |item| return item;
+    return error.AskGeneric;
+}
+
+/// The items of a getElementsByName list as its count walked them, when they are the tree's still: `prepareCache`'s first
+/// test, `getLiveItem`'s kept list. Null: the generic callback walks.
+inline fn countedItems(internal: *const InternalState) ?*const live_collections.ItemList {
+    if (internal.live_type != .elements_by_name) return null;
+    const named = internal.named.block orelse return null;
+    const root = internal.root_hold.liveBase() orelse return null;
+    return if (named.items.complete and named.cache.fresh(root)) &named.items else null;
 }
 
 /// Operation: item(index)
@@ -516,71 +531,61 @@ fn prepareCache(internal: *InternalState, named: *Named) bool {
 /// never does (Blink NameNodeList::ElementMatches, name_node_list.cc; WebKit
 /// NameNodeList::elementMatches; Gecko Document::MatchNameAttribute).
 ///
-/// The walk follows the document's own tree links (NodeBase: light tree
-/// only, so no shadow tree and no template contents) and reads each
-/// element's namespace and name attribute in place (dom.element_data), in
-/// its Browser's tables found once: no allocation, no generated-layer call
-/// per node. It read each node through get_firstChild, get_nextSibling,
-/// get_namespaceURI and call_getAttributeNS, two DOMStrings allocated per
-/// element - 44% of getElementsByName's reads in getAttributeNS alone
-/// (GitHub #552's profile).
+/// The walk (dom.descendant_elements) follows the document's own tree links
+/// (light tree only, so no shadow tree and no template contents) and asks
+/// each element two numbers: its attribute named `name`, and whether that
+/// attribute's value is the wanted one. The name's bytes are compared with no
+/// element's (lane sel667 round 7); it read each node through
+/// get_firstChild, get_nextSibling, get_namespaceURI and call_getAttributeNS,
+/// two DOMStrings allocated per element (GitHub #552's profile), and then
+/// each through its Instance, by bytes.
 const NameWalk = struct {
     root_instance: *runtime.Instance,
     name: []const u8,
-    /// The root's tree node and its Browser's tables, filled on the walk's
-    /// first step (`prepare`): a list whose kept items answer the read never
-    /// walks, and pays for neither (lane gebn1, GitHub #595: two NodeBase
-    /// lookups and a scope read on every `.length` and `[i]` of a counted
-    /// list). The per-node loop reads them from here, as it did when they
-    /// were filled up front.
+    /// The root's tree node, the reader of its Browser's elements and the
+    /// wanted value's number, filled on the walk's first step (`prepare`): a
+    /// list whose kept items answer the read never walks, and pays for none
+    /// of them (lane gebn1, GitHub #595).
     root: *dom.NodeBase = undefined,
-    scope: *runtime.BrowserScope = undefined,
+    reader: dom.element_data.NodeReader = undefined,
+    wanted: dom.attribute_values.ValueId = undefined,
     prepared: bool = false,
 
     fn init(root: *runtime.Instance, name: []const u8) NameWalk {
         return .{ .root_instance = root, .name = name };
     }
 
+    /// False when no element is named so: no attribute of the Browser has
+    /// the value.
     fn prepare(self: *@This()) bool {
         if (self.prepared) return true;
+        const scope = runtime.BrowserScope.ofInstance(self.root_instance);
         self.root = dom.instance_bridge.getNodeBase(@ptrCast(self.root_instance)) orelse return false;
-        self.scope = runtime.BrowserScope.ofInstance(self.root_instance);
+        self.reader = dom.element_data.NodeReader.of(scope) orelse return false;
+        self.wanted = if (self.name.len == 0) .empty else (dom.attribute_values.tableOf(scope) orelse return false).find(self.name) orelse return false;
         self.prepared = true;
         return true;
     }
 
     pub fn first(self: *@This()) ?*runtime.Instance {
         if (!self.prepare()) return null;
-        return self.seek(self.root.firstChild());
+        return self.seek(self.root);
     }
     pub fn next(self: *@This(), node: *runtime.Instance) ?*runtime.Instance {
         if (!self.prepare()) return null;
-        const base = dom.instance_bridge.getNodeBase(@ptrCast(node)) orelse return null;
-        return self.seek(self.following(base));
+        return self.seek(dom.instance_bridge.getNodeBase(@ptrCast(node)) orelse return null);
     }
-    fn seek(self: *@This(), start: ?*dom.NodeBase) ?*runtime.Instance {
-        var current = start;
-        while (current) |node| : (current = self.following(node)) {
-            if (self.matches(node)) |element| return element;
+    /// The first of them after `start` in tree order.
+    fn seek(self: *const @This(), start: *dom.NodeBase) ?*runtime.Instance {
+        const root = self.root;
+        const reader = self.reader;
+        const wanted = self.wanted;
+        var at = start;
+        while (dom.descendant_elements.elementAfter(at, root)) |node| {
+            at = node;
+            const data = reader.viewOf(node);
+            if (dom.descendant_elements.hasValue(data, "name", wanted) and data.name.isHtml()) return node.instance();
         }
         return null;
-    }
-    /// The node after `node` in tree order among the root's descendants.
-    fn following(self: *@This(), node: *dom.NodeBase) ?*dom.NodeBase {
-        if (node.firstChild()) |child| return child;
-        var current = node;
-        while (current != self.root) {
-            if (current.next_sibling) |sibling| return sibling;
-            current = current.parent_node orelse return null;
-        }
-        return null;
-    }
-    fn matches(self: *@This(), node: *dom.NodeBase) ?*runtime.Instance {
-        if (node.node_type != dom.NodeBase.ELEMENT_NODE) return null;
-        const element = node.registeredInstance() orelse return null;
-        const data = dom.element_data.ofIn(element, self.scope) orelse return null;
-        if (!data.name.isHtml()) return null;
-        const value = data.findValue(null, "name") orelse return null;
-        return if (std.mem.eql(u8, value, self.name)) element else null;
     }
 };

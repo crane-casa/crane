@@ -872,10 +872,17 @@ pub const DeferredTeardown = struct {
     /// and paid its prologue with nothing owed; measured, lane v8up b6c.)
     pub inline fn leaveAlgorithmToScript(self: *DeferredTeardown) void {
         self.algorithm_depth -|= 1;
+        self.returnToScript();
+    }
+
+    /// A binding returns to script that entered no algorithm (the adapter's
+    /// direct writers): the exit of any other, but for the depth, which is
+    /// script's own already.
+    pub inline fn returnToScript(self: *DeferredTeardown) void {
         if (self.owed.any()) self.leaveOwing();
     }
 
-    /// `leaveAlgorithmToScript` with something owed.
+    /// `returnToScript` with something owed.
     noinline fn leaveOwing(self: *DeferredTeardown) void {
         if (self.algorithm_depth == 0) {
             self.runOwed();

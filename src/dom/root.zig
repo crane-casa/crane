@@ -256,6 +256,8 @@ pub const svg_animation_values = @import("svg_animation_values.zig");
 /// place by the tree's own algorithms (WebKit's ElementData).
 pub const element_data = @import("element_data.zig");
 pub const CallText = @import("call_text.zig").CallText;
+pub const name_answers = @import("name_answers.zig");
+pub const form_watch = @import("form_watch.zig");
 /// An element's qualified name as one shared record: static for known
 /// names, else its Browser's interned one (lane nd2 N2; Blink's QualifiedName).
 pub const element_name = @import("element_name.zig");
@@ -309,6 +311,10 @@ pub const selector_matching = @import("selector_matching.zig");
 /// A document's class and attribute index for querySelector(All), valid at
 /// one tree version (lane qperf1).
 pub const query_index = @import("query_index.zig");
+/// A std hash map's look-up, in line (lane sel667).
+pub const map_probe = @import("map_probe.zig");
+/// The elements below a node, for a live collection's list (lane sel667).
+pub const descendant_elements = @import("descendant_elements.zig");
 /// A document's image maps: an <img>'s map, an <area>'s image (GitHub #624).
 pub const image_maps = @import("image_maps.zig");
 /// The elements a Document's :hover and :active rest on.

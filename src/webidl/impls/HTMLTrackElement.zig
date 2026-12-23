@@ -44,7 +44,7 @@ pub const InternalState = struct {
     /// The track element's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #676: they found their node by comparing the
     /// interface name of every inserted and removed node).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .attribute_changed = &attributeChanged };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .attribute_changed = .of(Stepped, attributeChanged) };
 
     /// The arena the block came from: its element's Browser's.
     arena: *runtime.ArenaAllocator,
@@ -425,7 +425,7 @@ fn kindOf(instance: *runtime.Instance) !hooks.Kind {
 }
 pub fn installHooks() void {
     hooks.installTrackElement(modeChanged);
-    dom.attribute_change_steps.install("track", attributeChanged);
+    dom.attribute_change_steps.install("track", InternalState.node_steps.attribute_changed.?);
     dom.document_fetches.install(.{ .discard = cancelRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     dom.unloading_cleanup.install(cancelRealm);
     // The states no deinit reached - orphaned tracks' - at their Browser's
@@ -448,10 +448,12 @@ fn updateAttributes(instance: *runtime.Instance) !void {
     defer id.deinit(instance.ctx.allocator);
     try hooks.updateTrackAttributes(track, try kindOf(instance), label, language, id);
 }
-fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null) return;
+/// The attributes `attributeChanged` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { src, kind, label, srclang, id };
+
+fn attributeChanged(instance: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const self = data(instance);
-    if (std.mem.eql(u8, name, "src")) {
+    if (name == .src) {
         const url = if (value) |text| (if (text.len != 0) html.encoding_parse.encodingParseAndSerialize(instance, text) catch null else null) else null;
         const unchanged = std.mem.eql(u8, self.url orelse "", url orelse "");
         if (self.url) |old| self.activity.allocator.free(old);
@@ -485,7 +487,7 @@ fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u
             if (self.trackOf()) |track| hooks.clearTrackCues(track);
         }
         self.start() catch self.cancel();
-    } else if (std.mem.eql(u8, name, "kind") or std.mem.eql(u8, name, "label") or std.mem.eql(u8, name, "srclang") or std.mem.eql(u8, name, "id")) updateAttributes(instance) catch {};
+    } else updateAttributes(instance) catch {};
 }
 fn inserted(node: *dom.NodeBase) bool {
     const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;

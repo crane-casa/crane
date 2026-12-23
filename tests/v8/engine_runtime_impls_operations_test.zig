@@ -294,8 +294,8 @@ fn catching(steps: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque)
 /// the binding's Global, which the keep empties and the binding frees).
 fn callbackOf(expression: []const u8) !protocol.CallbackInterface {
     const value = try evalHandle(expression);
-    defer ffi.v8_Global_DisposeCallbackValue(value);
-    return protocol.keepCallbackInterface(.{ .object = .{ .handle = .{ .ptr = value } } });
+    defer ffi.v8_Global_DisposeCallbackValue(@ptrCast(value));
+    return protocol.keepCallbackInterface(.{ .object = .{ .handle = .{ .ptr = value } }, .owner = .binding });
 }
 
 /// "Call a user object's operation" acceptNode(5) on `callback`, rethrowing.

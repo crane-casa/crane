@@ -253,6 +253,14 @@ pub const SlabAllocator = struct {
         return @truncate(slot.loadStamp() >> generation_bits);
     }
 
+    /// Whether the slot of `inst` still holds the instance that had `generation`, with none of the lifecycle flags `without`
+    /// (runtime.instance_lifecycle.LifecycleFlags' bits) set of it: one read of the stamp, for a holder that asks both.
+    pub inline fn isStill(inst: *const Instance, generation: u64, comptime without: u8) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        const asked = comptime generation_mask | @as(u64, without) << generation_bits;
+        return slot.loadStamp() & asked == generation;
+    }
+
     /// Set the lifecycle flags of the slot holding `inst` - its own thread's
     /// object, which only that thread frees.
     pub fn setLifecycleBits(inst: *const Instance, bits: u8) void {

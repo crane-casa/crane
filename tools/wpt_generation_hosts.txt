@@ -69,3 +69,4 @@ sweep-9e612343f1 server1 linux-x86_64 32 fonts=5da6d39cdd3d38c0
 sweep-fdd0117335 server1 linux-x86_64 32 fonts=d123e7687390ce64
 sweep-a140b4c608 server2 linux-x86_64 32 fonts=d123e7687390ce64
 sweep-4c0ecdf26b server2 linux-x86_64 32 fonts=d123e7687390ce64
+sweep-774b8bcb80 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817

@@ -308,6 +308,12 @@ pub const EventLoop = struct {
     /// which outlives the loop.
     heap: ?*runtime.heap.Engine = null,
 
+    /// The window agent's Browser, whose documents' query indexes an idle
+    /// loop frees (`releaseMemoryWhenIdle`). Null for a worker's loop, which
+    /// has no document, and for one with no Browser (a test's). BORROWED: it
+    /// outlives the loop.
+    scope: ?*runtime.BrowserScope = null,
+
     /// The Browser's published cached localStorage areas (its scope's
     /// `storage_checkpoint`, BORROWED with the scope, which outlives the
     /// loop), checkpointed at the end of each task (`endOfTask`; GH #413,
@@ -1180,6 +1186,9 @@ pub const EventLoop = struct {
         // Work waiting for the next turn: not idle.
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return self.memory_idle.worked();
         if (!self.memory_idle.idleTurn(if (self.browser_clock.isReal()) turn_now else realMonotonicNs())) return;
+        // The lists queries keep of their documents, first: what they held is
+        // returned with the rest ([ruling sel667-49]).
+        if (self.scope) |scope| dom.query_index.releaseAll(scope);
         if (self.memory_gate.release(.idle)) self.memory_idle.released();
     }
 

@@ -15,8 +15,5 @@ const context_manager = @import("context_manager.zig");
 /// or the context manager does not host its context.
 pub fn currentRealm() ?runtime.Context {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return null;
-    // GetCurrentContext allocates a Global we own - AGENTS.md, the C++ seam.
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return null;
-    defer ffi.v8_Context_Dispose(context);
-    return context_manager.get(context);
+    return context_manager.currentRealm(isolate);
 }

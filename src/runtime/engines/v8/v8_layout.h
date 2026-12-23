@@ -17,6 +17,7 @@
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
 CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)
 CRANE_V8_FRAME(return_value_index, 6, kReturnValueIndex)
+CRANE_V8_FRAME(context_index, 7, kContextIndex)
 CRANE_V8_FRAME(receiver_index, 9, kReceiverIndex)
 CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
 
@@ -87,5 +88,6 @@ CRANE_V8_LAYOUT(platform_anchor_first_tag, 0x80, static_cast<uint16_t>(crane_tag
 CRANE_V8_LAYOUT(platform_anchor_last_tag, 0x81, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.last))
 CRANE_V8_LAYOUT(platform_anchor_owner_offset, 8, kPlatformAnchorOwnerOffset)
 CRANE_V8_LAYOUT(platform_anchor_link_offset, 16, kPlatformAnchorLinkOffset)
-CRANE_V8_LAYOUT(platform_link_record_bit, 1, PlatformAnchor::kCellBit)
+CRANE_V8_LAYOUT(platform_link_main_record_bit, 1, PlatformAnchor::kMainCellBit)
+CRANE_V8_LAYOUT(platform_link_world_record_bit, 2, PlatformAnchor::kWorldCellBit)
 CRANE_V8_LAYOUT(wrapper_record_instance_offset, 8, offsetof(CraneWrapperCell, instance))

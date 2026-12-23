@@ -39,6 +39,10 @@ pub const StreamState = enum { writable, closed, erroring, errored };
 /// (writable_stream.cc). Each was a strong hold: an abort waiting for a
 /// write that never settles kept a reason that reaches its stream, and the
 /// stream - its document destroyed - kept its realm (lane leak2).
+///
+/// Once the stream is errored nothing asks for the pending request any more
+/// (WritableStreamFinishErroring step 10 sets it to undefined); its promise
+/// stays in the slot, traced, until the abort algorithm's promise settles it.
 pub const PendingAbortRequest = struct {
     promise: Deferred,
     /// [[reason]] is not undefined: kept in the stream's slot.
@@ -94,9 +98,7 @@ pub const Stream = struct {
     /// [[pendingAbortRequest]]'s - traced from the stream, never roots
     /// (Blink: WritableStream::Trace visits each, PendingAbortRequest::Trace
     /// its resolver_; lane leak2). A request settles in its slot and leaves
-    /// it after, so no settle finds its promise collected; one that leaves
-    /// unsettled (an abort request handed to its reaction) is made strong
-    /// first.
+    /// it after, so no settle finds its promise collected.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = streamOf(instance) orelse return;
         for (self.write_requests.items()) |*request| request.traceCapability(tracer);
@@ -144,6 +146,8 @@ pub const Writer = struct {
     stream: ?*runtime.Instance = null,
     closed_promise: js.LazyPromise,
     ready_promise: js.LazyPromise,
+    /// The pipe this is the writer of.
+    pipe: ?*const js.AlgorithmTrace = null,
 
     pub fn deinit(self: *Writer) void {
         self.closed_promise.deinit();
@@ -157,6 +161,7 @@ pub const Writer = struct {
         const self = writerOf(instance) orelse return;
         self.closed_promise.trace(tracer);
         self.ready_promise.trace(tracer);
+        if (self.pipe) |pipe| pipe.trace(pipe, tracer);
     }
 };
 
@@ -189,61 +194,50 @@ pub const Sink = struct {
         /// pause. Null for algorithms that keep nothing so.
         trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
+
+    /// The sink as its controller has it, script's own moved into `script`, a
+    /// part of the controller.
+    fn keptIn(self: Sink, script: *UnderlyingSink) Sink {
+        if (self.vtable != &UnderlyingSink.vtable) return self;
+        const given: *UnderlyingSink = @ptrCast(@alignCast(self.ctx.?));
+        script.* = given.*;
+        given.* = .{};
+        return script.algorithms();
+    }
 };
 
-/// [[strategySizeAlgorithm]]
-pub const SizeAlgorithm = union(enum) {
-    /// ExtractSizeAlgorithm without strategy["size"]: returns 1.
-    one,
-    /// strategy["size"], owned - until its controller takes it over
-    /// (`keepTraced`).
-    callback: Value,
-    /// strategy["size"], traced from its controller, whose traceHeldNodes
-    /// calls `trace`: a size function whose closure reaches the stream goes
-    /// with it, where a strong handle kept both for the realm's life.
-    traced: js.TracedValue,
-    /// Set to undefined by ClearAlgorithms.
-    cleared,
+/// [[strategySizeAlgorithm]]: strategy["size"], or - when there is none, or
+/// ClearAlgorithms has set it to undefined - what returns 1.
+pub const SizeAlgorithm = struct {
+    /// Lent by the constructor's call - the binding's dictionary - until the
+    /// controller takes it over (`keepTraced`); then a size function whose
+    /// closure reaches the stream goes with it, where a strong handle kept both
+    /// for the realm's life.
+    size: js.Given = .absent,
 
-    /// The controller takes `self` over, when it is set up: a callback
-    /// becomes a value traced from `controller`. One that could not be kept
-    /// stays a callback, owned (the setup fails; ClearAlgorithms or the
-    /// controller's teardown releases it).
+    /// ExtractSizeAlgorithm without strategy["size"].
+    pub const one: SizeAlgorithm = .{};
+
+    /// The controller takes `self` over, when it is set up.
     pub fn keepTraced(self: *SizeAlgorithm, controller: *runtime.Instance) error{OutOfMemory}!void {
-        switch (self.*) {
-            .callback => |f| {
-                const kept = js.TracedValue.keep(controller, f) catch return error.OutOfMemory;
-                js.dispose(f);
-                self.* = .{ .traced = kept };
-            },
-            else => {},
-        }
+        try self.size.keepTraced(controller);
     }
 
     /// From the controller's traceHeldNodes, in the collection's atomic pause.
     pub fn trace(self: SizeAlgorithm, tracer: *engine.Tracer) void {
-        if (self == .traced) self.traced.trace(tracer);
+        self.size.trace(tracer);
     }
 
     /// The function to call for a chunk, BORROWED (the engine reads it before
     /// any script runs: the function may end its own algorithms); null for an
-    /// algorithm that returns 1 - none given, or cleared.
-    pub fn function(self: SizeAlgorithm) ?Value {
-        return switch (self) {
-            .one, .cleared => null,
-            .callback => |f| f,
-            .traced => |f| f.get(),
-        };
+    /// algorithm that returns 1.
+    pub fn function(self: SizeAlgorithm, realm: Realm) ?Value {
+        return self.size.get(realm);
     }
 
     /// ClearAlgorithms' "set [[strategySizeAlgorithm]] to undefined".
     pub fn clear(self: *SizeAlgorithm) void {
-        switch (self.*) {
-            .callback => |f| js.dispose(f),
-            .traced => |f| f.release(),
-            else => {},
-        }
-        self.* = .cleared;
+        self.size.drop();
     }
 };
 
@@ -269,6 +263,8 @@ pub const Controller = struct {
     stream: *runtime.Instance,
     /// Null once ClearAlgorithms has run.
     sink: ?Sink,
+    /// What `sink` runs with when it is script's own.
+    script: UnderlyingSink = .{},
     size_algorithm: SizeAlgorithm = .one,
     strategy_hwm: f64,
     queue: streams_queue.Fifo(QueueEntry) = .empty,
@@ -347,20 +343,24 @@ pub fn give(value: Value) runtime.JSValue {
 // ControllerFromUnderlyingSink steps 2-9)
 // ============================================================================
 
-/// The UnderlyingSink dictionary (§ 5.2.3), converted, plus the object itself
-/// as the callbacks' "callback this value".
+/// The algorithms of the UnderlyingSink dictionary (§ 5.2.3), and the object
+/// itself as the callbacks' "callback this value".
 ///
-/// Owned values until the controller takes the algorithms over (`attach`,
-/// setUpController, once start has run); then write, close and abort - and
-/// `this`, when one of them is present - are values traced from it (js.slot),
-/// read for each call and let go by ClearAlgorithms, as the readable side's
-/// UnderlyingSource, for the same reason: a sink whose closure keeps its
-/// controller kept the whole stream for the realm's life through a strong
-/// handle. `start` runs once, before, with the values as they are.
+/// Made by the constructor (`convertUnderlyingSink`) and moved into the
+/// controller's own State when that is made (`Sink.keptIn`). The controller
+/// traces them from the end of its start step on (`attach`), until
+/// ClearAlgorithms, as the readable side's UnderlyingSource, for the same
+/// reason: a sink whose closure keeps its controller kept the whole stream for
+/// the realm's life through a strong handle. `start` runs once, before.
 pub const UnderlyingSink = struct {
     values: js.AlgorithmValues(Member) = .{},
 
     pub const Member = enum { this, start, write, close, abort };
+
+    /// Its algorithms, for the controller that is made with them.
+    pub fn algorithms(self: *UnderlyingSink) Sink {
+        return .{ .ctx = self, .vtable = &vtable };
+    }
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
@@ -376,45 +376,44 @@ pub const UnderlyingSink = struct {
         self.values.trace(tracer);
     }
 
-    fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
+    fn deinitErased(ctx: ?*anyopaque, _: std.mem.Allocator) void {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         self.values.release();
-        allocator.destroy(self);
     }
 
     /// Runs before `attach`: the dictionary's own values, borrowed.
     fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 2: an algorithm that returns undefined.
-        const start_fn = self.values.get(.start) orelse return .{ .normal = try realm.undefinedValue() };
+        const start_fn = self.values.get(realm, .start) orelse return .{ .normal = try realm.undefinedValue() };
         // Step 6: invoke start with « controller », exception behavior
         // "rethrow", callback this value underlyingSink.
-        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.values.get(.this), .{ .controller = controller }));
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.values.get(realm, .this), .{ .controller = controller }));
     }
 
     fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 3: an algorithm that returns a promise resolved with undefined.
-        const write_fn = self.values.get(.write) orelse return .resolved;
+        const write_fn = self.values.get(realm, .write) orelse return .resolved;
         // Step 7: invoke write with « chunk, controller ».
-        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkWriteCallback, write_fn, self.values.get(.this), .{ .chunk = chunk.value, .controller = controller });
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkWriteCallback, write_fn, self.values.get(realm, .this), .{ .chunk = chunk.value, .controller = controller });
     }
 
     fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 8: invoke close with « ».
-        const close_fn = self.values.get(.close) orelse return .resolved;
-        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkCloseCallback, close_fn, self.values.get(.this), .{});
+        const close_fn = self.values.get(realm, .close) orelse return .resolved;
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkCloseCallback, close_fn, self.values.get(realm, .this), .{});
     }
 
     fn abortErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 5 and 9: invoke abort with « reason ».
-        const abort_fn = self.values.get(.abort) orelse return realm.promiseResolvedWithUndefined();
+        const abort_fn = self.values.get(realm, .abort) orelse return realm.promiseResolvedWithUndefined();
         const cb = realm.callbackOf(abort_fn);
-        const promise = callbacks.call.UnderlyingSinkAbortCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = .passed(reason.value) }) catch |err|
+        const promise = callbacks.call.UnderlyingSinkAbortCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(realm, .this)), .{ .reason = .passed(reason.value) }) catch |err|
             return js.fromEngineError(err);
         return realm.adoptOwned(promise);
     }
@@ -431,20 +430,12 @@ pub const UnderlyingSink = struct {
 };
 
 /// § 5.2.4 constructor steps 2-3: `underlyingSink` converted to an IDL value
-/// of type UnderlyingSink. TAKES `object`, which is the algorithms' callback
-/// this value; null (step 1) converts as an object with no member.
-pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*UnderlyingSink {
-    const sink = allocator.create(UnderlyingSink) catch |err| {
-        if (object) |given| js.dispose(given);
-        return err;
-    };
-    sink.* = .{};
-    sink.values.set(.this, object);
-    errdefer {
-        sink.values.release();
-        allocator.destroy(sink);
-    }
-    const given = object orelse return sink;
+/// of type UnderlyingSink. `object`, which is the algorithms' callback this
+/// value, is BORROWED until the controller has taken them over; null (step 1)
+/// converts as an object with no member. The caller releases the result's
+/// values if it makes no controller with them.
+pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!UnderlyingSink {
+    const given = object orelse return .{};
     // Step 2.
     var converted = engine.convertFromJS(dictionaries.UnderlyingSink, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
     defer converted.release(allocator);
@@ -452,21 +443,19 @@ pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object:
     // Step 3: "If underlyingSinkDict["type"] exists, throw a RangeError" -
     // once every member has been read and converted (GitHub #777).
     if (dict.type != null) return throwRangeError(realm, "WritableStream type must be undefined");
-    sink.values.set(.start, js.takeCallbackMember(realm, &dict.start));
-    sink.values.set(.write, js.takeCallbackMember(realm, &dict.write));
-    sink.values.set(.close, js.takeCallbackMember(realm, &dict.close));
-    sink.values.set(.abort, js.takeCallbackMember(realm, &dict.abort));
-    return sink;
+    return .{ .values = .{ .given = .init(.{
+        .this = .lend(given.value),
+        .start = .take(&dict.start),
+        .write = .take(&dict.write),
+        .close = .take(&dict.close),
+        .abort = .take(&dict.abort),
+    }) } };
 }
 
 pub fn throwRangeError(realm: Realm, message: []const u8) js.Error {
     const err = realm.rangeError(message) catch |e| return e;
     defer js.dispose(err);
     return realm.throwValue(err);
-}
-
-pub fn sinkFromUnderlyingSink(dict: *UnderlyingSink) Sink {
-    return .{ .ctx = dict, .vtable = &UnderlyingSink.vtable };
 }
 
 // ============================================================================
@@ -482,18 +471,13 @@ pub fn extractHighWaterMark(strategy: dictionaries.QueuingStrategy, default_hwm:
     return hwm;
 }
 
-/// ExtractSizeAlgorithm(strategy). `size` is the dictionary's callback
-/// member, BORROWED for the call: it is kept here (`keep`) for its callback
-/// context, and the algorithm keeps its own handle in the callback's realm.
-pub fn extractSizeAlgorithm(strategy: dictionaries.QueuingStrategy) js.Error!SizeAlgorithm {
+/// ExtractSizeAlgorithm(strategy). `size` is the dictionary's callback member,
+/// which the binding keeps for as long as the constructor's call lasts: lent to
+/// the algorithm until its controller takes it over. Its callback context is
+/// the controller's realm (`Realm.callbackOf`).
+pub fn extractSizeAlgorithm(strategy: dictionaries.QueuingStrategy) SizeAlgorithm {
     const size = strategy.size orelse return .one;
-    const callback = size.keep();
-    defer callback.release();
-    // The callback context - the incumbent realm when it was converted - or
-    // the realm of the constructor running now.
-    const realm_context = callback.context orelse engine.currentRealm() orelse return error.NoContext;
-    const realm = try Realm.ofContext(realm_context);
-    return .{ .callback = try realm.fromRuntime(callback.function.value) };
+    return .{ .size = .lend(size.function) };
 }
 
 /// IsNonNegativeNumber(v), for a size already known to be a Number.
@@ -764,84 +748,52 @@ fn finishErroring(realm: Realm, stream_instance: *runtime.Instance) void {
         rejectCloseAndClosedPromiseIfNeeded(realm, stream);
         return;
     };
-    // Steps 9-10: take the abort request - its promise held strongly first:
-    // out of the stream nothing traces it, and it waits for the abort
-    // algorithm's promise (lane leak2).
-    var abort_promise = abort_request.promise;
-    abort_promise.holdCapabilityStrongly();
-    stream.pending_abort_request = null;
+    // Steps 9-10: take the abort request (`PendingAbortRequest`: its promise
+    // stays where the stream's trace reads it).
     // Step 11: an abort of a stream that was already erroring rejects with
     // the stored error.
-    if (abort_request.was_already_erroring) {
-        abort_request.promise.reject(realm, stored_error);
-        abort_request.promise.deinit();
-        forgetPendingAbortReason(stream, abort_request);
-        rejectCloseAndClosedPromiseIfNeeded(realm, stream);
-        return;
-    }
+    if (abort_request.was_already_erroring) return finishAbort(realm, stream, stored_error);
     // Step 12: Let promise be ! stream.[[controller]].[[AbortSteps]](reason).
     const reason = pendingAbortReason(stream, abort_request);
     defer js.dispose(reason);
     forgetPendingAbortReason(stream, abort_request);
-    const promise = abortSteps(realm, stream.controller.?, reason) catch {
-        abort_request.promise.deinit();
-        return;
-    };
+    stream.pending_abort_request.?.has_reason = false;
+    const promise = abortSteps(realm, stream.controller.?, reason) catch return dropAbortRequest(stream);
     defer js.dispose(promise);
     // Steps 13-14: settle the abort request's promise with the abort
     // algorithm's outcome, then reject the close and closed promises.
-    const reaction = stream.allocator.create(AbortReaction) catch {
-        abort_request.promise.deinit();
-        return;
-    };
-    // A stream that could not be held is not reacted for (lane traceerr1),
-    // as with no memory for the reaction.
-    const hold = js.Hold.take(stream_instance) catch {
-        stream.allocator.destroy(reaction);
-        abort_request.promise.deinit();
-        return;
-    };
-    reaction.* = .{ .hold = hold, .request = abort_request.promise, .allocator = stream.allocator };
-    realm.react(promise, AbortReaction, reaction, AbortReaction.onFulfilled, AbortReaction.onRejected, AbortReaction.dropped) catch reaction.dropped();
+    realm.reactKeeping(promise, stream_instance, onAbortFulfilled, onAbortRejected) catch dropAbortRequest(stream);
 }
 
-const AbortReaction = struct {
-    /// The stream, until the abort algorithm's promise settles.
-    hold: js.Hold,
-    request: Deferred,
-    /// The stream's: a dropped end must not read the stream for it.
-    allocator: std.mem.Allocator,
+fn onAbortFulfilled(stream_instance: *runtime.Instance, _: Value) void {
+    const stream = streamOf(stream_instance) orelse return;
+    finishAbort(Realm.of(stream_instance) catch return, stream, null);
+}
 
-    fn finish(self: *AbortReaction, outcome: ?Value) void {
-        if (!self.hold.alive()) return self.dropped();
-        const stream_instance = self.hold.instance;
-        const realm = Realm.of(stream_instance) catch return self.dropped();
-        // 13.1 resolve / 14.1 reject the abort request's promise.
-        if (outcome) |reason| self.request.reject(realm, reason) else self.request.resolveUndefined(realm);
-        // 13.2 / 14.2
-        rejectCloseAndClosedPromiseIfNeeded(realm, streamSlots(stream_instance));
-        self.dropped();
-    }
+fn onAbortRejected(stream_instance: *runtime.Instance, reason: Value) void {
+    const stream = streamOf(stream_instance) orelse return;
+    finishAbort(Realm.of(stream_instance) catch return, stream, reason);
+}
 
-    fn onFulfilled(self: *AbortReaction, _: Value) void {
-        self.finish(null);
-    }
+/// WritableStreamFinishErroring steps 11, 13 and 14: settle the abort
+/// request's promise, rejected with `reason` or resolved with undefined, and
+/// then reject the close and closed promises if needed.
+fn finishAbort(realm: Realm, stream: *Stream, reason: ?Value) void {
+    // Settled in its slot, which the stream's trace reads, then cleared.
+    const request = stream.pending_abort_request orelse return;
+    if (reason) |r| request.promise.reject(realm, r) else request.promise.resolveUndefined(realm);
+    dropAbortRequest(stream);
+    rejectCloseAndClosedPromiseIfNeeded(realm, stream);
+}
 
-    fn onRejected(self: *AbortReaction, reason: Value) void {
-        self.finish(reason);
-    }
-
-    /// Ended without a step (its realm ended first, or the promise was
-    /// collected unsettled), or after one: what it holds goes. It may run
-    /// in the same collection's second pass as the stream's teardown, so it
-    /// reads nothing of the stream.
-    fn dropped(self: *AbortReaction) void {
-        const hold = self.hold;
-        self.request.deinit();
-        self.allocator.destroy(self);
-        hold.give();
-    }
-};
+/// The abort request leaves the stream, with its promise settled or never to
+/// be (out of memory).
+fn dropAbortRequest(stream: *Stream) void {
+    const request = stream.pending_abort_request orelse return;
+    stream.pending_abort_request = null;
+    request.promise.deinit();
+    forgetPendingAbortReason(stream, request);
+}
 
 /// WritableStreamFinishInFlightClose(stream)
 fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
@@ -859,9 +811,7 @@ fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
         clearStoredError(stream);
         if (stream.pending_abort_request) |abort_request| {
             abort_request.promise.resolveUndefined(realm);
-            stream.pending_abort_request = null;
-            abort_request.promise.deinit();
-            forgetPendingAbortReason(stream, abort_request);
+            dropAbortRequest(stream);
         }
     }
     // Step 7: Set stream.[[state]] to "closed".
@@ -885,9 +835,7 @@ fn finishInFlightCloseWithError(realm: Realm, stream_instance: *runtime.Instance
     // Step 5: reject a pending abort with the same error.
     if (stream.pending_abort_request) |abort_request| {
         abort_request.promise.reject(realm, err);
-        stream.pending_abort_request = null;
-        abort_request.promise.deinit();
-        forgetPendingAbortReason(stream, abort_request);
+        dropAbortRequest(stream);
     }
     // Step 6: Perform ! WritableStreamDealWithRejection(stream, error).
     dealWithRejection(realm, stream_instance, err);
@@ -1102,10 +1050,11 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, s
         .allocator = ctx.allocator,
         .instance = instance,
         .stream = stream_instance,
-        .sink = sink,
+        .sink = null,
         .size_algorithm = size,
         .strategy_hwm = hwm,
     };
+    slots.sink = sink.keptIn(&slots.script);
     return instance;
 }
 
@@ -1114,7 +1063,7 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, s
 /// sizeAlgorithm). The algorithms and strategy are already in the
 /// controller's slots (newController). A throwing startAlgorithm is thrown
 /// into script and reported as error.ExceptionPending.
-pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance) js.Error!void {
+pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance, maker: js.Maker) js.Error!void {
     const stream = streamSlots(stream_instance);
     const controller = controllerSlots(controller_instance);
     // Steps 3-4: link stream and controller - each keeps the other. The
@@ -1125,12 +1074,13 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
         return err;
     };
     // Unwrapped until here, so nothing could collect them; from here the
-    // setup holds the controller (and through its edge the stream), and the
-    // start step holds it from the setup's end until start's promise settles -
-    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
-    // existed would need an insert, which can fail.
-    const setup_hold = try js.Hold.take(controller_instance);
-    defer setup_hold.give();
+    // setup holds the controller (and through its edge the stream), or the
+    // constructor's call does, and the start step holds it from the setup's
+    // end until start's promise settles - a microtask at the soonest, so the
+    // new stream's maker has it by then. Taken on the wrapper's own entry: a
+    // keep before the wrapper existed would need an insert, which can fail.
+    const setup_hold = try maker.hold(controller_instance);
+    defer if (setup_hold) |hold| hold.give();
     try controller.size_algorithm.keepTraced(controller_instance);
     // Step 5: Perform ! ResetQueue(controller).
     resetQueue(controller);
@@ -1144,23 +1094,24 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     // Step 15: Let startResult be the result of performing startAlgorithm.
     // (This may throw an exception.)
     const sink = controller.sink.?;
-    const start_result = try sink.vtable.start(sink.ctx, realm, controller_instance);
-    const start_value = switch (start_result) {
+    const start_result = sink.vtable.start(sink.ctx, realm, controller_instance);
+    // The controller takes the other algorithms over once start has run,
+    // however it ended - one that script kept from a start() that threw still
+    // has them (start may have cleared them: controller.sink is null then).
+    if (controller.sink) |s| if (s.vtable.attach) |attach| attach(s.ctx, controller_instance) catch |err| {
+        if (start_result) |result| result.deinit() else |_| {}
+        return err;
+    };
+    const start_value = switch (try start_result) {
         .normal => |v| v,
         .thrown => |e| {
             defer js.dispose(e);
             return realm.throwValue(e);
         },
         // A transform stream's startPromise: steps 16-18 as below.
-        .internal => |promise| {
-            if (controller.sink) |s| if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
-            return realm.reactToInternalResult(promise, controller_instance, onStartFulfilled, onStartRejected);
-        },
+        .internal => |promise| return realm.reactToInternalResult(promise, controller_instance, onStartFulfilled, onStartRejected),
     };
     defer js.dispose(start_value);
-    // The controller takes the other algorithms over once start has run
-    // (start may have cleared them: controller.sink is null then).
-    if (controller.sink) |s| if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
     // Step 16: Let startPromise be a promise resolved with startResult.
     // Steps 17-18, holding the controller until start's promise settles - to
     // the end, with no early give: a writable stream can neither close nor
@@ -1281,7 +1232,7 @@ fn getChunkSize(realm: Realm, controller_instance: *runtime.Instance, chunk: Val
     const controller = controllerSlots(controller_instance);
     // Step 1: undefined once cleared (the stream is no longer writable), and
     // none given: 1.
-    const size_fn = controller.size_algorithm.function() orelse return 1;
+    const size_fn = controller.size_algorithm.function(realm) orelse return 1;
     // Step 2: Let returnValue be the result of performing the size algorithm,
     // passing in chunk, and interpreting the result as a completion record.
     // Generated `QueuingStrategySize.invoke` converts the return to
@@ -1498,17 +1449,15 @@ fn signalAbort(realm: Realm, controller: *Controller, reason: Value) void {
 /// abortAlgorithm, highWaterMark, sizeAlgorithm). The stream is wrapped
 /// before it is returned, so the wrapper cache owns it like one script made.
 ///
-/// `sink` and `size` are this call's, failure included: the controller owns
-/// them once it exists (ClearAlgorithms or its teardown releases them), and
-/// they are released here if it never does. What is not wrapped when a step
-/// fails - a wrap that failed (template_registry.wrapInstanceAsV8Object) - is
-/// freed here, since nothing else will; what is wrapped is the wrapper
-/// cache's.
+/// `sink` is this call's, failure included: the controller owns it once it
+/// exists (ClearAlgorithms or its teardown releases it), and it is released
+/// here if it never does. What is not wrapped when a step fails - a wrap that
+/// failed (template_registry.wrapInstanceAsV8Object) - is freed here, since
+/// nothing else will; what is wrapped is the wrapper cache's.
 pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm: f64, size: SizeAlgorithm) !*runtime.Instance {
     var owns_algorithms = true;
     errdefer if (owns_algorithms) {
         sink.vtable.deinit(sink.ctx, ctx.allocator);
-        if (size == .callback) js.dispose(size.callback);
     };
     // Steps 2-3: Let stream be a new WritableStream; InitializeWritableStream.
     const stream_instance = try newStream(ctx);
@@ -1520,7 +1469,7 @@ pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm:
     owns_algorithms = false;
     const controller_generation = runtime.SlabAllocator.generationOf(controller_instance);
     errdefer controller_instance.releaseIfUnwrapped(controller_generation);
-    try setUpController(realm, stream_instance, controller_instance);
+    try setUpController(realm, stream_instance, controller_instance, .algorithm);
     return stream_instance;
 }
 

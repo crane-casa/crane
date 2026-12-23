@@ -61,6 +61,7 @@ const direct_members = [_][]const u8{
     "if (el.getAttribute('') === null) k++;",
     "if (el.hasAttribute('class')) k++;",
     "if (!el.hasAttribute('none')) k++;",
+    "if (span.textContent === 'one') k++;",
     "if (el.removeAttribute('none') === undefined) k++;",
     "if (span.removeAttribute('') === undefined) k++;",
     "if (el.matches('*')) k++;",
@@ -128,8 +129,8 @@ const generic_calls = [_][]const u8{
     "if (el.getAttribute({ toString() { return 'id'; } }) === 'a') k++;",
     "try { el.getAttribute(); } catch (e) { k++; }",
     "try { el.hasAttribute(Symbol()); } catch (e) { k++; }",
-    // An attribute to remove, a name to lowercase, a text that is no selector.
-    "el.setAttribute('gone', ''); el.removeAttribute('gone'); if (el.getAttributeNames().length === 2) k++;",
+    // A name to lowercase, a text that is no selector. (An attribute that is there to remove, and one to set, are direct
+    // where nothing is told of them: ins653_direct_writers_test.zig.)
     "el.removeAttribute('NONE'); k++;",
     "try { el.removeAttribute(); } catch (e) { k++; }",
     "try { el.matches('::'); } catch (e) { if (e.name === 'SyntaxError') k++; }",

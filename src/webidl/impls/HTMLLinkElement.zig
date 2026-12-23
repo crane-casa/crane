@@ -72,7 +72,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The link element's DOM steps, dispatched by kind (dom.node_steps;
     /// GitHub #653/#676): its insertion steps run as its post-connection steps.
-    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     /// The stylesheet link's load (`style_sheet_loading`), by id, while it
     /// fetches or its event waits; 0 when there is none.
@@ -132,7 +132,7 @@ pub fn installHooks() void {
     icon_loading.installDocumentAbort();
     // CSSOM insertRule()'s @import: the loader fetches its sheet.
     style_sheet_loading.installImportInserted();
-    dom_module.attribute_change_steps.install("link", &attributeChangeSteps);
+    dom_module.attribute_change_steps.install("link", InternalState.node_steps.attribute_changed.?);
     dom_module.style_sheet_owners.installLoadDelay(.{ .delays = &style_sheet_loading.delaysLoadEvent, .blocks_scripts = &style_sheet_loading.blocksScripts });
     dom_module.style_sheet_owners.installLinkParserSteps(&createdByParser);
     dom_module.style_sheet_owners.installSheetRecord(&sheetOf);
@@ -146,9 +146,11 @@ pub fn installHooks() void {
     // For a document that has had an expect link (document_rendering.blockExpectLink): the step
     // processes the document's own set of them, which is empty in every other document.
     dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true, .expect_links_seen = true }, .phase = .after_kind });
-    dom_module.attribute_change_steps.installForAttribute(html_namespace, "id", .{ .change = &indicatorAttributeChanged });
-    dom_module.attribute_change_steps.installForAttribute(svg_namespace, "id", .{ .change = &indicatorAttributeChanged });
-    dom_module.attribute_change_steps.installForAttribute(html_namespace, "name", .{ .change = &indicatorAttributeChanged });
+    // Of a document in which an expect link waits: `expect_links_seen`.
+    const indicator: dom_module.attribute_change_steps.AttributeSteps = .{ .change = &indicatorAttributeChanged, .only_where = .{ .expect_links_seen = true } };
+    dom_module.attribute_change_steps.installForAttribute(html_namespace, "id", indicator);
+    dom_module.attribute_change_steps.installForAttribute(svg_namespace, "id", indicator);
+    dom_module.attribute_change_steps.installForAttribute(html_namespace, "name", indicator);
 }
 
 const html_namespace = "http://www.w3.org/1999/xhtml";
@@ -370,6 +372,9 @@ fn eqlOptional(a: ?[]const u8, b: ?[]const u8) bool {
     return std.mem.eql(u8, a.?, b.?);
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { rel, disabled, href, crossorigin, as, type, blocking, media, sizes, referrerpolicy, fetchpriority };
+
 /// The attribute changes that are appropriate times to fetch and process
 /// the element's link, for an element that is browsing-context connected
 /// (`fetchAndProcess` checks): its href changing; its rel coming to create a
@@ -379,14 +384,7 @@ fn eqlOptional(a: ?[]const u8, b: ?[]const u8) bool {
 /// fetch and one that does not. Setting an attribute to the value it has is
 /// no change: a load or error handler that writes `link.href = link.href`
 /// fetches nothing again (Chromium issue 41436016).
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    if (namespace != null) return;
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // An SVG or other element named "link" is not this element.
     const internal = getInternal(element) orelse return;
     if (eqlOptional(old_value, value)) return;
@@ -394,22 +392,17 @@ fn attributeChangeSteps(
     // processes the link once the change is made (`expectAttributeChanged`).
     // A rel that drops "expect" unblocks first, before a stylesheet link it
     // now creates starts its own blocking load.
-    defer expectAttributeChanged(element, local_name);
-    defer notifyIconAttributeChange(element, local_name, old_value, value);
-    if (std.mem.eql(u8, local_name, "rel") and !hasToken(value orelse "", "expect")) unblockExpect(element);
-    if (std.mem.eql(u8, local_name, "disabled") and old_value != null and value == null) internal.explicitly_enabled = true;
-    const refetch = if (std.mem.eql(u8, local_name, "href") or
-        std.mem.eql(u8, local_name, "crossorigin") or
-        std.mem.eql(u8, local_name, "disabled") or
-        std.mem.eql(u8, local_name, "as"))
-        true
-    else if (std.mem.eql(u8, local_name, "rel"))
-        relLinkType(old_value) != relLinkType(value) or
-            (old_value != null and value != null and hasToken(old_value.?, "alternate") != hasToken(value.?, "alternate"))
-    else if (std.mem.eql(u8, local_name, "type"))
-        typeAllows(element, old_value) != typeAllows(element, value)
-    else
-        false;
+    defer expectAttributeChanged(element, name);
+    defer notifyIconAttributeChange(element, name, old_value, value);
+    if (name == .rel and !hasToken(value orelse "", "expect")) unblockExpect(element);
+    if (name == .disabled and old_value != null and value == null) internal.explicitly_enabled = true;
+    const refetch = switch (name) {
+        .href, .crossorigin, .disabled, .as => true,
+        .rel => relLinkType(old_value) != relLinkType(value) or
+            (old_value != null and value != null and hasToken(old_value.?, "alternate") != hasToken(value.?, "alternate")),
+        .type => typeAllows(element, old_value) != typeAllows(element, value),
+        .blocking, .media, .sizes, .referrerpolicy, .fetchpriority => false,
+    };
     if (!refetch) {
         // HTML 3.1.6: "Whenever a render-blocking element el ... el's
         // blocking attribute's value is changed so that el is no longer
@@ -417,10 +410,10 @@ fn attributeChangeSteps(
         // Only a stylesheet link is implicitly potentially render-blocking
         // (4.6.7.23); a parser-made expect link is not (tests
         // element-render-blocking-005 and -016).
-        if (std.mem.eql(u8, local_name, "blocking") and !style_sheet_loading.potentiallyRenderBlocking(element, parserCreated(internal, element) and linkType(element) == .stylesheet)) {
+        if (name == .blocking and !style_sheet_loading.potentiallyRenderBlocking(element, parserCreated(internal, element) and linkType(element) == .stylesheet)) {
             dom_module.document_rendering.unblock(element);
         }
-        if (std.mem.eql(u8, local_name, "media")) {
+        if (name == .media) {
             // The associated CSS style sheet's media follows the attribute.
             if (internal.sheet) |record| {
                 record.setMedia(value orelse "") catch {};
@@ -434,18 +427,13 @@ fn attributeChangeSteps(
     fetchAndProcess(element);
 }
 
-fn notifyIconAttributeChange(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8) void {
+fn notifyIconAttributeChange(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
+    switch (name) {
+        .rel, .href, .type, .media, .sizes, .crossorigin, .referrerpolicy, .fetchpriority => {},
+        .disabled, .as, .blocking => return,
+    }
     if (!(interfaces.Node.get_isConnected(element) catch false)) return;
-    const is_rel = std.mem.eql(u8, local_name, "rel");
-    const relevant = is_rel or
-        std.mem.eql(u8, local_name, "href") or
-        std.mem.eql(u8, local_name, "type") or
-        std.mem.eql(u8, local_name, "media") or
-        std.mem.eql(u8, local_name, "sizes") or
-        std.mem.eql(u8, local_name, "crossorigin") or
-        std.mem.eql(u8, local_name, "referrerpolicy") or
-        std.mem.eql(u8, local_name, "fetchpriority");
-    if (!relevant) return;
+    const is_rel = name == .rel;
     const now_icon = if (is_rel)
         hasToken(value orelse "", "icon")
     else
@@ -593,10 +581,10 @@ fn sheetOf(element: *runtime.Instance) ?*dom_module.style.SheetRecord {
 /// WebKit's blockingAttr case; element-render-blocking-006) - and rel losing
 /// "expect" unblocks (Blink RemoveExpectRenderBlockingLink on a rel change;
 /// -010, -020).
-fn expectAttributeChanged(element: *runtime.Instance, local_name: []const u8) void {
-    const relevant = [_][]const u8{ "href", "media", "rel", "blocking" };
-    for (relevant) |name| {
-        if (std.mem.eql(u8, local_name, name)) return processExpect(element);
+fn expectAttributeChanged(element: *runtime.Instance, name: Stepped) void {
+    switch (name) {
+        .href, .media, .rel, .blocking => processExpect(element),
+        else => {},
     }
 }
 

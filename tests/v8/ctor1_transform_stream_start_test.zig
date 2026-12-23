@@ -11,8 +11,8 @@
 //!
 //! Crane kept it on the stream (a strong handle), and each side's start
 //! reaction holds its controller until the promise settles
-//! (dom/streams_js.zig `reactHolding`: a reaction whose promise is collected
-//! unsettled gives its hold back). So a startPromise that never settled
+//! (a hold then; by a link of the promise's own now, dom/streams_js.zig
+//! `reactKeeping`: a reaction whose promise is collected unsettled ends). So a startPromise that never settled
 //! kept itself alive through the stream that kept it, and with it the whole
 //! stream - eight platform objects (the stream, its controller, both sides
 //! and their controllers, the writable controller's AbortController and

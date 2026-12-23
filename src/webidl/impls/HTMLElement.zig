@@ -175,6 +175,12 @@ fn removeContentAttribute(instance: *runtime.Instance, name: []const u8) void {
     dom.element_attributes.remove(instance, null, name);
 }
 
+/// `title` reflects its content attribute (HTML 3.2.6.1), which codegen writes; this is the setter as a direct member
+/// (codegen/direct_members.zig): where nothing is told of the change.
+pub fn direct_set_title(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return dom.element_attributes.setDirectly(element, comptime dom.attribute_names.comptimeLocalId("title"), value);
+}
+
 // =============================================================================
 // Content Attribute Reflection Properties
 // Spec: https://html.spec.whatwg.org/multipage/dom.html#reflecting-content-attributes-in-idl-attributes

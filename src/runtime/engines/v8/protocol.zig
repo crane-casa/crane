@@ -19,6 +19,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 
 const ffi = @import("ffi.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
@@ -839,6 +840,7 @@ pub const collectionEntries = protocol_values.collectionEntries;
 pub const createDate = protocol_values.createDate;
 pub const typeOf = protocol_values.typeOf;
 pub const sameValue = protocol_values.sameValue;
+pub const sameObject = protocol_values.sameObject;
 pub const identityHash = protocol_weak_holds.identityHash;
 pub const toBoolean = protocol_values.toBoolean;
 
@@ -1150,35 +1152,6 @@ fn resolveWithConverted(state: *anyopaque, value: JSValue) EngineError!void {
     if (!ffi.v8_PromiseResolver_Resolve(handle.resolver, handle.context, converted.ptr)) return EngineError.PromiseError;
 }
 
-/// engine.resolvePromiseWithDictionary: the object from the isolate's
-/// template for its names and the resolution with it in one call, with no
-/// realm entered for either and no Global for an object nothing here holds
-/// (lane str652, GitHub #652: a read's result). Members that call does not
-/// take - a string, a platform object, more than eight - make their object
-/// first.
-pub fn resolvePromiseWithDictionary(realm: Context, capability: *engine.PromiseCapability, members: []const engine.DictionaryMember) Error!void {
-    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
-    if (v8_engine.promiseCollected(handle)) return;
-    var made: value_construction.TemplateMembers = undefined;
-    if (made.of(members) and ffi.v8_Isolate_GetCurrent() == handle.isolate) {
-        // LoAF 4.1, as resolvePromise.
-        recordPromiseResolver(capability, .resolve);
-        switch (ffi.v8_PromiseResolver_ResolveWithDictionary(handle.resolver, handle.context, &made.names, members.len, &made.values)) {
-            .resolved => return,
-            .failed => return error.OperationFailed,
-            // The isolate's templates are full.
-            .not_taken => {
-                const object = try createDictionaryObject(realm, members);
-                defer object.release();
-                return v8_engine.v8ResolvePromise(capability.state, capability.state, object.value.handle.ptr) catch |err| protocolError(err);
-            },
-        }
-    }
-    const object = try createDictionaryObject(realm, members);
-    defer object.release();
-    return resolvePromise(capability, object.value);
-}
-
 pub fn rejectPromise(capability: *engine.PromiseCapability, reason: JSValue) Error!void {
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
     // A detached realm's promise the collector took: nothing to settle, and
@@ -1206,9 +1179,8 @@ fn recordPromiseResolver(capability: *engine.PromiseCapability, kind: engine.Pro
 
 pub fn releasePromiseCapability(capability: *engine.PromiseCapability) void {
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
-    // v8_Global_Dispose drops the realm tag createPromise put on it. A traced
-    // capability has no promise Global: its one hold cell is the resolver's
-    // too, ended by v8DestroyPromiseHandle.
+    // A traced capability has no promise Global: its one hold cell is the
+    // resolver's too, ended by v8DestroyPromiseHandle.
     if (!handle.traced and !handle.one_global) ffi.v8_Global_Dispose(@ptrCast(handle.promise));
     v8_engine.v8DestroyPromiseHandle(capability.state, handle.allocator);
 }
@@ -1223,7 +1195,7 @@ pub fn capabilityPromise(capability: *const engine.PromiseCapability) ?JSValue {
 
 /// engine.keepPromiseCapabilityTraced on V8: one hold cell of the agent's
 /// hold slab for the JSPromise (resolver and promise are one object), the
-/// two realm-tagged Globals ended (v8_Global_Dispose untags them). An owner
+/// Global ended. An owner
 /// with no wrapper yet is registered first (noteUnwrappedTracedOwner), as
 /// engine.keepValueTracedFor does: its trace hook runs for it until it is
 /// wrapped. Nothing changes on any failure.
@@ -1242,6 +1214,7 @@ pub fn keepPromiseCapabilityTraced(owner: *Instance, capability: *engine.Promise
         ffi.v8_TracedHold_Dispose(cell);
         return err;
     };
+    protocol_agents.letStrongGo(handle);
     ffi.v8_Global_Dispose(@ptrCast(handle.resolver));
     if (!handle.one_global) ffi.v8_Global_Dispose(@ptrCast(handle.promise));
     handle.resolver = @ptrCast(cell);
@@ -1258,8 +1231,8 @@ pub fn tracePromiseCapability(tracer: *Tracer, capability: *const engine.Promise
     ffi.v8_Tracer_TraceHeld(tracer.visitor, @ptrCast(handle.resolver));
 }
 
-/// engine.keepPromiseCapabilityStrong on V8: one realm-tagged Global again
-/// - the resolver is the promise, so one serves as both (`one_global`) -
+/// engine.keepPromiseCapabilityStrong on V8: one Global again, listed with
+/// the agent - the resolver is the promise, so one serves as both (`one_global`) -
 /// made from the cell (a Global is made in the isolate's global handle
 /// blocks: no JavaScript heap allocation, so no collection), then the cell
 /// ended. A cell the collector already emptied is left as it is - its
@@ -1268,18 +1241,124 @@ pub fn keepPromiseCapabilityStrong(capability: *engine.PromiseCapability) Error!
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
     if (!handle.traced or v8_engine.promiseCollected(handle)) return;
     // The agent only, as keepPromiseCapabilityTraced: v8_Global_Clone opens
-    // its own HandleScope. The tag is the one the capability was made with
-    // (V8PromiseHandle.realm_key) - kept: a pending abort's promise stays
-    // strong across tasks, where its realm's detach must find it.
+    // its own HandleScope. Its realm is the one it was made in
+    // (V8PromiseHandle.realm_key): a pipe's promise may stay strong across
+    // tasks, where its realm's detach must find it.
     const entered = enterIsolate(handle.isolate);
     defer entered.leave();
     const global = ffi.v8_Global_Clone(@ptrCast(handle.resolver)) orelse return error.OutOfMemory;
-    if (handle.realm_key != 0) ffi.v8_Global_TagRealm(global, handle.realm_key);
     ffi.v8_TracedHold_Dispose(@ptrCast(handle.resolver));
     handle.resolver = @ptrCast(global);
     handle.promise = @ptrCast(global);
     handle.traced = false;
     handle.one_global = true;
+    protocol_agents.holdStrongly(handle);
+}
+
+/// engine.createHeldPromise on V8: the JSPromise - which a
+/// v8::Promise::Resolver is - in a cell of the agent's hold slab, and a Global
+/// of it for the caller to hand out, both from the one local of one call. No
+/// realm tag: neither keeps the realm. The owner first, as for a capability
+/// kept traced: after the promise is made nothing here can collect.
+pub fn createHeldPromise(owner: *Instance) Error!engine.HeldPromise.Made {
+    const realm = owner.ctx;
+    const context = contextOf(realm) orelse return error.OperationFailed;
+    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    const entered = enterIsolate(isolate);
+    defer entered.leave();
+    try @import("wrapper_cache.zig").noteUnwrappedTracedOwner(owner);
+    var promise: ?*ffi.Value = null;
+    const cell = ffi.v8_HeldPromise_New(isolate, context, &promise) orelse return error.OperationFailed;
+    return .{ .held = .{ .state = cell }, .promise = ownedGlobal(promise.?) };
+}
+
+/// engine.traceHeldPromise on V8: the cell traced and stamped, as
+/// engine.traceHeld does.
+pub fn traceHeldPromise(tracer: *Tracer, held: engine.HeldPromise) void {
+    ffi.v8_Tracer_TraceHeld(tracer.visitor, held.state);
+}
+
+/// engine.resolveHeldPromiseWithDictionary on V8: one call, which takes the
+/// promise out of its cell before it makes the object. A value that is no
+/// JavaScript value yet is made one first, by the generic path: the promise
+/// waits in a Global then, because making it can collect.
+pub fn resolveHeldPromiseWithDictionary(realm: Context, held: engine.HeldPromise, shape: *const engine.DictionaryShape, values: []const JSValue) Error!void {
+    invariant.assert(values.len == shape.count, @src());
+    const settling = Settling.of(realm, held) orelse return;
+    const entered = enterIsolate(settling.isolate);
+    defer entered.leave();
+    // LoAF 4.1, prepended to WebIDL "resolve a promise".
+    protocol_agents.recordTimingInfoForPromiseResolverIn(settling.isolate, realm, .resolve);
+    var made: value_construction.ShapeValues = undefined;
+    if (made.of(values)) {
+        if (!ffi.v8_HeldPromise_ResolveWithDictionary(settling.isolate, held.state, settling.context, shape, &made.values)) return error.OperationFailed;
+        return;
+    }
+    const resolver = ffi.v8_HeldPromise_Take(settling.isolate, held.state) orelse return;
+    defer ffi.v8_Global_Dispose(@ptrCast(resolver));
+    const object = owned(value_construction.createShapedObject(realm, shape, values) catch |err| return protocolError(err));
+    defer object.release();
+    if (!ffi.v8_PromiseResolver_Resolve(resolver, settling.context, handleOf(object.value).?)) return error.OperationFailed;
+}
+
+/// engine.rejectHeldPromise on V8. The promise waits in a Global: a reason
+/// that is a platform object is given as its wrapper, which may have to be
+/// made.
+pub fn rejectHeldPromise(realm: Context, held: engine.HeldPromise, reason: JSValue) Error!void {
+    const settling = Settling.of(realm, held) orelse return;
+    const isolate_entered = enterIsolate(settling.isolate);
+    defer isolate_entered.leave();
+    const resolver = ffi.v8_HeldPromise_Take(settling.isolate, held.state) orelse return;
+    defer ffi.v8_Global_Dispose(@ptrCast(resolver));
+    // LoAF 4.1, prepended to WebIDL "reject a promise".
+    protocol_agents.recordTimingInfoForPromiseResolverIn(settling.isolate, realm, .reject);
+    const entered = try enter(realm);
+    defer entered.leave();
+    const value = realm_entry.EngineValue.of(settling.isolate, settling.context, reason) catch |err| return protocolError(err);
+    defer value.release();
+    if (!ffi.v8_PromiseResolver_Reject(resolver, settling.context, value.ptr)) return error.OperationFailed;
+}
+
+pub fn dropHeldPromise(held: engine.HeldPromise) void {
+    ffi.v8_TracedHold_Dispose(held.state);
+}
+
+/// Where a held promise settles. Null, with the hold ended, for one nothing
+/// can settle any more: the collector took it, or its realm has ended.
+const Settling = struct {
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+
+    fn of(realm: Context, held: engine.HeldPromise) ?Settling {
+        if (!ffi.v8_TracedHold_IsEmpty(held.state)) {
+            if (contextOf(realm)) |context| {
+                if (realm_entry.agentOf(realm)) |isolate| return .{ .isolate = isolate, .context = context };
+            }
+        }
+        dropHeldPromise(held);
+        return null;
+    }
+};
+
+/// engine.createPromiseResolvedWithDictionary on V8: one call, with no handle
+/// but the promise's.
+pub fn createPromiseResolvedWithDictionary(realm: Context, shape: *const engine.DictionaryShape, values: []const JSValue) Error!Owned {
+    invariant.assert(values.len == shape.count, @src());
+    const context = contextOf(realm) orelse return error.OperationFailed;
+    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    const entered = enterIsolate(isolate);
+    defer entered.leave();
+    var made: value_construction.ShapeValues = undefined;
+    // LoAF 4.1, prepended to WebIDL "resolve a promise".
+    protocol_agents.recordTimingInfoForPromiseResolverIn(isolate, realm, .resolve);
+    if (made.of(values)) return ownedGlobal(ffi.v8_Promise_ResolvedWithDictionary(isolate, context, shape, &made.values) orelse return error.OperationFailed);
+    const object = owned(value_construction.createShapedObject(realm, shape, values) catch |err| return protocolError(err));
+    defer object.release();
+    return createResolvedPromise(realm, object.value);
+}
+
+fn contextOf(realm: Context) ?*ffi.Context {
+    return @ptrCast(@alignCast(realm.engine_ctx orelse return null));
 }
 
 pub fn createResolvedPromise(realm: Context, value: JSValue) Error!Owned {
@@ -1312,6 +1391,17 @@ pub fn promiseResolve(realm: Context, value: JSValue) Error!engine.Completion {
 }
 
 pub const reactToPromise = @import("protocol_promises.zig").reactToPromise;
+pub const reactToPromiseFor = @import("protocol_promises.zig").reactToPromiseFor;
+
+/// engine.createPromiseOfUndefined: PerformPromiseThen(promise, F, undefined, a
+/// new capability), F a native function that returns undefined.
+pub fn createPromiseOfUndefined(realm: Context, promise: JSValue) Error!Owned {
+    const entered = try enter(realm);
+    defer entered.leave();
+    const target = handleOf(promise) orelse return error.TypeError;
+    const derived = ffi.v8_Promise_ThenUndefined(entered.context(), target) orelse return error.OperationFailed;
+    return support.owned(derived);
+}
 
 /// engine.queueRealmMicrotask: one native microtask of V8's on the realm's
 /// queue (protocol_agents.enqueueRealmMicrotask, GitHub #658). A realm with
@@ -1509,8 +1599,8 @@ pub const abortWebAssemblyResponse = protocol_webassembly.abortWebAssemblyRespon
 
 /// engine.bindConstructed: the trampoline's receiver becomes `instance`'s
 /// wrapper (binding_plumbing.Construction).
-pub fn bindConstructed(instance: *Instance) Error!void {
-    @import("binding_plumbing.zig").Construction.bindOf(instance) catch |err| return switch (err) {
+pub fn bindConstructed(instance: *Instance) Error!bool {
+    return @import("binding_plumbing.zig").Construction.bindOf(instance) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.OperationFailed,
     };
@@ -1627,11 +1717,13 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 }
 
 /// The adapter's counters, every one cumulative or live as its comment says:
-/// - live handles by kind: Globals created minus disposed - counted where
-///   each kind is made and released, so a handle made or released past
-///   those points drifts them (the object count reads below zero);
-///   `live_string_globals` is counted per handle instead, exact, and only in
-///   gc_bench's build (-DCRANE_TRACK_GLOBALS=1; 0 in every other);
+/// - live handles by kind: Globals created minus disposed, of the whole
+///   process. `live_object_globals` is counted per handle and
+///   `live_context_globals` where one is made and released, both in the test
+///   executables, the bug-finding WPT runner and gc_bench alone
+///   (-DCRANE_COUNT_LIVE_HANDLES=1);
+///   `live_string_globals`, per handle, in gc_bench's build alone
+///   (-DCRANE_TRACK_GLOBALS=1). 0 in every other build: a browser reads none;
 /// - `global_handle_bytes`: V8's used global handle bytes for the current
 ///   isolate (0 with none), which counts every Global whoever made it;
 /// - `global_handle_capacity_bytes`: the bytes of every block V8's global
@@ -1810,6 +1902,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
         .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
+        .{ .name = "direct_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_writes) },
+        .{ .name = "direct_named_misses", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_named_misses) },
+        .{ .name = "property_name_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().property_name_reads) },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },

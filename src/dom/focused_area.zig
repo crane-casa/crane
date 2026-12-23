@@ -77,9 +77,10 @@ pub fn get(document: *runtime.Instance) ?Designation {
 /// Designate `element` as `document`'s focused area (null: the viewport).
 pub fn set(document: *runtime.Instance, element: ?*runtime.Instance) void {
     const impl = implementation.get() orelse return;
-    // The first element focused sets the document's designations_seen, which
-    // the focus removing steps ask first ([ruling ins653-16]; never cleared).
-    if (element != null) @import("pointer_states.zig").markDesignationsSeen(document);
+    // The first element focused sets the document's designations_seen, and each
+    // its own bit, which the focus removing steps ask first ([ruling
+    // ins653-16]; never cleared).
+    if (element) |e| @import("pointer_states.zig").markDesignation(document, e);
     impl.set(document, if (element) |e| .{ .element = e, .generation = runtime.SlabAllocator.generationOf(e) } else null);
     // The Accessibility agents' focus events (one inline check while no
     // DevTools agent is enabled).

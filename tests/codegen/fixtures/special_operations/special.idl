@@ -64,12 +64,16 @@ interface Document {
 };
 interface XMLDocument : Document {};
 // HTMLFormElement's named properties answer lookup and are left out of
-// [[OwnPropertyKeys]], as in every browser (whatwg/html#1731).
+// [[OwnPropertyKeys]], as in every browser (whatwg/html#1731). Its getters have
+// HTML's own types: codegen's list of direct members names them, and an entry
+// is refused for a result the binding cannot answer with.
+interface Element {};
+interface RadioNodeList {};
 [LegacyOverrideBuiltIns, LegacyUnenumerableNamedProperties]
 interface HTMLFormElement {
   readonly attribute unsigned long length;
-  getter Thing (unsigned long index);
-  getter (Thing or Plain) (DOMString name);
+  getter Element (unsigned long index);
+  getter (RadioNodeList or Element) (DOMString name);
 };
 interface OptionsHeir : OptionsCollection {};
 

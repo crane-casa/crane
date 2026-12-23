@@ -38,7 +38,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The object element's post-connection and removing steps, dispatched
     /// by kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
@@ -105,7 +105,7 @@ pub fn installHooks() void {
     // parser": its children - the fallback content - are parsed.
     dom.finish_parsing_children.install("object", .{ .created = &createdByParser, .finished = &finishedParsingChildren });
     // "Its data attribute is set, changed, or removed", and its type.
-    dom.attribute_change_steps.install("object", &attributeChangeSteps);
+    dom.attribute_change_steps.install("object", InternalState.node_steps.attribute_changed.?);
     // The states no deinit reached, at their Browser's end.
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
@@ -188,18 +188,12 @@ fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     return true;
 }
 
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    _ = old_value;
-    _ = value;
-    if (namespace != null) return;
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { data, type };
+
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
-    embedded_content.attributeChanged(internal.content, local_name);
+    embedded_content.attributeChanged(internal.content, @tagName(name));
 }
 
 // ============================================================================

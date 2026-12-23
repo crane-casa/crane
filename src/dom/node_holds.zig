@@ -68,9 +68,8 @@ const wrapper_tracing = @import("wrapper_tracing.zig");
 /// native link to a node: a counted hold (`Hold`) and a weak one
 /// (dom.lazy_load_observer's targets, a same_object.Link) both read it
 /// before they read anything of the node ([ruling lazy635-9]).
-pub fn nodeStillLive(node: *runtime.Instance, generation: u64) bool {
-    if (runtime.SlabAllocator.generationOf(node) != generation) return false;
-    return !runtime.instance_lifecycle.isCleanupStarted(node);
+pub inline fn nodeStillLive(node: *runtime.Instance, generation: u64) bool {
+    return runtime.instance_lifecycle.isStillLive(node, generation);
 }
 
 /// One hold on one node: one counted reference on it (`refcount.holderRef`)

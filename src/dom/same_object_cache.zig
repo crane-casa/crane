@@ -41,8 +41,10 @@
 //! element of a removed frame, its classList read before, was answered from
 //! freed memory).
 //!
-//! The slot is the attribute's, in a namespace of its own ("SameObject:"),
-//! apart from the slots impls trace their own children in.
+//! The slot is the attribute's (`TracedSlot.same_object`), apart from the
+//! slots impls trace their own children in: its edge is the one the binding
+//! ties a script's read with, so the read that made the child draws nothing
+//! more (GitHub #767).
 //!
 //! An ELEMENT's family-wide caches (classList, part, children, dataset,
 //! attributeStyleMap, SVG's and MathML's style, SVG's className) are not in
@@ -76,7 +78,7 @@ const instance_bridge = @import("instance_bridge.zig");
 /// The traced slot of the [SameObject] attribute whose cache is
 /// `cached_<attribute>`.
 fn slotOf(comptime attribute: []const u8) engine.TracedSlot {
-    return .{ .name = "SameObject:" ++ attribute };
+    return .{ .name = attribute, .same_object = true };
 }
 
 /// What a [SameObject] getter's child is to its owner when the edge that

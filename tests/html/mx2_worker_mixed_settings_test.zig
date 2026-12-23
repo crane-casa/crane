@@ -32,7 +32,8 @@ fn snapshotOrigins() !void {
         inline for (.{
             .{ "https://example.test/worker.js", true },
             .{ "http://example.test/worker.js", false },
-            .{ "http://localhost/worker.js", true },
+            // Potentially trustworthy, and not https (GitHub #328).
+            .{ "http://localhost/worker.js", false },
         }) |case| {
             const scope = try Scope.initWith(allocator, &context, .{ .url = case[0] });
             defer runtime.Instance.deinit(scope);
@@ -63,7 +64,7 @@ fn comparePredicate() !void {
         var client = try settings.requestClient(scope);
         defer client.deinit();
         try std.testing.expectEqual(
-            try mixed_content.isOriginAuthenticated(allocator, client.request.origin.?),
+            mixed_content.originRestrictsMixedContent(client.request.origin.?),
             client.request.prohibits_mixed_security_contexts,
         );
     }
@@ -76,7 +77,7 @@ fn comparePredicate() !void {
     defer client.deinit();
     try std.testing.expectEqualStrings("null", client.request.origin.?);
     try std.testing.expectEqual(
-        try mixed_content.isOriginAuthenticated(allocator, "null"),
+        mixed_content.originRestrictsMixedContent("null"),
         client.request.prohibits_mixed_security_contexts,
     );
 }

@@ -1662,10 +1662,14 @@ fn headElementOf(document: *runtime.Instance) ?*runtime.Instance {
 /// keeps the element with its document (Document::title_element_) and looks
 /// for it in the same way when one comes or goes.
 fn titleElementOf(document: *runtime.Instance) ?*runtime.Instance {
-    const root = nodeOf(document) orelse return null;
+    return (titleNodeOf(nodeOf(document) orelse return null) orelse return null).registeredInstance();
+}
+
+fn titleNodeOf(root: *const NodeBase) ?*NodeBase {
+    const reader = readerOf(root) orelse return null;
     var at = root.firstChild();
     while (at) |node| {
-        if (isHtmlElement(node, "title")) return node.registeredInstance();
+        if (isHtmlElement(reader, node, "title")) return node;
         at = node.firstChild() orelse after: {
             var up: *const NodeBase = node;
             while (up.next_sibling == null) {
@@ -1762,14 +1766,23 @@ fn instanceOf(node: ?*const NodeBase) ?*runtime.Instance {
     return (node orelse return null).registeredInstance();
 }
 
+const NodeReader = @import("dom").element_data.NodeReader;
+
+/// The reader of the elements of `document`, found once for the two or three
+/// a member asks: their names alone, a load each.
+inline fn readerOf(document: *const NodeBase) ?NodeReader {
+    return .of(runtime.BrowserScope.ofInstance(document.instance()));
+}
+
 /// Whether `node` is an HTML element named `local_name`, a name of
 /// html_core's tag table: a table name with no prefix has ONE record, so the
 /// record's address answers for nearly every element there is. Only an
 /// element with a prefix has another record of the same name.
-inline fn isHtmlElement(node: *const NodeBase, comptime local_name: []const u8) bool {
-    const element = @import("dom").element_data.ofNode(node) orelse return false;
+inline fn isHtmlElement(reader: NodeReader, node: *const NodeBase, comptime local_name: []const u8) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const name = reader.viewOf(node).name;
     const record = comptime @import("html_core").tag_name_intern.internElementName(html_namespace, null, local_name).?;
-    return element.name == record or (!element.name.is_static and element.name.is(.html, local_name));
+    return name == record or (!name.is_static and name.is(.html, local_name));
 }
 
 /// DOM 4.5 documentElement: "the element whose parent is this document".
@@ -1779,17 +1792,18 @@ pub fn direct_documentElement(document: *const NodeBase) ?*const NodeBase {
 
 /// HTML 3.1.3 "the html element of a document is its document element, if
 /// it's an html element, and null otherwise".
-inline fn htmlElement(document: *const NodeBase) ?*const NodeBase {
+inline fn htmlElement(reader: NodeReader, document: *const NodeBase) ?*const NodeBase {
     const root = document.firstElementChild() orelse return null;
-    return if (isHtmlElement(root, "html")) root else null;
+    return if (isHtmlElement(reader, root, "html")) root else null;
 }
 
 /// HTML 3.1.3 "the head element of a document is the first head element that
 /// is a child of the html element, if there is one, or null otherwise".
 pub fn direct_head(document: *const NodeBase) ?*const NodeBase {
-    const root = htmlElement(document) orelse return null;
+    const reader = readerOf(document) orelse return null;
+    const root = htmlElement(reader, document) orelse return null;
     var child = root.firstChild();
-    while (child) |node| : (child = node.next_sibling) if (isHtmlElement(node, "head")) return node;
+    while (child) |node| : (child = node.next_sibling) if (isHtmlElement(reader, node, "head")) return node;
     return null;
 }
 
@@ -1797,10 +1811,11 @@ pub fn direct_head(document: *const NodeBase) ?*const NodeBase {
 /// element's children that is either a body element or a frameset element, or
 /// null if there is no such element".
 pub fn direct_body(document: *const NodeBase) ?*const NodeBase {
-    const root = htmlElement(document) orelse return null;
+    const reader = readerOf(document) orelse return null;
+    const root = htmlElement(reader, document) orelse return null;
     var child = root.firstChild();
     while (child) |node| : (child = node.next_sibling) {
-        if (isHtmlElement(node, "body") or isHtmlElement(node, "frameset")) return node;
+        if (isHtmlElement(reader, node, "body") or isHtmlElement(reader, node, "frameset")) return node;
     }
     return null;
 }
@@ -2341,6 +2356,14 @@ pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror
         if (try dom.mutation.replaceOnlyText(node, value.asSlice())) return;
     };
     try interfaces.Node.set_textContent(element, value);
+}
+
+/// `set_title` where the title element takes its text directly (Node's `textContent`), as every one with at most one Text
+/// does. The first title, an empty one and an SVG document's are the setter's.
+pub fn direct_set_title(document: *NodeBase, value: *@import("dom").CallText) error{AskGeneric}!void {
+    const root = direct_documentElement(document) orelse return error.AskGeneric;
+    if (!@import("dom").element_data.ofElement(root).name.isHtml()) return error.AskGeneric;
+    return interfaces.Node.direct_set_textContent(titleNodeOf(document) orelse return error.AskGeneric, value);
 }
 
 /// Whether the document element is in the HTML namespace.
@@ -3850,6 +3873,19 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
     return live_collections.collectionFor(instance, .{ .qualified_name = qualifiedName.asSlice() });
 }
 
+/// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
+/// while it lives. A new one is call_getElementsByTagName's to make.
+pub fn direct_getElementsByTagName(document: *const NodeBase, qualifiedName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = live_collections.knownCollection(document, .qualified_name, qualifiedName) orelse return error.AskGeneric;
+    return kept;
+}
+
+/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+pub fn direct_getElementsByClassName(document: *const NodeBase, classNames: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = live_collections.knownCollection(document, .class_names, classNames) orelse return error.AskGeneric;
+    return kept;
+}
+
 /// Operation: hasStorageAccess
 pub fn call_hasStorageAccess(instance: *runtime.Instance) anyerror!runtime.JSValue {
     _ = instance;
@@ -4116,6 +4152,13 @@ pub fn call_createTreeWalker(instance: *runtime.Instance, root: *runtime.Instanc
 pub fn call_getElementsByName(instance: *runtime.Instance, elementName: runtime.DOMString) anyerror!*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
     return @import("dom").node_lists.elementsByNameFor(instance, elementName.asSlice());
+}
+
+/// `getElementsByName` as a direct member (codegen/direct_members.zig): the list the same argument gave before, while it
+/// lives. A new one is call_getElementsByName's to make.
+pub fn direct_getElementsByName(document: *const NodeBase, elementName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = @import("dom").node_lists.knownByName(document.instance(), elementName) orelse return error.AskGeneric;
+    return kept;
 }
 
 /// Operation: writeln

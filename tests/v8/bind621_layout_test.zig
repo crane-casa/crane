@@ -140,7 +140,7 @@ const moved_constants = [_][]const u8{
     "argc_index",              "isolate_index",                "return_value_index",           "receiver_index",
     "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset",         "map_instance_type_offset",
     "node_anchor_slot_offset", "platform_anchor_link_offset",  "platform_anchor_owner_offset", "true_root_index",
-    "string_length_offset",    "string_characters_offset",
+    "context_index",           "string_length_offset",         "string_characters_offset",
 };
 
 /// Called as `movedReads.call(node, {}, 1, text)` and as `movedReads.call(object, {}, 1, text)`, `object` a [SameObject] child
@@ -157,6 +157,8 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         _ = Moved.receiverPlatformLink(isolate, info);
         _ = Moved.heapObjectArgument(info, 0);
         _ = Moved.receiverWrapped(isolate, info);
+        _ = Moved.receiverAddress(info);
+        _ = Moved.contextAddress(info);
         _ = Moved.nullishArgument(isolate, info, 0);
         _ = Moved.booleanArgument(isolate, info, 0);
         _ = Moved.oneByteArgument(info, 2);
@@ -187,12 +189,22 @@ fn integerAt(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     }
 }
 
+/// The realm the call runs in, by its frame's context (context_manager.callRealm), is the one V8 says is current -
+/// whatever compiled the caller, and whether the caller has a context of its own.
+fn inContext(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    // Compares itself in a build with Debug modules.
+    _ = layout.contextAddress(info);
+    const realm: ?runtime.Context = if (v8.context_manager.callRealm(info)) |entry| &entry.runtime_ctx else null;
+    agree(realm != null and realm == v8.context_manager.currentRealm(isolate));
+}
+
 const Install = struct {
     failed: ?anyerror = null,
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject }, .{ "whatThis", whatThis }, .{ "whatArgument", whatArgument } } ++
+        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject }, .{ "whatThis", whatThis }, .{ "whatArgument", whatArgument }, .{ "inContext", inContext } } ++
             if (layout.compared) .{.{ "movedReads", movedReads }} else .{}) |native|
         {
             install(native[0], native[1]) catch |err| {
@@ -316,6 +328,19 @@ test "a receiver or an argument is a node's wrapper, another platform object's, 
         \\is("argument", "missing", whatArgument(0), 30);
         \\is("argument", "none at all", whatArgument(), 30);
         \\wrong.length === 0 ? "ok" : wrong.join()
+    );
+}
+
+test "a call's realm is the current one, from a script, from a closure and from optimized code" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk(
+        \\inContext(); (() => inContext())(); [1, 2].forEach(inContext);
+        \\// A function with a context of its own, called until the optimizing compiler has it: the frame has that context then.
+        \\const hot = (() => { let n = 0; const bump = () => { n++; }; return (k) => { for (let i = 0; i < k; i++) { bump(); inContext(); } return n; }; })();
+        \\const colder = () => inContext();
+        \\for (let round = 0; round < 30; round++) { hot(1000); colder(); }
+        \\hot(0) === 30000 ? "ok" : "calls " + hot(0)
     );
 }
 

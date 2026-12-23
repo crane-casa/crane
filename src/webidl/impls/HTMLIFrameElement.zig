@@ -64,7 +64,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The iframe element's removing and post-connection steps (HTML 4.8.5),
     /// dispatched by kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps, .attribute_changed = &iframeAttributeChangeSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps, .attribute_changed = .of(Stepped, iframeAttributeChangeSteps) };
 
     /// The iframe integration managing the browsing context lifecycle
     integration: *IFrameIntegration,
@@ -212,7 +212,7 @@ pub fn installHooks() void {
         .load_delay_may_have_ended = &childLoadDelayMayHaveEnded,
         .load_stopped = &contentDocumentLoadStopped,
     });
-    dom_module.attribute_change_steps.install("iframe", &iframeAttributeChangeSteps);
+    dom_module.attribute_change_steps.install("iframe", InternalState.node_steps.attribute_changed.?);
     dom_module.navigables.install(.{
         .navigate_by_target = &navigateByTarget,
         .choose_navigable = &chooseNavigableHook,
@@ -930,10 +930,10 @@ pub const NavigateOptions = struct {
     /// before a step of its own consumed it (NavigateRequest's); null
     /// snapshots it at navigate step 2 (`SourceSnapshot`).
     has_transient_activation: ?bool = null,
-    /// With no source document: the document the request's referrer is, as
-    /// "client" resolves it, with its referrer policy - a declarative
-    /// refresh's reload (traverseNavigable's `refresh`).
-    referrer_document: ?*runtime.Instance = null,
+    /// With no source document: the document that asked for this reload of
+    /// itself (traverseNavigable's `by_document`), the request's initiator
+    /// and referrer.
+    reloading_document: ?*runtime.Instance = null,
     history_behavior: navigate_steps.HistoryBehavior = .auto,
     /// "documentResource" as a string: an iframe srcdoc document's markup.
     srcdoc: ?[]const u8 = null,
@@ -977,7 +977,7 @@ pub const NavigateOptions = struct {
     /// sourceDocument) may name its request's referrer: a URL, serialized
     /// (CDP Page.navigate `referrer`, which Chrome's NavigationController
     /// gives the request with `referrerPolicy`). BORROWED. Ignored when a
-    /// sourceDocument or `referrer_document` decides the referrer.
+    /// sourceDocument or `reloading_document` decides the referrer.
     referrer_url: ?[]const u8 = null,
     /// Where the navigation ID of the cross-document navigation this call
     /// started is written (navigate step 7; the navigation observer's
@@ -2306,24 +2306,38 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         record.referrer = allocator.dupe(u8, referrer) catch null;
     };
     record.referrer_policy = options.referrer_policy;
-    // A declarative refresh's reload: the refreshing document is the
-    // referrer, with its policy container's referrer policy - Blink's
-    // NavigationScheduler navigates with a FrameLoadRequest whose origin
-    // document is the refreshing one (load type reload for the same URL),
-    // Gecko's nsDocShell::ForceRefreshURI gives the load the document's
-    // ReferrerInfo; attr-meta-http-equiv-refresh/parsing.html "referrer is
-    // previous page": Chrome 157, Firefox 160 and Safari 27.2.
-    if (source == null) if (options.referrer_document) |referrer_document| {
-        record.referrer = requestReferrerOf(referrer_document, allocator);
+    // A reload the document asked for: it is the request's referrer, with its
+    // policy container's referrer policy, and its initiator - the request's
+    // origin (step 3).
+    // Deviation, stated ([ruling bugs808-6]; docs/deviations.md): "create
+    // navigation params by fetching" step 3 gives a reload the document
+    // state's request referrer and initiator origin, those of the navigation
+    // that first made the entry, so a page reached from another site would
+    // reload itself with a cross-site request, without its own Strict
+    // cookies. Chrome 159 and Safari 27.3 send it as the page's own (probed;
+    // Blink's FrameLoader::ResourceRequestForReload: a reload "initiated by
+    // something in the current document ... should therefore show the current
+    // document's url as the referrer"); Firefox 161 follows the text. For a
+    // declarative refresh all three do: attr-meta-http-equiv-refresh/
+    // parsing.html "referrer is previous page" (Chrome 157, Firefox 160 and
+    // Safari 27.2).
+    // This holds for a GET, which every reload is here: an entry keeps no
+    // POST resource. A reload that repeats a cross-site POST must keep the
+    // document state's initiator, as the text says: as the page's own, with
+    // its Strict cookies, it is a request the other site forged ([ruling
+    // bugs808-6]).
+    if (source == null) if (options.reloading_document) |document| {
+        record.referrer = requestReferrerOf(document, allocator);
+        record.request_origin = documentOriginOf(document, allocator);
         if (record.referrer_policy == .empty) {
-            if (dom_module.policy_containers.of(referrer_document)) |container| record.referrer_policy = container.referrer_policy;
+            if (dom_module.policy_containers.of(document)) |container| record.referrer_policy = container.referrer_policy;
         }
     };
     // A host's navigation that names its referrer (N5: CDP Page.navigate
     // `referrer`/`referrerPolicy`): main fetch's "determine request's
     // referrer" strips and applies the policy to it, as for any URL
     // referrer.
-    if (source == null and options.referrer_document == null) if (options.referrer_url) |referrer| {
+    if (source == null and options.reloading_document == null) if (options.referrer_url) |referrer| {
         record.referrer = allocator.dupe(u8, referrer) catch null;
     };
     // A host's own request headers, for this navigation's request alone
@@ -2495,13 +2509,12 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // document-state.https.html's "document repopulation case" (Safari fails;
     // wpt.fyi 94f58d592d).
     // Deviation, stated: not for a reload (the traversal to the entry the
-    // navigable is on). The spec's step applies to it too, but the same file's
-    // "used on location.reload()" fails in Chrome 157, Firefox 159 and Safari
-    // 27.2, and a reload sent with a cross-site initiator loses its
-    // SameSite=Strict cookies: cookies/samesite/form-get-blank-reload.https.html
-    // and window-open-reload.https.html "Reloaded cross-site ... are strictly
-    // same-site" pass in all three (RFC 6265bis treats a reload as same-site)
-    // - golden rule 2, all three browsers.
+    // navigable is on), whose step it is too. One that the document asked for
+    // is that document's (`reloading_document`, above), and the user's own
+    // has no initiator. The same file's "used on location.reload()" fails in
+    // Chrome 157, Firefox 159 and Safari 27.2, and cookies/samesite/
+    // form-get-blank-reload.https.html and window-open-reload.https.html
+    // "Reloaded cross-site ... are strictly same-site" pass in all three.
     if (options.traversal_entry != 0 and options.traversal_entry != options.traversal_from and source == null) {
         if (browsing_context.jointHistory() catch null) |history| {
             if (history.entryById(options.traversal_entry)) |entry| {
@@ -6564,7 +6577,7 @@ fn jointHandling(handling: navigate_steps.HistoryHandling) html_core.navigation.
 /// navigable to the entry it traverses to - from its document state's
 /// resource, when that is a srcdoc document's markup. The top-level page
 /// cannot be replaced, so only a frame or popup can.
-fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?dom_module.navigables.TraversalWaiter, refresh: bool) bool {
+fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?dom_module.navigables.TraversalWaiter, by_document: bool) bool {
     const traversed: *html_core.BrowsingContext = @ptrCast(@alignCast(browsing_context_ptr));
     // The Browser's list outlives the navigation: what traversalInFlight
     // checks the integration against once the navigation may have ended it.
@@ -6581,11 +6594,11 @@ fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []con
         // document's current base URL only if none was recorded.
         // The host page's entry an embedder's load made keeps the
         // embedder's markup: re-created from it at the entry's URL.
-        // A declarative refresh's reload: the refreshing document - still the
-        // navigable's active one - is its request's referrer.
-        const referrer_document: ?*runtime.Instance = if (refresh) activeDocumentOf(integration) else null;
+        // A reload the document asked for: it is still the navigable's
+        // active one.
+        const reloading_document: ?*runtime.Instance = if (by_document) activeDocumentOf(integration) else null;
         if (integration.host_realms != null) {
-            navigate(integration, url, .{ .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .markup = resource, .traversal_waiter = waiter, .referrer_document = referrer_document });
+            navigate(integration, url, .{ .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .markup = resource, .traversal_waiter = waiter, .reloading_document = reloading_document });
             return traversalInFlight(list, integration, waiter);
         }
         const stored_about_base_url: ?[]const u8 = if (bc.jointHistory() catch null) |history|
@@ -6596,7 +6609,7 @@ fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []con
             const element: *runtime.Instance = @ptrCast(@alignCast(integration.iframe_element orelse break :blk null));
             break :blk nodeDocumentOf(element);
         } else null;
-        navigate(integration, url, .{ .source_document = source, .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .srcdoc = resource, .about_base_url = stored_about_base_url, .traversal_waiter = waiter, .referrer_document = referrer_document });
+        navigate(integration, url, .{ .source_document = source, .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .srcdoc = resource, .about_base_url = stored_about_base_url, .traversal_waiter = waiter, .reloading_document = reloading_document });
         return traversalInFlight(list, integration, waiter);
     }
     return false;
@@ -10942,6 +10955,9 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
     try attributes.append(instance, .{ .namespace = null, .prefix = null, .local_name = "srcdoc", .value = compliant });
 }
 
+/// The attributes `iframeAttributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { sandbox, loading, srcdoc, src };
+
 /// dom.attribute_change_steps for iframe elements (HTML §4.8.5):
 ///
 /// - "Whenever an iframe element with a non-null content navigable has its
@@ -10955,17 +10971,9 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
 ///   "When an iframe element's sandbox attribute is set or changed while it
 ///   has a non-null content navigable, the user agent must parse the
 ///   sandboxing directive"; removal clears it).
-fn iframeAttributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    _ = old_value;
-    if (namespace != null) return;
+fn iframeAttributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
-    if (std.mem.eql(u8, local_name, "sandbox")) {
+    if (name == .sandbox) {
         if (value) |v| internal.integration.setSandbox(v) else internal.integration.clearSandbox();
         return;
     }
@@ -10974,7 +10982,7 @@ fn iframeAttributeChangeSteps(
     // (`resumeLazyLoad`, steps 1-4). Missing and invalid are Eager. The
     // observer lets the element go too; with null steps its callback would
     // do nothing.
-    if (std.mem.eql(u8, local_name, "loading")) {
+    if (name == .loading) {
         const eager = if (value) |v| !std.ascii.eqlIgnoreCase(v, "lazy") else true;
         if (eager and internal.lazy_resume_url != null) {
             if (nodeDocumentOf(element)) |document| dom_module.lazy_load_observer.stopObserving(document, element);
@@ -10982,10 +10990,8 @@ fn iframeAttributeChangeSteps(
         }
         return;
     }
-    const is_srcdoc = std.mem.eql(u8, local_name, "srcdoc");
-    if (!is_srcdoc and !std.mem.eql(u8, local_name, "src")) return;
     if (!hasContentNavigable(element)) return;
-    if (!is_srcdoc) {
+    if (name == .src) {
         if (interfaces.Element.call_hasAttribute(element, runtime.DOMString.initInterned("srcdoc")) catch false) return;
     }
     processIframeAttributes(element, false);
