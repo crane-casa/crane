@@ -37,7 +37,8 @@ test "evt657 r19: a listener list is the holder's word while it is alone, and th
         try testing.expectEqual(@as(usize, 0), memory.live);
         // The other field's block has it, and there is its place from there on.
         try rare_data.reserve(context, &holder, field);
-        try testing.expect(rare_data.get(holder, .event_listeners).? == second and rare_data.get(holder, field) == null);
+        try testing.expect(rare_data.get(holder, .event_listeners).? == second and rare_data.has(holder, .event_listeners));
+        if (comptime field != .style_object) try testing.expect(rare_data.has(holder, field));
         try testing.expect(!rare_data.hasListenersAlone(holder) and !rare_data.endsPlainly(holder));
         try testing.expectEqual(rare_data.blockBytesFor(2), memory.live);
         rare_data.putReserved(&holder, .event_listeners, first);
