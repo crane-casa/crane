@@ -100,7 +100,9 @@ const ControlValue = union(enum) {
     fn deinit(value: *ControlValue, allocator: std.mem.Allocator) void {
         switch (value.*) {
             .string => |text| allocator.free(text),
-            .form_data => |data| if (data.native_owned) runtime.Instance.deinit(data.instance) else data.instance.releaseIfUnwrapped(data.generation),
+            // A collection that took the internals' wrapper took this one's too, and its own finalizer frees it, before the internals'
+            // or after. One that was never wrapped (`copyControlValue` failed) goes here.
+            .form_data => |data| if (data.native_owned) runtime.Instance.deinit(data.instance) else if (runtime.instance_lifecycle.isStillOffered(data.instance, data.generation)) data.instance.releaseIfUnwrapped(data.generation),
             else => {},
         }
         value.* = .none;

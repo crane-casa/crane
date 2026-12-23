@@ -47,10 +47,10 @@ fn coordinates() !void {
     // A click that nothing points with selects none; a script's event has the place it is given.
     try expectSaid(page, "i.click(), sent.splice(0).join(' ')", "0,0");
     try expectSaid(page, "{ const r = i.getBoundingClientRect(); i.dispatchEvent(new MouseEvent('click', { clientX: r.x + 3, clientY: r.y + 4, cancelable: true })); } sent.splice(0).join(' ')", "3,4");
-    // A dialog's form returns it.
+    // A dialog's form returns it: the middle of 41 by 41, in a box that may stand at half a pixel.
     try page.run("d.showModal()");
     try clickAt(page, "j", 0, 0);
-    try expectSaid(page, "d.open + ' ' + d.returnValue + ' ' + offset", "false 20,20 20,20");
+    try expectSaid(page, "[d.open, d.returnValue === offset, /^2[01],2[01]$/.test(offset)].join(' ')", "false true true");
 }
 
 test "a click on an image button selects the point that it is at" {

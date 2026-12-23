@@ -42,6 +42,7 @@ const element_data = @import("element_data.zig");
 const attribute_names = @import("attribute_names.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
+const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
 const style_hooks = @import("style/hooks.zig");
 const element_style = @import("style/element_style.zig");
@@ -850,21 +851,24 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
 /// plaintext-only state, or a child HTML element of a Document whose design
 /// mode enabled is true" - here, as the engines ask it, the root of an
 /// editable region: an element that matches :read-write (HTML's
-/// isContentEditable, or a text control's own rule) whose flat-tree parent
-/// does not.
+/// isContentEditable, or a text control's own rule) whose parent element does
+/// not. The parent is the node tree's, wherever a slot shows the element: a
+/// child of an editable shadow host is editable by it (HTML 6.8.1), and no
+/// root. Blink (IsRootEditableElement) and WebKit (isRootEditableElement) ask
+/// parentNode(), Gecko (nsBlockFrame's ShouldHaveLineIfEmpty) the editing
+/// host; Chrome 160 and Firefox 162 give such a child no line.
 ///
 /// Without the ancestor walk where the answer is no ([ruling relay1-b]): an
 /// element with no contenteditable attribute is an editing host only as a
 /// child of a Document in design mode; otherwise it is editable only through
 /// its parent element (HTML 6.8.1: the attribute missing is the inherit
-/// state), so where that parent is also its flat-tree parent the two
-/// :read-write answers are one and it is no root. A text control on either
-/// side (input and textarea have a :read-write rule of their own), a parent
-/// that is a Document or a shadow root, and a slotted element (its flat-tree
-/// parent is its slot) take the full test. Debug builds take it anyway where
-/// the shortcut answered, and panic if the two differ. Every element whose
-/// style a layout reads is asked, so the shortcut reads its node and its
-/// parent's, no hook and no string but the two local names (GitHub #847).
+/// state), so the two :read-write answers are one and it is no root. A text
+/// control on either side (input and textarea have a :read-write rule of their
+/// own) and a parent that is a Document or a shadow root take the full test.
+/// Debug builds take it anyway where the shortcut answered, and panic if the
+/// two differ. Every element whose style a layout reads is asked, so the
+/// shortcut reads its node and its parent's, no hook and no string but the two
+/// local names (GitHub #847).
 fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, data: element_data.View) bool {
     if (cannotBeEditingRoot(node, data)) {
         if (builtin.mode == .debug and editingRoot(element)) std.debug.panic("layout_source: an element with no contenteditable attribute is the root of an editable region", .{});
@@ -880,7 +884,6 @@ fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
     if (isTextControl(data)) return false;
     // Null for a parent that is no element.
     const parent = element_data.ofNode(node.parent_node orelse return false) orelse return false;
-    if (slots.stateOf(node)) |state| if (state.assignedSlot() != null) return false;
     return !isTextControl(parent);
 }
 
@@ -891,12 +894,13 @@ fn isTextControl(data: element_data.View) bool {
     return std.mem.eql(u8, local, "input") or std.mem.eql(u8, local, "textarea");
 }
 
-/// The full test: `element` matches :read-write and its flat-tree parent
-/// does not.
+/// The full test: `element` matches :read-write and its parent element - its
+/// host, for a child of a shadow root - does not.
 fn editingRoot(element: *runtime.Instance) bool {
     if (!html_pseudo_classes.matches(element, .read_write)) return false;
-    const parent = a11y.parent(element) orelse return true;
-    return !html_pseudo_classes.matches(parent, .read_write);
+    const above = (bridge.getNodeBase(element) orelse return true).parent_node orelse return true;
+    const parent = (if (retarget.isShadowRoot(above)) retarget.hostOf(above) else above) orelse return true;
+    return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
 }
 
 /// An image's decoded size (HTML "check the usability of the image
