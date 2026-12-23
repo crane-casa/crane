@@ -128,84 +128,12 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.persistentDeviceId = event_init.persistentDeviceId orelse 0;
 }
 
-/// Getter for pointerId
-pub fn get_pointerId(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.pointerId;
-}
-
-/// Getter for width
-pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.width;
-}
-
-/// Getter for height
-pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.height;
-}
-
-/// Getter for pressure
-pub fn get_pressure(instance: *runtime.Instance) anyerror!f32 {
-    const state = instance.getState(State);
-    return state.own.pressure;
-}
-
-/// Getter for tangentialPressure
-pub fn get_tangentialPressure(instance: *runtime.Instance) anyerror!f32 {
-    const state = instance.getState(State);
-    return state.own.tangentialPressure;
-}
-
-/// Getter for tiltX
-pub fn get_tiltX(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.tiltX;
-}
-
-/// Getter for tiltY
-pub fn get_tiltY(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.tiltY;
-}
-
-/// Getter for twist
-pub fn get_twist(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.twist;
-}
-
-/// Getter for altitudeAngle
-pub fn get_altitudeAngle(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.altitudeAngle;
-}
-
-/// Getter for azimuthAngle
-pub fn get_azimuthAngle(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.azimuthAngle;
-}
-
 /// Getter for pointerType
 pub fn get_pointerType(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const state = instance.getState(State);
     // A view of the event's own copy: the binding frees an owned DOMString
     // it is handed, and the event keeps this one.
     return runtime.DOMString.initInterned(state.own.pointerType.asSlice());
-}
-
-/// Getter for isPrimary
-pub fn get_isPrimary(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.isPrimary;
-}
-
-/// Getter for persistentDeviceId
-pub fn get_persistentDeviceId(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.getState(State);
-    return state.own.persistentDeviceId;
 }
 
 /// Operation: getCoalescedEvents

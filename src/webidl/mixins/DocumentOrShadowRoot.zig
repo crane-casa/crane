@@ -63,8 +63,7 @@ pub fn set_fullscreenElement(instance: *runtime.Instance, value: runtime.JSValue
 }
 
 pub fn get_activeElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    if (comptime !implemented.get_activeElement) @compileError("DocumentOrShadowRootImpl declares no get_activeElement: DocumentOrShadowRoot.activeElement is not implemented");
-    return try DocumentOrShadowRootImpl.get_activeElement(instance);
+    return if (comptime @hasDecl(DocumentOrShadowRootImpl, "get_activeElement")) try DocumentOrShadowRootImpl.get_activeElement(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_activeElement);
 }
 
 pub fn get_pictureInPictureElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -82,6 +81,10 @@ pub fn call_getAnimations(instance: *runtime.Instance) anyerror!runtime.JSValue 
     return try DocumentOrShadowRootImpl.call_getAnimations(instance);
 }
 
+/// Direct members (codegen direct_members.zig): each is a function of its
+/// object alone, which the binding answers a call with.
+pub const direct_activeElement = DocumentOrShadowRootImpl.direct_activeElement;
+
 /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
 /// each member function has steps - the impl's function, or steps this file
 /// writes itself. A member is exposed if and only if it does: the Meta
@@ -93,7 +96,7 @@ pub const implemented = .{
     .set_adoptedStyleSheets = @hasDecl(DocumentOrShadowRootImpl, "set_adoptedStyleSheets"),
     .get_fullscreenElement = @hasDecl(DocumentOrShadowRootImpl, "get_fullscreenElement"),
     .set_fullscreenElement = @hasDecl(DocumentOrShadowRootImpl, "get_fullscreenElement"),
-    .get_activeElement = @hasDecl(DocumentOrShadowRootImpl, "get_activeElement"),
+    .get_activeElement = true,
     .get_pictureInPictureElement = @hasDecl(DocumentOrShadowRootImpl, "get_pictureInPictureElement"),
     .get_pointerLockElement = @hasDecl(DocumentOrShadowRootImpl, "get_pointerLockElement"),
     .call_getAnimations = @hasDecl(DocumentOrShadowRootImpl, "call_getAnimations"),

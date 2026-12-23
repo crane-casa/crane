@@ -232,6 +232,7 @@ pub fn call_update(instance: *runtime.Instance, value: runtime.JSValue) anyerror
         defer if (store.transaction.state == .inactive) {
             store.transaction.state = .active;
         };
+        dom.work_counts.add(.values_serialized);
         var staged = try engine.structuredSerializeForStorageWithAttachments(instance.ctx, value, internal.allocator);
         operation.bytes = staged.bytes;
         operation.attachments = staged.attachments;

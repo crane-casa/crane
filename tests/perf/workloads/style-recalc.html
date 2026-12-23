@@ -78,15 +78,23 @@ nav ul li a { padding: 1px; }
   perf.add('style.geometry-read-toggle-300', toggled(300, 200));
   perf.add('style.geometry-read-toggle-3000', toggled(3000, 20));
   // A text node appended between reads: a child-list change no element's style reads (lane
-  // stylerecalc1 batch 3; before it, the whole document's style was left to the next read).
+  // stylerecalc1 batch 3; before it, the whole document's style was left to the next read). They go
+  // into an element of their own, which each run empties first: left in, the warm-up's 200 ms piled
+  // up some 150,000 of them, and a full collection fell into the measured part of some launches and
+  // not of others (4 M instructions beside the row's 4.5 M; lane bst598, 2026-12-22).
   perf.add('style.geometry-read-insert-3000', {
     ops: 20,
-    setup() { this.cards = build(3000); this.cards[0].clientHeight; this.host = document.getElementById('host'); },
+    setup() {
+      this.cards = build(3000);
+      this.spot = document.getElementById('host').appendChild(document.createElement('div'));
+      this.cards[0].clientHeight;
+    },
     run(n) {
       const cards = this.cards;
+      this.spot.textContent = '';
       let k = 0;
       for (let i = 0; i < n; i++) {
-        this.host.append('');
+        this.spot.append('');
         k += cards[(i * 7) % cards.length].clientHeight;
       }
       this.sink = k;

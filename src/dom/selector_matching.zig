@@ -27,6 +27,7 @@ const selector = @import("selector");
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 const element_data = @import("element_data.zig");
+const work_counts = @import("work_counts.zig");
 const character_data = @import("character_data.zig");
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
@@ -634,8 +635,8 @@ const ListFilter = struct {
     table: ?*attribute_values.Table,
     /// The table's `operand_frees` when `classes` were read (parser.ClassOperand).
     frees: u64,
-    /// For the names met, by address, and the class values met, by id, the selectors they leave: the last met of those
-    /// that share a place.
+    /// For the names met, each in its own place (element_name.ElementName.place), and the class values met, by id, the
+    /// selectors they leave: the last met of those that share a place.
     names: [name_places]usize,
     of_names: [name_places]Set,
     values: [value_places]u32,
@@ -651,8 +652,7 @@ const ListFilter = struct {
 
     /// No attribute's value is `.none`.
     const any_value: u32 = @backingInt(attribute_values.ValueId.none);
-    const name_bits = 6;
-    const name_places = 1 << name_bits;
+    const name_places = @import("element_name.zig").places;
     const value_places = 16;
 
     /// Reads `list`, for a query of `matcher`.
@@ -762,12 +762,14 @@ const ListFilter = struct {
     }
 
     inline fn ofName(self: *ListFilter, data: ElementData) Set {
-        const address = @intFromPtr(data.name);
-        const place: usize = @intCast((@as(u64, address) *% 0x9E3779B97F4A7C15) >> (64 - name_bits));
-        return if (self.names[place] == address) self.of_names[place] else self.askName(place, data);
+        const place: usize = data.name.place();
+        return if (self.names[place] == @intFromPtr(data.name)) self.of_names[place] else self.askName(place, data);
     }
 
     noinline fn askName(self: *ListFilter, place: usize, data: ElementData) Set {
+        if (debug_checks) if (self.matcher.query_stats) |stats| {
+            stats.list_filter_names += 1;
+        };
         var left = self.possible;
         var rest = self.possible & self.typed;
         while (rest != 0) : (rest &= rest - 1) {
@@ -1811,9 +1813,7 @@ inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *con
 /// `forEachById` of the elements with `id`.
 noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, id: []const u8, narrowing: *Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
     const root = rootOf(scope_node);
-    var kept: attribute_values.ValueId = @fromBackingInt(narrowing.id_value);
-    const elements = tree_ordered_map.idElements(root, id, &kept, narrowing.id_subject) orelse return false;
-    narrowing.id_value = @backingInt(kept);
+    const elements = tree_ordered_map.idElements(root, id, narrowing.id_subject) orelse return false;
     if (elements.count == 0) return true;
     if (narrowing.id_subject) {
         if (elements.count == 1) {
@@ -1933,8 +1933,12 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
         // The list's elements are the matches: nothing is left to test.
         var each = made.iterator();
         if (debug_checks) {
+            // The check looks its names and values up itself, and readies
+            // nothing for the query (work_counts `operands`).
+            var by_itself = matcher.*;
+            by_itself.attribute_operands = null;
             var checked = each;
-            while (checked.next()) |node| invariant.assert(matcher.matchesForQuery(node, list, fast), @src());
+            while (checked.next()) |node| invariant.assert(by_itself.matchesForQuery(node, list, fast), @src());
         }
         if (all) {
             try context.takeAll(made);
@@ -1943,6 +1947,7 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
         while (each.next()) |node| if (!try take(context, node)) break;
         return each.at;
     };
+    plan.hand(matcher);
     const own = if (all and whole) filterKey(matcher, fast, scope) else null;
     const found = plan.candidates(matcher, index, null, own, asked) orelse return null;
     const candidates = found.candidates;
@@ -2092,6 +2097,7 @@ noinline fn forEachByRoots(matcher: *const Matcher, list: *const SelectorList, f
     if (plan.read(compound, matcher, scope) == .nothing) return .nothing;
     const index = tree_ordered_map.queryIndex(document) orelse return .none;
     asked.index = index;
+    plan.hand(matcher);
     const at = if (asked.tag) |name| index.tagNamed(name) else null;
     const paid = if (at) |i| index.tagNodes(i) == null and index.tagPaid(i) else false;
     const roots = plan.candidates(matcher, index, if (paid) at else null, null, asked);
@@ -2255,13 +2261,15 @@ const IndexPlan = struct {
 
     const Requirement = struct {
         key: query_index.Key,
-        /// An exact value of the one name `key` names.
-        value: ?attribute_values.ValueId = null,
-        /// The elements with it are the ones its simple selector matches, and
+        /// Its simple selector.
+        simple: *const SimpleSelector,
+        /// An exact value of the one name `key` names; `.none` for any.
+        /// (No optional: with one, the plan is past what a build with safety
+        /// fills in line, 77 instructions a query.)
+        value: attribute_values.ValueId = .none,
+        /// The elements with it are the ones the simple selector matches, and
         /// no others.
         exact: bool = false,
-        /// That simple selector.
-        simple: *const SimpleSelector,
 
         /// Its elements, when there is a list of them.
         fn made(self: *const Requirement, index: *query_index.Index) ?query_index.Candidates {
@@ -2269,8 +2277,8 @@ const IndexPlan = struct {
                 .made => |list| list.items,
                 .paid, .unpaid => return null,
             };
-            const value = self.value orelse return .{ .nodes = nodes };
-            return index.withValue(self.key, @fromBackingInt(self.key.first), value);
+            if (self.value == attribute_values.ValueId.none) return .{ .nodes = nodes };
+            return index.withValue(self.key, @fromBackingInt(self.key.first), self.value);
         }
     };
 
@@ -2313,7 +2321,7 @@ const IndexPlan = struct {
                         // One name for every element.
                         const name = (if (cased and matcher.html_document) lower else written) orelse return .nothing;
                         if (exactValue(attribute, matcher)) |bytes| {
-                            const value = valueFor(attribute, bytes, matcher, scope) orelse return .nothing;
+                            const value = valueIdOf(scope, bytes) orelse return .nothing;
                             break :blk .{ .key = .name(name, name), .value = value, .exact = true, .simple = simple };
                         }
                         break :blk .{ .key = .name(name, name), .exact = attribute.matcher == .Presence, .simple = simple };
@@ -2340,7 +2348,7 @@ const IndexPlan = struct {
     fn add(self: *IndexPlan, requirement: Requirement) void {
         for (self.requirements[0..self.len]) |*held| {
             if (held.key != requirement.key) continue;
-            if (held.value == null) held.value = requirement.value;
+            if (held.value == attribute_values.ValueId.none) held.value = requirement.value;
             return;
         }
         self.requirements[self.len] = requirement;
@@ -2403,8 +2411,8 @@ const IndexPlan = struct {
         var best: ?Found = null;
         for (requirements, lists[0..requirements.len]) |requirement, held| {
             const nodes = held orelse continue;
-            const these: query_index.Candidates = if (requirement.value) |value|
-                index.withValue(requirement.key, @fromBackingInt(requirement.key.first), value) orelse .{ .nodes = nodes }
+            const these: query_index.Candidates = if (requirement.value != attribute_values.ValueId.none)
+                index.withValue(requirement.key, @fromBackingInt(requirement.key.first), requirement.value) orelse .{ .nodes = nodes }
             else
                 .{ .nodes = nodes };
             if (best != null and these.count() >= best.?.candidates.count()) continue;
@@ -2413,16 +2421,18 @@ const IndexPlan = struct {
                 .candidates = these,
                 .key = requirement.key,
                 .value = if (has_value) requirement.value else null,
-                .known = if (requirement.exact and (has_value or requirement.value == null)) requirement.simple else null,
+                .known = if (requirement.exact and (has_value or requirement.value == attribute_values.ValueId.none)) requirement.simple else null,
             };
         }
         return best;
     }
 
     /// An exact value every element compares identically - so its value id
-    /// names exactly the elements with it: no `i`, and not one of HTML's
-    /// case-insensitive values in an HTML document.
+    /// names exactly the elements with it: no `i`, not one of HTML's
+    /// case-insensitive values in an HTML document, and not the style
+    /// attribute's (`namesStyle`).
     fn exactValue(attribute: *const AttributeSelector, matcher: *const Matcher) ?[]const u8 {
+        if (namesStyle(attribute)) return null;
         const value = switch (attribute.matcher) {
             .Exact => |m| m.value,
             else => return null,
@@ -2440,12 +2450,17 @@ const IndexPlan = struct {
         return table.findCounted(value);
     }
 
-    /// `valueIdOf` for `value`, the exact value of `attribute`: looked up once
-    /// for the query, whose matching asks for it too (`AttributeOperands`).
-    inline fn valueFor(attribute: *const AttributeSelector, value: []const u8, matcher: *const Matcher, scope: *runtime.BrowserScope) ?attribute_values.ValueId {
-        const operands = matcher.attribute_operands orelse return valueIdOf(scope, value);
-        const held = operands.of(attribute, scope) orelse return valueIdOf(scope, value);
-        return if (held.value == attribute_values.ValueId.none) null else held.value;
+    /// Elements are about to be compared with the exact values: they are
+    /// looked up once for a query, which asks for them again there
+    /// (`AttributeOperands`). A query that a list answers never does.
+    fn hand(self: *const IndexPlan, matcher: *const Matcher) void {
+        const operands = matcher.attribute_operands orelse return;
+        for (self.requirements[0..self.len]) |*requirement| if (requirement.value != attribute_values.ValueId.none) switch (requirement.simple.*) {
+            // Its own value: one that asks for none, or for one in any case,
+            // may have taken another's of the name (`add`).
+            .Attribute => |*attribute| if (exactValue(attribute, matcher) != null) operands.keep(attribute, requirement.value),
+            else => {},
+        };
     }
 };
 
@@ -3453,6 +3468,13 @@ pub fn parse(allocator: std.mem.Allocator, selectors: []const u8) Error!Selector
 // Tree walking
 // ============================================================================
 
+/// Whether `attribute` names the style attribute, whose value may be one that nobody has read (attribute_values.ValueId
+/// `unwritten`, GitHub #766). A Browser has no number for a text that was not made yet, so a query compares this one
+/// attribute's value by its text, which reading it makes.
+inline fn namesStyle(attribute: *const AttributeSelector) bool {
+    return std.mem.eql(u8, attribute.lower_name, "style");
+}
+
 /// One query's attribute operands (lane qperf1, GitHub #553): for an
 /// attribute selector in no namespace, the attribute name id each of its two
 /// names has in the query's Browser (attribute_names.find) - the name as
@@ -3512,9 +3534,19 @@ const AttributeOperands = struct {
             else if (attribute_values.tableOf(self.scope)) |table| table.findCounted(m.value) orelse .none else .none,
             else => .none,
         };
-        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact and !namesStyle(attribute) };
         self.len += 1;
+        work_counts.add(.operands);
         return &self.entries[self.len - 1];
+    }
+
+    /// `value` is the exact value `attribute` asks for, by its own look-up.
+    fn keep(self: *AttributeOperands, attribute: *const AttributeSelector, value: attribute_values.ValueId) void {
+        for (self.entries[0..self.len]) |*entry| if (entry.selector == attribute) return;
+        if (self.len == capacity) return;
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = true };
+        self.len += 1;
+        work_counts.add(.operands);
     }
 };
 
@@ -4758,10 +4790,11 @@ const Matcher = struct {
             return attributeHas(self.html_document, data, attribute);
         }
         var it = data.attributeIterator();
-        while (it.next()) |entry| {
-            if (attribute.namespace == .none and entry.namespace_uri != null) continue;
-            if (!std.mem.eql(u8, entry.local_name, wanted)) continue;
-            // The value's case rule, read only for an attribute that is there.
+        while (it.nextName()) |name| {
+            if (attribute.namespace == .none and name.namespace_uri != null) continue;
+            if (!std.mem.eql(u8, name.local_name, wanted)) continue;
+            // The value, and its case rule, read only for an attribute that is there.
+            const entry: AttributeEntry = .{ .namespace_uri = name.namespace_uri, .prefix = name.prefix, .local_name = name.local_name, .value = it.value() };
             const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
                 self.html_document and isHtml(data));
             if (matchesValue(attribute, &entry, value_html)) return true;

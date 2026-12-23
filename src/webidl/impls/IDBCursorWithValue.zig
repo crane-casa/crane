@@ -26,7 +26,7 @@ fn readValue(instance: *runtime.Instance) !runtime.JSValue {
     if (engine.tracedValue(instance, .{ .name = "idb.cursor.value" })) |value| return value.take();
     const cursor = dom.indexeddb.cursorState(instance) orelse return error.InvalidStateError;
     const bytes = cursor.value orelse return .jsUndefined;
-    const value = try engine.structuredDeserialize(engine.currentRealm() orelse instance.ctx, bytes);
+    const value = try dom.indexeddb_values.read(engine.currentRealm() orelse instance.ctx, bytes);
     errdefer value.release();
     try engine.traceValueChecked(instance, value.value, .{ .name = "idb.cursor.value" });
     return value.take();

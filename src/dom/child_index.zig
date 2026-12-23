@@ -50,6 +50,34 @@ pub const Index = packed struct(u64) {
 /// The walk a parent pays before its block keeps anything for it.
 pub const keep_above = 8;
 
+/// `length` and `item` for a list's direct members (NodeList.direct_length and direct_item; lane bind621, GitHub #621), which
+/// answer where the call stands: from the count that is kept, and for a parent that keeps none and has a few children from
+/// the links, which takes no longer than the call would. Anything else is `length`'s and `item`'s.
+const few = 4;
+
+pub inline fn lengthHere(parent: *NodeBase) u32 {
+    if (read(parent)) |kept| {
+        if (!kept.counted) return length(parent);
+        check(parent, kept);
+        return kept.length;
+    }
+    var count: u32 = 0;
+    var child = parent.firstChild();
+    while (child) |c| : (child = c.next_sibling) {
+        if (count == few) return length(parent);
+        count += 1;
+    }
+    return count;
+}
+
+pub inline fn itemHere(parent: *NodeBase, index: u32) ?*NodeBase {
+    if (index >= few) return item(parent, index);
+    var node = parent.firstChild() orelse return null;
+    var at: u32 = 0;
+    while (at < index) : (at += 1) node = node.next_sibling orelse return null;
+    return node;
+}
+
 /// DOM 4.2.1: the number of `parent`'s children.
 pub fn length(parent: *NodeBase) u32 {
     if (read(parent)) |kept| {

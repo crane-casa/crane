@@ -296,6 +296,8 @@ pub const web_locks = @import("web_locks/root.zig");
 
 /// HTML 6.4 user activation.
 pub const user_activation = @import("user_activation.zig");
+/// HTML 8.9.1.1: what a realm's navigator reports that a host may have changed.
+pub const navigator_reports = @import("navigator/reported.zig");
 /// HTML 8.9.1 simple dialogs and 8.9.2's printing steps: the checks, the
 /// host's user prompt hook, the pause until the answer.
 pub const simple_dialogs = @import("simple_dialogs.zig");

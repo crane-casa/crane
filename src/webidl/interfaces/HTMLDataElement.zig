@@ -379,6 +379,8 @@ pub const HTMLDataElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "value" });
     }
 
+    pub const direct_value = if (@hasDecl(HTMLDataElementImpl, "direct_value")) HTMLDataElementImpl.direct_value else if (@hasDecl(HTMLDataElementImpl, "get_value")) {} else reflection.Direct(runtime.DOMString, .{ .name = "value" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLDataElement = struct {
         if (comptime @hasDecl(HTMLDataElementImpl, "set_value")) return try HTMLDataElementImpl.set_value(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "value" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_value = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLDataElementImpl, "set_value"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

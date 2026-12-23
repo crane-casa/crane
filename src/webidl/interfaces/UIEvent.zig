@@ -217,8 +217,11 @@ pub const UIEvent = struct {
     }
 
     pub fn get_detail(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_detail) @compileError("UIEventImpl declares no get_detail: UIEvent.detail is not implemented");
-        return try UIEventImpl.get_detail(instance);
+        return instance.getState(State).own.detail;
+    }
+
+    pub inline fn direct_detail(state: *const State) i32 {
+        return state.own.detail;
     }
 
     pub fn get_sourceCapabilities(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -227,8 +230,11 @@ pub const UIEvent = struct {
     }
 
     pub fn get_which(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_which) @compileError("UIEventImpl declares no get_which: UIEvent.which is not implemented");
-        return try UIEventImpl.get_which(instance);
+        return instance.getState(State).own.which;
+    }
+
+    pub inline fn direct_which(state: *const State) u32 {
+        return state.own.which;
     }
 
     pub fn call_initUIEvent(instance: *runtime.Instance, typeArg: runtime.DOMString, bubblesArg: webidl.Opt(bool), cancelableArg: webidl.Opt(bool), viewArg: webidl.Opt(?*runtime.Instance), detailArg: webidl.Opt(i32)) anyerror!void {
@@ -251,9 +257,9 @@ pub const UIEvent = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_view = @hasDecl(UIEventImpl, "get_view"),
-        .get_detail = @hasDecl(UIEventImpl, "get_detail"),
+        .get_detail = true,
         .get_sourceCapabilities = @hasDecl(UIEventImpl, "get_sourceCapabilities"),
-        .get_which = @hasDecl(UIEventImpl, "get_which"),
+        .get_which = true,
         .call_initUIEvent = @hasDecl(UIEventImpl, "call_initUIEvent"),
         .call_constructor = @hasDecl(UIEventImpl, "call_constructor"),
     };

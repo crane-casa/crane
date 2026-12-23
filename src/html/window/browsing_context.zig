@@ -1075,6 +1075,11 @@ pub const BrowsingContext = struct {
         return queue;
     }
 
+    /// `jointHistory`, where it was made.
+    pub fn knownHistory(self: *BrowsingContext) ?*JointHistory {
+        return self.getTop().joint_history;
+    }
+
     /// The session history of this context's traversable navigable - its top
     /// - made on first use.
     pub fn jointHistory(self: *BrowsingContext) !*JointHistory {

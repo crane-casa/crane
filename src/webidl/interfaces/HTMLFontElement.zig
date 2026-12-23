@@ -387,6 +387,8 @@ pub const HTMLFontElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "color" });
     }
 
+    pub const direct_color = if (@hasDecl(HTMLFontElementImpl, "direct_color")) HTMLFontElementImpl.direct_color else if (@hasDecl(HTMLFontElementImpl, "get_color")) {} else reflection.Direct(runtime.DOMString, .{ .name = "color" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_color(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -402,6 +404,8 @@ pub const HTMLFontElement = struct {
         if (comptime @hasDecl(HTMLFontElementImpl, "get_face")) return try HTMLFontElementImpl.get_face(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "face" });
     }
+
+    pub const direct_face = if (@hasDecl(HTMLFontElementImpl, "direct_face")) HTMLFontElementImpl.direct_face else if (@hasDecl(HTMLFontElementImpl, "get_face")) {} else reflection.Direct(runtime.DOMString, .{ .name = "face" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_face(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -419,6 +423,8 @@ pub const HTMLFontElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "size" });
     }
 
+    pub const direct_size = if (@hasDecl(HTMLFontElementImpl, "direct_size")) HTMLFontElementImpl.direct_size else if (@hasDecl(HTMLFontElementImpl, "get_size")) {} else reflection.Direct(runtime.DOMString, .{ .name = "size" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_size(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -428,6 +434,12 @@ pub const HTMLFontElement = struct {
         if (comptime @hasDecl(HTMLFontElementImpl, "set_size")) return try HTMLFontElementImpl.set_size(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "size" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_color = reflection.directSetter(runtime.DOMString, .{ .name = "color" }, @hasDecl(HTMLFontElementImpl, "set_color"));
+    pub const direct_set_face = reflection.directSetter(runtime.DOMString, .{ .name = "face" }, @hasDecl(HTMLFontElementImpl, "set_face"));
+    pub const direct_set_size = reflection.directSetter(runtime.DOMString, .{ .name = "size" }, @hasDecl(HTMLFontElementImpl, "set_size"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

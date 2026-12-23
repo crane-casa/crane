@@ -379,6 +379,8 @@ pub const HTMLBRElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "clear" });
     }
 
+    pub const direct_clear = if (@hasDecl(HTMLBRElementImpl, "direct_clear")) HTMLBRElementImpl.direct_clear else if (@hasDecl(HTMLBRElementImpl, "get_clear")) {} else reflection.Direct(runtime.DOMString, .{ .name = "clear" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_clear(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLBRElement = struct {
         if (comptime @hasDecl(HTMLBRElementImpl, "set_clear")) return try HTMLBRElementImpl.set_clear(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "clear" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_clear = reflection.directSetter(runtime.DOMString, .{ .name = "clear" }, @hasDecl(HTMLBRElementImpl, "set_clear"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

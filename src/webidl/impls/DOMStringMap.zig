@@ -96,6 +96,41 @@ fn makesName(attribute: []const u8, name: []const u8) bool {
     return at == attribute.len;
 }
 
+/// `map[name] = value`, HTML 3.2.6.6: the attribute's name is made in the call, and the element's own direct writer sets it
+/// (Element.direct_setAttribute), a [CEReactions] step or an observer that would hear of it being the generic setter's.
+pub fn direct_setter(state: *const State, name: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    var attribute: dom.CallText.Kept(longest_attribute) = undefined;
+    const length = writeAttributeName(name.bytes(), &attribute.room) orelse return error.AskGeneric;
+    attribute.text = .about(attribute.room[0..length]);
+    // Step 4 is the writer's to ask: whether the name is an attribute's.
+    return dom.element_attributes.setNamedDirectly(dom.node_base.ofState(internal.element.state), &attribute.text, value);
+}
+
+/// The longest attribute name made in a call: a name the binding hands a direct member is 32 bytes at most, each of them two
+/// here when it is an upper alpha.
+const longest_attribute = "data-".len + 2 * 32;
+
+/// Steps 1 to 3: "data-", then `name` with "-" and the lower case letter for each ASCII upper alpha, into `room`. How many
+/// bytes that is; null for a name step 1 throws for, with "-" before a lower alpha, and for one `room` has no room for.
+fn writeAttributeName(name: []const u8, room: *[longest_attribute]u8) ?usize {
+    const prefix = "data-";
+    room[0..prefix.len].* = prefix.*;
+    var at: usize = prefix.len;
+    var after_hyphen = false;
+    for (name) |letter| {
+        if (room.len - at < 2) return null;
+        if (std.ascii.isUpper(letter)) {
+            room[at] = '-';
+            at += 1;
+        } else if (after_hyphen and std.ascii.isLower(letter)) return null;
+        room[at] = std.ascii.toLower(letter);
+        at += 1;
+        after_hyphen = letter == '-';
+    }
+    return at;
+}
+
 /// Get supported property names for named property enumeration.
 /// Per HTML spec §2.4.2.4: data-* attributes converted to camelCase.
 pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
@@ -109,7 +144,7 @@ pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem
     }
 
     var iter = elem_internal.attributeIterator();
-    while (iter.next()) |entry| {
+    while (iter.nextName()) |entry| {
         const local_name = entry.local_name;
         // Check if attribute name starts with "data-" and contains no uppercase letters
         if (std.mem.startsWith(u8, local_name, "data-")) {

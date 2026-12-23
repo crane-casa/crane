@@ -99,6 +99,12 @@ fn counter(name: []const u8) !i64 {
     return error.CounterMissing;
 }
 
+/// The wrappers the adapter made so far, of objects that are no nodes: from an interface's template, and in one entry, a
+/// copy of the realm's prepared object.
+fn wrappersMade() !i64 {
+    return try counter("object_globals_from.ObjectTemplate_NewInstance") + try counter("plain_object_wraps");
+}
+
 test "wrapping a platform object makes no Global for its prototype or its template" {
     var page: rounds_lib.Page = undefined;
     try page.start("https://stream-handle-peak-wrap.test");
@@ -113,10 +119,10 @@ test "wrapping a platform object makes no Global for its prototype or its templa
     // else in this binary wraps while the script below runs.
     const rounds = 500;
     const lookups_before = try counter("object_globals_from.GetGlobalPrototype");
-    const wrappers_before = try counter("object_globals_from.ObjectTemplate_NewInstance");
+    const wrappers_before = try wrappersMade();
     try rounds_lib.expectEval(page.realm, "for (let i = 0; i < 500; i++) void " ++ reader_of_closed_stream ++ "; 'ok'", "ok");
     const lookups = try counter("object_globals_from.GetGlobalPrototype") - lookups_before;
-    const wrappers = try counter("object_globals_from.ObjectTemplate_NewInstance") - wrappers_before;
+    const wrappers = try wrappersMade() - wrappers_before;
     // At least the controller and the reader are wrapped by the adapter
     // each round (the stream's own wrapper may be its constructor's `this`),
     // and each still has the interface's prototype.

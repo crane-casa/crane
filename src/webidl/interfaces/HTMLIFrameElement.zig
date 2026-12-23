@@ -497,6 +497,8 @@ pub const HTMLIFrameElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
 
+    pub const direct_src = if (@hasDecl(HTMLIFrameElementImpl, "direct_src")) HTMLIFrameElementImpl.direct_src else if (@hasDecl(HTMLIFrameElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -528,6 +530,8 @@ pub const HTMLIFrameElement = struct {
         if (comptime @hasDecl(HTMLIFrameElementImpl, "get_name")) return try HTMLIFrameElementImpl.get_name(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
+
+    pub const direct_name = if (@hasDecl(HTMLIFrameElementImpl, "direct_name")) HTMLIFrameElementImpl.direct_name else if (@hasDecl(HTMLIFrameElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -573,6 +577,8 @@ pub const HTMLIFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "allow" });
     }
 
+    pub const direct_allow = if (@hasDecl(HTMLIFrameElementImpl, "direct_allow")) HTMLIFrameElementImpl.direct_allow else if (@hasDecl(HTMLIFrameElementImpl, "get_allow")) {} else reflection.Direct(runtime.DOMString, .{ .name = "allow" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_allow(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -588,6 +594,8 @@ pub const HTMLIFrameElement = struct {
         if (comptime @hasDecl(HTMLIFrameElementImpl, "get_allowFullscreen")) return try HTMLIFrameElementImpl.get_allowFullscreen(instance);
         return try reflection.get(bool, instance, .{ .name = "allowfullscreen" });
     }
+
+    pub const direct_allowFullscreen = if (@hasDecl(HTMLIFrameElementImpl, "direct_allowFullscreen")) HTMLIFrameElementImpl.direct_allowFullscreen else if (@hasDecl(HTMLIFrameElementImpl, "get_allowFullscreen")) {} else reflection.Direct(bool, .{ .name = "allowfullscreen" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_allowFullscreen(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -605,6 +613,8 @@ pub const HTMLIFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLIFrameElementImpl, "direct_width")) HTMLIFrameElementImpl.direct_width else if (@hasDecl(HTMLIFrameElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -620,6 +630,8 @@ pub const HTMLIFrameElement = struct {
         if (comptime @hasDecl(HTMLIFrameElementImpl, "get_height")) return try HTMLIFrameElementImpl.get_height(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "height" });
     }
+
+    pub const direct_height = if (@hasDecl(HTMLIFrameElementImpl, "direct_height")) HTMLIFrameElementImpl.direct_height else if (@hasDecl(HTMLIFrameElementImpl, "get_height")) {} else reflection.Direct(runtime.DOMString, .{ .name = "height" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_height(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -721,6 +733,8 @@ pub const HTMLIFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLIFrameElementImpl, "direct_align")) HTMLIFrameElementImpl.direct_align else if (@hasDecl(HTMLIFrameElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -736,6 +750,8 @@ pub const HTMLIFrameElement = struct {
         if (comptime @hasDecl(HTMLIFrameElementImpl, "get_scrolling")) return try HTMLIFrameElementImpl.get_scrolling(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "scrolling" });
     }
+
+    pub const direct_scrolling = if (@hasDecl(HTMLIFrameElementImpl, "direct_scrolling")) HTMLIFrameElementImpl.direct_scrolling else if (@hasDecl(HTMLIFrameElementImpl, "get_scrolling")) {} else reflection.Direct(runtime.DOMString, .{ .name = "scrolling" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_scrolling(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -753,6 +769,8 @@ pub const HTMLIFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "frameborder" });
     }
 
+    pub const direct_frameBorder = if (@hasDecl(HTMLIFrameElementImpl, "direct_frameBorder")) HTMLIFrameElementImpl.direct_frameBorder else if (@hasDecl(HTMLIFrameElementImpl, "get_frameBorder")) {} else reflection.Direct(runtime.DOMString, .{ .name = "frameborder" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_frameBorder(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -768,6 +786,8 @@ pub const HTMLIFrameElement = struct {
         if (comptime @hasDecl(HTMLIFrameElementImpl, "get_longDesc")) return try HTMLIFrameElementImpl.get_longDesc(instance);
         return try reflection.get(runtime.USVString, instance, .{ .name = "longdesc", .url = true });
     }
+
+    pub const direct_longDesc = if (@hasDecl(HTMLIFrameElementImpl, "direct_longDesc")) HTMLIFrameElementImpl.direct_longDesc else if (@hasDecl(HTMLIFrameElementImpl, "get_longDesc")) {} else reflection.Direct(runtime.USVString, .{ .name = "longdesc", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_longDesc(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -785,6 +805,8 @@ pub const HTMLIFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "marginheight" });
     }
 
+    pub const direct_marginHeight = if (@hasDecl(HTMLIFrameElementImpl, "direct_marginHeight")) HTMLIFrameElementImpl.direct_marginHeight else if (@hasDecl(HTMLIFrameElementImpl, "get_marginHeight")) {} else reflection.Direct(runtime.DOMString, .{ .name = "marginheight" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_marginHeight(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -800,6 +822,8 @@ pub const HTMLIFrameElement = struct {
         if (comptime @hasDecl(HTMLIFrameElementImpl, "get_marginWidth")) return try HTMLIFrameElementImpl.get_marginWidth(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "marginwidth" });
     }
+
+    pub const direct_marginWidth = if (@hasDecl(HTMLIFrameElementImpl, "direct_marginWidth")) HTMLIFrameElementImpl.direct_marginWidth else if (@hasDecl(HTMLIFrameElementImpl, "get_marginWidth")) {} else reflection.Direct(runtime.DOMString, .{ .name = "marginwidth" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_marginWidth(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -845,6 +869,21 @@ pub const HTMLIFrameElement = struct {
         if (comptime !implemented.call_getSVGDocument) @compileError("HTMLIFrameElementImpl declares no call_getSVGDocument: HTMLIFrameElement.getSVGDocument is not implemented");
         return try HTMLIFrameElementImpl.call_getSVGDocument(instance);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLIFrameElementImpl, "set_src"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLIFrameElementImpl, "set_name"));
+    pub const direct_set_allow = reflection.directSetter(runtime.DOMString, .{ .name = "allow" }, @hasDecl(HTMLIFrameElementImpl, "set_allow"));
+    pub const direct_set_allowFullscreen = reflection.directSetter(bool, .{ .name = "allowfullscreen" }, @hasDecl(HTMLIFrameElementImpl, "set_allowFullscreen"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLIFrameElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLIFrameElementImpl, "set_height"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLIFrameElementImpl, "set_align"));
+    pub const direct_set_scrolling = reflection.directSetter(runtime.DOMString, .{ .name = "scrolling" }, @hasDecl(HTMLIFrameElementImpl, "set_scrolling"));
+    pub const direct_set_frameBorder = reflection.directSetter(runtime.DOMString, .{ .name = "frameborder" }, @hasDecl(HTMLIFrameElementImpl, "set_frameBorder"));
+    pub const direct_set_longDesc = reflection.directSetter(runtime.USVString, .{ .name = "longdesc", .url = true }, @hasDecl(HTMLIFrameElementImpl, "set_longDesc"));
+    pub const direct_set_marginHeight = reflection.directSetter(runtime.DOMString, .{ .name = "marginheight" }, @hasDecl(HTMLIFrameElementImpl, "set_marginHeight"));
+    pub const direct_set_marginWidth = reflection.directSetter(runtime.DOMString, .{ .name = "marginwidth" }, @hasDecl(HTMLIFrameElementImpl, "set_marginWidth"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

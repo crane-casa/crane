@@ -243,6 +243,14 @@ pub const NodeMemberHold = struct {
         before.unlink();
     }
 
+    /// `take` for a caller that has the node itself.
+    pub inline fn takeNode(self: *NodeMemberHold, owner: *runtime.Instance, node: *NodeBase, slot: engine.TracedSlot) void {
+        invariant.assert(self.hold.node == null, @src());
+        const member = node.instance();
+        self.hold.link(member, node);
+        if (keeps_node_edges) self.kept = keepMemberOf(owner, member, true, slot);
+    }
+
     /// `set` for a step that frees nothing and asks the engine nothing (a
     /// direct member): hold `node` in place of what this holds. False, with
     /// nothing done, where the node this holds would go with it, and on an
@@ -950,6 +958,12 @@ pub const Holder = struct {
     pub fn get(self: *const Holder, index: usize) ?*runtime.Instance {
         if (index >= self.holds.len) return null;
         return self.holds[index].get();
+    }
+
+    /// `get`'s node, by its tree node.
+    pub inline fn baseAt(self: *const Holder, index: usize) ?*NodeBase {
+        if (index >= self.holds.len) return null;
+        return Hold.treeNodeOf(self.holds[index].get() orelse return null);
     }
 
     /// Let every node go: the holder is cleared or going. No engine call, so

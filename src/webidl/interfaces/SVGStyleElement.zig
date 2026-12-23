@@ -362,6 +362,8 @@ pub const SVGStyleElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(SVGStyleElementImpl, "direct_type")) SVGStyleElementImpl.direct_type else if (@hasDecl(SVGStyleElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime @hasDecl(SVGStyleElementImpl, "set_type")) return try SVGStyleElementImpl.set_type(instance, value);
@@ -374,6 +376,8 @@ pub const SVGStyleElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "media" });
     }
 
+    pub const direct_media = if (@hasDecl(SVGStyleElementImpl, "direct_media")) SVGStyleElementImpl.direct_media else if (@hasDecl(SVGStyleElementImpl, "get_media")) {} else reflection.Direct(runtime.DOMString, .{ .name = "media" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime @hasDecl(SVGStyleElementImpl, "set_media")) return try SVGStyleElementImpl.set_media(instance, value);
@@ -385,6 +389,8 @@ pub const SVGStyleElement = struct {
         if (comptime @hasDecl(SVGStyleElementImpl, "get_title")) return try SVGStyleElementImpl.get_title(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "title" });
     }
+
+    pub const direct_title = if (@hasDecl(SVGStyleElementImpl, "direct_title")) SVGStyleElementImpl.direct_title else if (@hasDecl(SVGStyleElementImpl, "get_title")) {} else reflection.Direct(runtime.DOMString, .{ .name = "title" }).read;
 
     /// Extended attributes: [Reflect]
     pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -403,6 +409,12 @@ pub const SVGStyleElement = struct {
     }
 
     pub const get_sheet = mixins.LinkStyle.get_sheet;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(SVGStyleElementImpl, "set_type"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(SVGStyleElementImpl, "set_media"));
+    pub const direct_set_title = reflection.directSetter(runtime.DOMString, .{ .name = "title" }, @hasDecl(SVGStyleElementImpl, "set_title"));
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

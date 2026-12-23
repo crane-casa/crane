@@ -343,6 +343,13 @@ pub const NodeBase = extern struct {
         return self.child_or_leaf.first_child;
     }
 
+    /// The address of the first child of a node known to be no leaf (`child_facts.leaf`), 0 for none: a loop over nodes that
+    /// are alike has asked their flags together (dom.plain_teardown).
+    pub inline fn firstChildAddress(self: *const NodeBase) usize {
+        if (builtin.mode == .debug and self.child_facts.leaf) @panic("NodeBase.firstChildAddress on a leaf");
+        return @intFromPtr(self.child_or_leaf.first_child);
+    }
+
     /// The node type that owns this node's leaf word takes it, once, at the
     /// node's construction - before the node can be linked anywhere, so the
     /// word is still null: from here `firstChild()` answers null and the
@@ -520,6 +527,11 @@ pub const NodeBase = extern struct {
         /// DOM "adopt": what `old` has seen, a document its nodes move into has from now on.
         pub inline fn adopt(self: *DocumentBits, old: DocumentBits) void {
             self.* = @bitCast(@as(u64, @bitCast(self.*)) | (@as(u64, @bitCast(old)) & @as(u64, @bitCast(carried_by_adoption))));
+        }
+
+        /// Whether `adopt` of `old` would change nothing of `new`.
+        pub inline fn carriedBy(old: DocumentBits, new: DocumentBits) bool {
+            return @as(u64, @bitCast(old)) & @as(u64, @bitCast(carried_by_adoption)) & ~@as(u64, @bitCast(new)) == 0;
         }
 
         comptime {
@@ -901,6 +913,12 @@ pub const NodeBase = extern struct {
         return self.registeredInstance() orelse deadNode();
     }
 
+    /// `instance` of a node its caller has just made: the word is read as what was written there, with nothing asked of it.
+    pub inline fn instanceOfNew(self: *const NodeBase) *runtime.Instance {
+        if (builtin.mode == .debug) invariant.assert(self.registeredInstance() != null, @src());
+        return @as(*const *runtime.Instance, @ptrCast(&self.owner)).*;
+    }
+
     fn deadNode() noreturn {
         @branchHint(.cold);
         @panic("NodeBase.instance: the node is not registered (released by its teardown, or not made yet) - code that holds a live node was handed a dead one");
@@ -1094,26 +1112,51 @@ pub const NodeBase = extern struct {
     /// head is a block of its own that the rare block points at, made with
     /// the node's first registration and kept until its teardown.
     pub fn appendRegisteredObserver(self: *NodeBase, registered: RegisteredObserverType) error{OutOfMemory}!*RegisteredObserverType {
+        const record = try self.satelliteAllocator().create(ObserverRegistration);
+        errdefer self.satelliteAllocator().destroy(record);
+        record.* = .{ .registered = registered };
+        try self.linkRegisteredObserver(record);
+        return &record.registered;
+    }
+
+    /// Append `record`, whose memory is its observer's, to the node's
+    /// registered observer list (node650, GitHub #650: an observer's first
+    /// registration is in its own block). It stays where it is until it is
+    /// out of the list again (`unlinkRegisteredObserver`): its observer takes
+    /// it out before that block goes, and the node when it goes itself
+    /// (dom.observer_registrations.releaseList). In the DOM's memory it counts
+    /// with the node's, as one of the node's own does.
+    pub fn linkRegisteredObserver(self: *NodeBase, record: *ObserverRegistration) error{OutOfMemory}!void {
         // Every registration - observe()'s and a removal's transient copy -
         // tells its node document that observers may be asked for
         // (DocumentBits.mutation_observers_seen; never cleared).
         if (if (self.node_type == DOCUMENT_NODE) self else self.documentBase()) |document| document.documentBits().mutation_observers_seen = true;
         const list = try rare_data.ensureOwn(self.rareContext(), &self.rare, .registered_observers);
-        const record = try self.satelliteAllocator().create(ObserverRegistration);
-        record.* = .{ .registered = registered };
         list.append(&record.link);
         if (self.domMemory()) |memory| memory.add(@sizeOf(ObserverRegistration));
-        return &record.registered;
     }
 
-    /// Remove `registered` - one of this node's - from its registered
-    /// observer list and free its record. Constant time.
-    pub fn removeRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
+    /// Take `registered` - one of this node's - out of its registered
+    /// observer list; its record stays whose it is. Constant time.
+    pub fn unlinkRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
         const list = rare_data.get(self.rare, .registered_observers).?;
         const record: *ObserverRegistration = @fieldParentPtr("registered", registered);
         list.remove(&record.link);
-        self.satelliteAllocator().destroy(record);
         if (self.domMemory()) |memory| memory.sub(@sizeOf(ObserverRegistration));
+    }
+
+    /// Free the record of `registered`, which `appendRegisteredObserver` made
+    /// on this node and which is in its list no more.
+    pub fn freeRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
+        const record: *ObserverRegistration = @fieldParentPtr("registered", registered);
+        self.satelliteAllocator().destroy(record);
+    }
+
+    /// Remove `registered` - one of this node's, of `appendRegisteredObserver`
+    /// - from its registered observer list and free its record. Constant time.
+    pub fn removeRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
+        self.unlinkRegisteredObserver(registered);
+        self.freeRegisteredObserver(registered);
     }
 
     /// The one write of `parent_node` (WebKit `Node::setParentNode`): the

@@ -1,4 +1,4 @@
-//! What one change of the tree asks and runs beside the change itself, counted for a test: the pages where a change is slow
+//! What one change of the tree, or one clone, asks and runs beside itself, counted for a test: the pages where a change is slow
 //! are the ones where it asks the same thing twice, or asks each of many things that have nothing to do with it (lane ins653,
 //! GitHub #653). It exists in test builds only: no other build has the variable or an add.
 
@@ -12,6 +12,15 @@ pub const Counts = struct {
     ranges: u64 = 0,
     /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
     children_steps: u64 = 0,
+    /// Attribute selectors whose names and value a query readied for its matcher (selector_matching.zig AttributeOperands).
+    operands: u64 = 0,
+    /// Values serialized for an IndexedDB record: put()'s, add()'s and a cursor's update()'s.
+    values_serialized: u64 = 0,
+    /// Attributes that a property or an algorithm of Crane's own set or removed the direct way (element_attributes.zig).
+    quiet_attributes: u64 = 0,
+    /// Clones that nobody is told of and that read their documents, and had not what they need from the last one (node_copy.zig
+    /// Last).
+    clone_documents: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

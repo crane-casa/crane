@@ -23,6 +23,8 @@ pub const Attribute = struct {
     name: [:0]const u8,
     /// The CSS property it stands for.
     property: []const u8,
+    /// The same, looked up.
+    is: properties.Property,
 };
 
 /// CSSOM "CSS property to IDL attribute", optionally with the lowercase
@@ -48,16 +50,19 @@ fn idlAttribute(comptime property: []const u8, comptime lowercase_first: bool) [
     }
 }
 
-fn supportedProperties() []const []const u8 {
+const Supported = struct { name: []const u8, is: properties.Property };
+
+fn supportedProperties() []const Supported {
     comptime {
         @setEvalBranchQuota(10_000_000);
-        var names: []const []const u8 = &.{};
-        for (properties.lexicographic) |l| names = names ++ .{l.name()};
+        var list: []const Supported = &.{};
+        for (properties.lexicographic) |l| list = list ++ .{Supported{ .name = l.name(), .is = .{ .longhand = l } }};
         for (@typeInfo(properties.Shorthand).@"enum".field_values) |value| {
-            names = names ++ .{@as(properties.Shorthand, @fromBackingInt(@intCast(value))).name()};
+            const s: properties.Shorthand = @fromBackingInt(@intCast(value));
+            list = list ++ .{Supported{ .name = s.name(), .is = .{ .shorthand = s } }};
         }
-        for (properties.legacy_alias_names) |name| names = names ++ .{name};
-        return names;
+        for (properties.legacy_alias_names) |name| list = list ++ .{Supported{ .name = name, .is = properties.lookup(name).? }};
+        return list;
     }
 }
 
@@ -69,13 +74,14 @@ fn supportedProperties() []const []const u8 {
 pub const attributes: []const Attribute = blk: {
     @setEvalBranchQuota(10_000_000);
     var list: []const Attribute = &.{};
-    for (supportedProperties()) |property| {
-        list = list ++ .{Attribute{ .name = idlAttribute(property, false), .property = property }};
+    for (supportedProperties()) |supported| {
+        const property = supported.name;
+        list = list ++ .{Attribute{ .name = idlAttribute(property, false), .property = property, .is = supported.is }};
         if (std.mem.startsWith(u8, property, "-webkit-")) {
-            list = list ++ .{Attribute{ .name = idlAttribute(property, true), .property = property }};
+            list = list ++ .{Attribute{ .name = idlAttribute(property, true), .property = property, .is = supported.is }};
         }
         if (std.mem.indexOfScalar(u8, property, '-') != null) {
-            list = list ++ .{Attribute{ .name = (property ++ "\x00")[0..property.len :0], .property = property }};
+            list = list ++ .{Attribute{ .name = (property ++ "\x00")[0..property.len :0], .property = property, .is = supported.is }};
         }
     }
     break :blk list;
@@ -101,6 +107,8 @@ test "camel-cased, webkit-cased and dashed attributes" {
     try std.testing.expect(dashed);
     try std.testing.expectEqual(@as(usize, 1), color);
     try std.testing.expect(webkit);
+    // Each stands for the property its name is looked up as.
+    for (attributes) |a| try std.testing.expectEqual(properties.lookup(a.property).?, a.is);
     // No property without a dash has a dashed attribute of its own name twice.
     for (attributes, 0..) |a, i| for (attributes[i + 1 ..]) |b| try std.testing.expect(!std.mem.eql(u8, a.name, b.name));
 }

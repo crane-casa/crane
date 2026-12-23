@@ -279,6 +279,11 @@ pub const FormData = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_get = FormDataImpl.direct_get;
+    pub const direct_has = FormDataImpl.direct_has;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -302,10 +307,18 @@ pub const FormData = struct {
         .call_constructor = @hasDecl(FormDataImpl, "call_constructor"),
     };
 
-    /// Get entries for pair iterable support (used by V8 for iteration)
-    /// Returns slice of entries with .name and .value fields
+    /// The value pairs to iterate over, each with .name and .value: BORROWED
+    /// until the object changes or is asked again; null for none.
     pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const FormDataImpl.IterableEntry {
         return FormDataImpl.getEntriesInternal(instance);
+    }
+
+    /// The one at `index`, or null past the last: what a step of an iterator
+    /// reads. An impl whose list is not at hand declares `getEntryInternal`.
+    pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?FormDataImpl.IterableEntry {
+        if (comptime @hasDecl(FormDataImpl, "getEntryInternal")) return FormDataImpl.getEntryInternal(instance, index);
+        const entries = FormDataImpl.getEntriesInternal(instance) orelse return null;
+        return if (index < entries.len) entries[index] else null;
     }
 
     /// The impl's snapshot of the value pairs to iterate over, taken once

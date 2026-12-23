@@ -5,7 +5,6 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const dom = @import("dom");
 const html = @import("html");
 const host_overrides = html.window.host_overrides;
 const NavigatorLanguage = interfaces.NavigatorLanguage;
@@ -17,12 +16,6 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {};
-
-fn hostOverridesOf(instance: *runtime.Instance) ?*const host_overrides.HostOverrides {
-    const window = html.user_activation.windowOfRealm(instance.ctx) orelse return null;
-    const bc = dom.browser_state.browsingContextOf(window) orelse return null;
-    return &bc.getTop().host_overrides;
-}
 
 /// The languages the navigator reports now (OWNED): a Window's tab's
 /// Accept-Language override (CDP Emulation and Network setUserAgentOverride),
@@ -45,7 +38,7 @@ fn hostOverridesOf(instance: *runtime.Instance) ?*const host_overrides.HostOverr
 /// emulation.setLocaleOverride to workers) is another mechanism, for when
 /// src/webdriver gains emulation.
 fn currentLanguages(instance: *runtime.Instance) !host_overrides.Languages {
-    if (hostOverridesOf(instance)) |overrides| {
+    if (html.navigator_reports.tabOverrides(instance.ctx)) |overrides| {
         if (try overrides.languages(instance.ctx.allocator)) |list| return list;
     }
     return host_overrides.platformLanguages(instance.ctx.allocator);

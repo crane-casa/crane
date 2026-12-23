@@ -203,18 +203,27 @@ pub const ProgressEvent = struct {
     }
 
     pub fn get_lengthComputable(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_lengthComputable) @compileError("ProgressEventImpl declares no get_lengthComputable: ProgressEvent.lengthComputable is not implemented");
-        return try ProgressEventImpl.get_lengthComputable(instance);
+        return instance.getState(State).own.lengthComputable;
+    }
+
+    pub inline fn direct_lengthComputable(state: *const State) bool {
+        return state.own.lengthComputable;
     }
 
     pub fn get_loaded(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_loaded) @compileError("ProgressEventImpl declares no get_loaded: ProgressEvent.loaded is not implemented");
-        return try ProgressEventImpl.get_loaded(instance);
+        return instance.getState(State).own.loaded;
+    }
+
+    pub inline fn direct_loaded(state: *const State) f64 {
+        return state.own.loaded;
     }
 
     pub fn get_total(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_total) @compileError("ProgressEventImpl declares no get_total: ProgressEvent.total is not implemented");
-        return try ProgressEventImpl.get_total(instance);
+        return instance.getState(State).own.total;
+    }
+
+    pub inline fn direct_total(state: *const State) f64 {
+        return state.own.total;
     }
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
@@ -222,9 +231,9 @@ pub const ProgressEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_lengthComputable = @hasDecl(ProgressEventImpl, "get_lengthComputable"),
-        .get_loaded = @hasDecl(ProgressEventImpl, "get_loaded"),
-        .get_total = @hasDecl(ProgressEventImpl, "get_total"),
+        .get_lengthComputable = true,
+        .get_loaded = true,
+        .get_total = true,
         .call_constructor = @hasDecl(ProgressEventImpl, "call_constructor"),
     };
 };

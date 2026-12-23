@@ -122,71 +122,55 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     internal.modifiers = modifier_state.fromInit(modifier_init);
 }
 
-fn hasModifier(instance: *runtime.Instance, modifier: Modifier) bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.modifiers.contains(modifier);
+fn hasModifier(state: *const State, modifier: Modifier) bool {
+    return if (state.own._internal) |internal| internal.modifiers.contains(modifier) else false;
 }
 
-/// Getter for key. A copy: the binding frees what a string getter returns.
-pub fn get_key(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    return runtime.DOMString.initDupe(instance.ctx.allocator, internal.key);
+// The attributes: what the event was initialized to, each a direct member (codegen direct_members.zig) and nothing more - the
+// getter is the same read. charCode and keyCode are legacy, and were initialized too.
+
+pub fn direct_key(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.key else "";
 }
 
-/// Getter for code. A copy, as key's.
-pub fn get_code(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    return runtime.DOMString.initDupe(instance.ctx.allocator, internal.code);
+pub fn direct_code(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.code else "";
 }
 
-/// Getter for location
-pub fn get_location(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
-    return internal.location;
+pub fn direct_location(state: *const State) u32 {
+    return if (state.own._internal) |internal| internal.location else 0;
 }
 
-/// Getter for ctrlKey
-pub fn get_ctrlKey(instance: *runtime.Instance) anyerror!bool {
-    return hasModifier(instance, .Control);
+pub fn direct_ctrlKey(state: *const State) bool {
+    return hasModifier(state, .Control);
 }
 
-/// Getter for shiftKey
-pub fn get_shiftKey(instance: *runtime.Instance) anyerror!bool {
-    return hasModifier(instance, .Shift);
+pub fn direct_shiftKey(state: *const State) bool {
+    return hasModifier(state, .Shift);
 }
 
-/// Getter for altKey
-pub fn get_altKey(instance: *runtime.Instance) anyerror!bool {
-    return hasModifier(instance, .Alt);
+pub fn direct_altKey(state: *const State) bool {
+    return hasModifier(state, .Alt);
 }
 
-/// Getter for metaKey
-pub fn get_metaKey(instance: *runtime.Instance) anyerror!bool {
-    return hasModifier(instance, .Meta);
+pub fn direct_metaKey(state: *const State) bool {
+    return hasModifier(state, .Meta);
 }
 
-/// Getter for repeat
-pub fn get_repeat(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.repeat;
+pub fn direct_repeat(state: *const State) bool {
+    return if (state.own._internal) |internal| internal.repeat else false;
 }
 
-/// Getter for isComposing
-pub fn get_isComposing(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.is_composing;
+pub fn direct_isComposing(state: *const State) bool {
+    return if (state.own._internal) |internal| internal.is_composing else false;
 }
 
-/// Getter for charCode (legacy): the value it was initialized to.
-pub fn get_charCode(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
-    return internal.char_code;
+pub fn direct_charCode(state: *const State) u32 {
+    return if (state.own._internal) |internal| internal.char_code else 0;
 }
 
-/// Getter for keyCode (legacy): the value it was initialized to.
-pub fn get_keyCode(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
-    return internal.key_code;
+pub fn direct_keyCode(state: *const State) u32 {
+    return if (state.own._internal) |internal| internal.key_code else 0;
 }
 
 /// Operation: getModifierState

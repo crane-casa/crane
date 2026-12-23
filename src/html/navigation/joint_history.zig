@@ -2994,6 +2994,12 @@ pub const JointHistory = struct {
     // The views (see the file comment)
     // =========================================================================
 
+    /// The History length `navigable`'s active document reads, where its view of the session history is kept.
+    pub fn viewLength(self: *const JointHistory, navigable: u64) ?u32 {
+        if (!self.views_valid) return null;
+        return (self.views.getPtr(navigable) orelse return null).length;
+    }
+
     /// The History length and index `navigable`'s active document reads.
     pub fn historyView(self: *const JointHistory, navigable: u64) LengthAndIndex {
         if (self.views_valid) {

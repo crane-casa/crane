@@ -201,6 +201,14 @@ fn ensureEntries(bc: *BrowsingContext) !*joint_history.JointHistory {
 // Property Getters/Setters
 // =============================================================================
 
+/// `length`, a direct member (codegen direct_members.zig), where the document is fully active and the view of its navigable's
+/// session history is kept.
+pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    const navigable = activeNavigable(state.own._internal orelse return error.AskGeneric) orelse return error.AskGeneric;
+    const history = navigable.knownHistory() orelse return error.AskGeneric;
+    return history.viewLength(navigable.id) orelse error.AskGeneric;
+}
+
 /// Getter for length: "1. If this's relevant global object's associated
 /// Document is not fully active, then throw a SecurityError DOMException.
 /// 2. Return this's length."

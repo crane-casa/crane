@@ -863,7 +863,8 @@ pub fn elementGone(element: *runtime.Instance) void {
 
 fn newLoad(element: *runtime.Instance, kind: Kind) ?*Load {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-    const mode = interfaces.Document.get_compatMode(document) catch runtime.DOMString.initInterned("CSS1Compat");
+    var mode = interfaces.Document.get_compatMode(document) catch runtime.DOMString.initInterned("CSS1Compat");
+    defer mode.deinit(document.ctx.allocator);
     const allocator = element.ctx.allocator;
     const load = allocator.create(Load) catch return null;
     load.* = .{

@@ -73,7 +73,7 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 
 /// Set the document type (html or xml)
 /// Used during document creation and initialization. The one writer of it: the document's node says the same
-/// (NodeBase.ChildFacts.html_document).
+/// (NodeBase.ChildFacts `of_type`).
 pub fn setDocumentType(instance: *runtime.Instance, doc_type: DocType) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const node = @import("instance_bridge.zig").getNodeBase(instance) orelse return error.InvalidStateError;

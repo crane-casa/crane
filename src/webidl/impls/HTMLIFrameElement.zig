@@ -10997,15 +10997,6 @@ pub fn get_contentDocument(instance: *runtime.Instance) anyerror!?*runtime.Insta
 // URL Attributes (§4.8.5)
 // ============================================================================
 
-/// Getter for src
-/// HTML "reflect" for a USVString URL attribute: the content attribute,
-/// encoding-parsed and serialized relative to the node document - or, when
-/// that fails, the attribute's value as given; "" without one. Owned: the
-/// binding frees what a getter returns.
-pub fn get_src(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return dom_module.reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
-}
-
 /// Setter for src
 /// HTML "reflect": set the src content attribute - whose change steps
 /// (`iframeAttributeChangeSteps`) process the iframe attributes.
@@ -11095,12 +11086,6 @@ fn hasContentNavigable(instance: *runtime.Instance) bool {
     return interfaces.Node.get_isConnected(instance) catch false;
 }
 
-/// Getter for name
-pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    // HTML 4.8.5 / 2.6.1: ordinary DOMString reflection of the name attribute.
-    return dom_module.reflection.get(runtime.DOMString, instance, .{ .name = "name" });
-}
-
 /// Setter for name
 pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     // The attribute initializes the navigable target name only at creation
@@ -11145,12 +11130,6 @@ pub fn get_sandbox(instance: *runtime.Instance) anyerror!*runtime.Instance {
 // ============================================================================
 // Permissions Policy Attributes (§4.8.5)
 // ============================================================================
-
-/// HTML §2.6.1: allow reflects the content attribute. Its new value is
-/// consumed only when creating the NEXT document, never retroactively.
-pub fn get_allow(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return dom_module.reflection.get(runtime.DOMString, instance, .{ .name = "allow" });
-}
 
 pub fn set_allow(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     try dom_module.reflection.set(runtime.DOMString, instance, .{ .name = "allow" }, value);

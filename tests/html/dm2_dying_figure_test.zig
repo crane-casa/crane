@@ -32,7 +32,7 @@ const give_up = @import("give_up");
 /// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
 /// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
 /// algorithm and tell nothing.
-const a_binding_exit = "void document.hasFocus();";
+const a_binding_exit = "document.normalize();";
 
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 const ExternalMemory = runtime.gc.ExternalMemory;
@@ -589,6 +589,31 @@ test "small dead trees whose nodes take their whole destruction chains wait for 
     try h.onFreshThread(struct {
         fn exercise() !void {
             try onChurnPage("shadow hosts that wait", aCostlyTreeWaits);
+        }
+    }.exercise);
+}
+
+/// Rows whose style a script read once. The collector let go of each one's wrapper and of its style object, and a row has the
+/// place of that object left (dom.node_rare_data.isSpent), which is nothing to end.
+fn aRowWhoseStyleWasReadGoesAtAReturn(page: h.Page) !void {
+    const queue = queueOf(page);
+    const rows = 2800;
+    try page.run(std.fmt.comptimePrint("globalThis.box = document.body.appendChild(document.createElement('div')); box.innerHTML = '<p>x</p>'.repeat({d}); (() => {{ for (const row of box.children) row.style; }})();", .{rows}));
+    try page.collect();
+    try turnUntilFreed(page);
+    const queued_before = queue.queued_total;
+    try page.run("box.textContent = '';");
+    _ = try untilLetGo(page, queued_before, rows, 2);
+    for (0..8) |_| try page.run(a_binding_exit);
+    if (queue.pendingNodes() >= rows / 4) std.debug.print("{d} nodes of {d} dead rows wait for the event loop\n", .{ queue.pendingNodes(), rows });
+    try testing.expect(queue.pendingNodes() < rows / 4);
+    try testing.expect(queue.small_waiting <= DeferredTeardown.small_floor);
+}
+
+test "dead rows whose style a script read once go at a return to script, as rows that no script had do" {
+    try h.onFreshThread(struct {
+        fn exercise() !void {
+            try onChurnPage("rows whose style was read", aRowWhoseStyleWasReadGoesAtAReturn);
         }
     }.exercise);
 }

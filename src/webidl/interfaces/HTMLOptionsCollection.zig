@@ -192,8 +192,7 @@ pub const HTMLOptionsCollection = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("HTMLOptionsCollectionImpl declares no get_length: HTMLOptionsCollection.length is not implemented");
-        return try HTMLOptionsCollectionImpl.get_length(instance);
+        return if (comptime @hasDecl(HTMLOptionsCollectionImpl, "get_length")) try HTMLOptionsCollectionImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     /// Extended attributes: [CEReactions]
@@ -255,6 +254,10 @@ pub const HTMLOptionsCollection = struct {
         return try HTMLOptionsCollectionImpl.call_add(instance, element, before);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_length = HTMLOptionsCollectionImpl.direct_length;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -280,7 +283,7 @@ pub const HTMLOptionsCollection = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(HTMLOptionsCollectionImpl, "get_length"),
+        .get_length = true,
         .set_length = @hasDecl(HTMLOptionsCollectionImpl, "set_length"),
         .get_selectedIndex = @hasDecl(HTMLOptionsCollectionImpl, "get_selectedIndex"),
         .set_selectedIndex = @hasDecl(HTMLOptionsCollectionImpl, "set_selectedIndex"),

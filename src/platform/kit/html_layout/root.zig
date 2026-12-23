@@ -97,6 +97,8 @@ pub const DocumentLayout = struct {
     /// More were reported than an incremental layout is worth: the next is
     /// the whole document's.
     reports_overflowed: bool = false,
+    /// `reportLimit`, where a test sets its own.
+    report_limit: ?usize = null,
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
@@ -153,8 +155,8 @@ pub const DocumentLayout = struct {
     }
 
     /// The reports past which the next layout is the whole document's.
-    fn reportLimit(self: *const DocumentLayout) usize {
-        return @max(1024, self.tree.liveCount());
+    pub fn reportLimit(self: *const DocumentLayout) usize {
+        return self.report_limit orelse @max(1024, self.tree.liveCount());
     }
 };
 
@@ -175,8 +177,13 @@ pub const Layout = struct {
     /// wide change, or a change nothing reported): a test of a reported
     /// change reads that it laid out only what changed.
     full_passes: u64 = 0,
+    /// Those of them that began as a layout of what was reported, and met one
+    /// report more than are kept (`DocumentLayout.reportLimit`) while they
+    /// read the others.
+    outgrown_passes: u64 = 0,
     /// Each incremental layout compared with a whole-document one (verify.zig;
-    /// a difference panics): on in Debug builds - the tests and the bug-
+    /// a difference panics), and each style taken by its number with a read in
+    /// full (box_tree.ReadStyles): on in Debug builds - the tests and the bug-
     /// finding WPT run.
     verify_incremental: bool = builtin.mode == .debug,
     /// The comparisons made.
@@ -387,7 +394,7 @@ pub const Layout = struct {
         // report (a change went unreported: the net).
         const whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         if (!whole) {
-            if (incremental.relayout(doc, self.allocator, src, document, &self.rechecks)) {
+            if (incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental)) {
                 // A read ran out of memory and answered "nothing" (protocol
                 // 6.9 passRanOutOfMemory): not the document's layout.
                 if (ranOutOfMemory(src, document)) return self.failed(doc);
@@ -404,12 +411,14 @@ pub const Layout = struct {
                 return doc;
             } else |err| switch (err) {
                 // What the pass met is the whole document's to lay out.
-                error.Whole => {},
+                error.Whole => if (doc.reports_overflowed) {
+                    self.outgrown_passes += 1;
+                },
                 error.OutOfMemory => return self.failed(doc),
             }
         }
         self.full_passes += 1;
-        layOut(doc, self.allocator, src, document) catch return self.failed(doc);
+        layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
         if (ranOutOfMemory(src, document)) return self.failed(doc);
         doc.revision = laidOutAt(src, document);
         self.passed(doc, src, document, true);
@@ -477,7 +486,7 @@ pub const Layout = struct {
         defer doc.reports.shrinkRetainingCapacity(kept);
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
-        layOut(&whole, self.allocator, src, document) catch return;
+        layOut(&whole, self.allocator, src, document, true) catch return;
         // The incremental pass read everything it needed (`ensure` asked
         // first); a read of this whole layout ran out of memory, so it is not
         // the document's layout and proves nothing about the incremental one.
@@ -627,15 +636,18 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
 }
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
-/// is the Browser's general allocator.
-fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode) Allocator.Error!void {
+/// is the Browser's general allocator; `verify_numbers`: ReadStyles.verify.
+fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, verify_numbers: bool) Allocator.Error!void {
     doc.tree.clear(allocator);
     const reader: source.Reader = .{ .source = src, .scratch = doc.scratch.allocator() };
     const viewport = reader.viewportSize(document);
     const quirks = reader.quirksMode(document);
     doc.frame = .{ .viewport = viewport, .quirks = quirks };
-    var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks };
+    var read: box_tree.ReadStyles = .{ .verify = verify_numbers };
+    defer read.deinit(&doc.tree, allocator);
+    var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
     try builder.build(document);
+    reader.boxesMade(document);
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
 }

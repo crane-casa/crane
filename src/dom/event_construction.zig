@@ -19,6 +19,8 @@ const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
 const event_listener_list = @import("event_listener_list.zig");
 const event_dispatch = @import("event_dispatch.zig");
+const performance_timeline = @import("performance_timeline.zig");
+const CallText = @import("call_text.zig").CallText;
 
 /// EventInit's members.
 pub const EventInit = struct {
@@ -109,6 +111,38 @@ pub fn ownedTypeIn(allocator: std.mem.Allocator, event_type: runtime.DOMString, 
 pub fn initializeEventState(event: *runtime.Instance) !void {
     const steps = event_steps.get() orelse return error.NotSupported;
     return steps.initialize_state(event);
+}
+
+/// The Event part of `event`, just made in `realm` as an object of the interface whose State is `Made`, by a constructor that
+/// was given `event_type` and nothing else (engines/v8 direct_members.zig `tryConstruct`): "inner event creation steps" 2
+/// and 3 with an empty dictionary, and the type. Every other attribute is as the heap gave the State: false, null, 0.
+/// `EventPart` is Event's own State, a level of `Made`; the type is no longer than an event has room for
+/// (`event_dispatch.inline_type_capacity`), which the caller asked.
+pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance, event_type: *const CallText) void {
+    const internal = runtime.OwnState(EventPart, event_dispatch.EventState).createFor(Made, event);
+    internal.* = .init(realm.allocator);
+    internal.initialized_flag = true;
+    const state: *EventPart = @alignCast(@fieldParentPtr("_embedded", internal));
+    const kept = internal.type_storage[0..event_type.len];
+    std.mem.copyForwards(u8, kept, event_type.bytes());
+    state.own.type = runtime.DOMString.initInterned(kept);
+    // !canceled_flag
+    state.own.returnValue = true;
+    takeTimeStamp(state, internal, realm);
+}
+
+/// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time
+/// given time and event's relevant global object". `state` is the event's Event level, `internal` its EventState, `realm` its
+/// own. The nanoseconds since that global's time origin are kept, and coarsened and told in milliseconds when the attribute
+/// is read (Event.get_timeStamp): a third of what the step cost was arithmetic whose answer nobody asked for.
+pub inline fn takeTimeStamp(state: anytype, internal: *event_dispatch.EventState, realm: runtime.Context) void {
+    if (performance_timeline.momentNow(realm)) |moment| {
+        state.own.timeStamp = @bitCast(moment.since_origin);
+        internal.time_kept = if (moment.isolated) .nanoseconds_isolated else .nanoseconds;
+    } else {
+        state.own.timeStamp = 0;
+        internal.time_kept = .milliseconds;
+    }
 }
 
 /// What the Event impl supplies.

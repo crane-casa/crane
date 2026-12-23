@@ -195,7 +195,9 @@ test "a finalizer an earlier collection queued runs at its agent's end, which co
             var agent: Agent = .{};
             try agent.begin();
             var finalizer: Finalizer = .{};
-            try testing.expect(ffi.v8_Isolate_QueueFinalizer(agent.isolate(), Finalizer.finalize, &finalizer));
+            try finalizer.make(agent.realm);
+            finalizer.arm();
+            ffi.v8_Isolate_RequestGarbageCollectionOwing(agent.isolate());
             try testing.expectEqual(@as(usize, 0), finalizer.ran);
             try testing.expectEqual(@as(u64, 0), agent.end());
             try testing.expectEqual(@as(usize, 1), finalizer.ran);

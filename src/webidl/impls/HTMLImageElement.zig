@@ -581,24 +581,25 @@ fn densityCorrected(instance: *runtime.Instance, dimension: u32) u32 {
 
 /// Getter for complete
 /// Spec: https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-complete
-pub fn get_complete(instance: *runtime.Instance) anyerror!bool {
+pub fn direct_complete(image: *const dom.NodeBase) bool {
     // 1. True if both src and srcset are omitted; if srcset is omitted and
     //    src is the empty string - the content attributes (the `src` IDL
     //    attribute resolves src="" to the document URL) ...
-    const src = attributeValue(instance, "src");
-    const srcset = attributeValue(instance, "srcset");
-    if (srcset == null and (src == null or src.?.len == 0)) return true;
-    const internal = getInternal(instance) orelse return true;
+    const attributes = dom.element_data.ofElement(image);
+    if (attributes.indexOfLocal("srcset") == null) {
+        const src = attributes.valueAt(attributes.indexOfLocal("src") orelse return true).?;
+        if (src.len == 0) return true;
+    }
+    const internal = getInternal(image.instance()) orelse return true;
     // ... or if the current request is completely available or broken and
     // there is no pending request.
     if (internal.pending != null) return false;
     return internal.current.state == .completely_available or internal.current.state == .broken;
 }
 
-/// Getter for currentSrc: the current request's current URL.
-pub fn get_currentSrc(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const url: []const u8 = if (getInternal(instance)) |internal| internal.current.url else "";
-    return instance.ctx.allocator.dupe(u8, url);
+/// currentSrc: the current request's current URL.
+pub fn direct_currentSrc(image: *const dom.NodeBase) []const u8 {
+    return if (getInternal(image.instance())) |internal| internal.current.url else "";
 }
 
 /// Getter for referrerPolicy
@@ -718,20 +719,19 @@ fn dimensionAttribute(instance: *runtime.Instance, name: []const u8) ?u32 {
     return @intCast(@min(parsed, std.math.maxInt(u32)));
 }
 
-/// The img's box, when it is being rendered: the box the platform's
-/// renderer gives (boxSize, docs/platform-protocol.md 6.9) - Crane never
-/// computes one itself (D3, the user 2026-11-09 22:21 UTC). HTML's width and
-/// height return the rendered size only when the image is being rendered;
+/// The img's rendered size, when it is being rendered: its content box's, as
+/// Blink's HTMLImageElement::LayoutBoxWidth (PhysicalContentBoxRect), WebKit's
+/// HTMLImageElement::width (contentBoxRect) and Gecko's
+/// nsGenericHTMLElement::GetWidthHeightForImage (GetContentRect) read it. The
+/// platform's renderer gives it (boxSize, docs/platform-protocol.md 6.9) -
+/// Crane never computes a box itself (D3, the user 2026-11-09 22:21 UTC).
+/// HTML's width and height return it only when the image is being rendered;
 /// null when it is not - or with no layout at all. Read through
 /// html.layout_reads, as every geometry read: from the first one on the
 /// layout is told what the page changes (GitHub #862).
 fn renderedSize(instance: *runtime.Instance) ?struct { u32, u32 } {
-    if (platform.capabilities.layout == .unsupported) {
-        return null;
-    } else {
-        const box = @import("html").layout_reads.boxSize(instance) orelse return null;
-        return .{ roundedCss(box.client.width), roundedCss(box.client.height) };
-    }
+    const size = @import("html").layout_reads.boxSize(instance) orelse return null;
+    return .{ roundedCss(size.content.width), roundedCss(size.content.height) };
 }
 
 fn roundedCss(value: f64) u32 {
