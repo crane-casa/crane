@@ -6769,7 +6769,7 @@ fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []con
         if (@as(*anyopaque, @ptrCast(bc)) != browsing_context_ptr) continue;
         // The entry's document is kept in the back/forward cache: shown
         // again, with no fetch.
-        if (restoreFromBfcache(integration, bc, entry_id, from_entry_id, by)) return false;
+        if (restoreFromBfcache(integration, bc, entry_id, from_entry_id, waiter, by)) return false;
         // A srcdoc/about:blank entry's document restores the about base URL
         // recorded on its document state when it was first navigated to (HTML
         // "document state" / whatwg/html#9506), falling back to the container
@@ -10169,6 +10169,13 @@ fn storeKeptPage(integration: *IFrameIntegration, kept_in: KeptDocument, realm: 
         for (record.frames.items) |*frame| {
             const frame_bc = dom_module.browser_state.browsingContextOf(frame.window) orelse continue;
             if (h.entryAt(frame_bc.id, h.current_step)) |left| frame.latest_entry_id = left.id;
+            // An entry that the frame added as its page was left is not listed, as
+            // the page's own is not: it would take the tab's forward ones away, or
+            // stand behind the page that is there now.
+            if (h.pendingEntry(frame_bc.id)) |added| {
+                frame.latest_entry_id = added;
+                h.dropPending(frame_bc.id);
+            }
         }
     }
     const page: dom_module.bfcache.KeptPage = .{
@@ -10535,7 +10542,7 @@ fn historyHasState(context: *anyopaque, document_state: u64) bool {
 /// Since bfcache phase C the page's frames come back with it: their navigables
 /// are its navigable's children again, and each frame document is reactivated
 /// after the page's (dom.bfcache.reactivate: pageshow persisted, pagereveal).
-fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingContext, entry_id: u64, from_entry_id: u64, by: dom_module.navigables.TraversedBy) bool {
+fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingContext, entry_id: u64, from_entry_id: u64, waiter: ?dom_module.navigables.TraversalWaiter, by: dom_module.navigables.TraversedBy) bool {
     if (integration.iframe_element != null) return false;
     const history = bc.joint_history orelse return false;
     const entry = history.entryById(entry_id) orelse return false;
@@ -10619,17 +10626,31 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // Its frames' navigables are its navigable's children again (bfcache
     // phase C): a navigable's children are its active document's.
     unparkNavigables(bc, record.parked.items);
-    // Its view of the history is the traversable's again, before pageshow
-    // (JointHistory.holdView).
-    if (bc.getTop().joint_history) |joint| joint.releaseView(bc.id);
+    // "Activate history entry", as for a page that is loaded (`recordInHistory`):
+    // an entry that the page before it added as it was left is not listed - it
+    // would be the restored page's, and take the forward ones away - and the
+    // restored page's view of the history is the traversable's again
+    // (JointHistory.holdView), before it hears its pageshow.
+    const added = history.pendingEntry(bc.id);
+    history.dropPending(bc.id);
+    history.releaseView(bc.id);
+    // "Apply the history step" step 14 waits for this navigable no longer: what
+    // the page asks for from its popstate and its pageshow, it asks for as the page
+    // that is there, not as one that its own traversal holds
+    // (apply_history_step.staysOnItsWay).
+    if (TraversalWait.of(integration, waiter)) |wait| {
+        html_core.navigation.traversal_queue.TraversalQueue.populationEnded(wait.navigables, wait.traversable_id, wait.token, wait.navigable);
+    }
     // The navigation observer: the kept document is the navigable's active
     // one again, before its pageshow.
     reportRestored(bc, page.document, navigation_id);
 
     if (leaving_realm) |realm| {
         if (kept) |leaving| {
-            // The traversal left it from the entry it showed.
-            if (leaving_record) |kept_record| kept_record.latest_entry_id = from_entry_id;
+            // The traversal left it from the entry it showed, or from one that it
+            // added as it was left: shown again, it takes its entry's URL and
+            // state then.
+            if (leaving_record) |kept_record| kept_record.latest_entry_id = added orelse from_entry_id;
             if (leaving_record) |kept_record| storeKeptPage(integration, leaving, realm, kept_record) else destroyKeptDocumentAndRealm(integration, leaving, realm);
         } else {
             // Not kept: its document was destroyed by its unload. Its

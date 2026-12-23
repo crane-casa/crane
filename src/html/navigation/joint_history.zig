@@ -1867,6 +1867,12 @@ pub const JointHistory = struct {
         return entry.pending and entry.navigable == navigable;
     }
 
+    /// The id of `navigable`'s latest pending entry, or null with none.
+    pub fn pendingEntry(self: *const JointHistory, navigable: u64) ?u64 {
+        const entry = self.lastPending(navigable) orelse return null;
+        return entry.id;
+    }
+
     /// Whether `navigable` has pending entries.
     pub fn hasPending(self: *const JointHistory, navigable: u64) bool {
         return self.firstPending(navigable) != null;
