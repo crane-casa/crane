@@ -206,7 +206,12 @@ fn expectAllWords(comptime Interface: type) !void {
     }
 }
 
-test "a type that ends the plain way is asked for every object its State can keep, and an HTML one for one at most" {
+/// The three types of HTML's whose State keeps two: a fieldset its `validity` and its state, a form its `relList` and its state, an
+/// output its `htmlFor` and its state (GitHub #963). Both are asked of each. The loop that frees dead elements of one kind together reads
+/// one word of each (dom.plain_teardown Slice.freeAlike), so these go one at a time: no page makes them by the thousand.
+const keep_two = [_][]const u8{ "HTMLFieldSetElement", "HTMLFormElement", "HTMLOutputElement" };
+
+test "a type that ends the plain way is asked for every object its State can keep, and an HTML one for one at most, but for three" {
     @setEvalBranchQuota(1_000_000);
     inline for (tables.svg_tag_names) |name| {
         errdefer std.debug.print("{s}\n", .{name});
@@ -220,9 +225,15 @@ test "a type that ends the plain way is asked for every object its State can kee
         errdefer std.debug.print("{s}\n", .{name});
         const ends: *const dom.plain_teardown.Plain = @ptrCast(@alignCast(@field(interfaces, name).vtable.plain_teardown orelse continue));
         plain_types += 1;
-        try testing.expect(ends.second == 0 and ends.more.len == 0);
+        // A slot's one word is in its own state, and says by itself that the slot owns something (dom.plain_teardown.Level.nothing_until_marked).
+        if (comptime !std.mem.eql(u8, name, "HTMLSlotElement")) try expectAllWords(@field(interfaces, name));
+        const two = for (keep_two) |one| {
+            if (std.mem.eql(u8, one, name)) break true;
+        } else false;
+        try testing.expectEqual(two, ends.second != 0);
+        try testing.expectEqual(@as(usize, 0), ends.more.len);
     };
-    try testing.expect(plain_types > 20);
+    try testing.expect(plain_types > 40);
 }
 
 /// The interface of the elements of `name`, in SVG or in MathML.
