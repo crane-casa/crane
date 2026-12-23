@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -58,8 +59,8 @@ fn evaluate(browser: *browser_mod.Browser, source: []const u8, allocator: std.me
 
 /// Turn the event loop until `condition` (page script) is true, or a bound.
 fn turnUntil(browser: *browser_mod.Browser, condition: []const u8, allocator: std.mem.Allocator) !void {
-    var turns: usize = 0;
-    while (turns < 400) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try browser.runEventLoopBlocking(10);
         const answer = try evaluate(browser, condition, allocator);
         defer allocator.free(answer);

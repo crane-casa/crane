@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const capi = @import("browser").capi;
 
 const Events = struct {
@@ -233,8 +234,8 @@ test "a C embedder that answers dialogs answers a prompt from another thread; th
     var result: capi.EvaluateResult = .{};
     try testing.expectEqual(capi.Status.user_prompt_open, capi.crane_tab_evaluate(heard.handle, tab, source.ptr, source.len, 0, &result));
     // The callback wakes the count it bumps: no polling.
-    var tries: u32 = 0;
-    while (heard.dialogs_opened.load(.acquire) == 0 and tries < 50) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (heard.dialogs_opened.load(.acquire) == 0 and waiting.on("heard.dialogs_opened")) {
         const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } };
         testing.io.futexWaitTimeout(u32, &heard.dialogs_opened.raw, 0, timeout) catch {};
     }
@@ -341,8 +342,8 @@ test "a C embedder hears its Browser crash when a page's script reaches its memo
     const source = "function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1";
     var result: capi.EvaluateResult = .{};
     if (capi.crane_tab_evaluate(heard.handle, tab, source.ptr, source.len, 0, &result) == .ok) capi.crane_evaluate_result_free(&result);
-    var tries: u32 = 0;
-    while (heard.crashes.load(.acquire) == 0 and tries < 300) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (heard.crashes.load(.acquire) == 0 and waiting.on("heard.crashes")) {
         const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } };
         testing.io.futexWaitTimeout(u32, &heard.crashes.raw, 0, timeout) catch {};
     }

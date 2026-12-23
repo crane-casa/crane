@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const sw = @import("service_worker");
@@ -69,8 +70,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 
 /// Turn the loop until `source` is true: a condition, never wall time.
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 3000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -80,8 +81,8 @@ fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
 
 /// Turn the loop until the manager runs `want` service workers.
 fn waitForRunning(browser: *browser_mod.Browser, manager: *sw.Manager, want: usize) !void {
-    var turns: usize = 0;
-    while (turns < 3000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("manager.runningCount() == want")) {
         if (manager.runningCount() == want) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -99,8 +100,8 @@ fn openPage(browser: *browser_mod.Browser) !void {
 /// The id of the registration's worker in `slot` (its scope "/"), once it
 /// has one.
 fn workerIdIn(browser: *browser_mod.Browser, manager: *sw.Manager, comptime slot: enum { active }) !u64 {
-    var turns: usize = 0;
-    while (turns < 3000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a worker in " ++ @tagName(slot))) {
         const infos = try manager.registrationsOf(testing.allocator, storage_key);
         defer {
             for (infos) |*info| info.deinit(testing.allocator);

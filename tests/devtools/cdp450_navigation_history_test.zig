@@ -35,6 +35,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser = @import("browser");
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
@@ -49,13 +50,6 @@ const memory_limit = 48 * mb;
 /// The crash case's runaway, as a command in flight at the crash
 /// (crash420_reload_after_crash_test.zig's).
 const runaway_params = "{\"expression\":\"function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1; new Promise(() => {})\",\"awaitPromise\":true}";
-
-/// How many times a step reads the history before it takes what it has
-/// (each read 20 ms after the last): the give-up limit of a step whose
-/// history never becomes Chrome's.
-const history_reads = 150;
-/// How many times a step that loads a document checks for it.
-const load_checks = 500;
 
 /// A default Browser, a server whose contexts run two renderers with the
 /// small heap limit, and one client on the browser target (crash420's
@@ -174,10 +168,10 @@ const Probe = struct {
         return self.arena.dupe(u8, cdp.stringAt(answer.value, "result.result.value") orelse "");
     }
 
-    /// Wait until `expression` gives `expected`: at most `load_checks`
-    /// checks. False when it never did.
+    /// Wait until `expression` gives `expected`. False when it never did.
     fn until(self: *Probe, expression: []const u8, expected: []const u8) !bool {
-        for (0..load_checks) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(expression)) {
             if (std.mem.eql(u8, try self.value(expression), expected)) return true;
             std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
         }
@@ -197,12 +191,13 @@ const Probe = struct {
     }
 
     /// Page.getNavigationHistory as the block for step `what`: read until it
-    /// is Chrome's block, at most `history_reads` times, then kept.
+    /// is Chrome's block, then kept.
     fn history(self: *Probe, what: []const u8) !void {
         const expected = self.expectedBlock(what);
         var text: []const u8 = "";
         var ids: std.ArrayList(i64) = .empty;
-        for (0..history_reads) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(what)) {
             text = try self.read(what, &ids);
             if (expected == null) break;
             if (std.mem.eql(u8, text, expected.?)) break;
@@ -593,8 +588,9 @@ test "a popup window.open makes is a link entry, a Page.navigate in it typed" {
             const before = try pageTargets(p);
             (try p.call("Runtime.evaluate", "{\"expression\":\"window.open('/two.html')\",\"userGesture\":true}", p.session)).deinit();
             // The popup: a page target that was not there before, looked
-            // for at most `load_checks` times.
-            const popup = for (0..load_checks) |_| {
+            // for until it is.
+            const waiting: give_up.Deadline = .default();
+            const popup = while (waiting.on("the popup's target")) {
                 if (try newPageTarget(p, before)) |id| break id;
                 std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
             } else {

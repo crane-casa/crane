@@ -436,8 +436,8 @@ test "G15: a new page target has title \"\" and no parentId, its tab target the 
         try testing.expect(title.len == 0 or std.mem.eql(u8, title, cdp.stringAt(info, "url").?));
         try testing.expect(!std.mem.eql(u8, title, "Hello"));
     }
-    var tries: u32 = 0;
-    const listed = while (tries < 500) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    const listed = while (waiting.on("the title Hello")) {
         const answer = try client.call("Target.getTargets", "{}", "");
         defer answer.deinit();
         var title: []const u8 = "";

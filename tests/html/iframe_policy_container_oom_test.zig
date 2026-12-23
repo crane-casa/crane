@@ -81,6 +81,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -208,7 +209,8 @@ fn sweep(navigation: Navigation, rounds: usize) !void {
         const shown_generation = runtime.SlabAllocator.generationOf(shown);
         try page.runScript(navigation.script());
         var navigated = false;
-        for (0..40) |_| {
+        const control: give_up.Deadline = .default();
+        while (control.on("the control navigation")) {
             _ = try browser.runEventLoopBlocking(50);
             const now = (try frameWindowDocument(page, realm, navigation)) orelse continue;
             if (now != shown or runtime.SlabAllocator.generationOf(now) != shown_generation) {
@@ -944,6 +946,7 @@ fn historyLength(page: anytype, realm: runtime.Context) !usize {
 /// 3c2311dd6, 139.7 s; GitHub #574).
 fn runRound(browser: *browser_mod.Browser, failing: *const std.testing.FailingAllocator) void {
     var turns: usize = 0;
+    // counted wait: a round's loop may have nothing to do for good, and that is its end.
     while (turns < 200) : (turns += 1) {
         const worked = browser.runEventLoopBlocking(50) catch return;
         if (!worked) return;
@@ -960,7 +963,8 @@ fn navigatesWithMemoryToSpare(browser: anytype, page: anytype, iframe: *runtime.
     const before = interfaces.Window.get_document(before_window) catch null;
     const before_generation: u64 = if (before) |d| runtime.SlabAllocator.generationOf(d) else 0;
     try page.runScript(Navigation.srcdoc.script());
-    for (0..200) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a navigation with memory to spare")) {
         _ = try browser.runEventLoopBlocking(50);
         const window = (try interfaces.HTMLIFrameElement.get_contentWindow(iframe)) orelse continue;
         const now = interfaces.Window.get_document(window) catch continue;

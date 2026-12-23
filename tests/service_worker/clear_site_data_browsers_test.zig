@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const fetch = @import("fetch");
@@ -60,8 +61,8 @@ fn run(browser: *browser_mod.Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 1500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -78,9 +79,9 @@ fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
 /// `zig build test` load that took more than the old 10 s (two gate failures,
 /// 2026-10-19).
 fn pumpUntil(browser: *browser_mod.Browser, flag: *const std.atomic.Value(bool)) !void {
-    var turns: usize = 0;
-    while (!flag.load(.acquire)) : (turns += 1) {
-        if (turns > 12_000) return error.TheOtherSideNeverCame;
+    const waiting: give_up.Deadline = .default();
+    while (!flag.load(.acquire)) {
+        if (!waiting.on("the other side")) return error.TheOtherSideNeverCame;
         _ = try browser.runEventLoopBlocking(5);
     }
 }
@@ -180,9 +181,9 @@ test "Clear-Site-Data on one Browser's fetching thread clears its registrations,
     for (&threads, &sides) |*thread, *side| thread.* = try std.Thread.spawn(.{}, Side.main, .{side});
 
     // This thread is the fetching thread: neither Browser's.
-    var spins: usize = 0;
-    while (!(shared.ready[0].load(.acquire) and shared.ready[1].load(.acquire))) : (spins += 1) {
-        if (spins > 60_000) break;
+    const waiting: give_up.Deadline = .default();
+    while (!(shared.ready[0].load(.acquire) and shared.ready[1].load(.acquire))) {
+        if (!waiting.on("both sides")) break;
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     }
     if (!shared.abandoned.load(.acquire)) {

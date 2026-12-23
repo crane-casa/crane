@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -69,8 +70,8 @@ const Fixture = struct {
 
     /// Turn the loop until `bc` shows `path`, loaded.
     fn waitFor(self: *Fixture, bc: *html.BrowsingContext, comptime path: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (try shows(bc, path)) {
                 _ = try self.browser.runEventLoopBlocking(20);
                 return;

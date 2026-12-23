@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const UserAgentStorage = @import("dom").browser_state.UserAgentStorage;
@@ -96,8 +97,8 @@ fn openPage(host: *BrowserHost) !void {
     var job: Job = .{ .html = "<!doctype html><body></body>" };
     try host.call(&job, Job.run);
     if (job.failure) |err| return err;
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(page_url)) {
         if (try truthy(host, "location.href === '" ++ page_url ++ "'")) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }
@@ -139,8 +140,8 @@ test "a Profile Browser reads localStorage from its own copy: getItem completes 
     const thread = try std.Thread.spawn(.{}, Call.run, .{&call});
     // Up to 2 s for a read that, served from the Browser's copy, takes
     // microseconds; one that waits for the lock waits until it is let go.
-    var waited: usize = 0;
-    while (!call.done.load(.acquire) and waited < 100) : (waited += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (!call.done.load(.acquire) and waiting.on("call.done")) {
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }
     const finished = call.done.load(.acquire);

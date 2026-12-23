@@ -1,5 +1,6 @@
 //! Font Loading 3 constructor, promise identity, setters and allocator lifetime.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -254,7 +255,8 @@ fn sharedFontRequests(comptime scenario: SharingCase) !void {
     _ = try browser.runEventLoopBlocking(100);
     // chat shares CPU with other builds. Bound completion, without making
     // network failure depend on fitting every queued turn into one 100ms run.
-    if (!keep_for_abort) for (0..30) |_| {
+    const waiting: give_up.Deadline = .default();
+    if (!keep_for_abort) while (waiting.on("try interfaces.FontFace.get_status(second) != ._loading_")) {
         if (try interfaces.FontFace.get_status(second) != ._loading_) break;
         _ = try browser.runEventLoopBlocking(100);
     };

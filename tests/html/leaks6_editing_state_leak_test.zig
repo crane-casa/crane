@@ -113,6 +113,7 @@ fn reusedAddress() !void {
         const edited_address = @intFromPtr(edited);
         try page.runScript("f.remove(); window.f = null;");
         var reused = false;
+        // counted wait: a round is a frame, until one takes the address of the first.
         for (0..64) |_| {
             _ = try browser.runEventLoopBlocking(5);
             try page.runScript("if (window.f) f.remove(); window.f = document.body.appendChild(document.createElement('iframe'));");

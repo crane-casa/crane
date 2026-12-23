@@ -11,6 +11,7 @@
 //! the Browser's proxy: a held route answers only when the test releases it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const dom = @import("dom");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
@@ -72,9 +73,9 @@ const Fixture = struct {
         while (turn < turns) : (turn += 1) _ = try self.browser.runEventLoopBlocking(5);
     }
 
-    fn pumpUntil(self: *Fixture, condition: []const u8, turns: usize) !void {
-        var turn: usize = 0;
-        while (turn < turns) : (turn += 1) {
+    fn pumpUntil(self: *Fixture, condition: []const u8) !void {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             _ = try self.browser.runEventLoopBlocking(5);
             const value = try self.evaluate(condition);
             defer testing.allocator.free(value);
@@ -104,7 +105,7 @@ fn reloadFirst(comptime reload: []const u8) !void {
     // navigation's response is let go.
     try f.pump(40);
     f.server.release("/src.html");
-    try f.pumpUntil("frame.contentWindow.location.href === 'http://ifr1.test/src.html'", 400);
+    try f.pumpUntil("frame.contentWindow.location.href === 'http://ifr1.test/src.html'");
     try f.pump(10);
     const href = try f.evaluate("frame.contentWindow.location.href");
     defer testing.allocator.free(href);

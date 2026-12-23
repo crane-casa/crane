@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -136,9 +137,9 @@ test "a discrete input event raises the next frame ahead of the page's older tas
     // A frame first, so the next one is not starved (100 ms) for any other
     // reason than the press.
     _ = try browser.evaluateScript("requestAnimationFrame(() => { frames_seen++; });");
-    var waited: usize = 0;
-    while (!try truthy(browser, "frames_seen === 1")) : (waited += 1) {
-        if (waited == 2000) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, "frames_seen === 1")) {
+        if (!waiting.on("frames_seen === 1")) return error.TimedOut;
         _ = try browser.runEventLoopBlocking(1);
     }
     const Press = struct {
@@ -168,9 +169,9 @@ test "a discrete input event raises the next frame ahead of the page's older tas
     queue.queueTask(.{ .callback = &Press.run, .context = &press, .drop = &Press.drop, .source = .user_input });
     queue.queueTask(.{ .callback = &Post.run, .context = &a, .drop = &Post.drop, .source = .dom_manipulation });
     queue.queueTask(.{ .callback = &Post.run, .context = &b, .drop = &Post.drop, .source = .dom_manipulation });
-    var turns: usize = 0;
-    while (!try truthy(browser, "log.length === 2")) : (turns += 1) {
-        if (turns == 2000) return error.TimedOut;
+    const logging: give_up.Deadline = .default();
+    while (!try truthy(browser, "log.length === 2")) {
+        if (!logging.on("log.length === 2")) return error.TimedOut;
         _ = try browser.runEventLoopBlocking(10);
     }
     const page = browser.current_context orelse return error.NoPage;

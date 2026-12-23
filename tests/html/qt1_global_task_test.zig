@@ -23,6 +23,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -112,8 +113,8 @@ const Fixture = struct {
     fn openPopup(self: *Fixture, comptime path: []const u8) !*html.BrowsingContext {
         const opened = try self.browser.evaluateScript("window.open('http://qt1.test" ++ path ++ "', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.popup()) |bc| {
                 if (try shows(bc, path)) return bc;
             }
@@ -142,8 +143,8 @@ const Fixture = struct {
         const realm = activeRealm(bc) orelse return error.NoRealm;
         const ran = try evaluateIn(realm, source);
         testing.allocator.free(ran);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             try self.turn(10);
             if (try shows(bc, path)) {
                 // The commit's own tasks (pageshow and the like) run first.
@@ -196,8 +197,8 @@ fn hostObject(browser: *Browser, source: []const u8) !*runtime.Instance {
 
 /// Turn `browser`'s loop until `source` answers true in the host page.
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const held = try browser.evaluateScript(source);
         defer held.release();
         const realm = browser.getRealm() orelse return error.NoRealm;

@@ -1,5 +1,6 @@
 //! Font Loading 3 §3.2: ordered results and pending-load ownership.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -59,7 +60,8 @@ fn face(realm: runtime.Context, family: []const u8, loaded: bool) !*runtime.Inst
 }
 
 fn pump(browser: *Browser, observation: *Observation) !void {
-    for (0..200) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the outcome of the load")) {
         if (observation.failure) |err| return err;
         if (observation.outcome != .pending) return;
         _ = try browser.runEventLoopBlocking(5);
@@ -314,6 +316,7 @@ fn allocationFailures() !void {
     const document = engine.convertToPlatformObject(realm, doc_value.borrow()) orelse return error.NoDocument;
     const agent = realm.agent orelse return error.NoAgent;
     var reached_failure = false;
+    // counted wait: a round for each allocation that fails.
     for (0..1024) |offset| {
         // Recreate the set outside the failing interval, so earlier rounds
         // cannot hide the new pending-list allocation through retained capacity.

@@ -9,6 +9,7 @@
 //! run) and the media query steps (step 10: a MediaQueryList's change).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const html = @import("html");
 const browser_mod = @import("browser");
@@ -47,8 +48,8 @@ fn expectEval(page: *browser_mod.Context, source: []const u8, expected: []const 
 
 /// Run the page's tasks until `condition` (a script) is true, bounded at 5 s.
 fn until(browser: *browser_mod.Browser, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const page = browser.current_context orelse return error.NoPage;
         const result = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(result);

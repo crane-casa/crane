@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
@@ -155,8 +156,8 @@ const Recorder = struct {
         }
         // Held until the navigation that asked is cancelled (10 s at most).
         if (std.mem.eql(u8, path, "/slow")) {
-            var waited: u32 = 0;
-            while (!self.release.load(.acquire) and waited < 1000) : (waited += 1) {
+            const waiting: give_up.Deadline = .default();
+            while (!self.release.load(.acquire) and waiting.on("self.release")) {
                 std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
             }
             return;
@@ -294,9 +295,9 @@ const Probe = struct {
 
     /// Until the server has seen a request since `from` (10 s at most).
     fn awaitSeen(self: *Probe, from: usize) !void {
-        var waited: u32 = 0;
-        while (self.server.count() <= from) : (waited += 1) {
-            if (waited >= 1000) return error.NoRequest;
+        const waiting: give_up.Deadline = .default();
+        while (self.server.count() <= from) {
+            if (!waiting.on("a request")) return error.NoRequest;
             std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
         }
     }

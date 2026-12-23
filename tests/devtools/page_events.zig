@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
@@ -135,9 +136,10 @@ pub const Site = struct {
         self.held = null;
     }
 
-    /// Until a request waits for its answer. False when none came in 20 s.
+    /// Until a request waits for its answer. False when none came.
     pub fn awaitHeld(self: *Site) bool {
-        for (0..20_000) |_| {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on("a request to wait for its answer")) {
             if (self.holds(null)) return true;
             std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }
@@ -145,9 +147,10 @@ pub const Site = struct {
     }
 
     /// Until `path` was asked for, since the last `takeAsked`. False when it was
-    /// not in 20 s.
+    /// not.
     pub fn awaitAsked(self: *Site, path: []const u8) bool {
-        for (0..20_000) |_| {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on(path)) {
             if (self.wasAsked(path)) return true;
             std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }

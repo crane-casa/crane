@@ -8,6 +8,7 @@
 //! the old 800x600 stand-in root held every target inside it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 fn onFreshThread(comptime body: fn () anyerror!void) !void {
@@ -49,8 +50,8 @@ fn edgeAdjacentIsIntersecting() !void {
         \\observer.observe(document.getElementById('apart'));
         \\</script>
     , .{ .base_url = "http://lazy635.test/io.html" });
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(seen.length === 2)")) {
         const got = try evaluate(browser, "String(seen.length === 2)");
         defer testing.allocator.free(got);
         if (std.mem.eql(u8, got, "true")) break;

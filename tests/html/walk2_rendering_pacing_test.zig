@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
 
@@ -60,9 +61,9 @@ fn truthy(browser: *Browser, source: []const u8) !bool {
 
 /// Turn the loop until `condition` holds (a net of about 20 s of turns).
 fn runUntil(browser: *Browser, condition: []const u8) !void {
-    var turns: usize = 0;
-    while (!try truthy(browser, condition)) : (turns += 1) {
-        if (turns == 2000) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, condition)) {
+        if (!waiting.on(condition)) return error.TimedOut;
         _ = try browser.runEventLoopBlocking(10);
     }
 }
