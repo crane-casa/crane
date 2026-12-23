@@ -1,21 +1,18 @@
 //! Lane bind621 (GitHub #621): the objects that a page makes of numbers - a rectangle for each `getBoundingClientRect()`, a point, a matrix - and
-//! the FormData that it makes for each request end as an Event does (GitHub #650): with the others of their collection, and their storage is the
-//! next ones'.
+//! the FormData that it makes for each request end as an Event does (GitHub #650): with the others of their collection, and no destruction chain is
+//! run for one.
 //!
-//! - what a round of them asks of the heap is what the round before did not leave;
+//! - those of a round end so, each of them, a FormData with its entries;
 //! - one is new whatever the one before it in its place was: no number, no entry and no iterator's list of it stays;
 //! - a DOMMatrix is made as one object: its constructor and `fromMatrix()` made a DOMMatrixReadOnly each to take its numbers from.
 const std = @import("std");
 const testing = std.testing;
 const h = @import("refcount_holders_helpers.zig");
-const runtime = h.runtime;
-const Fixture = @import("bind621_page.zig").Fixture;
+const bind621_page = @import("bind621_page.zig");
+const loop_settle = @import("loop_settle.zig");
+const Fixture = bind621_page.Fixture;
 
-const round_size = 4000;
-
-fn round(comptime made: []const u8) []const u8 {
-    return "(function () { for (let i = 0; i < 4000; i++) { " ++ made ++ "; } })();";
-}
+const count = 500;
 
 const makers = [_][]const u8{
     "new DOMRect(0, 0, i, 1)",
@@ -31,29 +28,31 @@ const makers = [_][]const u8{
     "new FormData().append('a', i)",
 };
 
-fn theDeadAreTheNextOnes() !void {
-    const page = try h.Page.open();
-    defer page.close();
-    const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
-    inline for (makers) |maker| {
+test "the rectangles, points, matrices and FormData objects that a page dropped end together, and a DOMMatrix is one object" {
+    if (!bind621_page.counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const slab = &fixture.browser.scope.slab;
+    for (makers) |maker| {
         errdefer std.debug.print("of {s}\n", .{maker});
-        // The first round's nobody counted; what the second's leave stays.
-        for (0..2) |_| {
-            try page.run(comptime round(maker));
-            try page.run("TestUtils.gc();");
+        const loop = try std.fmt.allocPrint(testing.allocator, "(() => {{ for (let i = 0; i < {d}; i++) {{ {s}; }} }})(); 'ok'", .{ count, maker });
+        defer testing.allocator.free(loop);
+        // What the page keeps for them once is made with the first ones.
+        for (0..2) |round| {
+            const ends = try fixture.counter("plain_object_ends");
+            const objects = slab.stats().total_allocated;
+            try fixture.expectOk(loop);
+            const made = slab.stats().total_allocated - objects;
+            try fixture.collect();
+            try loop_settle.settle(fixture.browser);
+            const ended = try fixture.counter("plain_object_ends") - ends;
+            errdefer std.debug.print("{d} made, {d} ended together\n", .{ made, ended });
+            if (round == 0) continue;
+            try testing.expect(made >= count and made < count + 20);
+            // (The last one may be on the stack still.)
+            try testing.expect(ended >= count - 5 and ended < count + 20);
         }
-        const before = scope.slab.stats().total_allocated;
-        try page.run(comptime round(maker));
-        const asked = scope.slab.stats().total_allocated - before;
-        errdefer std.debug.print("{d} objects asked of the heap\n", .{asked});
-        // The newest dead may not be issued yet.
-        try testing.expect(asked < round_size / 2);
-        try page.run("TestUtils.gc();");
     }
-}
-
-test "the storage of a page's dead rectangles, points, matrices and FormData objects is their next ones'" {
-    try h.onFreshThread(theDeadAreTheNextOnes);
 }
 
 fn theNextOnesAreNew() !void {
