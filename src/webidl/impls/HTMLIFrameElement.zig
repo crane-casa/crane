@@ -1106,6 +1106,10 @@ const Navigation = struct {
     /// so delays that load only from its commit (navigate step 16's stated
     /// deviation): commitAfterFinalize sets the navigable delaying again.
     delays_from_commit: bool = false,
+    /// A javascript: URL's: the navigation that was on its way when the address
+    /// was asked for, and stays its navigable's ongoing navigation (`navigate`
+    /// step 19's stated deviation, GitHub #954).
+    beside: navigate_steps.OngoingNavigation = .none,
     /// It is its navigable's first navigation
     /// (IFrameIntegration.first_navigation_pending, read when it started):
     /// to about:blank, it may commit synchronously (`commitsSynchronously`).
@@ -1555,6 +1559,17 @@ fn replacesDelayingNavigation(integration: *IFrameIntegration, options: Navigate
     const record = navigationById(integration.navigables, replaced) orelse return false;
     if (record.committing) return false;
     return integration.delaying_load or record.delays_from_commit;
+}
+
+/// `integration`'s ongoing navigation, when it is one to another page: not a
+/// javascript: URL's, a later one of which takes its place.
+fn navigationOnItsWay(integration: *IFrameIntegration) navigate_steps.OngoingNavigation {
+    const id = switch (integration.ongoing_navigation) {
+        .id => |id| id,
+        .none, .traversal => return .none,
+    };
+    const record = navigationById(integration.navigables, id) orelse return .none;
+    return if (navigate_steps.isJavascript(record.url)) .none else integration.ongoing_navigation;
 }
 
 /// End navigation `id`: aborted, superseded, or its navigable gone.
@@ -2139,7 +2154,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // (WebKit too, by its code: FrameLoader::loadWithDocumentLoader). Here,
     // before anything reads the history, of which the documents read what the
     // traversal was to show.
-    if (options.user_involvement == .browser_ui and options.traversal_entry == 0) html_core.navigation.apply_history_step.giveWay(browsing_context);
+    if (options.user_involvement == .browser_ui and options.traversal_entry == 0 and !navigate_steps.isJavascript(url)) html_core.navigation.apply_history_step.giveWay(browsing_context);
 
     // Steps 10-11: "Let container be navigable's container. If container is
     // an iframe element and will lazy load element steps given container
@@ -2216,8 +2231,21 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // commits (FrameLoader::didOpenURL -> started()); a provisional load
     // leaves its frame complete (LocalFrame::preventsParentFromBeingComplete),
     // so the parent completes once the cancelled load stops.
-    const delays_from_commit = integration.iframe_element != null and replacesDelayingNavigation(integration, options);
-    if (integration.iframe_element != null and !delays_from_commit) {
+    //
+    // STATED DEVIATION from step 19, below ([ruling str652-63]; docs/
+    // deviations.md; GitHub #954): a javascript: URL does not become the
+    // ongoing navigation while another navigation is on its way. HTML ends that
+    // one before it looks at the scheme (step 20), so that a click on
+    // `<a href="javascript:void(0)" onclick="location.href = '/next'">` went
+    // nowhere. Chrome 160, Firefox 162 and Safari 27.3 go to /next: Blink runs
+    // the script from Document::ProcessJavaScriptUrl and Gecko from
+    // nsJSChannel, and neither ends the frame's navigation before the script
+    // has given a text (whatwg/html#2590, open since 2017). The script runs
+    // beside the navigation (`runJavascriptNavigation`), which goes on, and
+    // delays the container's load as before.
+    const beside: navigate_steps.OngoingNavigation = if (navigate_steps.isJavascript(url)) navigationOnItsWay(integration) else .none;
+    const delays_from_commit = integration.iframe_element != null and beside == .none and replacesDelayingNavigation(integration, options);
+    if (integration.iframe_element != null and beside == .none and !delays_from_commit) {
         if (document_lifecycle.load_delay_traced) traceFrameDelay(integration, "delays from navigate (step 16)", url);
         integration.delaying_load = true;
     }
@@ -2259,7 +2287,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         if (traversing and options.traversal_entry != options.traversal_from) {
             integration.traversal_navigation = id;
         } else integration.ongoing_navigation = .{ .id = id };
-    } else setOngoingNavigation(integration, .{ .id = id });
+    } else if (beside == .none) setOngoingNavigation(integration, .{ .id = id });
     // The replaced navigation has ended (step 19): its delay of the
     // container's load ends with it (the deviation at step 16). The recheck
     // queues the container's load; it runs no script here.
@@ -2279,6 +2307,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         },
         .history_handling = history_handling,
         .delays_from_commit = delays_from_commit,
+        .beside = beside,
         .initial_insertion = options.initial_insertion,
         .traversal_entry = options.traversal_entry,
         .traversal_from = options.traversal_from,
@@ -7288,7 +7317,10 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
     const record: *Navigation = @ptrCast(@alignCast(task.navigables.takeNavigation(id) orelse return));
     defer record.destroy();
     const integration = record.integration;
-    if (!isOngoing(integration, id)) {
+    if (record.beside != .none and integration.ongoing_navigation.eql(record.beside)) {
+        // The navigation it was asked for beside is on its way still, and the
+        // navigable's ongoing navigation (navigate step 19's deviation).
+    } else if (!isOngoing(integration, id)) {
         // Step 2 ("If targetNavigable's ongoing navigation is no longer
         // navigationId, then return") - except on the host page's
         // traversable, where a later navigation does not cancel a queued
@@ -7308,7 +7340,7 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
     // targetNavigable's active document's origin, then return." The
     // initiator's origin as it is now - a domain set since the navigation
     // started counts.
-    if (!initiatorSameOriginDomainWithActive(integration, record)) return endLoadDelay(integration);
+    if (!initiatorSameOriginDomainWithActive(integration, record)) return endLoadDelayOfScript(integration);
 
     // Step 5: the request - url, the initiator policy container - and
     // "should navigation request of type be blocked by Content Security
@@ -7322,14 +7354,14 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
         break :blk reporter.global;
     } else null;
     if (record.initiator_policy_container) |*container| {
-        const check = dom_module.csp_violations.shouldJavascriptNavigationBeBlocked(record.allocator, &container.csp_list, client, containerElement(integration), record.url, record.csp_navigation_type, &isParsableUrl) catch return endLoadDelay(integration);
+        const check = dom_module.csp_violations.shouldJavascriptNavigationBeBlocked(record.allocator, &container.csp_list, client, containerElement(integration), record.url, record.csp_navigation_type, &isParsableUrl) catch return endLoadDelayOfScript(integration);
         switch (check) {
             .allowed => {},
             .rewritten => |url| {
                 record.allocator.free(record.url);
                 record.url = url;
             },
-            .blocked => return endLoadDelay(integration),
+            .blocked => return endLoadDelayOfScript(integration),
         }
     }
     // Not in the spec, stated (whatwg/html#4651;
@@ -7341,7 +7373,7 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
         if (bc.getActiveWindow()) |active| {
             const target_window: *runtime.Instance = @ptrCast(@alignCast(active));
             if (target_window != client and target_window.ctx.hasEngine() and
-                dom_module.csp_violations.shouldTargetBlockJavascriptUrl(target_window, record.url)) return endLoadDelay(integration);
+                dom_module.csp_violations.shouldTargetBlockJavascriptUrl(target_window, record.url)) return endLoadDelayOfScript(integration);
         }
     }
 
@@ -7354,7 +7386,7 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
     const html = record.javascript_result orelse return;
     const url = record.javascript_url orelse return;
     if (integration.state == .discarded or integration.browsing_context == null) return;
-    integration.realmForDocument(integration.container_origin) catch return endLoadDelay(integration);
+    integration.realmForDocument(integration.container_origin) catch return endLoadDelayOfScript(integration);
     // A new realm commits with its document ("create and initialize a
     // Document object" step 10) or is undone, on every way out below.
     defer settleRealmReplacement(integration);
@@ -7376,8 +7408,8 @@ fn runJavascriptNavigation(context: ?*anyopaque) void {
     defer integration.setNextSandboxingFlags(.empty);
     integration.setNextIframeReferrerPolicy(record.target_iframe_referrer_policy);
     defer integration.setNextIframeReferrerPolicy(null);
-    const ctx = navigableContext(integration) orelse return endLoadDelay(integration);
-    if (!inRealm(ctx, commitJavascriptResult, .{ integration, record, url, html })) endLoadDelay(integration);
+    const ctx = navigableContext(integration) orelse return endLoadDelayOfScript(integration);
+    if (!inRealm(ctx, commitJavascriptResult, .{ integration, record, url, html })) endLoadDelayOfScript(integration);
 }
 
 fn commitJavascriptResult(integration: *IFrameIntegration, record: *Navigation, url: []const u8, html: []const u8) void {
@@ -7425,7 +7457,7 @@ fn commitJavascriptResult(integration: *IFrameIntegration, record: *Navigation, 
         dom_module.performance_timeline.createNoFetchNavigationTimingEntry(realm, url, record.navigation_start, .navigate) catch |err|
             log.debug("[navigation] no navigation timing entry for {s}: {s}", .{ url, @errorName(err) });
     }
-    integration.commitHtmlAt(url, html, if (record.final_sandboxing_flags.origin) Origin.createOpaque() else integration.container_origin) catch return endLoadDelay(integration);
+    integration.commitHtmlAt(url, html, if (record.final_sandboxing_flags.origin) Origin.createOpaque() else integration.container_origin) catch return endLoadDelayOfScript(integration);
     attachDocument(integration, document_state, false);
 }
 
@@ -7462,10 +7494,17 @@ fn containerElement(integration: *IFrameIntegration) ?*runtime.Instance {
     return @ptrCast(@alignCast(element));
 }
 
+/// A javascript: URL has made no document: its navigable stops delaying its
+/// container's load, unless another navigation of it is on its way - the one the
+/// address was asked for beside, or one that its script has begun.
+fn endLoadDelayOfScript(integration: *IFrameIntegration) void {
+    if (integration.ongoing_navigation == .none) endLoadDelay(integration);
+}
+
 /// `runJavascriptNavigation`'s work, inside the navigable's realm.
 fn javascriptNavigation(integration: *IFrameIntegration, record: *Navigation) void {
-    const ctx = navigableContext(integration) orelse return endLoadDelay(integration);
-    if (!inRealm(ctx, javascriptNavigationInRealm, .{ integration, record })) endLoadDelay(integration);
+    const ctx = navigableContext(integration) orelse return endLoadDelayOfScript(integration);
+    if (!inRealm(ctx, javascriptNavigationInRealm, .{ integration, record })) endLoadDelayOfScript(integration);
 }
 
 fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigation) void {
@@ -7478,11 +7517,19 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
         if (record.initial_insertion and initial) {
             if (integration.iframe_element) |element| return runIframeLoadEventSteps(@ptrCast(@alignCast(element)));
         }
-        endLoadDelay(integration);
+        endLoadDelayOfScript(integration);
         return;
     };
     defer integration.allocator.free(html);
     if (integration.state == .discarded or integration.browsing_context == null) return;
+    // The text makes the navigable's next document, and was asked for last: the
+    // navigation it was asked for beside ends now (navigate step 19's
+    // deviation), as in Firefox; Chrome goes on with it, and shows its page
+    // after the text. Its listeners hear it, and may take the navigable away.
+    if (record.beside != .none and integration.ongoing_navigation.eql(record.beside)) {
+        replaceOngoingNavigation(integration, .none, .superseded);
+        if (integration.state == .discarded or integration.browsing_context == null) return;
+    }
     // Not in the spec, stated: a navigation the script itself started
     // (`javascript:location.href='...'`, whose value is a String) keeps
     // going, and the String makes no document - step 3 left the ongoing
@@ -7498,7 +7545,7 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     // Steps 9-12: the new document's URL is the active entry's URL - a
     // javascript: URL is never a document's URL.
     const active = activeDocumentOf(integration);
-    const url = documentUrlOf(active, integration.allocator) catch return endLoadDelay(integration);
+    const url = documentUrlOf(active, integration.allocator) catch return endLoadDelayOfScript(integration);
     defer integration.allocator.free(url);
     // Step 11: the new document state's about base URL is oldDocState's -
     // which only an about:blank or about:srcdoc document has, and the new
@@ -7516,8 +7563,8 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
         // Fails closed: no String document without the policies it keeps
         // (null gave it a new, empty container) - out of memory, or a
         // replaced document whose container cannot be found.
-        const container = dom_module.policy_containers.of(old) orelse return endLoadDelay(integration);
-        record.javascript_policy_container = container.clone(integration.allocator) catch return endLoadDelay(integration);
+        const container = dom_module.policy_containers.of(old) orelse return endLoadDelayOfScript(integration);
+        record.javascript_policy_container = container.clone(integration.allocator) catch return endLoadDelayOfScript(integration);
     }
     // Step 13: "Let finalSandboxFlags be policyContainer's CSP list's
     // CSP-derived sandboxing flags". Deviation, stated (golden rule 2): the
@@ -7545,8 +7592,8 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     if (integration.state == .discarded or integration.browsing_context == null) return;
     // Step 17, handed back to runJavascriptNavigation to commit outside this
     // realm: a new document may need a new one.
-    record.javascript_result = integration.allocator.dupe(u8, html) catch return endLoadDelay(integration);
-    record.javascript_url = integration.allocator.dupe(u8, url) catch return endLoadDelay(integration);
+    record.javascript_result = integration.allocator.dupe(u8, html) catch return endLoadDelayOfScript(integration);
+    record.javascript_url = integration.allocator.dupe(u8, url) catch return endLoadDelayOfScript(integration);
 }
 
 /// Whether the URL parser parses `url` (the pre-navigation check's step 6).
