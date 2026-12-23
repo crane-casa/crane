@@ -32,7 +32,7 @@ const Dead = struct {
         return .{ .done = true };
     }
 
-    fn runFresh(data: ?*anyopaque, _: *const DeferredTeardown, innermost: u32, outermost: u32) Fresh {
+    fn runFresh(data: ?*anyopaque, _: *DeferredTeardown, innermost: u32, outermost: u32) Fresh {
         const self: *Dead = @ptrCast(@alignCast(data.?));
         self.looks += 1;
         var waiting: u32 = 0;
