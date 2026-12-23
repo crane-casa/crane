@@ -39,6 +39,7 @@ fn scanEntryAt(h: *joint.JointHistory, navigable: u64, step: u32) ?*joint.Entry 
     var best: ?*joint.Entry = null;
     for (h.entries.items) |*entry| {
         if (entry.navigable != navigable or entry.pending or entry.step > step) continue;
+        if (entry.until) |last| if (step > last) continue;
         if (best == null or entry.step >= best.?.step) best = entry;
     }
     return best;
@@ -119,7 +120,7 @@ fn randomChange(h: *joint.JointHistory, random: std.Random, pending: *std.ArrayL
     const handling: joint.HistoryHandling = if (random.uintLessThan(u8, 3) == 0) .replace else .push;
     switch (random.uintLessThan(u8, 12)) {
         0 => if (parents[pick]) |parent| {
-            if (h.hasNavigable(parent)) try h.addChildInitialEntry(navigable, parent, "about:blank", null, origin);
+            if (h.hasNavigable(parent)) try h.addChildInitialEntry(navigable, parent, "about:blank", null, origin, .{});
         } else try h.addInitialEntry(navigable, url, null, origin),
         // A cross-document commit lists every pending entry first.
         1 => if (h.hasNavigable(navigable)) {
@@ -189,7 +190,7 @@ test "clearing a long forward history removes every entry past the current step 
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try h.addInitialEntry(top, "http://x.test/0", null, "http://x.test");
-    try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test", .{});
     var i: usize = 0;
     while (i < 200) : (i += 1) {
         var url_buffer: [64]u8 = undefined;

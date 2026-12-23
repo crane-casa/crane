@@ -29,16 +29,16 @@ test "a subscription with no name observes every cookie its url and the scope ob
     var cookie = try hostCookie("session", "1");
     defer cookie.deinit();
     const subscriptions = [_]ChangeSubscription{.{ .name = null, .url = scope }};
-    try testing.expect(cookiestore.registrationObserves(scope, &subscriptions, &cookie));
+    try testing.expect(cookiestore.registrationObserves(scope, &subscriptions, &cookie, .strict_or_less));
 }
 
 test "a named subscription observes only that name" {
     var cookie = try hostCookie("session", "1");
     defer cookie.deinit();
     const other = [_]ChangeSubscription{.{ .name = "other", .url = scope }};
-    try testing.expect(!cookiestore.registrationObserves(scope, &other, &cookie));
+    try testing.expect(!cookiestore.registrationObserves(scope, &other, &cookie, .strict_or_less));
     const named = [_]ChangeSubscription{.{ .name = "session", .url = scope }};
-    try testing.expect(cookiestore.registrationObserves(scope, &named, &cookie));
+    try testing.expect(cookiestore.registrationObserves(scope, &named, &cookie, .strict_or_less));
 }
 
 test "any one matching subscription is enough (step 2.2.2's break)" {
@@ -49,13 +49,13 @@ test "any one matching subscription is enough (step 2.2.2's break)" {
         .{ .name = null, .url = "https://example.com/app/deeper" },
         .{ .name = "session", .url = scope },
     };
-    try testing.expect(cookiestore.registrationObserves(scope, &subscriptions, &cookie));
+    try testing.expect(cookiestore.registrationObserves(scope, &subscriptions, &cookie, .strict_or_less));
 }
 
 test "no subscription observes nothing" {
     var cookie = try hostCookie("session", "1");
     defer cookie.deinit();
-    try testing.expect(!cookiestore.registrationObserves(scope, &.{}, &cookie));
+    try testing.expect(!cookiestore.registrationObserves(scope, &.{}, &cookie, .strict_or_less));
 }
 
 test "a cookie whose path the scope url does not path-match is not observable for the registration" {
@@ -64,8 +64,8 @@ test "a cookie whose path the scope url does not path-match is not observable fo
     try cookie.setPath("/elsewhere");
     const subscriptions = [_]ChangeSubscription{.{ .name = null, .url = "https://example.com/elsewhere/x" }};
     // Observable for the subscription's url, but not for the scope url.
-    try testing.expect(cookiestore.observableFor("https://example.com/elsewhere/x", &cookie));
-    try testing.expect(!cookiestore.registrationObserves(scope, &subscriptions, &cookie));
+    try testing.expect(cookiestore.observableFor("https://example.com/elsewhere/x", &cookie, .strict_or_less));
+    try testing.expect(!cookiestore.registrationObserves(scope, &subscriptions, &cookie, .strict_or_less));
 }
 
 test "a cookie the subscription's url does not observe is not matched by it" {
@@ -74,9 +74,9 @@ test "a cookie the subscription's url does not observe is not matched by it" {
     try cookie.setPath("/app/a");
     // The scope url /app/ does not path-match /app/a either: a cookie under
     // the scope but deeper than it is not in the scope's observable changes.
-    try testing.expect(!cookiestore.observableFor(scope, &cookie));
+    try testing.expect(!cookiestore.observableFor(scope, &cookie, .strict_or_less));
     const subscriptions = [_]ChangeSubscription{.{ .name = null, .url = "https://example.com/app/b" }};
-    try testing.expect(!cookiestore.registrationObserves(scope, &subscriptions, &cookie));
+    try testing.expect(!cookiestore.registrationObserves(scope, &subscriptions, &cookie, .strict_or_less));
 }
 
 test "an HttpOnly cookie is never observable: script cannot see it" {
@@ -84,29 +84,29 @@ test "an HttpOnly cookie is never observable: script cannot see it" {
     defer cookie.deinit();
     cookie.http_only = true;
     const subscriptions = [_]ChangeSubscription{.{ .name = null, .url = scope }};
-    try testing.expect(!cookiestore.observableFor(scope, &cookie));
-    try testing.expect(!cookiestore.registrationObserves(scope, &subscriptions, &cookie));
+    try testing.expect(!cookiestore.observableFor(scope, &cookie, .strict_or_less));
+    try testing.expect(!cookiestore.registrationObserves(scope, &subscriptions, &cookie, .strict_or_less));
 }
 
 test "a Secure cookie is not observable for an http url" {
     var cookie = try hostCookie("session", "1");
     defer cookie.deinit();
-    try testing.expect(!cookiestore.observableFor("http://example.com/app/", &cookie));
+    try testing.expect(!cookiestore.observableFor("http://example.com/app/", &cookie, .strict_or_less));
 }
 
 test "a host-only cookie is not observable for a subdomain; a Domain cookie is" {
     var cookie = try hostCookie("session", "1");
     defer cookie.deinit();
-    try testing.expect(!cookiestore.observableFor("https://www.example.com/app/", &cookie));
+    try testing.expect(!cookiestore.observableFor("https://www.example.com/app/", &cookie, .strict_or_less));
     cookie.host_only = false;
-    try testing.expect(cookiestore.observableFor("https://www.example.com/app/", &cookie));
-    try testing.expect(!cookiestore.observableFor("https://example.org/app/", &cookie));
+    try testing.expect(cookiestore.observableFor("https://www.example.com/app/", &cookie, .strict_or_less));
+    try testing.expect(!cookiestore.observableFor("https://example.org/app/", &cookie, .strict_or_less));
 }
 
 test "a url cookies are not kept for observes nothing" {
     var cookie = try hostCookie("session", "1");
     defer cookie.deinit();
-    try testing.expect(!cookiestore.observableFor("data:text/plain,x", &cookie));
+    try testing.expect(!cookiestore.observableFor("data:text/plain,x", &cookie, .strict_or_less));
 }
 
 test "subscriptions are equal when both their names (null included) and urls are" {

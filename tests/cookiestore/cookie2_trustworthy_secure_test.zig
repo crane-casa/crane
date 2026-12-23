@@ -213,7 +213,7 @@ test "a change to a Secure cookie is observable at a loopback URL, not at anothe
     defer jar.deinit();
     try testing.expectEqual(cookiestore.StoreResult.stored, try storeFrom(&jar, "https://localhost/", "s=1; Secure; Path=/", .network));
     const cookie = only(&jar, "s");
-    try testing.expect(cookiestore.observableFor("http://localhost/page", cookie));
-    try testing.expect(cookiestore.observableFor("https://localhost/page", cookie));
-    try testing.expect(!cookiestore.observableFor("http://example.test/page", cookie));
+    try testing.expect(cookiestore.observableFor("http://localhost/page", cookie, .strict_or_less));
+    try testing.expect(cookiestore.observableFor("https://localhost/page", cookie, .strict_or_less));
+    try testing.expect(!cookiestore.observableFor("http://example.test/page", cookie, .strict_or_less));
 }

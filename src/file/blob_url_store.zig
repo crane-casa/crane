@@ -287,7 +287,7 @@ pub const BlobURLStore = struct {
             error.NotFoundError, error.NotReadableError => error.ReadFailed,
         };
         errdefer allocator.free(bytes);
-        return .{ .bytes = bytes, .content_type = try allocator.dupe(u8, blob.mime_type) };
+        return .{ .bytes = bytes, .content_type = try blob.typeBytes(allocator) };
     }
 
     /// Revoke a blob URL, for the current settings object whose storage key

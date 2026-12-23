@@ -29,21 +29,15 @@ pub const InternalState = struct {
     source_realm: ?runtime.Context = null,
     request: ?*runtime.Instance = null,
     request_realm: ?runtime.Context = null,
-    /// The targetRealm of the iteration that produced the visible value: its
-    /// request's realm (IDBTransaction.enqueueRequest's stated deviation).
-    value_realm: runtime.Context,
     /// Each lazy key getter captures its own conversion realm (ED 4.9/7.3).
     key_realm: ?runtime.Context = null,
     primary_key_realm: ?runtime.Context = null,
 };
 pub fn installHooks() void {
-    dom.indexeddb.installCursors(.{ .attach = attachCursor, .state = cursorState, .value_realm = valueRealm, .execute = executeOperation });
+    dom.indexeddb.installCursors(.{ .attach = attachCursor, .state = cursorState, .execute = executeOperation });
 }
 fn cursorState(instance: *runtime.Instance) ?*storage.indexeddb.IDBCursor {
     return (instance.getState(State).own._internal orelse return null).cursor;
-}
-fn valueRealm(instance: *runtime.Instance) runtime.Context {
-    return (instance.getState(State).own._internal orelse return instance.ctx).value_realm;
 }
 fn attachCursor(instance: *runtime.Instance, cursor: *storage.indexeddb.IDBCursor, source: *runtime.Instance, request: *runtime.Instance) !void {
     const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
@@ -65,10 +59,6 @@ fn attachCursor(instance: *runtime.Instance, cursor: *storage.indexeddb.IDBCurso
     internal.source_realm = source.ctx;
     internal.request = request;
     internal.request_realm = request.ctx;
-    // ED 4.5/4.6 openCursor step 7: the first iteration's targetRealm is the
-    // request's realm (IDBTransaction.enqueueRequest's stated deviation from
-    // the current realm), independently of this cursor's realm.
-    internal.value_realm = request.ctx;
 }
 
 /// Initialize instance (creates the instance)
@@ -84,7 +74,7 @@ pub fn init(
     const state = instance.getState(State);
     state.own._internal = null;
     const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator, .value_realm = ctx };
+    internal.* = .{ .allocator = allocator };
     state.own._internal = internal;
     return instance;
 }
@@ -314,13 +304,9 @@ fn executeOperation(instance: *runtime.Instance, request: *runtime.Instance, ope
     } else if (operation.primary_key) |primary| {
         try cursor.continuePrimaryKey(operation.key.?, primary);
     } else try cursor.@"continue"(operation.key);
-    // 6.7 steps 10-14 replace the JS snapshots only as data is loaded.
-    // Step 13 deserializes in the operation's targetRealm: the reused
-    // request's realm, even when continue/advance/continuePrimaryKey was
-    // borrowed from another realm (IDBTransaction.enqueueRequest's stated
-    // golden-rule-2 deviation from ED 4.9's current realm).
+    // 6.7 steps 10-14 replace the JS snapshots only as data is loaded; the
+    // getter that reads one first makes it (step 13: IDBCursorWithValue).
     const internal = instance.getState(State).own._internal.?;
-    internal.value_realm = operation.target_realm orelse request.ctx;
     engine.forgetTracedChild(instance, .{ .name = "idb.cursor.key" });
     engine.forgetTracedChild(instance, .{ .name = "idb.cursor.primaryKey" });
     engine.forgetTracedChild(instance, .{ .name = "idb.cursor.value" });
