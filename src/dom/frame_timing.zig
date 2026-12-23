@@ -247,6 +247,12 @@ pub const FrameTimingInfo = struct {
     /// to "mark paint timing"): Blink's State::kRenderingFrame
     /// (animation_frame_timing_monitor.cc), the phase in which a promise
     /// resolver opens no script entry point (dom.script_timing).
+    ///
+    /// Of the frame, and not of its root: no frame ends between the two (GitHub
+    /// #187). What ends one is step 20 or 21, which end the phase too; a task's
+    /// end, and no task runs inside the rendering task; a pseudo-task's, which
+    /// begins only for a root with no frame; and a document that is hidden, by a
+    /// task of its own (dom.visibility_state).
     in_rendering_update: bool = false,
 
     pub const TaskSpan = struct { start_ns: i64, end_ns: i64 };
