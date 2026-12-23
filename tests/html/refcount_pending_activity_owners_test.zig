@@ -8,6 +8,7 @@
 //! every reference, collects, and asks a WeakRef whether the object went.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const onFreshThread = helpers.onFreshThread;
 const Page = helpers.Page;
@@ -102,8 +103,8 @@ fn webSocketThatClosedReleasesOnce() !void {
         \\  return new WeakRef(socket);
         \\})();
     );
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(closed)")) {
         try page.turn();
         const answer = try page.evaluate("String(closed)");
         defer std.testing.allocator.free(answer);
@@ -122,8 +123,8 @@ test "a WebSocket whose connection closed releases its keep once, and its teardo
 /// `globalThis.done` is true (or a bound), and collect: whether the object went.
 fn settledThenCollected(page: Page, source: []const u8) !bool {
     try page.run(source);
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.done === true)")) {
         try page.turn();
         const answer = try page.evaluate("String(globalThis.done === true)");
         defer std.testing.allocator.free(answer);

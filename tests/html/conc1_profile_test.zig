@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
@@ -74,8 +75,8 @@ fn openPage(host: *BrowserHost, url: []const u8) !void {
     // The Browser's current realm is the new page's only from its loop's
     // next turn (it runs on its own thread meanwhile): until then a script
     // runs in the about:blank page it replaced.
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(url)) {
         const href = try textOn(host, "location.href");
         defer testing.allocator.free(href);
         if (std.mem.eql(u8, href, url)) return;
@@ -101,8 +102,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 /// Until `source` answers true on `host`'s page (its loop runs on its own
 /// thread meanwhile).
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }

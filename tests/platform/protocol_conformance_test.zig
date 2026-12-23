@@ -10,6 +10,7 @@
 //! missing operation (a compile error cannot be a test's expected outcome).
 
 const std = @import("std");
+const give_up = @import("give_up");
 const platform = @import("platform");
 const platform_options = @import("platform_options");
 
@@ -930,9 +931,9 @@ test "detachThread: a detached thread runs to its end by itself, on a thread of 
         platform.detachThread(thread);
         if (i % 2 == 0) continue;
         for (runs[i - 1 .. i + 1]) |*pair| {
-            var waited_us: u64 = 0;
-            while (!pair.ended.load(.acquire)) : (waited_us += 100) {
-                if (waited_us > 20 * std.time.us_per_s) return error.DetachedThreadNeverEnded;
+            const waiting: give_up.Deadline = .default();
+            while (!pair.ended.load(.acquire)) {
+                if (!waiting.on("the detached thread's end")) return error.DetachedThreadNeverEnded;
                 platform.sleepThread(100 * std.time.ns_per_us);
             }
         }

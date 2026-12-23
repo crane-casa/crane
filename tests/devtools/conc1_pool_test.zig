@@ -821,8 +821,8 @@ test "a Profile's shared worker outlives the Browser whose page made it: its lat
         if (job.failure) |err| return err;
         // The Browser's current realm is the new page's only from its
         // loop's next turn: until then a script runs in the page it left.
-        var loaded: u32 = 0;
-        while (loaded < 250) : (loaded += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(page_url)) {
             const href = try unservedEval(creator, allocator, page_url, "location.href");
             defer allocator.free(href);
             if (std.mem.eql(u8, href, page_url)) break;

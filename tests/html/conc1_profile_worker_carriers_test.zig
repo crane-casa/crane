@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const html = @import("html");
@@ -142,8 +143,8 @@ fn openPageWith(host: *BrowserHost, source: []const u8) !void {
     var job: Job = .{ .html = source };
     try host.call(&job, Job.run);
     if (job.failure) |err| return err;
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(page_url)) {
         const href = try textOn(host, "location.href");
         defer testing.allocator.free(href);
         if (std.mem.eql(u8, href, page_url)) return;
@@ -171,8 +172,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 }
 
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 500) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }
@@ -288,8 +289,8 @@ test "a shared Profile: a ReadableStream transferred to the Profile's shared wor
     // The worker waits in its held request, its pull out; A's pipe wrote
     // its first chunk to the transferred stream's port once the pull came
     // (its third pull: the first two filled its queue and the pipe).
-    var tries: usize = 0;
-    while (pair.server.count("/hold") == 0 and tries < 500) : (tries += 1) std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (pair.server.count("/hold") == 0 and waiting.on("a request for /hold")) std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     try testing.expectEqual(@as(u32, 1), pair.server.count("/hold"));
     try waitOn(pair.a.?, "pulls >= 3");
     pair.endA();

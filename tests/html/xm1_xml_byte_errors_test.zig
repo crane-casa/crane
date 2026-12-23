@@ -1,6 +1,7 @@
 //! XML 1.0 §4.3.3: document navigation rejects malformed encoded input.
 //! XHR document responses use replacement decoding through a separate caller.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const helpers = @import("edges_node_holders_helpers.zig");
 const http = @import("module1_http_server.zig");
@@ -61,7 +62,8 @@ fn expectIframeRejected(comptime source: []const u8) !void {
             defer browser.deinit();
             try browser.navigate("http://xm1.test/page.html", .window);
             const context = browser.current_context orelse return error.NoPage;
-            for (0..500) |_| {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("xm1Loaded")) {
                 const loaded = try context.evaluateScriptToString("xm1Loaded", std.testing.allocator);
                 defer std.testing.allocator.free(loaded);
                 if (std.mem.eql(u8, loaded, "true")) break;

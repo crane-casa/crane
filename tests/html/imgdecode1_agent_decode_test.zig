@@ -24,6 +24,7 @@ const platform = @import("platform");
 const http = @import("module1_http_server.zig");
 
 const testing = std.testing;
+const give_up = @import("give_up");
 
 fn readWpt(comptime path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/wpt/" ++ path, testing.allocator, .limited(1 << 20));
@@ -53,7 +54,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 fn waitFor(browser: *Browser, condition: []const u8) !void {
     var buffer: [512]u8 = undefined;
     const source = try std.fmt.bufPrint(&buffer, "({s}) ? 'yes' : 'no'", .{condition});
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the answer yes")) {
         const answer = try evaluate(browser, source);
         defer browser.allocator.free(answer);
         if (std.mem.eql(u8, answer, "yes")) return;

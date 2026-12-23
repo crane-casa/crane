@@ -18,6 +18,7 @@
 //! the realm's wrapper cache.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
 const v8 = @import("v8");
@@ -408,8 +409,8 @@ const WritingReaction = struct {
 fn collectByTask(comptime pump: fn (*ffi.Isolate) callconv(.c) bool, context: anytype, comptime done: fn (@TypeOf(context)) bool) !void {
     const isolate = test_isolate.?;
     ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate);
-    var turns: usize = 0;
-    while (!done(context) and turns < 2_000_000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (!done(context) and waiting.on("the end of the tasks")) {
         if (!pump(isolate)) std.Thread.yield() catch {};
     }
     if (!done(context)) return error.NoCollectionByTask;

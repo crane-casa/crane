@@ -117,6 +117,7 @@ fn sweep(kind: Kind, rounds: usize) !void {
         // failed nothing ended the sweep after two rounds (lane flakes4,
         // queue 92: "the sweep ended after 2 rounds").
         var round: usize = 0;
+        // counted wait: a round for each allocation that fails.
         while (round < rounds) : (round += 1) {
             try expectAnswer(realm, allocator, kind.observeAll(), "ok");
             const calls_before = try evaluate(realm, allocator, "String(calls)");

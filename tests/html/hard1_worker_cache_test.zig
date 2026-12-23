@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const platform = @import("platform");
 const runtime = @import("runtime");
@@ -68,10 +69,10 @@ test "item 1: dedicated worker attaches its own AgentCache, uses it lock-free, a
         \\})();
     );
 
-    var waited: usize = 0;
-    while (try readNumber(page, "String(globalThis.ready)") == 0) : (waited += 20) {
+    const waiting: give_up.Deadline = .default();
+    while (try readNumber(page, "String(globalThis.ready)") == 0) {
         _ = try browser.runEventLoopBlocking(20);
-        if (waited >= 30_000) return error.WorkerNeverReady;
+        if (!waiting.on("the worker to be ready")) return error.WorkerNeverReady;
     }
 
     // While the worker is alive and has allocated, it MUST have its own attached
@@ -83,10 +84,10 @@ test "item 1: dedicated worker attaches its own AgentCache, uses it lock-free, a
 
     // Stop the worker and wait for it to close and detach its AgentCache.
     try page.runScript("w.postMessage('stop');");
-    waited = 0;
-    while (eng.attachedCacheSummary(window_thread).total > 1) : (waited += 20) {
+    const ending: give_up.Deadline = .default();
+    while (eng.attachedCacheSummary(window_thread).total > 1) {
         _ = try browser.runEventLoopBlocking(20);
-        if (waited >= 30_000) return error.WorkerNeverDetached;
+        if (!ending.on("the worker's thread to detach")) return error.WorkerNeverDetached;
     }
 
     const after = eng.attachedCacheSummary(window_thread);
@@ -141,17 +142,17 @@ test "item 1: concurrent and sequential worker AgentCache reuse is TSan-clean wi
             \\})();
         );
 
-        var waited: usize = 0;
-        while (try readNumber(page, "String(globalThis.doneWaves)") < 2) : (waited += 20) {
+        const waiting: give_up.Deadline = .default();
+        while (try readNumber(page, "String(globalThis.doneWaves)") < 2) {
             _ = try browser.runEventLoopBlocking(20);
-            if (waited >= 60_000) return error.WorkerWavesTimedOut;
+            if (!waiting.on("two waves of workers")) return error.WorkerWavesTimedOut;
         }
         // Let all wave-2 worker threads finish exiting & detaching.
         const window_thread = platform.currentThreadToken();
-        waited = 0;
-        while (eng.attachedCacheSummary(window_thread).total > 1) : (waited += 20) {
+        const ending: give_up.Deadline = .default();
+        while (eng.attachedCacheSummary(window_thread).total > 1) {
             _ = try browser.runEventLoopBlocking(20);
-            if (waited >= 30_000) return error.WorkerNeverDetached;
+            if (!ending.on("the workers' threads to detach")) return error.WorkerNeverDetached;
         }
     }
     try testing.expectEqual(@as(usize, 0), leaks);

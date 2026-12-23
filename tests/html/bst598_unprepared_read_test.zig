@@ -21,6 +21,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const dom = @import("dom");
@@ -228,7 +229,8 @@ test "bst598: an element whose document outlives its window and its tab is read 
     _ = try p.browser.runEventLoopBlocking(50);
     try p.expectText("w.closed + '|' + read()", "true|");
     try p.expectText("delete globalThis.read && delete globalThis.w", "true");
-    for (0..40) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("tab.closed")) {
         if (tab.closed) break;
         try p.expectText("TestUtils.gc(); TestUtils.gc(); 0", "0");
         _ = try p.browser.runEventLoopBlocking(20);

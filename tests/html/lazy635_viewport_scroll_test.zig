@@ -7,6 +7,7 @@
 //! scroll-into-view position" (block start, end, center, nearest).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 /// Run `body` on a thread of its own: each test starts its own Browser, and
@@ -101,11 +102,11 @@ test "a document no taller or wider than the viewport does not scroll" {
     try onFreshThread(shortDocumentDoesNotScroll);
 }
 
-/// Turn the loop until `condition` is true; bounded by turns.
+/// Turn the loop until `condition` is true.
 fn until(page: Page, condition: []const u8) !void {
     const context = page.browser.current_context orelse return error.NoPage;
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const got = try context.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(got);
         if (std.mem.eql(u8, got, "true")) return;
