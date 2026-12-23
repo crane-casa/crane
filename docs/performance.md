@@ -374,6 +374,8 @@ has to end right before the samples.)
 | `url.anchor-search-get` | `a.search` over 16 anchors in turn (from crane/subtest-cost.html) | |
 | `url.construct` | `new URL(reference, base)` over eight references in turn, one with a space and an accent, and its `href` read (GitHub #829) | |
 | `url.search-params` | `new URL(url).searchParams.get(name)`: the query object made and its list read (GitHub #829) | |
+| `url.set-parts` | `pathname`, `search` and `hash` of one URL set in turn, and its `href` read (GitHub #829) | |
+| `url.reflect` | `script.src`, `link.href` and `form.action` of references to the page's own host read (GitHub #829) | |
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
