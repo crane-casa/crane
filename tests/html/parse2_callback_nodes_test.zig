@@ -314,8 +314,8 @@ fn othersAmongThem() !void {
     try f.open();
     defer f.close();
     try f.page.run(mixed);
-    // The first makes what stays: a style engine's tables, a name's record.
-    try f.page.run("mixedRound(); kept.length = 0;");
+    // The first two make what stays: a style engine's tables, a name's record, the list of the body's listeners.
+    try f.page.run("mixedRound(); mixedRound(); kept.length = 0;");
     try settle(&f);
     const live = h.dom.instance_bridge.entryCount(f.books.scope);
     const memory = f.books.scope.dom_memory.held();

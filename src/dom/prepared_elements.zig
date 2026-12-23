@@ -28,8 +28,8 @@
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
-//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or at a collection when nobody used it
-//! since the one before, runtime.DeadStorage.Busy.collectionOver). Nothing else a prepared State says can change while the
+//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or when nobody used it for several
+//! collections, runtime.DeadStorage.Busy.collectionOver). Nothing else a prepared State says can change while the
 //! document stands. A document has one for each name of the three namespaces it made an element of, at most.
 //!
 //! The browsers run the constructors: Blink's Document::CreateElementForBinding finds the tag's factory by the address of

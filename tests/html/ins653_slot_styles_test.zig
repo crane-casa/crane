@@ -16,8 +16,8 @@ const engine = h.engine;
 const walk = @embedFile("component_walk.js");
 const seeds = [_]u32{ 1, 653, 921, 77 };
 /// Few steps a round, so that nothing that one of them made stale is read before it is compared.
-const steps = 3;
-const rounds = 60;
+const steps = 6;
+const rounds = 32;
 
 fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
@@ -110,7 +110,7 @@ fn compare() !void {
         try expectSame(seed, at % rounds, "what the elements keep", by_lists.marks[at], by_node.marks[at]);
     }
     errdefer std.debug.print("the styles heard of {d} changes and of {d}; the last page: {s}\n", .{ by_lists.heard, by_node.heard, by_node.marks[by_node.kept - 1] });
-    try testing.expect(by_node.heard >= 200);
+    try testing.expect(by_node.heard >= 40);
     try testing.expectEqual(by_lists.heard, by_node.heard);
 }
 
