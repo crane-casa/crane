@@ -87,7 +87,7 @@ pub const Held = struct {
         else
             null;
         const connected = of.is_connected;
-        const alone = if (form) |node| !node.child_facts.holds_outside and (known or !connected) else false;
+        const alone = if (form) |node| !node.child_facts.of_type.holds_outside and (known or !connected) else false;
         const top = if (alone) of else root;
         const reader = dom.element_data.NodeReader.in(runtime.BrowserScope.ofInstance(instance));
         return .{
@@ -188,7 +188,7 @@ inline fn kindOf(data: View, element: *Instance) Kind {
 pub fn holdsOutside(form: *NodeBase, node: *const NodeBase) void {
     var at = node.parent_node;
     while (at) |ancestor| : (at = ancestor.parent_node) if (ancestor == form) return;
-    form.child_facts.holds_outside = true;
+    form.child_facts.of_type.holds_outside = true;
 }
 
 fn nodeOf(instance: *Instance) *NodeBase {

@@ -196,6 +196,10 @@ has to end right before the samples.)
 | `dom.insert-remove` | `removeChild` + `insertBefore` in a 100-item list | |
 | `dom.text-content` | reading a subtree's `textContent` and replacing a child's | |
 | `dom.clone-node` | `cloneNode(true)` of a 1,000-node tree | |
+| `dom.insert-remove-used` | `dom.insert-remove` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, a style sheet has a `url()`, an observer watches another subtree, a `<use>` draws an icon (`workloads/used-page.html`, GitHub #653). A document keeps each of these facts for good and none is about the nodes that change, so the row's bar is the clean row's | |
+| `dom.text-content-used` | `dom.text-content` in that page | |
+| `dom.setter-loop-used` | `el.id = ...` in that page, of an element in the document | |
+| `dom.set-get-attribute-used` | `setAttribute` then `getAttribute` in that page, of an element in the document | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |

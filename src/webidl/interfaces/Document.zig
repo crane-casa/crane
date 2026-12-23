@@ -2740,9 +2740,10 @@ pub const Document = struct {
         } },
     };
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_documentElement = DocumentImpl.direct_documentElement;
+    pub const direct_set_title = DocumentImpl.direct_set_title;
     pub const direct_body = DocumentImpl.direct_body;
     pub const direct_head = DocumentImpl.direct_head;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;

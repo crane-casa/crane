@@ -219,8 +219,8 @@ pub const NodeIterator = struct {
         return try NodeIteratorImpl.call_nextNode(instance);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_root = NodeIteratorImpl.direct_root;
     pub const direct_referenceNode = NodeIteratorImpl.direct_referenceNode;
     pub const direct_pointerBeforeReferenceNode = NodeIteratorImpl.direct_pointerBeforeReferenceNode;

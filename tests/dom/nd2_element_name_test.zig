@@ -114,12 +114,14 @@ test "the rare data keeps no prefix: it is the name record's" {
     try testing.expect(!@hasField(dom.node_rare_data.Field, "prefix"));
 }
 
-test "a name record is 88 bytes, its count (batch 1-fix) in what was padding" {
-    // Five slices (80), the namespace byte and the static flag (2), and a
-    // u32 count of the elements that name it (plan-v2 B2): 86, aligned 88.
+test "a name record is 96 bytes: its slices, its count and what the name says, a byte for each" {
+    // Five slices (80), a u32 count of the elements that name it (plan-v2 B2), and five bytes: the
+    // namespace, the static flag, what the name says to the style invalidation, to the tree scope's
+    // maps and to the forms: 89, aligned 96. Each is a byte read and compared for nearly every change
+    // of the tree, and the records are one a name: packed in fewer they would save a kilobyte a process.
     const ElementName = dom.element_name.ElementName;
     try testing.expect(@hasField(ElementName, "references"));
-    try expectSize(ElementName, 88);
+    try expectSize(ElementName, 96);
 }
 
 // Element's InternalState: 136 at main b1bd4eae568, less ElementData's 48: 88
