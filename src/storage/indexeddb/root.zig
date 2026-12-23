@@ -232,6 +232,7 @@ pub const TransactionOrderingManager = transaction_ordering.TransactionOrderingM
 
 // Error types
 pub const IDBError = @import("errors.zig").IDBError;
+pub const toDOMExceptionName = @import("errors.zig").toDOMExceptionName;
 
 test {
     _ = key;

@@ -475,7 +475,7 @@ const ConnectionTask = struct {
     fn steps(data: ?*anyopaque) void {
         const self: *ConnectionTask = @ptrCast(@alignCast(data.?));
         self.perform() catch |err| {
-            if (!self.cancelled and self.realm.hasEngine()) self.fail(@errorName(err)) catch {};
+            if (!self.cancelled and self.realm.hasEngine()) self.fail(err) catch {};
         };
     }
     fn perform(self: *ConnectionTask) !void {
@@ -561,7 +561,7 @@ const ConnectionTask = struct {
                 }
                 // 5.1 steps 4 and 11: the connection, in this agent; its
                 // record in the server names this thread and its sink.
-                const opened = self.server.openConnection(self.database, self.version.?, true, self.allocator, dom.indexeddb.endpointOf(self.realm)) catch |err| return self.fail(@errorName(err));
+                const opened = self.server.openConnection(self.database, self.version.?, true, self.allocator, dom.indexeddb.endpointOf(self.realm)) catch |err| return self.fail(err);
                 const database = interfaces.IDBDatabase.init(self.internal().allocator, self.realm) catch |err| {
                     opened.connection.releaseHeapOwnership();
                     return err;
@@ -585,7 +585,7 @@ const ConnectionTask = struct {
                 self.deletion_written = null;
                 // 5.3 step 10: "If this fails for any reason, return an
                 // appropriate error (e.g. QuotaExceededError or UnknownError)".
-                job.take() catch |err| return self.fail(if (err == error.QuotaExceeded) "QuotaExceededError" else "UnknownError");
+                job.take() catch |err| return self.fail(err);
                 try dom.indexeddb.completeRequest(self.request, .jsUndefined, null);
                 try self.versionEvent(self.request, "success", null);
                 self.phase = .finished;
@@ -624,7 +624,7 @@ const ConnectionTask = struct {
                 try interfaces.IDBDatabase.call_close(self.database_instance.?);
                 self.phase = .error_event;
             },
-            .error_event => try self.fail("AbortError"),
+            .error_event => try self.fail(error.AbortError),
             .commit => {
                 if (self.transaction) |transaction| {
                     const committed = dom.indexeddb.transactionOutcome(transaction) orelse return;
@@ -672,7 +672,8 @@ const ConnectionTask = struct {
         defer root.release();
         _ = try dom.fire_event.dispatchTrusted(target, event);
     }
-    fn fail(self: *ConnectionTask, error_name: []const u8) !void {
+    fn fail(self: *ConnectionTask, err: anyerror) !void {
+        const error_name = storage.indexeddb.toDOMExceptionName(err);
         const exception = try interfaces.DOMException.call_constructor(self.realm, webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(error_name)), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(error_name)));
         try dom.indexeddb.completeRequest(self.request, .jsUndefined, exception);
         try self.simpleEvent(self.request, "error", true, true);
