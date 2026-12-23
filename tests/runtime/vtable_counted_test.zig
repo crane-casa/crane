@@ -45,7 +45,7 @@ const DivState = runtime.FlattenedState(ElementState, &.{}, struct {
     @"align": u16 = 0,
     _internal: ?*OtherInternal = null,
 });
-const HeadersState = runtime.FlattenedState(null, &.{}, struct {
+const ListState = runtime.FlattenedState(null, &.{}, struct {
     guard: u16 = 0,
     _internal: ?*OtherInternal = null,
 });
@@ -68,8 +68,8 @@ test "a hand-written VTable is not counted: the default is null" {
 }
 
 test "buildVTable: a State with no node level is not counted" {
-    const headers = comptime runtime.buildVTable(&delegates, "Headers", HeadersState);
-    try testing.expect(headers.counted == null);
+    const list = comptime runtime.buildVTable(&delegates, "List", ListState);
+    try testing.expect(list.counted == null);
     const bare = comptime runtime.buildVTable(&delegates, "Bare", NoInternalState);
     try testing.expect(bare.counted == null);
     const plain = comptime runtime.buildVTable(&delegates, "Plain", struct { a: u32 });
@@ -84,7 +84,7 @@ test "buildVTable: the predicate's default is not counted - no declaration, a fa
     try testing.expect(on_declined.counted == null);
     const named_only = comptime runtime.buildVTable(&delegates, "NamedOnly", NamedOnlyState);
     try testing.expect(named_only.counted == null);
-    try testing.expect((comptime runtime.lifetime.countedOf(HeadersState)) == null);
+    try testing.expect((comptime runtime.lifetime.countedOf(ListState)) == null);
     try testing.expect((comptime runtime.lifetime.countedOf(NodeState)) != null);
 }
 
@@ -114,8 +114,8 @@ test "lifetime: a type that is not counted has no target, and nothing is told" {
     const override = runtime.lifetime.overrideHooksForTest(.{ .acquire = Observer.acquire, .release = Observer.release });
     defer override.restore();
 
-    const headers = comptime runtime.buildVTable(&delegates, "Headers", HeadersState);
-    var instance: Instance = .{ .vtable = &headers, .state = undefined, .ctx = undefined };
+    const list = comptime runtime.buildVTable(&delegates, "List", ListState);
+    var instance: Instance = .{ .vtable = &list, .state = undefined, .ctx = undefined };
     try testing.expect(runtime.lifetime.wrapperAcquired(&instance) == null);
     try testing.expectEqual(@as(usize, 0), observed);
 }

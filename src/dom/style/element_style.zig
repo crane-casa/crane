@@ -449,7 +449,13 @@ pub const ElementStyle = struct {
         /// later siblings - may change too (Blink's AffectedByNonSubjectHas;
         /// invalidation.invalidateHasAnchor applies the sheets' has_outer).
         has_non_subject_anchor: bool = false,
-        _: u6 = 0,
+        /// attr() was asked for one of the element's own attributes, whether
+        /// it had it or not, for its style, for one of its pseudo-elements',
+        /// or for one in its shadow tree (a ::part rule): a change of a name
+        /// that no selector mentions reaches those (Blink's
+        /// HasAttributeDependentStyle).
+        reads_attributes: bool = false,
+        _: u5 = 0,
 
         pub fn any(self: Structure) bool {
             return @as(u16, @bitCast(self)) != 0;

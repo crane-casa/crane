@@ -339,8 +339,9 @@ fn resourceRenderingTurn() !void {
     try std.testing.expectEqual(@as(usize, 0), state.cache.count());
     try resourceRendering(browser, document);
     try std.testing.expectEqual(@as(usize, 1), state.cache.count());
-    // A second invalidation must reuse the pending/completed request.
-    const mutated = try browser.evaluateScript("cr1Rendered.className='changed'; true");
+    // A second invalidation must reuse the pending/completed request. (A
+    // class that no rule names would be none: GitHub #59.)
+    const mutated = try browser.evaluateScript("cr1Rendered.style.color='red'; true");
     mutated.release();
     try resourceRendering(browser, document);
     try std.testing.expectEqual(@as(usize, 1), state.cache.count());

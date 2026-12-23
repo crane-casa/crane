@@ -545,10 +545,11 @@ pub const DocumentCounts = struct {
     ///
     /// Beside it, in the same word (Document's state stays in its 2,048-byte
     /// allocation class), the RENDERING WATCH (dom.update_the_rendering):
-    /// while set, the next move asks the document's event loop for a
-    /// rendering opportunity, once, and clears it - an element is focused,
-    /// and any mutation may make it unfocusable (update the rendering step
-    /// 17, the focus fixup), which re-arms it. And the LAYOUT WATCH: set once
+    /// while set, the next move of what is in the document is noted, once,
+    /// and clears it: somebody waits for a change - an element is focused,
+    /// and a mutation may make it unfocusable (update the rendering step 17,
+    /// the focus fixup) - and hears of it at a rendering opportunity, which is
+    /// asked for when the task is over, if there is anything to hear. And the LAYOUT WATCH: set once
     /// the platform's layout laid the document out (a geometry read,
     /// html.layout_reads), every move from then on is reported to it as it
     /// happens - the node whose children, data or attributes moved it
@@ -574,6 +575,12 @@ pub const DocumentCounts = struct {
     outside: u16 = 0,
     /// With the layout watch: a node may have left the document since its layout asked for the version last.
     left: bool = false,
+    /// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load, a frame's Window -
+    /// was asked about one of this document's, or of a document's in it, in the last update of its rendering
+    /// (html.layout_reads.asked) ...
+    boxes_asked: bool = false,
+    /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
+    boxes_layout: u32 = 0,
 
     pub const Version = packed struct(u64) {
         rendering_watch: bool = false,
@@ -647,6 +654,7 @@ pub const DocumentCounts = struct {
 const form_watch = @import("form_watch.zig");
 const QueryChange = @import("query_index.zig").Change;
 const NameId = @import("attribute_names.zig").NameId;
+const QualifiedName = @import("attribute_names.zig").QualifiedName;
 const ValueId = @import("attribute_values.zig").ValueId;
 
 /// What moved a document's tree version: the node, whose document a
@@ -684,9 +692,7 @@ inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Tol
         .by_caller => {},
         .outside => counts.outside +%= 1,
     };
-    if (!counts.version.rendering_watch) return;
-    counts.version.rendering_watch = false;
-    renderingWatchFired(mutated);
+    if (counts.version.rendering_watch) renderingWatchFired(counts, mutated);
 }
 
 /// `bumpTreeVersion` for an insertion (`.inserted`) or a removal
@@ -708,9 +714,7 @@ noinline fn watchedChildChanged(counts: *DocumentCounts, parent: *NodeBase, chil
     } else {
         counts.outside +%= 1;
     };
-    if (!counts.version.rendering_watch) return;
-    counts.version.rendering_watch = false;
-    renderingWatchFired(.{ .node = parent });
+    if (counts.version.rendering_watch) renderingWatchFired(counts, .{ .node = parent });
 }
 
 /// A document whose query index holds something mutated. The watch ends when the index let go of all it had, and begins
@@ -770,14 +774,20 @@ pub fn layoutWatched(document: *runtime.Instance) bool {
     return counts.version.layout_watch;
 }
 
-/// A watched document mutated: its node's document asks for a frame.
-noinline fn renderingWatchFired(mutated: Mutated) void {
+/// A watched document mutated: whether somebody hears of it is looked at when
+/// the task is over (update_the_rendering.noteChange). Not what is in no
+/// document: nothing there has a style or a box, and what takes it into one is
+/// a change of its own. The watch goes on.
+noinline fn renderingWatchFired(counts: *DocumentCounts, mutated: Mutated) void {
     const instance: *runtime.Instance = switch (mutated) {
         .instance => |node_instance| node_instance,
         .node => |node| node.registeredInstance() orelse return,
         .own => |of| of.instance,
     };
-    @import("update_the_rendering.zig").requestFrame(nodeDocument(instance) orelse return);
+    const node = @import("node_base.zig").ofState(instance.state);
+    if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE) return;
+    counts.version.rendering_watch = false;
+    @import("update_the_rendering.zig").noteChange(nodeDocument(instance) orelse return);
 }
 
 /// The document of the node `instance`, itself for a Document. Read from the node's own document word, not the
@@ -875,22 +885,22 @@ pub fn layoutAsks(document: *runtime.Instance) ?u64 {
 /// An attribute of `element` was set, changed or removed (DOM "handle
 /// attribute changes"): its node document's tree version moves. `document`
 /// is that document's own node, null when it was freed under the element.
-/// `name` is the attribute's, and `old` the value it had, held by the caller;
-/// null when it had none.
+/// `name` is the attribute's, `record` what it names, and `old` the value it
+/// had, held by the caller; null when it had none.
 ///
-/// A layout is told of it here, but for the style attribute: no box reads its text,
-/// and what it does to the element's style is the style invalidation's to say, or it
-/// leaves every style of the document stale (dom.style.engine.inlineStyleChanged,
-/// attributeChanged).
-pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
+/// A layout is told of it here, but for what no box reads: the style attribute, a class,
+/// an ID, and the names that only rules read (attribute_names.isReadByRulesAlone). What
+/// one of those does to a style is the style invalidation's to say, or it leaves every
+/// style of the document stale (dom.style.engine.inlineStyleChanged, attributeChanged).
+pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
     const its = document orelse return;
     const counts = countsOfDocumentNode(its) orelse return;
     // In a document that nobody watches the version moves, and that is all.
     if (counts.version.unwatched()) return counts.version.move();
-    watchedAttributeChanged(element, its, counts, name, old);
+    watchedAttributeChanged(element, its, counts, name, record, old);
 }
 
-noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, name: NameId, old: ?ValueId) void {
+noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
     const node = @import("node_base.zig").ofState(element.state);
     if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
     const change: QueryChange = if (!counts.version.mayList(name)) .none else change: {
@@ -902,7 +912,7 @@ noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, 
         break :change .{ .attribute = .{ .element = node, .name = name, .old = old } };
     };
     const style = comptime @import("attribute_names.zig").comptimeLocalId("style");
-    const told: Told = .of(counts, node, .attribute);
+    const told: Told = if (@import("attribute_names.zig").isReadByRulesAlone(name, record)) .outside else .of(counts, node, .attribute);
     bumpTreeVersion(counts, .{ .own = .{ .instance = element, .document = its } }, if (name == style and told == .report) .by_caller else told, change);
 }
 
@@ -1250,6 +1260,16 @@ pub inline fn holderRef(node: *NodeBase) void {
     firstHolderRef(node);
 }
 
+/// `holderRef` as many times as one owner holds `node`: a new range starts and ends in one node.
+pub inline fn holderRefs(node: *NodeBase, comptime times: u32) void {
+    if (node.rc -% NodeBase.rc_one < std.math.maxInt(u32) - (times + 1) * NodeBase.rc_one and !node.rc_flags.destroying) {
+        refcount_audit.checkRead(node, .reference, @returnAddress());
+        node.rc +%= times * NodeBase.rc_one;
+        return;
+    }
+    for (0..times) |_| holderRef(node);
+}
+
 noinline fn firstHolderRef(node: *NodeBase) void {
     unledgeredRef(node, "a holder");
 }
@@ -1264,16 +1284,23 @@ pub inline fn holderDeref(node: *NodeBase) void {
     lastHolderDeref(node);
 }
 
-/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
-/// nothing. Not said of a Document that has work of its own, whose every end is looked at (`unledgeredDeref`): one that
-/// is loaded has none.
+/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and has nothing
+/// to look at. Of a Document the references that are its own pending work do not count (`unledgeredDeref`): what is left when
+/// there are no others is looked at (refcount_teardown.documentDereffed).
 pub inline fn isHeldBesides(node: *const NodeBase) bool {
     return isHeldBesidesBy(node, 1);
 }
 
 /// `isHeldBesides` for a holder with `ends` references that lets all of them go.
 pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
-    return node.rc / NodeBase.rc_one > ends and (node.node_type != NodeBase.DOCUMENT_NODE or !refcount_teardown.mayHaveOwnWork(@constCast(node)));
+    const held = node.rc / NodeBase.rc_one;
+    return held > ends and (node.node_type != NodeBase.DOCUMENT_NODE or held - ends > refcount_teardown.ownWorkOf(@constCast(node)));
+}
+
+/// The `ends` references that `isHeldBesidesBy` answered for end: `node` has others, so nothing is freed and nothing looked at.
+pub inline fn holderDerefBesides(node: *NodeBase, ends: u32) void {
+    if (builtin.mode == .debug) invariant.assert(isHeldBesidesBy(node, ends), @src());
+    node.rc -%= ends * NodeBase.rc_one;
 }
 
 noinline fn lastHolderDeref(node: *NodeBase) void {

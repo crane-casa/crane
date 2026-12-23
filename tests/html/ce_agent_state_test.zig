@@ -37,7 +37,7 @@ const Waiting = struct {
         std.debug.assert(self.begun == self.ended);
     }
 };
-const State = AgentState(u32, u32, Payload, Root, Root, Waiting, Returns, realmIsLive);
+const State = AgentState(u32, u32, Payload, u32, Root, Waiting, Returns, realmIsLive);
 fn acquire(counts: *Counts, _: u32) !Root {
     counts.held += 1;
     return .{ .counts = counts };
@@ -187,30 +187,24 @@ test "CE agent: a destroyed element address gets a new identity in the same real
     try testing.expectEqual(@as(usize, 3), counts.dropped);
 }
 
-test "CE agent: realm cleanup preserves constructor scope slots until they pop" {
+test "CE agent: realm cleanup empties constructor entries, which stay until they pop" {
     var state = State.init(testing.allocator);
     defer state.deinit();
-    var counts = Counts{};
-    try state.pushConstructor(.{
-        .constructor = try acquire(&counts, 1),
-        .registry = 100,
-        .registry_root = try acquire(&counts, 100),
-        .realm = 10,
-    });
-    try state.pushConstructor(.{
-        .constructor = try acquire(&counts, 2),
-        .registry = 200,
-        .registry_root = try acquire(&counts, 200),
-        .realm = 20,
-    });
+    // Each in the frame of its construction.
+    var outer: State.ActiveConstructor = .{ .definition = 1, .registry = 100, .realm = 10 };
+    var inner: State.ActiveConstructor = .{ .definition = 2, .registry = 200, .realm = 20 };
+    state.pushConstructor(&outer);
+    state.pushConstructor(&inner);
+    try testing.expect(state.active_constructors == &inner and inner.outer == &outer and outer.outer == null);
+    try testing.expect(!state.isIdle());
     state.clearRealm(10);
-    try testing.expectEqual(@as(usize, 2), state.active_constructors.len);
-    try testing.expectEqual(@as(?u32, null), state.active_constructors.get(0).?.registry);
-    try testing.expectEqual(@as(?u32, 200), state.active_constructors.get(1).?.registry);
-    try testing.expectEqual(@as(usize, 2), counts.released);
-    state.popConstructor();
-    state.popConstructor();
-    try testing.expectEqual(counts.held, counts.released);
+    try testing.expectEqual(@as(?u32, null), outer.definition);
+    try testing.expectEqual(@as(?u32, null), outer.registry);
+    try testing.expectEqual(@as(?u32, 2), inner.definition);
+    try testing.expectEqual(@as(?u32, 200), inner.registry);
+    state.popConstructor(&inner);
+    state.popConstructor(&outer);
+    try testing.expect(state.isIdle());
 }
 
 test "CE agent: pending return holds are released when the agent ends before its microtask" {
@@ -234,21 +228,19 @@ test "CE agent: invocation skips a retired realm even when unloading missed its 
     try testing.expectEqual(counts.held, counts.released);
 }
 
-test "CE agent: pre-agent cleanup drops callbacks, return roots and constructor roots exactly once" {
+test "CE agent: pre-agent cleanup drops callbacks, return roots and constructor entries exactly once" {
     var counts = Counts{};
     var state = State.init(testing.allocator);
     _ = try state.enqueue(&counts, 1, 99, .{ .value = 1, .counts = &counts }, acquire);
     _ = try state.returns.append(10, try acquire(&counts, 2));
-    try state.pushConstructor(.{
-        .constructor = try acquire(&counts, 3),
-        .registry = 4,
-        .registry_root = try acquire(&counts, 4),
-        .realm = 99,
-    });
+    var constructing: State.ActiveConstructor = .{ .definition = 3, .registry = 4, .realm = 99 };
+    state.pushConstructor(&constructing);
     state.releasePending();
+    try testing.expect(constructing.definition == null and constructing.registry == null);
     try testing.expectEqual(@as(usize, 1), counts.dropped);
     try testing.expectEqual(counts.held, counts.released);
     state.releasePending();
+    state.popConstructor(&constructing);
     state.deinit();
     try testing.expectEqual(@as(usize, 1), counts.dropped);
     try testing.expectEqual(counts.held, counts.released);

@@ -129,21 +129,38 @@ fn watchArmsFiresOnceAndRestsUnarmed() !void {
     try settle(page);
     try std.testing.expect(counts.version.rendering_watch);
     try std.testing.expectEqual(@as(usize, 0), frames.requests.items.len);
-    // The next mutation fires it exactly once: a frame is requested and the
-    // bit is spent; further mutations before that frame ask for nothing more.
+    // The next mutation fires it exactly once: it is noted and the bit is
+    // spent; further mutations of the task note nothing more. Whether a frame
+    // is needed for them is looked at when the task is over (GitHub #59;
+    // before, the first asked for one itself).
     const version = dom.refcount.treeVersion(document).?;
+    const updates = frames.frame_number;
     try page.run("document.body.appendChild(document.createElement('p'));");
     try std.testing.expect(!counts.version.rendering_watch);
-    try std.testing.expect(frames.timer_id != null);
-    try std.testing.expectEqual(@as(usize, 1), frames.requests.items.len);
+    try std.testing.expectEqual(@as(usize, 1), frames.changed.items.len);
     try page.run("for (let i = 0; i < 10; i++) document.body.appendChild(document.createElement('p'));");
-    try std.testing.expectEqual(@as(usize, 1), frames.requests.items.len);
+    try std.testing.expectEqual(@as(usize, 1), frames.changed.items.len);
     try std.testing.expect(dom.refcount.treeVersion(document).? > version);
-    // Blurred: the viewport is focused, and the watch rests.
+    try std.testing.expect(frames.timer_id == null);
+    // They leave the input focusable: no frame, and it is watched on.
+    try settle(page);
+    try std.testing.expectEqual(@as(usize, 0), frames.changed.items.len);
+    try std.testing.expectEqual(updates, frames.frame_number);
+    try std.testing.expect(counts.version.rendering_watch);
+    // One that does not brings one frame, whatever else changes with it; its
+    // fixup focuses the viewport, and the watch rests.
+    try page.run("input.disabled = true; for (let i = 0; i < 10; i++) document.body.appendChild(document.createElement('p'));");
+    try settle(page);
+    try std.testing.expectEqual(updates + 1, frames.frame_number);
+    try std.testing.expect(!counts.version.rendering_watch);
+    // Blurred: the same.
+    try page.run("input.disabled = false; input.focus();");
+    try settle(page);
+    try std.testing.expect(counts.version.rendering_watch);
     try page.run("input.blur();");
     try std.testing.expect(!counts.version.rendering_watch);
 }
 
-test "the rendering watch arms on a focused element, fires once per frame, and rests unarmed" {
+test "the rendering watch arms on a focused element, fires once per task, and rests unarmed" {
     try helpers.onFreshThread(watchArmsFiresOnceAndRestsUnarmed);
 }

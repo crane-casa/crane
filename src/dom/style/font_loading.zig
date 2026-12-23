@@ -15,6 +15,9 @@ const fetch = @import("fetch");
 const hooks = @import("hooks.zig");
 const document_activity = @import("../document_activity.zig");
 const Rule = @import("rules.zig").Rule;
+const invariant = @import("invariant");
+const NodeBase = @import("../node_base.zig").NodeBase;
+const ShadowIncludingWalk = @import("../tree_helpers.zig").ShadowIncludingWalk;
 
 /// Q7's approved interim: resolving state is owned only while pending.
 /// Once settled, the owner keeps the promise through a collector-traced
@@ -2093,6 +2096,8 @@ const LoadingFaces = struct {
 const UsedFonts = struct {
     allocator: Allocator,
     entries: std.ArrayList(Entry) = .empty,
+    /// Every face that is needed was started before (`Which.auditing`).
+    auditing: bool = false,
 
     const Entry = struct {
         face: *Face,
@@ -2129,6 +2134,61 @@ const UsedFonts = struct {
             self.allocator.free(entry.ranges);
         }
         self.entries.deinit(self.allocator);
+    }
+
+    /// The faces that what is shown in the element `node` needs: its own texts and generated ones and a control's value, and with
+    /// `below` those of everything under it. A host shows its shadow root's texts, and a slot those that are assigned to it.
+    fn selectTouched(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase, below: bool) !void {
+        if (below) {
+            var walk: ShadowIncludingWalk = .init(node);
+            while (walk.next()) |each| try self.selectNode(selection, each);
+            return;
+        }
+        try self.selectNode(selection, node);
+        try self.selectTextsIn(selection, node);
+        if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try self.selectTextsIn(selection, shadow);
+        if (@import("../slot_helpers.zig").slotState(node)) |slot| for (slot.assigned_nodes.items) |link| {
+            const assigned = link.get() orelse continue;
+            if (assigned.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, assigned);
+        };
+    }
+
+    fn selectTextsIn(self: *UsedFonts, selection: ?*ResourceSelection, parent: *NodeBase) !void {
+        var child = parent.firstChild();
+        while (child) |node| : (child = node.next_sibling) if (node.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, node);
+    }
+
+    /// The faces that the text `node`, or the element `node` for what it generates and for its value, needs.
+    fn selectNode(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase) !void {
+        if (!node.is_connected) return;
+        const instance: *runtime.Instance = @ptrCast(@alignCast(@import("../instance_bridge.zig").getInstance(node) orelse return));
+        if (node.node_type == NodeBase.TEXT_NODE) {
+            const text = @import("../character_data.zig").dataOf(instance) orelse return;
+            if (text.len == 0) return;
+            const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
+            defer held.release();
+            return self.selectText(held.style, text);
+        }
+        if (node.node_type != NodeBase.ELEMENT_NODE) return;
+        try self.selectControl(selection, instance);
+        for ([_][]const u8{ "before", "after" }) |pseudo| {
+            // No rule makes it: no box, no text (engine.pseudoMayGenerate).
+            if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
+            ResourceSelection.noteRead(selection);
+            const held = (try @import("engine.zig").computedStyle(instance, pseudo)) orelse continue;
+            defer held.release();
+            const style = held.style;
+            if (style.display().box == .none or style.display().box == .contents) continue;
+            const content = style.get(.content);
+            if (content != .content) continue;
+            // Reads the originating element and its ancestors: the
+            // pseudo-element's style stays held across them.
+            if (!try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) continue;
+            const visual_end = content.content.alternate orelse content.content.items.len;
+            for (content.content.items[0..visual_end]) |item| {
+                if (item.kind == .text) try self.selectText(style, item.text);
+            }
+        }
     }
 
     fn selectText(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, content: []const u8) !void {
@@ -2256,7 +2316,10 @@ const UsedFonts = struct {
         var i = selected.len;
         while (i > 0) {
             i -= 1;
-            if (needed[i]) try self.entries.items[indices.items[selected[i]]].face.start();
+            if (!needed[i]) continue;
+            const face = self.entries.items[indices.items[selected[i]]].face;
+            if (self.auditing and face.status == .unloaded and !face.retired and !face.binary) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+            try face.start();
         }
         // §4.8.1 permits requesting a computed fallback family even when
         // a preceding installed font might cover the run. Q2 supplies no
@@ -2267,67 +2330,42 @@ const UsedFonts = struct {
 /// CSS Fonts 4 §5.2: discover only fonts needed by rendered text. Read
 /// borrowed text through the owning DOM hook, never another impl's state.
 /// `selection`: the rendering step's resource selection, if one asks.
-/// What a step may skip (resource_loading.renderingSteps): the elements
-/// whose style is the one it had at `since` (engine.styleUnchangedSince)
-/// generate no text the last step did not read. `prior_entries` is how
-/// many faces the last step looked for; a step that looks for more reads
-/// everything. Their text nodes are always read: a text can be new under
-/// an unchanged element.
-pub const Skip = struct {
-    since: ?@import("engine.zig").StyleMark = null,
-    now: ?@import("engine.zig").StyleMark = null,
-    prior_entries: ?*usize = null,
+///
+/// Which texts it reads. `touched`: those of the elements whose style, texts or
+/// value are others since the last complete one (resource_loading.State.touch);
+/// null for every text. `prior_members`: how many faces the set had then, and
+/// has from here on: once there are more, every text is read. `auditing`:
+/// nothing is found that an earlier selection did not find.
+pub const Which = struct {
+    touched: ?[]const @import("resource_loading.zig").State.Touched = null,
+    prior_members: ?*usize = null,
+    auditing: bool = false,
 };
 
-pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, skip: Skip) !void {
+pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) !void {
     const document = set.liveDocument() orelse return;
     if (set.retired or set.members.items.len == 0) return;
+    const members = set.members.items.len;
+    const prior = if (which.prior_members) |p| p.* else 0;
+    if (which.prior_members) |p| p.* = members;
     const hold = engine.holdTeardowns(set.realm);
     defer hold.release();
     var selector = try UsedFonts.init(set);
     defer selector.deinit();
     if (selector.entries.items.len == 0) return;
-    const entries = selector.entries.items.len;
-    const prior = if (skip.prior_entries) |p| p.* else 0;
-    if (skip.prior_entries) |p| p.* = entries;
-    const since: ?@import("engine.zig").StyleMark = if (entries <= prior) skip.since else null;
-    const bridge = @import("../instance_bridge.zig");
-    const NodeBase = @import("../node_base.zig").NodeBase;
-    const root = bridge.getNodeBase(document) orelse return;
-    var nodes = try @import("../tree_helpers.zig").getShadowIncludingInclusiveDescendants(set.allocator, root);
-    defer nodes.deinit();
-    for (nodes.items()) |node| {
-        if (!node.is_connected) continue;
-        const instance: *runtime.Instance = @ptrCast(@alignCast(bridge.getInstance(node) orelse continue));
-        if (node.node_type == NodeBase.TEXT_NODE) {
-            const text = @import("../character_data.zig").dataOf(instance) orelse continue;
-            if (text.len == 0) continue;
-            const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse continue;
-            defer held.release();
-            try selector.selectText(held.style, text);
-        } else if (node.node_type == NodeBase.ELEMENT_NODE) {
-            try selector.selectControl(selection, instance);
-            if (since) |s| if (skip.now) |n| if (@import("engine.zig").styleUnchangedSince(instance, s, n)) continue;
-            for ([_][]const u8{ "before", "after" }) |pseudo| {
-                // No rule makes it: no box, no text (engine.pseudoMayGenerate).
-                if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
-                ResourceSelection.noteRead(selection);
-                const held = (try @import("engine.zig").computedStyle(instance, pseudo)) orelse continue;
-                defer held.release();
-                const style = held.style;
-                if (style.display().box == .none or style.display().box == .contents) continue;
-                const content = style.get(.content);
-                if (content != .content) continue;
-                // Reads the originating element and its ancestors: the
-                // pseudo-element's style stays held across them.
-                if (!try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) continue;
-                const visual_end = content.content.alternate orelse content.content.items.len;
-                for (content.content.items[0..visual_end]) |item| {
-                    if (item.kind == .text) try selector.selectText(style, item.text);
-                }
-            }
+    selector.auditing = which.auditing;
+    if (members <= prior) if (which.touched) |touched| {
+        for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
+        // What an animation puts on its target is another at each frame.
+        var targets = @import("../animations/effect_stack.zig").targetsIn(document.ctx) orelse return;
+        while (targets.next()) |target| {
+            const node = @import("../instance_bridge.zig").getNodeBase(target) orelse continue;
+            if (node.is_connected and node.documentInstance() == document) try selector.selectTouched(selection, node, false);
         }
-    }
+        return;
+    };
+    var walk: ShadowIncludingWalk = .init(@import("../instance_bridge.zig").getNodeBase(document) orelse return);
+    while (walk.next()) |node| try selector.selectNode(selection, node);
 }
 
 /// Q63: value writes change rendered glyphs without a DOM mutation. The
@@ -2345,6 +2383,7 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
     // connectedness query; keep that lookup on the active-font path only.
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return;
     if (!node.is_connected) return;
+    resources.touch(element, false);
     resources.invalidate();
 }
 
@@ -2754,6 +2793,7 @@ pub const Set = struct {
         resources.font_set = self.owner;
         resources.font_set_generation = self.generation;
         resources.font_interested = self.members.items.len != 0;
+        resources.touchAll();
         resources.pending = true;
         @import("../window_documents.zig").requestRendering(document);
     }

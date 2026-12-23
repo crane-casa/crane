@@ -47,6 +47,13 @@ const dropped = [_]Dropped{
     // looked at from the bottom.
     .{ .make = "const p = doc.createElement('p'); for (let k = 0; k < 5; k++) p.appendChild(doc.createElement('b')).nodeType;", .nodes = 6 },
     .{ .make = "const n = row.cloneNode(true); let at = n.firstChild.firstChild; while (at) at = at.parentNode;", .nodes = 4 },
+    // Lists of its children were read, which went before it: its own, one of a node in it, and a lone element's.
+    .{ .make = "row.cloneNode(true).childNodes.length;", .nodes = 4 },
+    .{ .make = "const n = row.cloneNode(true); n.children.length; n.firstChild.childNodes.length;", .nodes = 4 },
+    .{ .make = "doc.createElement('p').childNodes.length;", .nodes = 1 },
+    // A link whose url was asked for, and one that is changed after.
+    .{ .make = "const a = doc.createElement('a'); a.href = '/x/' + i; a.pathname + a.search;", .nodes = 1 },
+    .{ .make = "const a = doc.createElement('a'); a.href = '/x?' + i; a.search; a.search = '?y'; a.host;", .nodes = 1 },
     // More nodes than go in one go.
     .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1024); }", .nodes = 1025, .of = 10 },
     .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1025); }", .nodes = 1026, .trees = 0, .of = 10 },

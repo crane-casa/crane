@@ -49,7 +49,7 @@ fn constant(comptime name: []const u8) comptime_int {
         const at = std.mem.indexOf(u8, source, key) orelse @compileError("v8_layout.h has no constant " ++ name);
         const rest = source[at + key.len ..];
         const end = std.mem.indexOfScalar(u8, rest, ',') orelse @compileError("v8_layout.h: no value for " ++ name);
-        return std.fmt.parseInt(u64, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
+        return std.fmt.parseInt(i128, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
     }
 }
 
@@ -260,6 +260,16 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (construct) frameOf(info)[receiver_index] else null;
         }
 
+        /// Whether NewTarget of the construct call `info` (`constructed`) is the object that `handle` holds: `FunctionCallbackInfo::
+        /// NewTarget`, which is in the slot before the first of the frame's others. False for an empty handle.
+        pub inline fn newTargetIs(info: *const FunctionCallbackInfo, handle: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(handle), 0);
+            const target = load(Tagged, @intFromPtr(info), @bitCast(@as(isize, placed("new_target_index") * @sizeOf(Tagged))));
+            const same = location != 0 and target == load(Tagged, location, 0);
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugNewTargetIs(info, handle) == same, @src());
+            return same;
+        }
+
         /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects
         /// whose map is one, until a full collection moves it.
         pub inline fn mapOf(object: Tagged) u32 {
@@ -379,6 +389,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             const a_slot = load(usize, @intFromPtr(a), 0);
             const b_slot = load(usize, @intFromPtr(b), 0);
             return a_slot != 0 and b_slot != 0 and load(Tagged, a_slot, 0) == load(Tagged, b_slot, 0);
+        }
+
+        /// Whether the handle `value`, which is not empty, holds undefined (`Value::IsUndefined`), by its root.
+        pub inline fn isUndefined(isolate: *Isolate, value: *const ffi.Value) bool {
+            const answer = load(Tagged, load(usize, @intFromPtr(value), 0), 0) == root(isolate, "undefined");
+            if (comptime compared) agree(ffi.v8_Value_IsUndefined(@constCast(value)) == answer, @src());
+            return answer;
         }
 
         /// Whether the heap object `value` is a String (`Internals::GetInstanceType` below `kFirstNonstringType`).
@@ -549,8 +566,9 @@ pub fn Reads(comptime moved: ?Moved) type {
             return wrappedOf(isolate, frameOf(info)[receiver_index]);
         }
 
-        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and whether that node keeps it.
-        pub const Held = struct { slot: *NodeSlot, kept: bool };
+        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and the number of its kind, 0 for one
+        /// that the node does not keep.
+        pub const Held = struct { slot: *NodeSlot, kind: u8 };
 
         /// What `this` is, when it is a held object; null for any other receiver.
         pub inline fn receiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
@@ -559,7 +577,8 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// What the heap object `object` is, when it is a held object: an API object whose template has an interceptor and
         /// one internal field - or two, of a kept one - which no anchor wraps, and whose first field holds a node's own
-        /// wrapper (`Object::GetInternalField`). Null for any other object.
+        /// wrapper (`Object::GetInternalField`). Null for any other object. A kept one's second field is a Smi, whose low bits
+        /// are the number of its kind (v8_wrapper.cpp setKeptField).
         ///
         /// Each test makes the next read lawful. The type: only an API object keeps a CppHeap pointer where one is read. No
         /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
@@ -574,12 +593,15 @@ pub fn Reads(comptime moved: ?Moved) type {
                 if (!kept and words != comptime wordsWithFields(1)) break :held null;
                 const field = taggedField(object, placed("internal_fields_offset"));
                 if (!isHeapObject(field)) break :held null;
-                break :held .{ .slot = nodeSlotOf(isolate, field) orelse break :held null, .kept = kept };
+                const slot = nodeSlotOf(isolate, field) orelse break :held null;
+                if (!kept) break :held .{ .slot = slot, .kind = 0 };
+                const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
+                break :held .{ .slot = slot, .kind = @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift)) };
             };
             if (comptime compared) {
-                var kept = false;
-                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kept) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
-                agree(kept == (held != null and held.?.kept), @src());
+                var kind: u32 = 0;
+                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kind) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
+                agree(kind == if (held) |is| is.kind else 0, @src());
             }
             return held;
         }
@@ -728,6 +750,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             const slot = nodeSlotOfEntry(ownEntry(isolate, holder));
             if (comptime compared) agree(ffi.v8_Debug_NodeSlot(isolate, holder) == @as(?*anyopaque, slot), @src());
             return slot;
+        }
+
+        /// The wrapper slot of the node that the holder is a kept object of (held_objects.zig), for an interceptor of such
+        /// objects' own template.
+        pub inline fn holderKeptSlot(isolate: *Isolate, info: *const PropertyCallbackInfo) ?*NodeSlot {
+            const held = heldOf(isolate, holderOf(info)) orelse return null;
+            return if (held.kind != 0) held.slot else null;
         }
 
         /// The String a named interceptor is asked about: `property` is its `Local<Name>`, whose one word is the address of the

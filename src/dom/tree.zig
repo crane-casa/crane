@@ -1,4 +1,4 @@
-//! DOM Tree Algorithms (WHATWG DOM Standard §4.2.1 - Trees)
+//! DOM Tree Algorithms (WHATWG DOM Standard §1.1 - Trees)
 //!
 //! Spec: https://dom.spec.whatwg.org/#trees
 //!

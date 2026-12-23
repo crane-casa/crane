@@ -35,11 +35,54 @@ pub const SelectorCheck = *const fn (allocator: std.mem.Allocator, text: []const
 /// or escape processing is done on `property`, and !important is not part
 /// of any property's grammar.
 pub fn supportsDeclaration(allocator: std.mem.Allocator, property: []const u8, value: []const u8) bool {
-    return declarationSupported(allocator, property, value, false) catch false;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    return declarationSupported(arena.allocator(), property, value, false) catch false;
 }
 
+/// `supportsDeclaration` with no memory but `room`: most declarations need a few hundred bytes, which the caller has in its frame (GitHub
+/// #971). Null for one that needs more.
+pub fn supportsDeclarationIn(room: []align(16) u8, property: []const u8, value: []const u8) ?bool {
+    var given: Room = .{ .fixed = .init(room) };
+    const supported = declarationSupported(given.allocator(), property, value, false) catch return null;
+    // What a parser made of a refusal on its way is not the declaration's answer.
+    return if (given.short) null else supported;
+}
+
+/// A buffer that remembers whether it was too small.
+const Room = struct {
+    fixed: std.heap.FixedBufferAllocator,
+    short: bool = false,
+
+    fn allocator(self: *Room) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        const self: *Room = @ptrCast(@alignCast(context));
+        const got = self.fixed.allocator().rawAlloc(len, alignment, return_address);
+        if (got == null) self.short = true;
+        return got;
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, return_address: usize) bool {
+        const self: *Room = @ptrCast(@alignCast(context));
+        return self.fixed.allocator().rawResize(memory, alignment, new_len, return_address);
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, return_address: usize) ?[*]u8 {
+        const self: *Room = @ptrCast(@alignCast(context));
+        return self.fixed.allocator().rawRemap(memory, alignment, new_len, return_address);
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
+        const self: *Room = @ptrCast(@alignCast(context));
+        self.fixed.allocator().rawFree(memory, alignment, return_address);
+    }
+};
+
 /// supportsDeclaration, with the quirks mode of the consuming declaration's
-/// sheet, reporting allocation failure.
+/// sheet, reporting allocation failure. `allocator` is an arena's.
 fn declarationSupported(allocator: std.mem.Allocator, property: []const u8, value: []const u8, quirks: bool) std.mem.Allocator.Error!bool {
     // CSS Variables 1 §2.1: any <declaration-value>, whose var() references
     // (and the other arbitrary substitution functions) are valid by their
@@ -51,10 +94,8 @@ fn declarationSupported(allocator: std.mem.Allocator, property: []const u8, valu
     const name = std.ascii.lowerString(&name_buf, property);
     // A property of the style system's table (css.properties): its grammar.
     if (properties.lookup(name)) |known| {
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        defer arena.deinit();
         var assignments: std.ArrayList(properties.Assignment) = .empty;
-        const ok = try properties.parseDeclaration(.{ .allocator = arena.allocator(), .quirks = quirks }, known, value, &assignments);
+        const ok = try properties.parseDeclaration(.{ .allocator = allocator, .quirks = quirks }, known, value, &assignments);
         for (assignments.items) |a| a.value.release();
         return ok;
     }
@@ -220,7 +261,9 @@ const Evaluator = struct {
         // "A trailing !important is allowed inside @supports, though it
         // won't change the validity of the declaration."
         value = stripImportant(value);
-        return declarationSupported(self.allocator, name.value, value, self.quirks) catch {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        return declarationSupported(arena.allocator(), name.value, value, self.quirks) catch {
             if (self.oom) |flag| flag.* = true;
             return false;
         };
@@ -459,4 +502,27 @@ test "a property of the style system's table is supported with its grammar" {
     try testing.expect(supportsDeclaration(testing.allocator, "margin", "1px 2px"));
     try testing.expect(!supportsDeclaration(testing.allocator, "display", "block !important"));
     try testing.expect(supportsCondition(testing.allocator, "(display: block)", null, null));
+}
+
+test "a declaration that is parsed in a buffer is supported as it is with all the memory there is, or the buffer was too small" {
+    const declarations = [_][2][]const u8{
+        .{ "display", "grid" },                                            .{ "display", "blocky" },                             .{ "DISPLAY", "Inline flow-root" },
+        .{ "color", "rgb(1 2 3 / 50%)" },                                  .{ "color", "nothing" },                              .{ "margin", "1px 2px calc(1px + 2em)" },
+        .{ "background", "url(a) no-repeat, linear-gradient(red, blue)" }, .{ "transform", "translate(1px, 2px) rotate(3deg)" }, .{ "font", "italic 12px/1.5 a, \"b c\", serif" },
+        .{ "--x", "anything { at: all }" },                                .{ "--x", ")" },                                      .{ "width", "var(--x)" },
+        .{ "grid-template-areas", "\"a b\" \"c d\"" },                     .{ "unknown", "1px" },                                .{ "", "" },
+        .{ "display", "" },                                                .{ "transition", "opacity 1s ease-in 2s, all 0s" },   .{ "content", "\"\\1F600\"" },
+    };
+    var room: [8192]u8 align(16) = undefined;
+    for (declarations) |declaration| {
+        const whole = supportsDeclaration(testing.allocator, declaration[0], declaration[1]);
+        var answered = false;
+        for ([_]usize{ 0, 1, 16, 64, 100, 200, 300, 500, 1024, 2048, 8192 }) |size| {
+            const given = supportsDeclarationIn(room[0..size], declaration[0], declaration[1]) orelse continue;
+            errdefer std.debug.print("{s}: {s} in {d} bytes\n", .{ declaration[0], declaration[1], size });
+            try testing.expectEqual(whole, given);
+            answered = true;
+        }
+        try testing.expect(answered);
+    }
 }

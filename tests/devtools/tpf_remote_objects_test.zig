@@ -88,7 +88,15 @@ test "DOM objects' remote objects carry Chrome's subtype and description: node, 
     try expectRemote(try evaluate(rec, session, "document.body", 0), "node", "body#b.x.y");
     try expectRemote(try evaluate(rec, session, "document.createTextNode('t')", 0), "node", "#text");
     try testing.expectEqualStrings("array", cdp.stringAt(try evaluate(rec, session, "document.querySelectorAll('body')", 0), "subtype") orelse "(none)");
-    try testing.expectEqualStrings("array", cdp.stringAt(try evaluate(rec, session, "document.body.classList", 0), "subtype") orelse "(none)");
+    // An element's class list and a link's relList have no instance (GitHub #945), a frame's sandbox has one: all are lists.
+    for ([_][]const u8{ "document.body.classList", "document.createElement('link').relList", "document.createElement('iframe').sandbox" }) |source| {
+        errdefer std.debug.print("{s}\n", .{source});
+        try testing.expectEqualStrings("array", cdp.stringAt(try evaluate(rec, session, source, 0), "subtype") orelse "(none)");
+    }
+    for ([_][]const u8{ "document.body.dataset", "document.body.attributes", "document.body.style", "getComputedStyle(document.body)", "Object.create(DOMTokenList.prototype)" }) |source| {
+        errdefer std.debug.print("{s}\n", .{source});
+        try testing.expectEqual(@as(?[]const u8, null), cdp.stringAt(try evaluate(rec, session, source, 0), "subtype"));
+    }
     try testing.expectEqualStrings("error", cdp.stringAt(try evaluate(rec, session, "new DOMException('m')", 0), "subtype") orelse "(none)");
     try testing.expectEqual(@as(?[]const u8, null), cdp.stringAt(try evaluate(rec, session, "({a: 1})", 0), "subtype"));
 }

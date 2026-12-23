@@ -55,6 +55,7 @@ const interfaces = @import("interfaces");
 
 const ffi = @import("ffi.zig");
 const conversions = @import("conversions.zig");
+const held_objects = @import("held_objects.zig");
 const value_operations = @import("value_operations.zig");
 
 const log = std.log.scoped(.serializable_objects);
@@ -188,8 +189,13 @@ fn write(data: ?*anyopaque, object: *ffi.Value, serializer: *ffi.ValueSerializer
     defer ffi.v8_Context_Dispose(context);
 
     const instance = conversions.platformObjectOf(object) orelse {
-        // Step 20 for an API object that is no platform object of ours.
-        throwDataCloneError("An object could not be cloned.", .{});
+        // Step 20 for a platform object with no instance (held_objects.zig),
+        // none of whose interfaces is [Serializable], and for an API object
+        // that is no platform object of ours.
+        if (held_objects.interfaceOf(isolate, @ptrCast(object))) |name|
+            throwDataCloneError("{s} object could not be cloned.", .{name})
+        else
+            throwDataCloneError("An object could not be cloned.", .{});
         return false;
     };
     // Step 2: StructuredSerializeWithTransfer step 2.4 put each of the

@@ -280,8 +280,8 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 }
 
 /// A generic children changed step: the style resources that the document uses are looked for again where a child came or went
-/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and the
-/// style invalidation, which finds that one, says so itself (invalidation.characterDataChanged).
+/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and may
+/// need another face: the style invalidation, which hears of it, says so itself (invalidation.textChanged).
 fn resourcesFollowChildren(parent: *dom.NodeBase, change: dom.mutation.ChildrenChange) bool {
     return change != .replaced_data and dom.style.engine.resource_loading.childrenChanged(parent, change);
 }
@@ -1668,26 +1668,32 @@ inline fn attributeChanges(
     const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
-    // Used style resources are reconsidered at the next rendering turn, in a
-    // document that has any or by a name that can bring one. Names are
-    // filtered before values; no style resolution occurs here.
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, name, if (change.old == no_value) null else change.old);
+    // Used style resources are reconsidered at the next rendering turn, by a
+    // name that can bring one. Names are filtered before values; no style
+    // resolution occurs here.
     if (hearers == .whoever and own.background) {
         audit.ran(.background, null);
         dom.style.engine.resource_loading.backgroundChanged(instance);
     }
     if (own.resource) audit.ran(.resource, null);
     // The value is read for a name that can bring one alone.
-    if (node.is_connected and (own.resource or if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
-        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else _ = dom.style.invalidation.usedResourcesStale(d);
-    };
+    if (node.is_connected and own.resource) if (document) |d| dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true);
     // The style invalidation (dom.style invalidation.zig): a class, id,
     // style, data-* or aria-* change invalidates the styles it reaches and
     // leaves the rest cached; any other keeps the tree version's move, which
     // makes every style of the document stale. A document whose styles were
     // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    if (styled and !as_it_was) dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change);
+    //
+    // And by any name whose change may have given an element another style, in
+    // a document whose styles use some: not by one that no style reads. (A
+    // page with a web font or a CSS image went over all of its elements in
+    // the next frame after each change of a data-* attribute: GitHub #59.)
+    const restyled = !as_it_was and (!styled or dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change));
+    if (restyled and !own.resource and node.is_connected and (if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
+        dom.style.engine.resource_loading.otherAttributeChanged(node, d, id);
+    };
 
     if (hearers == .nobody) {
         // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the slots of a
@@ -2349,7 +2355,7 @@ fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) do
     audit.ran(.resource, null);
     audit.ran(.style, null);
     if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
-    dom.refcount.attributeChanged(instance, document, name, if (old == no_value) null else old);
+    dom.refcount.attributeChanged(instance, document, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
     dom.style.engine.inlineStyleChanged(write, plain, old);
     if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
     // A value CSP blocked: its block is CSSOM's from here.
@@ -3138,16 +3144,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 }
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
-/// while it lives. A new one is call_getElementsByTagName's to make.
+/// while it lives, or a new one. A page asks it of each row that it makes or comes to, as jQuery's `$(row).find('td')`.
 pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
-    return kept;
+    return dom.live_collections.collectionBy(element, .qualified_name, qualifiedName) orelse error.AskGeneric;
 }
 
-/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+/// `getElementsByClassName`, likewise. No class at all is the generic callback's: its collection is empty for good.
 pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
-    return kept;
+    if (!dom.live_collections.namesClass(classNames)) return error.AskGeneric;
+    return dom.live_collections.collectionBy(element, .class_names, classNames) orelse error.AskGeneric;
 }
 
 /// Operation: closest

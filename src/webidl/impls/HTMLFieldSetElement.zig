@@ -18,12 +18,15 @@ pub const ImplError = error{
 };
 
 /// The fieldset's custom validity and its elements collection: a block of
-/// the Browser's arena, registered (dom.orphan_states), made with the
-/// element. A fieldset removed from its tree while script held no wrapper of
+/// the Browser's arena, registered (dom.orphan_states), made when either is
+/// first asked for. A fieldset removed from its tree while script held no wrapper of
 /// it - `innerHTML = ''` over a parsed form - is an orphan nothing deinits,
 /// and a block of its own leaked once per orphaned fieldset (lane
 /// orphanleak, crane/cl-orphan-form-controls.html).
 pub const InternalState = struct {
+    /// (dom.plain_teardown.)
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing_until_made;
+
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -42,8 +45,16 @@ pub const InternalState = struct {
 
 const States = @import("dom").orphan_states.Swept(.html_field_set_element, InternalState);
 
+fn ownState(instance: *runtime.Instance) !*InternalState {
+    const state = instance.getState(State);
+    if (state.own._internal) |internal| return internal;
+    const internal = try States.create(instance, .{ .allocator = instance.ctx.allocator });
+    state.own._internal = internal;
+    return internal;
+}
+
 fn validationState(instance: *runtime.Instance) !*forms.Validation {
-    return &(instance.getState(State).own._internal orelse return error.InvalidStateError).validation;
+    return &(try ownState(instance)).validation;
 }
 
 fn isValidationControl(instance: *runtime.Instance) bool {
@@ -62,22 +73,8 @@ pub fn installHooks() void {
     States.installSweep();
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-    instance.getState(State).own._internal = try States.create(instance, .{ .allocator = ctx.allocator });
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
+/// HTMLFieldSetElement's own teardown: the generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
         if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
@@ -86,7 +83,6 @@ pub fn deinit(instance: *runtime.Instance) void {
         state.own._internal = null;
         States.destroy(instance);
     }
-    interfaces.HTMLElement.deinit(instance);
 }
 
 /// Constructor implementation
@@ -109,7 +105,7 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
 
 /// Getter for elements
 pub fn get_elements(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
+    const internal = try ownState(instance);
     if (try internal.elements.get(instance, "elements")) |collection| return collection;
     const collection = try interfaces.HTMLCollection.init(instance.ctx.allocator, instance.ctx);
     errdefer runtime.Instance.deinit(collection);

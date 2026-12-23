@@ -451,9 +451,25 @@ fn runSteps(document: *runtime.Instance) void {
         // 3. Gather active resize observations at depth depth for doc.
         gather(document, allocator, depth);
     }
+    // What a change has to be news to (html.layout_reads.boxesMoved).
+    noteAsked(document, allocator);
     // 16.3. If doc has skipped resize observations, then deliver resize loop
-    // error given doc.
-    if (hasSkipped(document, allocator)) deliverLoopError(document);
+    // error given doc. They wait for the next rendering opportunity, asked for
+    // here, as nothing else need change for them: Blink's LocalFrameView::
+    // NotifyResizeObservers ("Ensure notifications will get delivered in next
+    // cycle"), Gecko's ScheduleResizeObserversNotification after the same
+    // error and WebKit's Document::updateResizeObservations do.
+    if (hasSkipped(document, allocator)) {
+        deliverLoopError(document);
+        dom.update_the_rendering.requestFrame(document);
+    }
+}
+
+/// Every observer of `document` was asked about its targets' boxes as they stand.
+fn noteAsked(document: *runtime.Instance, allocator: std.mem.Allocator) void {
+    const observers = observersOf(document, allocator) orelse return;
+    defer allocator.free(observers);
+    for (observers) |held| if (held.live()) |internal| @import("html").layout_reads.askedOf(internal.observations.items());
 }
 
 /// 3.4.1 Gather active resize observations at depth.

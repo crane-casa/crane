@@ -136,9 +136,9 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
 /// `new CustomEvent(type)` and `new CustomEvent(type, init)`, answered from the
 /// call's own words as `new Event(type)` is (Event's `direct_constructor`). A
 /// type longer than the event has room for is `call_constructor`'s.
-pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText, init_dict: ?*const dictionaries.CustomEventInit) error{AskGeneric}!*runtime.Instance {
+pub inline fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText, init_dict: ?*const dictionaries.CustomEventInit) error{AskGeneric}!*runtime.Instance {
     if (event_type.len > @import("dom").event_dispatch.inline_type_capacity) return error.AskGeneric;
-    const instance = CustomEvent.init(realm.allocator, realm) catch return error.AskGeneric;
+    const instance = @call(.always_inline, CustomEvent.init, .{ realm.allocator, realm }) catch return error.AskGeneric;
     event_construction.startPlainly(Event.State, State, realm, instance, event_type, if (init_dict) |given| event_construction.eventInitFrom(given.base) else null);
     if (init_dict) |given| if (given.detail) |detail| setDetail(instance, detail) catch {
         runtime.gc.releaseFailedConstruction(instance);

@@ -26,6 +26,7 @@ pub const InternalState = struct {
     labels: form_associated.LabelsCache = .{},
 
     pub const embedded_in_state = true;
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing_until_made;
 
     /// What the state owns, with no element, realm or engine call: the
     /// final sweep's (`sweepRemaining`).

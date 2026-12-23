@@ -56,6 +56,9 @@ const protocol_agents = @import("protocol_agents.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const value_operations = @import("value_operations.zig");
 const CallFrame = @import("call_frame.zig").CallFrame;
+const dom = @import("dom");
+const layout = @import("v8_layout.zig");
+const plain_node_wrap = @import("plain_node_wrap.zig");
 
 // ============================================================================
 // Constructors (WebIDL 3.7.1 "interface object" [[Call]]/[[Construct]])
@@ -102,6 +105,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     defer dom_algorithm.leaveToScript(algorithm);
 
     if (self.plain) if (constructPlainly(info, self, algorithm)) return;
+    if (self.html_constructor) if (constructKnownElement(info, self, algorithm)) return;
 
     // Always-on stderr debug for Worker and MutationObserver constructor to trace issues
     if (self.traces_construction) {
@@ -278,7 +282,6 @@ fn throwFailure(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, curr
 /// steps 3.2-3.3), NewTarget is the interface object itself, and the call is the main world's. The arguments, the
 /// constructor's own steps and the link are left. False, with nothing done, for any other call.
 fn constructPlainly(info: *const v8.FunctionCallbackInfo, self: *const Constructor, algorithm: dom_algorithm.Frame) bool {
-    const layout = @import("v8_layout.zig");
     const isolate = layout.isolateOf(info);
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
     const found = storage.constructors.find(self.vtable, layout.constructed(info) orelse return false) orelse return false;
@@ -590,6 +593,55 @@ fn constructHTMLElement(
             };
         },
     }
+}
+
+/// HTML 3.2.3 "HTML element constructors" for the construct call that a custom
+/// element's class makes with super(), when `engine.constructElement` runs the
+/// class (GitHub #951): NewTarget is that class, and the active function object
+/// is the interface object that its maker makes elements of, in the realm it is
+/// constructed in. All else the steps look up, the one who constructs knows
+/// (engine.ElementMaker), and the class's `prototype`, which V8 gave the
+/// receiver (steps 10-11), is an object for good (engine.constructsPlainly).
+/// False, with nothing done, for any other call.
+fn constructKnownElement(info: *const v8.FunctionCallbackInfo, self: *const Constructor, algorithm: dom_algorithm.Frame) bool {
+    const storage = algorithm.storage orelse return false;
+    const known = storage.element_construction orelse return false;
+    // (A call without `new` has no NewTarget: V8's is undefined.)
+    if (known.maker.interface != self.vtable or layout.constructed(info) == null or !layout.newTargetIs(info, known.function)) return false;
+    // Step 1: NewTarget is no interface object, for a script wrote it.
+    if (!layout.runsInContext(info, known.context)) return false;
+    const isolate = layout.isolateOf(info);
+    const table = plain_node_wrap.openedTable(isolate, known.realm, self.vtable) orelse return false;
+    const element = switch (known.maker.make(known.maker) orelse return false) {
+        // 9. A new element: the receiver is its wrapper, and the call's result.
+        .created => |element| made: {
+            const node = dom.node_base.ofState(element.state);
+            if (!plain_node_wrap.takeReceiver(table, isolate, info, node, element)) invariant.fail(@src(), "something waits for the wrapper of an element that was just made");
+            break :made element;
+        },
+        // 14 and 16. The element that is upgraded: the wrapper it has takes the
+        // receiver's prototype, or the receiver is its first.
+        .upgrading => |element| upgraded: {
+            const node = dom.node_base.ofState(element.state);
+            if (!node.wrapper.isEmpty()) {
+                v8.v8_NodeWrapper_ReturnWithReceiversPrototype(info, @ptrCast(&node.wrapper));
+            } else if (!plain_node_wrap.takeReceiver(table, isolate, info, node, element)) {
+                // Something waits for its wrapper: the realm's cache sees to it.
+                const receiver = info.getThis();
+                const taken = bindConstructedElement(self, receiver, element, isolate) catch |err| {
+                    v8.v8_Object_Dispose(receiver);
+                    conv.throwWebIDLErrorFromContext(isolate, known.context, @errorName(err));
+                    return true;
+                };
+                if (!taken) v8.v8_Object_Dispose(receiver);
+            }
+            break :upgraded element;
+        },
+    };
+    known.given = element;
+    known.generation = runtime.SlabAllocator.generationOf(element);
+    protocol_agents.countReadPath(isolate, "known_element_constructions");
+    return true;
 }
 
 /// This interface's interface object in `context`: its FunctionTemplate's
@@ -2557,7 +2609,7 @@ pub fn convertReturnValue(
             if (comptime fresh) releaseFailedFreshResult(result);
             return err;
         };
-        owned.* = v8.v8_Value_IsUndefined(wrapper);
+        owned.* = layout.isUndefined(isolate, wrapper);
         return wrapper;
     }
 
@@ -2647,7 +2699,7 @@ pub fn convertReturnValue(
                     if (comptime fresh) releaseFailedFreshResult(@ptrCast(@alignCast(i)));
                     return err;
                 };
-                owned.* = v8.v8_Value_IsUndefined(wrapper);
+                owned.* = layout.isUndefined(isolate, wrapper);
                 break :blk wrapper;
             },
         };
@@ -2979,7 +3031,7 @@ pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance:
     const wrapper = conv.instanceToV8Checked(isolate, instance) catch return false;
     info.setReturnValue(wrapper);
     // The cache's, but the undefined of an object that cannot be wrapped (`convertReturnValue`).
-    if (v8.v8_Value_IsUndefined(wrapper)) v8.v8_Global_Dispose(wrapper);
+    if (layout.isUndefined(isolate, wrapper)) v8.v8_Global_Dispose(wrapper);
     return true;
 }
 

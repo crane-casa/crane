@@ -454,6 +454,15 @@ pub fn ownWorkReferences(instance: *runtime.Instance) u32 {
     return pending.countFor(instance);
 }
 
+/// `ownWorkReferences` of the tree's node: 0 for nearly every document, and said at once. While it has more references than
+/// these and the ones that end, their end leaves nothing to do (`documentDereffed`), its parser at work or not: a range that a
+/// page's script made and dropped while the page was parsed was ended by itself, and looked its document up four times.
+pub inline fn ownWorkOf(document: *NodeBase) u32 {
+    const instance = instanceOf(document) orelse return 0;
+    const pending = @import("document_state.zig").PendingLifecycleTasks.of(instance) orelse return 0;
+    return if (pending.head == null) 0 else pending.countFor(instance);
+}
+
 /// Whether `document` has what `documentDereffed` looks for: a parser, a pending task, references of its own state. A document
 /// that is loaded has none, and is asked at the end of every reference on it: a Range's two, a list's, a parentless node's.
 pub inline fn mayHaveOwnWork(document: *NodeBase) bool {

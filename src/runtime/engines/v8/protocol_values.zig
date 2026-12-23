@@ -434,6 +434,16 @@ pub fn objectKind(realm: Context, value: JSValue) engine.ObjectKind {
     return .other;
 }
 
+/// The interface of a held object (held_objects.zig), by the template it was
+/// made from.
+pub fn keptInterface(realm: Context, value: JSValue) ?[]const u8 {
+    const handle = support.handleOf(value) orelse return null;
+    const entered = support.enter(realm) catch return null;
+    defer entered.leave();
+    if (!ffi.v8_Value_IsObject(handle)) return null;
+    return held_objects.interfaceOf(entered.isolate, @ptrCast(handle));
+}
+
 /// A Map's entries or a Set's values as a new Array: V8's Map::AsArray /
 /// Set::AsArray, which read the backing table without running script.
 /// OWNED.

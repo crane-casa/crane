@@ -30,6 +30,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const builtin = @import("builtin");
 
 const ffi = @import("ffi.zig");
@@ -1936,6 +1937,84 @@ pub fn constructCallbackFunctionAs(
     // report).
     var no_report: DeferredReport = .{};
     return finishTyped(R, try body.result, entered.context(), callback_realm.realm, .rethrow, &no_report);
+}
+
+/// A construction of a custom element's class that `constructElement` runs, for the constructor callback of the interface the
+/// class extends (binding_plumbing.constructKnownElement): in `constructElement`'s frame, and the innermost one is the agent's
+/// (isolate_templates.IsolateTemplates.element_construction).
+pub const ElementConstruction = struct {
+    maker: *engine.ElementMaker,
+    /// The class, BORROWED.
+    function: *ffi.Value,
+    realm: Context,
+    /// The realm's.
+    context: *ffi.Context,
+    /// The element that the maker gave last, by its generation: script may have let it go since.
+    given: ?*runtime.Instance = null,
+    generation: u64 = 0,
+    outer: ?*ElementConstruction,
+};
+
+/// engine.constructsPlainly, `entered` in `realm`: a script's own function of that realm (`callbackContext` says why nobody can see
+/// its callback context), with a `prototype` for good.
+pub fn constructsPlainly(entered: support.Entered, realm: Context, value: JSValue) bool {
+    const function = support.handleOf(value) orelse return false;
+    if (ffi.v8_Global_IsEmpty(function) or context_manager.scriptFunctionRealm(entered.isolate, function) != realm) return false;
+    return ffi.v8_Value_IsConstructor(function) and ffi.v8_Function_HasFixedPrototype(entered.context(), function);
+}
+
+/// `constructCallbackFunctionAs` for a class whose call of super() `maker` answers, by one entry into V8 (GitHub #951): as
+/// `callKnownFunction` calls a function, below other script, in the class's own realm, with no clean up after it and no backup
+/// incumbent anyone could see. Null, with nothing run, when any of that does not hold.
+///
+/// The general way entered two realms, made a handle for each context, the arguments' vector and the result, converted the
+/// result and handed its handle on to a list that a microtask emptied: 3,000 of the 13,700 instructions of
+/// `document.createElement('x-thing')`, and as many again where the collector went over the handles.
+pub fn constructElement(comptime return_options: engine.ReturnOptions, realm: Context, constructor: *const engine.CallbackFunction, maker: *engine.ElementMaker, keeper: engine.ElementKeeper, allocator: std.mem.Allocator) Error!?engine.ConstructedElement {
+    if (realm.world != engine.main_world) return null;
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const record: *protocol_agents.AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return null));
+    const queue = storage.deferred_teardown orelse return null;
+    if (queue.algorithm_depth <= 1 and outermostCallbackCall(isolate)) return null;
+    if (record.stale_document_caches != 0 or refusalOf(record, realm) != null) return null;
+    if (keeper == .frame and storage.call_roots.frames == 0) return null;
+    const function = support.handleOf(constructor.function.value) orelse return null;
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    // Long Animation Frames 4.1, just before the call, as the general way: nothing that a page's own call of a class opens.
+    protocol_agents.recordTimingInfoForUserCallback(isolate, realm, return_options.identifier, function);
+
+    var construction: ElementConstruction = .{ .maker = maker, .function = function, .realm = realm, .context = context, .outer = storage.element_construction };
+    storage.element_construction = &construction;
+    var call: ffi.KnownConstruct = .{ .isolate = isolate, .function = function, .context = context, .in_callback = @intFromBool(keeper == .binding_call) };
+    const status = ffi.v8_Callback_ConstructKnown(&call);
+    storage.element_construction = construction.outer;
+    switch (status) {
+        0 => {
+            if (construction.given) |element| {
+                const node: *dom.NodeBase = dom.node_base.ofState(element.state);
+                if (runtime.SlabAllocator.generationOf(element) == construction.generation and call.slot == @as(?*anyopaque, @ptrCast(&node.wrapper))) {
+                    if (call.value) |result| {
+                        if (keeper == .frame) try dom_algorithm.keepForCall(isolate, result) else ffi.v8_Global_Dispose(result);
+                    }
+                    return .{ .made = element };
+                }
+            }
+            // Another object: converted where the constructor ran (step 12).
+            const result = call.value orelse ffi.v8_Global_Clone(@ptrCast(call.slot.?)) orelse return error.OperationFailed;
+            ffi.v8_Context_Enter(context);
+            defer ffi.v8_Context_Exit(context);
+            var no_report: DeferredReport = .{};
+            return .{ .returned = try finishTyped(*runtime.Instance, try convertRawAs(*runtime.Instance, return_options, allocator, isolate, context, result), context, realm, .rethrow, &no_report) };
+        },
+        1 => {
+            ffi.v8_FreeErrorInfo(call.site);
+            return .{ .returned = .{ .throw = support.owned(call.value.?) } };
+        },
+        2 => return terminated(),
+        else => return error.OperationFailed,
+    }
 }
 
 /// WebIDL "call a user object's operation" (3.11) with typed arguments
