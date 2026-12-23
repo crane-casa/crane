@@ -212,3 +212,50 @@ test "a lifecycle callback whose arguments are no text is called by one call int
         \\heard.join() === 'threw,gone' && reported.length === 1 && reported[0].endsWith('of a callback') ? 'ok' : heard.join() + ' ' + reported.join()
     );
 }
+
+test "a lifecycle callback with no argument that a script wrote is called by the short call, and any other as before" {
+    if (!bind621_page.counts) return error.SkipZigTest;
+    var fixture = try bind621_page.Fixture.start();
+    defer fixture.stop();
+    // A function of this realm, one of another, a bound one, a proxy, and two built-in ones that say nothing.
+    try fixture.expectOk(
+        \\globalThis.heard = [];
+        \\globalThis.frame = doc.body.appendChild(doc.createElement('iframe')).contentWindow;
+        \\frame.heard = heard;
+        \\const define = (name, connected, disconnected) => customElements.define(name, class extends HTMLElement { get connectedCallback() { return connected; } get disconnectedCallback() { return disconnected; } });
+        \\const own = function () { heard.push(this.localName + arguments.length); }, gone = function () { heard.push('gone' + arguments.length); };
+        \\define('x-own', own, gone);
+        \\define('x-frame', frame.eval("(function () { heard.push(this.localName + arguments.length + (globalThis === window && window !== parent)); })"), gone);
+        \\define('x-bound', own.bind({ localName: 'bound' }), gone);
+        \\define('x-proxy', new Proxy(own, {}), gone);
+        \\define('x-builtin', Array.prototype.at, Array.prototype.indexOf);
+        \\globalThis.run = (name) => { const c = doc.createElement(name); heard.length = 0; for (let i = 0; i < 50; i++) { el.appendChild(c); el.removeChild(c); } return heard.length + ' ' + [...new Set(heard)].join(); };
+        \\'ok'
+    );
+    for ([_]struct { name: []const u8, heard: []const u8, short: i64 }{
+        .{ .name = "x-own", .heard = "100 x-own0,gone0", .short = 100 },
+        .{ .name = "x-frame", .heard = "100 x-frame0true,gone0", .short = 100 },
+        .{ .name = "x-bound", .heard = "100 bound0,gone0", .short = 50 },
+        .{ .name = "x-proxy", .heard = "100 x-proxy0,gone0", .short = 50 },
+        .{ .name = "x-builtin", .heard = "0 ", .short = 0 },
+    }) |case| {
+        const before = try fixture.counter("callback_known_calls");
+        errdefer std.debug.print("{s}\n", .{case.name});
+        const script = try std.fmt.allocPrint(testing.allocator, "(() => {{ const said = run('{s}'); return said === '{s}' ? 'ok' : said; }})()", .{ case.name, case.heard });
+        defer testing.allocator.free(script);
+        try fixture.expectOk(script);
+        try testing.expectEqual(case.short, try fixture.counter("callback_known_calls") - before);
+    }
+    // One that throws is reported, one that takes its element out and drops it is over before the next, and one that puts a
+    // third in runs its reaction inside its own.
+    try fixture.expectOk(
+        \\heard.length = 0; globalThis.reported = []; window.onerror = (message) => { reported.push(message); return true; };
+        \\customElements.define('x-throws', class extends HTMLElement { connectedCallback() { heard.push('threw'); throw new Error('of a callback'); } disconnectedCallback() { heard.push('left'); } });
+        \\customElements.define('x-leaves', class extends HTMLElement { connectedCallback() { heard.push('here'); this.remove(); heard.push(this.isConnected + ''); } disconnectedCallback() { heard.push('left'); } });
+        \\customElements.define('x-nests', class extends HTMLElement { connectedCallback() { heard.push('outer'); this.append(doc.createElement('x-leaves')); heard.push('done'); } });
+        \\const t = doc.createElement('x-throws'); el.append(t); t.remove();
+        \\el.append(doc.createElement('x-leaves'));
+        \\el.append(doc.createElement('x-nests')); el.lastChild.remove();
+        \\heard.join() === 'threw,left,here,left,false,outer,here,left,false,done' && reported.length === 1 && reported[0].endsWith('of a callback') ? 'ok' : heard.join() + ' ' + reported.join()
+    );
+}
