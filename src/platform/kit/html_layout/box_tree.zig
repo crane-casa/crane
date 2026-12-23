@@ -324,6 +324,10 @@ pub const Static = struct {
     origin_box: Index,
     x: f64,
     y: f64,
+    /// The width that its contents were offered where it was placed last
+    /// (block.Placing.room), which its own style and its containing block do
+    /// not say: it has no inset across, and stands where it was met.
+    room: f64 = std.math.nan(f64),
 };
 
 /// A document's boxes. Its lists are the Browser's general allocator's, not

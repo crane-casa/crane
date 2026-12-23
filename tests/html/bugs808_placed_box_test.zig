@@ -61,7 +61,9 @@ test "an absolutely positioned box with a size takes what is left in its automat
         .{ "<img id=t width=40 height=20 style='position:absolute;inset:0'>", "0 0 40 20" },
         .{ "<img id=t width=40 height=20 style='position:absolute;inset:0;margin:auto'>", "180 90 40 20" },
         .{ "<table id=t style='position:absolute;inset:0;margin:auto;border-spacing:0'><tr><td style='padding:0;width:40px;height:20px'></table>", "180 90 40 20" },
-        .{ "<div style='position:fixed;left:0;top:0;width:400px;height:200px;transform:scale(1)'><div id=t style='position:fixed;inset:0;width:100px;height:50px;margin:auto'></div></div>", "150 75 100 50" },
+        // Of the viewport, 1024 by 768.
+        .{ "<div id=t style='position:fixed;inset:0;width:100px;height:50px;margin:auto'></div>", "462 359 100 50" },
+        .{ "<div id=t style='position:absolute;inset:0;width:fit-content;height:fit-content;margin:auto;line-height:0'><i></i><i></i></div>", "170 95 60 10" },
         .{ "<div id=t style='position:absolute;inset:0;width:100px;height:50px;margin:auto;box-sizing:border-box;padding:10px;border:1px solid'></div>", "150 75 100 50" },
         .{ "<div id=t style='position:absolute;inset:0;width:50%;height:50%;margin:auto'></div>", "100 50 200 100" },
         .{ "<div id=t style='position:absolute;inset:0;width:100px;aspect-ratio:2;margin:auto'></div>", "150 75 100 50" },
@@ -93,7 +95,7 @@ test "one with no size fills what its insets leave, and what is in it is laid ou
         .{ "<div id=t style='position:absolute;inset:0;box-sizing:border-box;padding:10px;border:1px solid'></div>", "0 0 400 200" },
         .{ "<div id=t style='position:absolute;inset:0;aspect-ratio:1'></div>", "0 0 400 400" },
         .{ "<div id=t style='position:absolute;left:0;top:0;bottom:0;aspect-ratio:1'></div>", "0 0 200 200" },
-        .{ "<div style='position:fixed;left:0;top:0;width:400px;height:200px;transform:scale(1)'><div style='position:fixed;inset:0'><div id=t style='height:100%'></div></div></div>", "0 0 400 200" },
+        .{ "<div style='position:fixed;inset:0'><div id=t style='height:100%'></div></div>", "0 0 1024 768" },
         .{ "<div id=t style='position:absolute;inset:0;display:flex'></div>", "0 0 400 200" },
         .{ "<fieldset id=t style='position:absolute;inset:0;margin:auto;border:0;padding:0'></fieldset>", "0 0 400 200" },
         .{ "<table id=t style='position:absolute;inset:0;border-spacing:0'><tr><td style='padding:0;width:40px;height:20px'></table>", "0 0 40 20" },
@@ -147,5 +149,31 @@ test "a box that is placed is placed again when what it is in, its insets or its
         \\20 10 260 40, 20 10 260 20
         \\145 10 10 40, 145 10 10 20
         \\20 10 10 40, 20 10 10 20
+    , got);
+}
+
+test "a modal dialog is in the middle of the viewport, and one that is not modal in the middle of the page across (HTML 15.3.5)" {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(script);
+    const got = try page.evaluate(
+        \\(() => {
+        \\  document.body.innerHTML = '<div style="height:100px"></div><dialog id=t style="line-height:0"><i></i></dialog>';
+        \\  const t = document.getElementById('t'), said = [];
+        \\  // Its content, its padding of 1em and its border of 3px; and how far its middle is from the viewport's.
+        \\  const say = () => { const r = t.getBoundingClientRect(); said.push([r.width, r.height, r.x + r.right - innerWidth, r.y + r.bottom - innerHeight, r.y].join(' ')); };
+        \\  t.showModal(); say(); t.close();
+        \\  t.show(); say(); t.close();
+        \\  t.style = 'line-height:0;width:300px;height:100px;box-sizing:border-box'; t.showModal(); say();
+        \\  t.style = 'line-height:0;width:5000px;max-width:none'; say();
+        \\  return said.join('\n');
+        \\})()
+    );
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(
+        \\56 36 0 0 366
+        \\56 36 0 -532 100
+        \\300 100 0 0 334
+        \\5026 36 4002 0 366
     , got);
 }
