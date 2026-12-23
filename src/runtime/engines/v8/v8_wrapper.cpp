@@ -29642,8 +29642,10 @@ public:
             session_ = owner->inspector()->connect(group, this, v8_inspector::StringView(state, state_length),
                                                    v8_inspector::V8Inspector::kFullyTrusted,
                                                    v8_inspector::V8Inspector::kNotWaitingForDebugger);
-            // The state may say that the debugger was enabled.
-            if (state) noteDebugger();
+            // A state that a session saved may say that its debugger was enabled
+            // (V8DebuggerAgentImpl's member of that name, 15.7.112.43
+            // src/inspector/v8-debugger-agent-impl.cc:59); a new session's does not.
+            if (std::string_view(reinterpret_cast<const char*>(state), state_length).find("debuggerEnabled") != std::string_view::npos) noteDebugger();
         }
     }
 
