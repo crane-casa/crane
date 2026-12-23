@@ -259,29 +259,85 @@ pub fn direct_contains(state: *const State, token: *dom.CallText) error{AskGener
 
 /// `call_add`, a direct member.
 pub fn direct_add(state: *State, tokens: *const dom.CallTexts) error{AskGeneric}!void {
-    _ = try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .in, .always);
+    _ = if (tokens.count == 1) try writeToken(state, tokens.first, .in, .always) else try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .in);
 }
 
 /// `call_remove`, a direct member.
 pub fn direct_remove(state: *State, tokens: *const dom.CallTexts) error{AskGeneric}!void {
-    _ = try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .out, .always);
+    _ = if (tokens.count == 1) try writeToken(state, tokens.first, .out, .always) else try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .out);
 }
 
 /// `call_toggle`, a direct member.
 pub fn direct_toggle(state: *State, token: *dom.CallText, force: ?bool) error{AskGeneric}!bool {
     // Steps 3 to 5: with a force, there is something to do where the token is not where it says; without one, always.
-    return writeTokens(state, .{ .first = token }, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
+    return writeToken(state, token, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
 }
 
 /// `call_replace`, a direct member.
 pub fn direct_replace(state: *State, token: *dom.CallText, new_token: *dom.CallText) error{AskGeneric}!bool {
-    return writeTokens(state, .{ .first = token, .second = new_token }, .instead, .on_change);
+    return writeTokens(state, .{ .first = token, .second = new_token }, .instead);
 }
 
 /// The longest class attribute that is written directly.
 const direct_capacity = 512;
 
-/// The texts of a call.
+/// One token, as nearly every call has: whether it is in the set at the end. This function declares the new value's stack buffer
+/// and nothing else, unfilled: ReleaseSafe's 0xAA fill would write 512 bytes for every change of a class (the user's approval,
+/// 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer"). writeTokenWith, which uses it, keeps every
+/// check, and reads the part it has just written, whole.
+fn writeToken(state: *State, token: *dom.CallText, place: enum { in, out, other_way }, steps: enum { always, on_change }) error{AskGeneric}!bool {
+    @setRuntimeSafety(false);
+    var buffer: [direct_capacity]u8 = undefined;
+    return writeTokenWith(&buffer, state, token, if (place == .other_way) null else place == .in, steps == .always);
+}
+
+fn writeTokenWith(buffer: *[direct_capacity]u8, state: *State, token: *dom.CallText, place: ?bool, always: bool) error{AskGeneric}!bool {
+    const element = try elementOf(state);
+    const attributes = dom.element_data.ofElement(element);
+    const scope = attributes.scope;
+    // Steps 1 and 2 throw for a text that is empty or has whitespace in it: for one that is no token.
+    const id = attribute_values.internText(scope, token) catch return error.AskGeneric;
+    defer attribute_values.release(scope, id);
+    if (!id.isOneToken()) return error.AskGeneric;
+    var set: TokenSet = .{};
+    set.readValue(attributes.classId(), scope) catch return error.AskGeneric;
+    const at = std.mem.indexOfScalar(attribute_values.ValueId, set.ids, id);
+    const in = place orelse (at == null);
+    if (!always and in == (at != null)) return in;
+
+    // The update steps. Step 1: "If get an attribute by namespace and local name given null, set's attribute name, and set's
+    // element returns null and set's token set is empty, then return."
+    if (!in and set.ids.len == 0 and attributes.indexOfStatic(class_name) == null) return false;
+    // Step 2, the ordered set serializer: the tokens joined by a space.
+    var len: usize = 0;
+    for (set.ids, 0..) |each, i| {
+        if (!in and i == at) continue;
+        len = join(buffer, len, set.table.?.bytesOf(each)) orelse return error.AskGeneric;
+    }
+    if (in and at == null) len = join(buffer, len, token.bytes()) orelse return error.AskGeneric;
+    try writeValue(element, scope, buffer[0..len]);
+    return in;
+}
+
+/// The element whose class list `state` is of.
+inline fn elementOf(state: *State) error{AskGeneric}!*dom.NodeBase {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (!internal.of_class) return error.AskGeneric;
+    return dom.instance_bridge.getNodeBase(internal.element orelse return error.AskGeneric) orelse error.AskGeneric;
+}
+
+const class_name = dom.attribute_names.comptimeLocalId("class");
+
+/// The update steps' last: the attribute's value is `text`.
+inline fn writeValue(element: *dom.NodeBase, scope: *runtime.BrowserScope, text: []const u8) error{AskGeneric}!void {
+    const value = attribute_values.intern(scope, text) catch return error.AskGeneric;
+    dom.element_attributes.setClassDirectly(element, value) catch {
+        attribute_values.release(scope, value);
+        return error.AskGeneric;
+    };
+}
+
+/// The texts of a call that has several.
 const GivenTexts = struct {
     first: *dom.CallText,
     second: ?*dom.CallText = null,
@@ -289,18 +345,16 @@ const GivenTexts = struct {
     more: ?*const dom.CallTexts = null,
 };
 
-/// What a call does with the tokens it is given: they are in the set at the end, or out of it; the one is where it was not; or
-/// the second is in the first one's place.
-const Way = enum { in, out, other_way, instead };
+/// What a call does with the tokens it is given: they are in the set at the end, or out of it, or the second is in the first
+/// one's place.
+const Way = enum { in, out, instead };
 
-/// What the member answers: whether the token is in the set at the end, and of `.instead` whether it was. This function declares
-/// the new value's stack buffer and nothing else, unfilled: ReleaseSafe's 0xAA fill would write 512 bytes for every change of a
-/// class (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer"). writeTokensWith,
-/// which uses it, keeps every check, and reads the part it has just written, whole.
-fn writeTokens(state: *State, texts: GivenTexts, way: Way, steps: enum { always, on_change }) error{AskGeneric}!bool {
+/// Several tokens: whether they are in the set at the end, and of `.instead` whether the first was. The buffer as in
+/// `writeToken`, by the same approval.
+fn writeTokens(state: *State, texts: GivenTexts, way: Way) error{AskGeneric}!bool {
     @setRuntimeSafety(false);
     var buffer: [direct_capacity]u8 = undefined;
-    return writeTokensWith(&buffer, state, &texts, way, steps == .always);
+    return writeTokensWith(&buffer, state, &texts, way);
 }
 
 /// The tokens of a call, by number, each with one count of its record.
@@ -320,43 +374,33 @@ const GivenTokens = struct {
         if (!id.isOneToken()) return error.AskGeneric;
     }
 
-    noinline fn takeMore(self: *GivenTokens, scope: *runtime.BrowserScope, texts: *const GivenTexts) error{AskGeneric}!void {
+    fn takeAll(self: *GivenTokens, scope: *runtime.BrowserScope, texts: *const GivenTexts) error{AskGeneric}!void {
+        try self.take(scope, texts.first);
         if (texts.second) |second| return self.take(scope, second);
         const more = texts.more.?;
         for (1..more.count) |at| try self.take(scope, more.textAt(at) orelse return error.AskGeneric);
     }
 
-    inline fn release(self: *const GivenTokens, scope: *runtime.BrowserScope) void {
+    fn release(self: *const GivenTokens, scope: *runtime.BrowserScope) void {
         for (self.items()) |id| attribute_values.release(scope, id);
     }
 };
 
-fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const GivenTexts, asked: Way, always: bool) error{AskGeneric}!bool {
-    const internal = state.own._internal orelse return error.AskGeneric;
-    if (!internal.of_class) return error.AskGeneric;
-    const element = dom.instance_bridge.getNodeBase(internal.element orelse return error.AskGeneric) orelse return error.AskGeneric;
+fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const GivenTexts, way: Way) error{AskGeneric}!bool {
+    const element = try elementOf(state);
     const attributes = dom.element_data.ofElement(element);
     const scope = attributes.scope;
     var given: GivenTokens = .{};
     defer given.release(scope);
-    try given.take(scope, texts.first);
-    if (texts.second != null or (texts.more != null and texts.more.?.count > 1)) try given.takeMore(scope, texts);
+    try given.takeAll(scope, texts);
     const tokens = given.items();
     var set: TokenSet = .{};
     set.readValue(attributes.classId(), scope) catch return error.AskGeneric;
-    var way = asked;
-    if (!always) {
-        const there = isAmong(set.ids, tokens[0]);
-        if (way == .other_way) way = if (there) .out else .in;
-        // It is where it should be; and `replace` step 3: "If this's token set does not contain token, then return false."
-        if (there == (way == .in)) return there;
-    }
+    // `replace` step 3: "If this's token set does not contain token, then return false."
+    if (way == .instead and !isAmong(set.ids, tokens[0])) return false;
 
-    // The update steps. Step 1: "If get an attribute by namespace and local name given null, set's attribute name, and set's
-    // element returns null and set's token set is empty, then return."
-    const class = comptime dom.attribute_names.comptimeLocalId("class");
-    if (way == .out and set.ids.len == 0 and attributes.indexOfStatic(class) == null) return false;
-    // Step 2, the ordered set serializer: the tokens joined by a space.
+    // The update steps, as `writeTokenWith` has them.
+    if (way == .out and set.ids.len == 0 and attributes.indexOfStatic(class_name) == null) return false;
     const table = attribute_values.classTable(scope) orelse return error.AskGeneric;
     var len: usize = 0;
     var replaced = false;
@@ -374,11 +418,7 @@ fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const Gi
         if (isAmong(set.ids, token) or isAmong(tokens[0..at], token)) continue;
         len = join(buffer, len, table.bytesOf(token)) orelse return error.AskGeneric;
     };
-    const value = attribute_values.intern(scope, buffer[0..len]) catch return error.AskGeneric;
-    dom.element_attributes.setClassDirectly(element, value) catch {
-        attribute_values.release(scope, value);
-        return error.AskGeneric;
-    };
+    try writeValue(element, scope, buffer[0..len]);
     return way != .out;
 }
 
