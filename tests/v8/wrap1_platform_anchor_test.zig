@@ -257,10 +257,13 @@ test "a non-node platform object's wrapper has no internal field but for an edge
     var wrong: usize = 0;
     for ([_][]const u8{ "doc", "div" } ++ non_node_names, 0..) |name, index| {
         // A node's wrapper has had no field since the wrapper redesign's P4; every other wrapper since the link. An Event's
-        // has one again, for the wrapper of a target that is no node (dom.event_dispatch `target_slot`; GitHub #873).
+        // has one again, for the wrapper of a target that is no node (dom.event_dispatch `target_slot`; GitHub #873), and a URL's and
+        // its query object's have one each for the other's (GitHub #950).
         const is_node = index < 2;
-        const is_event = std.mem.eql(u8, name, "made") or std.mem.eql(u8, name, "event");
-        const expected: c_int = if (is_event) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
+        const has_edge = for ([_][]const u8{ "made", "event", "url", "disguised", "params" }) |tied| {
+            if (std.mem.eql(u8, name, tied)) break true;
+        } else false;
+        const expected: c_int = if (has_edge) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
         var source: [64]u8 = undefined;
         const got = try page.evalOwned(try std.fmt.bufPrint(&source, "o.{s}", .{name}));
         defer got.release();
@@ -361,13 +364,14 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
 
 test "a kept non-node wrapper is a 16-byte object on V8's heap, and an Event's one of 24" {
     // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); an internal field is 8
-    // more, which an Event has for its target (above). Kept in an array made at its full length before the first
+    // more, which an Event has for its target and a URLSearchParams for its URL (above). Kept in an array made at its full length before the first
     // reading, so the difference between the readings is the wrappers alone.
     const page = try Page.open();
     defer page.close();
     const n = 20000;
     const kinds = [_]struct { make: []const u8, bytes: f64 }{
-        .{ .make = "new URLSearchParams('a=b')", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+        .{ .make = "new DOMRect()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+        .{ .make = "new URLSearchParams('a=b')", .bytes = 24 },
         .{ .make = "new Event('x')", .bytes = 24 },
     };
     var wrong: usize = 0;
