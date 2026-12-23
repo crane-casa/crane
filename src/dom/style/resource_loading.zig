@@ -86,6 +86,19 @@ pub fn inlineParseContext(element: *runtime.Instance, allocator: Allocator, quir
     return result;
 }
 
+/// `inlineParseContext` of a text that script gives in a worker, which has no
+/// document: `owner` is the object made of it. Its base is the API base URL of
+/// the settings object, the worker's own URL (HTML 10.2.3), and its addresses
+/// are in UTF-8, as every one of a worker's.
+pub fn workerParseContext(owner: *runtime.Instance, allocator: Allocator, text: []const u8) Allocator.Error!ParseContext {
+    var result: ParseContext = .{ .parse = .{ .allocator = allocator }, .look = .at(text) };
+    if (!lookMayHaveResources(&result.look.?)) return result;
+    const source = try css.style_values.ResourceSource.create(allocator, .{ .base_url = owner.ctx.documentUrl() orelse "" });
+    result.source = source;
+    result.url_context = .{ .instance = owner, .base = source.base_url };
+    return result;
+}
+
 /// HTML rendering §15.3.4 / §15.3.9: precisely these local names have a
 /// background presentational hint. Called once before the existing selector
 /// attribute scan, so all other elements pay only this bounded name lookup.
