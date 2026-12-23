@@ -18,11 +18,11 @@ const first = (expression, at, ops) => ({
   run(n) { let k = 0; for (let i = 0; i < n; i++) if (document.evaluate(expression(i % cards), at(i % cards), null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue) k++; this.sink = k; },
 });
 const articles = document.querySelectorAll('article');
-perf.add('query.xpath-name', every('//em', 1000));
+perf.add('query.xpath-name', every('//em', 1500));
 perf.add('query.xpath-attribute', every('//button[@aria-expanded="false"]', 600));
-perf.add('query.xpath-position', every('//li[2]', 400));
-perf.add('query.xpath-class', every('//article[contains(concat(" ", normalize-space(@class), " "), " pinned ")]', 400));
+perf.add('query.xpath-position', every('//li[2]', 300));
+perf.add('query.xpath-class', every('//article[contains(concat(" ", normalize-space(@class), " "), " pinned ")]', 800));
 perf.add('query.xpath-text', every('//button[contains(., "Go 3")]', 400));
-perf.add('query.xpath-id', first((i) => '//*[@id="f-' + i + '"]', () => document, 600));
-perf.add('query.xpath-cell', first(() => 'header/h3', (i) => articles[i], 10000));
+perf.add('query.xpath-id', first((i) => '//*[@id="f-' + i + '"]', () => document, 300));
+perf.add('query.xpath-cell', first(() => 'header/h3', (i) => articles[i], 20000));
 </script>
