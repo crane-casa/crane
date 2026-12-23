@@ -46,6 +46,7 @@ pub const wrappedValue = reads.wrappedValue;
 pub const heapObjectArgument = reads.heapObjectArgument;
 pub const argumentHandle = reads.argumentHandle;
 pub const sameObject = reads.sameObject;
+pub const isUndefined = reads.isUndefined;
 pub const oneByteArgument = reads.oneByteArgument;
 pub const oneByteText = reads.oneByteText;
 pub const lentWrapped = reads.lentWrapped;
