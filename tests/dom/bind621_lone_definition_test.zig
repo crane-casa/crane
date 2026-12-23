@@ -23,6 +23,8 @@ test "a custom element's definition is the holder's word while it is alone, and 
     const hold: *anyopaque = @ptrCast(&words[4]);
     inline for (comptime std.enums.values(rare_data.Field)) |field| if (comptime field != .custom_element_definition) {
         errdefer std.debug.print("the field is {t}\n", .{field});
+        // What a place that nothing was put into reads as.
+        const nothing: ?rare_data.Value(field) = if (comptime rare_data.Value(field) == u64) 0 else null;
         var holder: Holder = .{};
         // Kept, read, changed and let go of with no memory taken.
         try rare_data.put(context, &holder, .custom_element_definition, first);
@@ -40,7 +42,7 @@ test "a custom element's definition is the holder's word while it is alone, and 
         // The other field's block has it, the hold of a style object's among them, for which a word alone has no second place.
         try rare_data.reserve(context, &holder, field);
         try testing.expect(holder.block() != null and holder.loneDefinition() == null);
-        try testing.expect(rare_data.get(holder, .custom_element_definition).? == first and rare_data.get(holder, field) == null);
+        try testing.expect(rare_data.get(holder, .custom_element_definition).? == first and std.meta.eql(rare_data.get(holder, field), nothing));
         try testing.expectEqual(rare_data.blockBytesFor(2), memory.live);
         try rare_data.put(context, &holder, .custom_element_definition, second);
         try testing.expect(rare_data.get(holder, .custom_element_definition).? == second);
