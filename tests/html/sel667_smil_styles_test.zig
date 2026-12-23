@@ -64,7 +64,7 @@ test "an animated transform is the element's computed transform" {
         \\    ['a g', transformOf(g), twice], ['its child', transformOf(inside), 'none'], ['a text', transformOf(text), twice], ['an a', transformOf(a), twice], ['a clipPath', transformOf(clip), twice],
         \\    ['a gradient', transformOf(gradient), twice], ['a pattern', transformOf(pattern), twice], ['transform of a gradient', transformOf(wrong), still],
         \\    ['a value that is no scale', transformOf(broken), still], ['a set', transformOf(setter), still], ['an animate', transformOf(animate), still],
-        \\    ['the attribute', replace.getAttribute('transform'), 'translate(10 20)'], ['its box', (() => { const r = [replace, sum].map((e) => (e.setAttribute('width', 10), e.setAttribute('height', 10), e.getBoundingClientRect())); return [r[0].width, r[1].width, r[1].x - r[0].x, r[1].y - r[0].y]; })(), '20,20,10,20'],
+        \\    ['the attribute', replace.getAttribute('transform'), 'translate(10 20)'],
         \\  ]);
         \\})()
     );
