@@ -239,8 +239,10 @@ pub const Animation = struct {
     /// A CSS animation's or transition's own state (css_events.zig).
     css: ?*@import("css_events.zig").State = null,
 
-    pub const timeline_slot: engine.TracedSlot = .{ .name = "Animation:timeline" };
-    pub const effect_slot: engine.TracedSlot = .{ .name = "Animation:effect" };
+    /// Nearly every animation has both, and a place for each in its wrapper (engine.TracedSlot.field).
+    pub const traced_fields: u8 = 2;
+    pub const timeline_slot: engine.TracedSlot = .{ .name = "Animation:timeline", .field = 0 };
+    pub const effect_slot: engine.TracedSlot = .{ .name = "Animation:effect", .field = 1 };
 
     /// The owner frees its instance: what the model owns goes. A collected
     /// owner's edges went with its wrapper (`owner_live` false).

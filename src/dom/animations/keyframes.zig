@@ -491,7 +491,23 @@ const Builder = struct {
         }
     }
 
-    const Name = struct { attribute: []u8, property: []u8 };
+    /// One of the names that a keyframe has: the attribute's, which is read from it, and the property's, behind it in one
+    /// block of memory.
+    const Name = struct {
+        attribute: []u8,
+        property: []const u8,
+
+        fn make(allocator: Allocator, attribute: []const u8, property: []const u8) Allocator.Error!Name {
+            const both = try allocator.alloc(u8, attribute.len + property.len);
+            @memcpy(both[0..attribute.len], attribute);
+            @memcpy(both[attribute.len..], property);
+            return .{ .attribute = both[0..attribute.len], .property = both[attribute.len..] };
+        }
+
+        fn free(self: Name, allocator: Allocator) void {
+            allocator.free(self.attribute.ptr[0 .. self.attribute.len + self.property.len]);
+        }
+    };
 
     /// Steps 3-6: the input's enumerable own names that are animatable
     /// properties' IDL names or custom property names, sorted by code point.
@@ -501,16 +517,15 @@ const Builder = struct {
             for (keys) |key| self.allocator.free(key);
             self.allocator.free(keys);
         }
-        var names: std.ArrayListUnmanaged(Name) = .empty;
-        errdefer self.freeNames(names.items);
+        var names: std.ArrayListUnmanaged(Name) = try .initCapacity(self.allocator, keys.len);
+        errdefer {
+            for (names.items) |name| name.free(self.allocator);
+            names.deinit(self.allocator);
+        }
         for (keys) |key| {
             var buffer: [64]u8 = undefined;
             const property = animationPropertyName(key, &buffer) orelse continue;
-            const attribute = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(attribute);
-            const css_name = try self.allocator.dupe(u8, property);
-            errdefer self.allocator.free(css_name);
-            try names.append(self.allocator, .{ .attribute = attribute, .property = css_name });
+            names.appendAssumeCapacity(try .make(self.allocator, key, property));
         }
         sorting.stable(Name, names.items, {}, struct {
             fn lessThan(_: void, a: Name, b: Name) bool {
@@ -521,10 +536,7 @@ const Builder = struct {
     }
 
     fn freeNames(self: *Builder, names: []const Name) void {
-        for (names) |entry| {
-            self.allocator.free(entry.attribute);
-            self.allocator.free(entry.property);
-        }
+        for (names) |name| name.free(self.allocator);
         self.allocator.free(names);
     }
 };
@@ -548,7 +560,10 @@ fn isNullish(realm: runtime.Context, value: JSValue) bool {
 pub fn parsedValue(allocator: Allocator, property: []const u8, value: []const u8) Allocator.Error!?[]u8 {
     var block = css.declarations.DeclarationBlock.init(allocator);
     defer block.deinit();
-    if (!try block.setProperty(.{ .allocator = allocator }, property, value, "")) return null;
+    // Most are read at one look, as a script's write of a style is.
+    const known = css.properties.lookup(property);
+    const plain = known != null and known.? == .longhand and try block.setPlainText(known.?.longhand, value) != null;
+    if (!plain and !try block.setProperty(.{ .allocator = allocator }, property, value, "")) return null;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     try block.getPropertyValue(property, &out);
