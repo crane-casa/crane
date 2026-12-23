@@ -59,6 +59,7 @@ const slot_helpers = @import("slot_helpers.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const form_watch = @import("form_watch.zig");
+const node_rare_data = @import("node_rare_data.zig");
 const node_steps = @import("node_steps.zig");
 const work_counts = @import("work_counts.zig");
 const node_copy = @import("node_copy.zig");
@@ -2372,6 +2373,8 @@ const Read = struct {
     nodes: usize = 0,
     /// A live range started or ended in one of them once (`NodeBase.ChildFacts.range_point`).
     range_point: bool = false,
+    /// One of them is a custom element that is told of the change by a reaction (`toldByReaction`).
+    customs: bool = false,
 };
 
 /// A node that comes to `parent`, and nobody is told: `ask` finds out, and `do` does it.
@@ -2393,6 +2396,8 @@ const Coming = struct {
     /// The steps of its insertion, and the parent's children changed steps.
     own: node_steps.Telling,
     children: node_steps.Telling,
+    /// It is a custom element that is told, or has one under it (`Read.customs`).
+    customs: bool,
 
     /// `parent`'s own questions are asked (`parentTellsNobody`), and `children` is what its children changed steps are.
     /// `leaving`: the child that goes first, `parent`'s or, where it is `node`, any parent's.
@@ -2419,6 +2424,7 @@ const Coming = struct {
         if (self.ranges == .told) return error.AskGeneric;
 
         self.connected = parent.is_connected;
+        self.customs = false;
         self.leaf = isShadowIncludingLeaf(node);
         if (!self.leaf) {
             self.attributes = .none;
@@ -2427,6 +2433,7 @@ const Coming = struct {
             var read: Read = .{};
             self.own = subtreeTelling(.insertion, node, parent, self.connected, around, &read);
             if (self.own == .telling) return error.AskGeneric;
+            self.customs = read.customs;
             if (comptime builtin.mode == .debug) invariant.assert(!isHostIncludingInclusiveAncestor(node, parent), @src());
             return;
         }
@@ -2434,7 +2441,10 @@ const Coming = struct {
         if (node == parent or hostsTemplateContents(node)) return error.AskGeneric;
 
         // Steps 7.7.1 to 7.7.2, then 7.7.3 and 10 to 12.
-        if (self.connected and customElementStepsDueConnected(node)) return error.AskGeneric;
+        if (self.connected and customElementStepsDueConnected(node)) {
+            if (!isCustom(node) or !toldByReaction(node)) return error.AskGeneric;
+            self.customs = true;
+        }
         self.attributes = .of(node);
         if (!leafTellsNobody(node, parent, self.attributes, self.connected, around)) return error.AskGeneric;
         self.own = node_steps.insertionTelling(node, parent, self.connected, self.attributes, around.seen);
@@ -2461,6 +2471,7 @@ const Coming = struct {
             if (self.children == .quiet) runQuietSteps(parent, .inserted, around);
             if (node_steps.auditingNow()) auditInserted(node, parent, self.children, around);
         }
+        if (self.customs) oweReactions(node, .connected);
         if (refcount.treeChecksOn()) refcount.checkAround(parent);
     }
 };
@@ -2477,6 +2488,8 @@ const Going = struct {
     attributes: element_data.Attributes,
     own: node_steps.Telling,
     children: node_steps.Telling,
+    /// As `Coming.customs`.
+    customs: bool,
     /// A node comes to the same parent at once, whose children changed steps then run for both.
     another_comes: bool = false,
 
@@ -2486,6 +2499,7 @@ const Going = struct {
         self.parent = parent;
         self.children = children;
         self.another_comes = false;
+        self.customs = false;
         self.connected = parent.is_connected;
         self.leaf = isShadowIncludingLeaf(node);
         // Two trees are left when node is gone. The parent's is held by its document, or by a holder of parent's own, as its
@@ -2505,13 +2519,17 @@ const Going = struct {
             self.attributes = .none;
             var read: Read = .{};
             self.own = subtreeTelling(.removal, node, parent, self.connected, around, &read);
-            if (self.own == .telling or (dead and self.own != .none)) return error.AskGeneric;
+            if (self.own == .telling or (dead and (self.own != .none or read.customs))) return error.AskGeneric;
+            self.customs = read.customs;
             if (around.seen.live_ranges_seen) self.ranges = .of(around.document.?, parent, node, read.range_point, &self.counted);
             if (self.ranges == .told) return error.AskGeneric;
             return;
         }
         // Step 12, disconnectedCallback, and the form owner of a control that is a custom element.
-        if (isCustom(node)) return error.AskGeneric;
+        if (isCustom(node)) {
+            if (dead or !toldByReaction(node)) return error.AskGeneric;
+            self.customs = self.connected;
+        }
         self.attributes = .of(node);
         if (!leafTellsNobody(node, parent, self.attributes, self.connected, around)) return error.AskGeneric;
         self.own = node_steps.removalTelling(node, parent, self.connected, self.attributes, around.seen);
@@ -2532,6 +2550,7 @@ const Going = struct {
         // Steps 13, 14 and 17.
         if (self.own == .quiet) _ = if (self.leaf) runRemovingStepsFor(node, self.attributes, parent, self.connected, around.seen) else runRemovingStepsOf(node, parent, self.connected, around);
         if (self.children == .quiet and !self.another_comes) runQuietSteps(parent, .removed, around);
+        if (self.customs) oweReactions(node, .disconnected);
         if (node_steps.auditingNow()) auditRemoved(node, parent, self.connected, self.own, self.children, around);
         if (refcount.treeChecksOn()) {
             refcount.checkAround(parent);
@@ -2713,7 +2732,7 @@ noinline fn severalDirectly(given: *const CallNodes, parent: *NodeBase, referenc
     const ranges: RangesOf = if (child != null and around.seen.live_ranges_seen) .of(around.document.?, parent, null, false, null) else .elsewhere;
     if (ranges == .told) return error.AskGeneric;
     if (given.texts != 0) try makeTexts(given, parent, connected, &around, &listed);
-    placeNodes(@ptrCast(nodes), parent, child, connected, ranges, listed.own, children, null, around);
+    placeNodes(@ptrCast(nodes), parent, child, connected, ranges, listed.own, children, null, listed.read.customs, around);
 }
 
 /// The most children that go from their parents in one direct call.
@@ -2770,7 +2789,7 @@ fn severalMovingWith(buffer: *[most_going]Going, given: *const CallNodes, parent
         var again: Listed = .{};
         for (nodes) |node| again.ask(node.?, parent, parent.is_connected, &around) catch invariant.fail(@src(), "a node that could come to its parent cannot, now that others went");
     }
-    placeNodes(@ptrCast(nodes), parent, reference.in(parent), parent.is_connected, .elsewhere, listed.own, children, null, around);
+    placeNodes(@ptrCast(nodes), parent, reference.in(parent), parent.is_connected, .elsewhere, listed.own, children, null, listed.read.customs, around);
 }
 
 /// The children that go in one direct call, in order.
@@ -2877,8 +2896,8 @@ fn rootOf(node: *NodeBase) *NodeBase {
 
 /// "Insert" steps 5, 7 and 9 of `nodes`, none of which has a parent by now, as a direct writer's questions found them:
 /// `ranges` of `parent`, `own` steps of theirs, `children` changed steps of `parent`. `from`: the document each is adopted
-/// from, where it is another.
-fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, connected: bool, ranges: RangesOf, own: node_steps.Telling, children: node_steps.Telling, from: ?*NodeBase, given: Around) void {
+/// from, where it is another. `customs`: `Read.customs`.
+fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, connected: bool, ranges: RangesOf, own: node_steps.Telling, children: node_steps.Telling, from: ?*NodeBase, customs: bool, given: Around) void {
     var around = given;
     if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, nodes.len);
     // Step 7.
@@ -2905,6 +2924,7 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
             runQuietSteps(parent, .inserted, &around);
         } else if (node_steps.auditingNow()) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
     }
+    if (customs) for (nodes) |node| oweReactions(node, .connected);
     if (refcount.treeChecksOn()) refcount.checkAround(parent);
 }
 
@@ -3025,7 +3045,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
         if (foreign) carryDocumentBits(within.document, around.document.?);
         around = .of(parent);
     }
-    placeNodes(nodes, parent, child, connected, ranges, own, children, if (foreign) within.document.? else null, around);
+    placeNodes(nodes, parent, child, connected, ranges, own, children, if (foreign) within.document.? else null, read.customs, around);
     if (refcount.treeChecksOn()) refcount.checkAround(fragment);
 }
 
@@ -3141,7 +3161,8 @@ const Change = enum {
 /// What the steps of `node` and of each node under it come to when it comes to `parent`, or goes from it, asked of every node
 /// in one read that writes nothing: of its shadow-including descendants, the shadow tree of a host after it. `.telling` too
 /// where that takes the count of nodes `read` over `most_direct_nodes`, and for a node that somebody is told of on another
-/// account: a custom element, a shadow root whose registry is its own, a template, a slot that goes from a shadow tree, a named
+/// account: a custom element that has more than a reaction due (`toldByReaction`; `Read.customs` says that there is one that
+/// has none more), a shadow root whose registry is its own, a template, a slot that goes from a shadow tree, a named
 /// property of the document.
 noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
     var answer: node_steps.Telling = .none;
@@ -3162,15 +3183,17 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
                 if (instance.vtable == &interfaces.HTMLTemplateElement.vtable) return .telling;
                 // One in the shadow tree of a host that comes or goes stays in the tree it is in.
                 if (instance.vtable == &interfaces.HTMLSlotElement.vtable and walk.shadows == 0) has_slot = around.seen.shadow_trees_seen;
-                if (change != .removal and connected and customElementStepsDueConnected(each)) return .telling;
+                if (each.element.customElementState() == .custom) {
+                    // Out of a fragment too: the form owner of a control that is one.
+                    if ((connected or change != .insertion) and !toldByReaction(each)) return .telling;
+                    if (connected) read.customs = true;
+                } else if (change != .removal and connected and customElementStepsDueConnected(each)) return .telling;
             },
             TEXT_NODE, COMMENT_NODE => {},
             // A shadow root, just after its host.
             DOCUMENT_FRAGMENT_NODE => if (!each.rc_flags.hosted or (change != .removal and connected and remembersDocument(instance))) return .telling,
             else => return .telling,
         }
-        // Out of a fragment too: the form owner of a control that is a custom element.
-        if (change != .insertion and isCustom(each)) return .telling;
         const attributes: element_data.Attributes = .of(each);
         if (connected and attributes != .none and walk.shadows == 0 and tree_ordered_map.mayNameDocument(if (names) |reader| reader.viewOf(each) else element_data.ofElement(each))) return .telling;
         designated = designated or each.child_facts.designated;
@@ -3211,6 +3234,27 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
 inline fn stepsTelling(comptime change: Change, each: *NodeBase, node: *NodeBase, parent: *NodeBase, connected: bool, attributes: element_data.Attributes, around: *const Around) node_steps.Telling {
     if (change == .removal) return node_steps.descendantRemovalTelling(each, connected, attributes, around.seen);
     return node_steps.insertionTelling(each, if (each == node) parent else each.parent_node, connected, attributes, around.seen);
+}
+
+/// Whether `node`, a custom element, hears of a change of its place by a reaction alone ("insert" step 7.7.1, "remove" step 12
+/// and 18.2), which a direct writer's exit runs (`oweReactions`): it has no registry of its own, which would remember the
+/// document ("insert" step 7.7.2), and is no form control, whose form owner is another then.
+noinline fn toldByReaction(node: *const NodeBase) bool {
+    if (node.element.registry_place == .rare) return false;
+    const definition = node_rare_data.get(node.rare, .custom_element_definition) orelse return false;
+    return !definition.form_associated;
+}
+
+/// The change is made, and the custom elements that `node` is or has under it are told by reactions of `kind`, enqueued in
+/// shadow-including tree order: the exit of the call runs them (custom_elements.oweCallback). HTML [CEReactions] steps 2 and
+/// 3: by then the result of the call is there, and all that it changes.
+noinline fn oweReactions(node: *NodeBase, kind: custom_elements.CallbackType) void {
+    var walk: SteadyWalk = .init(node);
+    while (walk.at) |each| : (walk.go(each)) {
+        if (!isCustom(each)) continue;
+        const definition = node_rare_data.get(each.rare, .custom_element_definition) orelse continue;
+        if (definition.lifecycleCallback(kind) != null) custom_elements.oweCallback(each.instance(), kind, .none);
+    }
 }
 
 /// Whether the custom element registry of `shadow`, a shadow root, is one that remembers the documents it is for: a scoped one
@@ -3518,7 +3562,7 @@ fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Tellin
     var walk: tree_helpers.ShadowIncludingWalk = .init(node);
     while (walk.next()) |each| {
         invariant.assert(each.is_connected == parent.is_connected, @src());
-        invariant.assert(if (each.node_type == DOCUMENT_FRAGMENT_NODE) !each.is_connected or !remembersDocument(each.instance()) else !customElementStepsDue(each), @src());
+        invariant.assert(if (each.node_type == DOCUMENT_FRAGMENT_NODE) !each.is_connected or !remembersDocument(each.instance()) else !customElementStepsDue(each) or (isCustom(each) and toldByReaction(each)), @src());
         invariant.assert(!node_steps.runInsertionFor(each, .of(each), around.seen), @src());
     }
     formSubtreeMovedIn(around.seen.form_owners_seen, node, null, parent);

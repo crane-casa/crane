@@ -54,9 +54,9 @@ const direct = [_]Case{
 };
 
 const generic = [_]Case{
-    // Somebody in the shadow tree is told: a custom element, there or as the host.
-    .{ "const h = elements[i]; told.length = 0; el.append(h); const there = told.join() === 'in' && all(h, true); h.remove(); if (there && told.join() === 'in,out' && all(h, false)) k++;", 0 },
-    .{ "const h = customs[i]; told.length = 0; el.append(h); const there = told.join() === 'in' && all(h, true); h.remove(); if (there && told.join() === 'in,out' && all(h, false)) k++;", 0 },
+    // A custom element in the shadow tree, or as the host, is told by the exit of the call (ins653_direct_customs_test.zig).
+    .{ "const h = elements[i]; told.length = 0; el.append(h); const there = told.join() === 'in' && all(h, true); h.remove(); if (there && told.join() === 'in,out' && all(h, false)) k++;", 2 },
+    .{ "const h = customs[i]; told.length = 0; el.append(h); const there = told.join() === 'in' && all(h, true); h.remove(); if (there && told.join() === 'in,out' && all(h, false)) k++;", 2 },
     // A step is for a node there, which only one of the two is told of or neither.
     .{ "const h = styled[i], b = h.shadowRoot.lastChild; el.append(h); const there = all(h, true) && getComputedStyle(b).color === 'rgb(1, 2, 3)'; h.remove(); if (there && all(h, false)) k++;", 0 },
     .{ "const h = scripted[i]; globalThis.ran = -1; el.append(h); if (ran === i && all(h, true)) k++; h.remove();", 0 },

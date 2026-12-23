@@ -59,6 +59,8 @@ const direct = [_]Case{
     .{ "const p = kept[i], c = a[i], d = b[i]; p.append(c, d); told.length = 0; p.replaceChildren(); if (is('a-falsenone', 'b-falsenone') && !p.firstChild) k++;", 2 },
     .{ "const p = kept[i], c = a[i]; p.append(c); told.length = 0; p.textContent = ''; if (is('a-falsenone') && !p.firstChild) k++;", 2 },
     .{ "const p = kept[i], c = a[i]; p.append(c); told.length = 0; p.textContent = 'text'; if (is('a-falsenone') && p.firstChild.data === 'text') k++; p.textContent = '';", 3 },
+    // Out of a fragment.
+    .{ "const f = doc.createDocumentFragment(), c = a[i]; f.append(c, make('i')); el.append(f); const there = is('a+true5'); c.remove(); el.lastChild.remove(); if (there && is('a-falsenone')) k++;", 4 },
     // In a tree that is in no document nobody is told.
     .{ "const c = a[i], p = make('p'); p.append(c); c.remove(); if (is()) k++;", 2 },
     // One without the callback that is due, and one without any.
@@ -85,8 +87,6 @@ const generic = [_]Case{
     .{ "const c = scoped[i]; el.append(c); const there = is('scoped in'); c.remove(); if (there && is('scoped out')) k++;", 0 },
     // One without a definition is looked up where it comes: this one has none. It goes as any element.
     .{ "const c = later[i]; el.append(c); const there = is(); c.remove(); if (there && is()) k++;", 1 },
-    // Out of a fragment.
-    .{ "const f = doc.createDocumentFragment(), c = a[i]; f.append(c, make('i')); el.append(f); const there = is('a+true5'); c.remove(); el.lastChild.remove(); if (there && is('a-falsenone')) k++;", 3 },
 };
 
 const generic_start =
