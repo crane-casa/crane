@@ -204,6 +204,9 @@ const Active = struct {
     /// Whether an author sheet here styles ::before, ::after or ::marker
     /// (generatedPseudoRules); null until first asked.
     generated_pseudo_rules: ?bool = null,
+    /// Whether another size of the viewport may choose other rules
+    /// (viewportRules).
+    viewport_rules: Asked = .unknown,
     /// Whether a sheet here has a style rule inside @starting-style
     /// (startingStyleRules).
     starting_style_rules: Asked = .unknown,
@@ -308,6 +311,9 @@ pub const StyleEngine = struct {
 
     /// What `rare` holds.
     pub const Rare = struct {
+        /// The viewport's size moved since the active sheets were built, as
+        /// far as an update knows (`viewportMoved`).
+        viewport_moved: bool = false,
         /// Moves at every build of the active sheets that keeps the
         /// generation (a change scoped to some styles, `ensureActive`): with
         /// the generation it keys what holds a rule by address - the
@@ -602,6 +608,15 @@ pub const StyleEngine = struct {
             if (self.inline_source) |source| source.unref();
         }
     };
+
+    /// The size of `document`'s viewport is another than its active sheets were
+    /// built for (the resize steps found it, HTML update the rendering step 8):
+    /// the next style update builds them again (`recalculate`), whose rules a
+    /// media query may choose by it. A read of a style looks at the media
+    /// values itself (`ensureActive`).
+    pub fn viewportMoved(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.viewport_moved = true;
+    }
 
     /// What the style invalidation keeps per document (invalidation.zig).
     pub const InvalidationState = struct {
@@ -1461,6 +1476,7 @@ pub const StyleEngine = struct {
         try self.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document));
         self.observeFullscreen(document);
         const media = hooks.mediaValues(document);
+        if (self.rare) |rare| rare.viewport_moved = false;
         const quirks = isQuirks(document);
         // The previous build, held until the new one is compared with it: a
         // change scoped to some styles keeps the generation (scopedRebuild).
@@ -7510,6 +7526,30 @@ pub fn declaresAnimations(document: *runtime.Instance) bool {
     return engine.declaresAnimations();
 }
 
+/// Whether `document` has something that an update of the rendering alone tells of another size of its viewport: a
+/// MediaQueryList (step 10), or a transition or an animation that a rule for that size may start (16.2.1). (Its Window's
+/// resize listeners are asked for apart: dom.update_the_rendering.)
+pub fn viewportIsRead(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    const rare = engine.rare orelse return false;
+    if (!rare.media_query_lists.isEmpty()) return true;
+    if (!rare.animations.declares) return false;
+    return viewportRules(if (engine.active) |*active| active else return true);
+}
+
+/// Whether another size of the viewport may choose other rules of `active`'s sheets, or other sheets.
+fn viewportRules(active: *Active) bool {
+    if (active.viewport_rules.answer()) |known| return known;
+    const found = reads: {
+        for (active.watched.items) |w| if (w.record.mediaList()) |media| if (media.readsViewport()) break :reads true;
+        for (active.sheets.items) |*s| if (s.contents.readsViewport()) break :reads true;
+        for (active.scopes.items) |*scope| for (scope.sheets.items) |*s| if (s.contents.readsViewport()) break :reads true;
+        break :reads false;
+    };
+    active.viewport_rules = .of(found);
+    return found;
+}
+
 /// Whether CSS text mentions a transition or an animation: one scan, ASCII
 /// case-insensitive. A mention in a URL or a string opens the gate too,
 /// which costs only the update.
@@ -7786,7 +7826,7 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     // update a full walk again for nothing. Only then: every forced read
     // comes here, and the clean ones must stay a few loads
     // (tests/perf's style.geometry-read).
-    if (if (engine.active) |*a| a.sheets_version != engine.sheets_version else true) _ = engine.ensureActive(document) catch {};
+    if (if (engine.active) |*a| a.sheets_version != engine.sheets_version or rare.viewport_moved else true) _ = engine.ensureActive(document) catch {};
     const inputs = engine.updateInputs(document);
     const root = instance_bridge.getNodeBase(document) orelse return;
     if (rare.animations.updated) |updated| if (updated.eql(inputs) and !rare.animations.updated_volatile) {

@@ -575,8 +575,9 @@ pub const DocumentCounts = struct {
     outside: u16 = 0,
     /// With the layout watch: a node may have left the document since its layout asked for the version last.
     left: bool = false,
-    /// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load - was asked about
-    /// one of this document's, or of a document's in it, in the last update of its rendering (html.layout_reads.asked) ...
+    /// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load, a frame's Window -
+    /// was asked about one of this document's, or of a document's in it, in the last update of its rendering
+    /// (html.layout_reads.asked) ...
     boxes_asked: bool = false,
     /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
     boxes_layout: u32 = 0,

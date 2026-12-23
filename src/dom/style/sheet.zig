@@ -877,6 +877,13 @@ pub const Contents = struct {
         return true;
     }
 
+    /// Whether another size of the viewport may choose other rules of the sheet, or of one that it imports.
+    pub fn readsViewport(self: *const Contents) bool {
+        for (self.conditions.items) |*c| if (c.media) |media| if (media.readsViewport()) return true;
+        for (self.imports.items) |*import| if (import.media.readsViewport()) return true;
+        return false;
+    }
+
     /// Whether the condition chain ending at `condition` has an @container
     /// condition: what it holds for depends on the element.
     pub fn conditionReadsContainer(self: *const Contents, condition: ?u32) bool {
