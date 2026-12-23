@@ -89,9 +89,10 @@ fn walkTwice(seed: u32) !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(walk);
-    // Another walk first: what a page keeps for good is made, and this one begins in storage that was anything.
-    try begin(page, seed +% 7, true, "");
-    for (0..2) |_| testing.allocator.free(try roundOf(page));
+    // The same walk first: what a page keeps for good is made, as each document's inert one for the contents of its templates,
+    // and the second begins in storage that was anything.
+    try begin(page, seed, true, "");
+    for (0..rounds_of_two) |_| testing.allocator.free(try roundOf(page));
     try page.run("walk.end();");
     try settle(page);
     const scope = try scopeOf(page);

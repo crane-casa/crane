@@ -172,6 +172,9 @@ const two_documents =
     \\    } catch (e) { if (e.name !== 'HierarchyRequestError') bad.push(at + ' ' + i + ': ' + e); }
     \\  }
     \\};
+    \\globalThis.saw = [];
+    \\// What the page reads of a document, before the other is changed: the focus of one ends the other's.
+    \\globalThis.look = (at) => { saw[at] = read(at); for (const r of roots[at]) r.activeElement?.blur(); };
     \\globalThis.read = (at) => {
     \\  const d = docs[at], view = d.defaultView, out = [d.body.innerHTML, place(at, d.activeElement)];
     \\  for (const n of all[at]) out.push([place(at, n), place(at, n.parentNode), roots[at].indexOf(n.getRootNode()), n.isConnected, n.childNodes.length, place(at, n.nextSibling), place(at, n.assignedSlot)].join());
@@ -182,7 +185,7 @@ const two_documents =
     \\  return out;
     \\};
     \\globalThis.compare = (when) => {
-    \\  const [a, b] = [read(0), read(1)];
+    \\  const [a, b] = saw.splice(0);
     \\  if (a.length !== b.length) bad.push(when + ': ' + a.length + ' lines for ' + b.length);
     \\  a.forEach((x, i) => { if (x !== b[i]) bad.push(when + ' [' + i + ']: ' + x + ' for ' + b[i]); });
     \\  if (heard[0].join(', ') !== heard[1].join(', ')) bad.push(when + ', events: ' + heard[0].join(', ') + '\n  for\n' + heard[1].join(', '));
@@ -196,15 +199,15 @@ test "what a page can read of hosts and their shadow trees after thousands of mi
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(two_documents);
-    try fixture.expectOk("compare('as made')");
+    try fixture.expectOk("look(0); look(1); compare('as made')");
     const before = if (counts) try fixture.counter("direct_writes") else 0;
     for (0..60) |round| {
-        try fixture.expectOk("change(0, 60); 'ok'");
+        try fixture.expectOk("change(0, 60); look(0); 'ok'");
         const made = if (counts) try fixture.counter("direct_writes") else 0;
         {
             const generic_only = dom.node_steps.overrideDirectForTest(false);
             defer generic_only.restore();
-            try fixture.expectOk("change(1, 60); 'ok'");
+            try fixture.expectOk("change(1, 60); look(1); 'ok'");
         }
         if (counts) try testing.expectEqual(made, try fixture.counter("direct_writes"));
         try fixture.expectOk("compare('after a round')");

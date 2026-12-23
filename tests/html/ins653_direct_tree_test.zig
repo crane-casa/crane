@@ -438,6 +438,8 @@ const generic_documents = [_]Generic{
         .what = "an element that waits for its definition",
         .setup = "globalThis.heard = 0;",
         .change = "const n = doc.createElement('x-w' + i); customElements.define('x-w' + i, class extends HTMLElement { constructor() { super(); heard++; } }); el.appendChild(n); if (heard === i + 1) k++; el.replaceChildren(...first);",
+        // It has one when it goes.
+        .direct = 1,
     },
     .{
         .what = "a child of a shadow host whose slots assign() fills, and such a slot",

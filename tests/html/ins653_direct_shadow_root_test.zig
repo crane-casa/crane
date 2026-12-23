@@ -18,25 +18,25 @@ const Direct = struct { []const u8, i64 };
 
 const direct = [_]Direct{
     // A fragment with a slot in it, one node with a slot under it, a slot alone, and nodes with none.
-    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }), f = doc.createDocumentFragment(); f.append(model.cloneNode(true)); r.append(f); if (r.firstChild.lastChild.localName === 'slot' && !f.firstChild) k++;", 2 },
+    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }), f = doc.createDocumentFragment(); f.append(model.cloneNode(true)); r.append(f); if (r.firstChild.lastChild.localName === 'slot' && !f.firstChild) k++;", 3 },
     // What every web component does.
-    .{ "const h = doc.createElement('div'); h.append(doc.createElement('i')); h.attachShadow({ mode: 'open' }).appendChild(card.content.cloneNode(true)); const s = h.shadowRoot.lastChild.lastChild; if (h.firstChild.assignedSlot === s && s.ownerDocument === doc && h.shadowRoot.childNodes.length === 2) k++;", 2 },
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); h.append(doc.createElement('i')); const n = model.cloneNode(true); r.appendChild(n); if (h.firstChild.assignedSlot === n.lastChild && n.lastChild.assignedNodes()[0] === h.firstChild) k++;", 2 },
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'closed' }); r.prepend(doc.createElement('slot')); h.append('text'); if (r.firstChild.assignedNodes()[0] === h.firstChild && h.firstChild.assignedSlot === null) k++;", 2 },
-    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.insertBefore(doc.createTextNode('t'), r.firstChild); if (r.childNodes.length === 2 && r.innerHTML === 't<b></b>') k++;", 2 },
+    .{ "const h = doc.createElement('div'); h.append(doc.createElement('i')); h.attachShadow({ mode: 'open' }).appendChild(card.content.cloneNode(true)); const s = h.shadowRoot.lastChild.lastChild; if (h.firstChild.assignedSlot === s && s.ownerDocument === doc && h.shadowRoot.childNodes.length === 2) k++;", 3 },
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); h.append(doc.createElement('i')); const n = model.cloneNode(true); r.appendChild(n); if (h.firstChild.assignedSlot === n.lastChild && n.lastChild.assignedNodes()[0] === h.firstChild) k++;", 3 },
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'closed' }); r.prepend(doc.createElement('slot')); h.append('text'); if (r.firstChild.assignedNodes()[0] === h.firstChild && h.firstChild.assignedSlot === null) k++;", 3 },
+    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.insertBefore(doc.createTextNode('t'), r.firstChild); if (r.childNodes.length === 2 && r.innerHTML === 't<b></b>') k++;", 3 },
     // In the document, under an element of the shadow tree, and moved from one place in it to another.
     .{ "const n = model.cloneNode(true); shown.append(n); if (n.isConnected && n.getRootNode() === shown && shown.lastChild === n) k++;", 1 },
 };
 
 const generic = [_]Direct{
     // What goes from a shadow root, or takes a slot out of its tree.
-    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }), n = doc.createElement('b'); r.append(n); n.remove(); if (!r.firstChild) k++;", 1 },
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); h.append(doc.createElement('i')); r.append(doc.createElement('p')); r.firstChild.append(model.cloneNode(true)); const s = r.querySelector('slot'), there = h.firstChild.assignedSlot === s; r.firstChild.firstChild.remove(); if (there && h.firstChild.assignedSlot === null && s.assignedNodes().length === 0) k++;", 3 },
-    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.replaceChildren(doc.createElement('i')); if (r.firstChild.localName === 'i' && r.childNodes.length === 1) k++;", 1 },
+    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }), n = doc.createElement('b'); r.append(n); n.remove(); if (!r.firstChild) k++;", 2 },
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); h.append(doc.createElement('i')); r.append(doc.createElement('p')); r.firstChild.append(model.cloneNode(true)); const s = r.querySelector('slot'), there = h.firstChild.assignedSlot === s; r.firstChild.firstChild.remove(); if (there && h.firstChild.assignedSlot === null && s.assignedNodes().length === 0) k++;", 4 },
+    .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.replaceChildren(doc.createElement('i')); if (r.firstChild.localName === 'i' && r.childNodes.length === 1) k++;", 2 },
     // assign() says who has whom.
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open', slotAssignment: 'manual' }); r.append(doc.createElement('slot')); r.append(doc.createElement('b')); if (r.childNodes.length === 2) k++;", 0 },
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open', slotAssignment: 'manual' }); r.append(doc.createElement('slot')); r.append(doc.createElement('b')); if (r.childNodes.length === 2) k++;", 1 },
     // A host in its own shadow root. The paragraph takes it by the direct path.
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); let threw = 0; try { r.append(h); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } const box = doc.createElement('p'); box.append(h); try { r.append(box); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } if (threw === 2 && !r.firstChild) k++;", 1 },
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); let threw = 0; try { r.append(h); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } const box = doc.createElement('p'); box.append(h); try { r.append(box); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } if (threw === 2 && !r.firstChild) k++;", 2 },
     // The contents of a template, which have a host too.
     .{ "const t = doc.createElement('template'), n = t.content.ownerDocument.createElement('b'); t.content.append(n); if (t.content.firstChild === n) k++;", 0 },
 };
@@ -66,6 +66,8 @@ test "a node that comes to a shadow root comes by the direct path, a slot too; o
         \\globalThis.model = doc.createElement('p'); model.innerHTML = 'before <slot></slot>';
         \\globalThis.card = doc.createElement('template'); card.innerHTML = '<h2>Title</h2><p>before <slot></slot></p>';
         \\globalThis.shown = doc.body.appendChild(doc.createElement('section')).attachShadow({ mode: 'open' });
+        \\// attachShadow() is a direct member too, once the shape of its options is known (ins653_direct_attach_test.zig).
+        \\for (let i = 0; i < 3; i++) for (const o of [{ mode: 'open' }, { mode: 'open', slotAssignment: 'manual' }]) doc.createElement('div').attachShadow(o);
         \\'ok'
     );
     const right = try expectWrites(&fixture, &direct);

@@ -118,24 +118,37 @@ test "a component that script dropped goes with the last of its wrappers, unless
     try h.onFreshThread(whatGoesAtOnce);
 }
 
+/// How many nodes `source` asked the heap for; null when a collection of its own accord came while it ran, which ends the period
+/// in the middle: what was not taken by then goes back, and the newest of both parts are too young (runtime.DeadStorage.openFor).
+fn askedBy(page: h.Page, scope: *runtime.BrowserScope, source: []const u8) !?usize {
+    const opened = prepared_elements.opened(scope);
+    const before = scope.slab.stats().total_allocated;
+    try page.run(source);
+    return if (prepared_elements.opened(scope) == opened) scope.slab.stats().total_allocated - before else null;
+}
+
 fn asksForFew() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(page_start);
     const scope = try scopeOf(page);
-    const components = 3000;
-    const source = "(function () { for (let i = 0; i < 3000; i++) { const n = make(); place.append(n); n.remove(); } })();";
-    try page.run(source);
-    try page.run("TestUtils.gc();");
-    for (0..2) |_| {
-        // What a collection of its own accord ended in the middle was a period too: the last one's wait, and the newest before.
-        try rests(scope, components * of_a_component * 4 / 10);
-        const before = scope.slab.stats().total_allocated;
-        try page.run(source);
-        // Of each of the nine interfaces the newest thousand or so wait, or fewer (runtime.DeadStorage.leastAge).
-        try askedAtMost(9 * 1040, scope.slab.stats().total_allocated - before);
+    const components = 1500;
+    const source = "(function () { for (let i = 0; i < 1500; i++) { const n = make(); place.append(n); n.remove(); } })();";
+    var after_a_whole_one = false;
+    var looked: usize = 0;
+    for (0..8) |_| {
+        const asked = try askedBy(page, scope, source);
         try page.run("TestUtils.gc();");
+        if (asked != null) try rests(scope, components * of_a_component * 9 / 10);
+        if (after_a_whole_one) if (asked) |count| {
+            // Of each of the nine interfaces the newest thousand or so wait, or fewer (runtime.DeadStorage.leastAge).
+            try askedAtMost(9 * 1040, count);
+            looked += 1;
+        };
+        after_a_whole_one = asked != null;
     }
+    errdefer std.debug.print("{d} of 8 rounds ran without a collection, after one that did\n", .{looked});
+    try testing.expect(looked >= 2);
 }
 
 fn rests(scope: *runtime.BrowserScope, at_least: usize) !void {
@@ -217,7 +230,7 @@ fn staysWithItsHost() !void {
     defer page.close();
     try page.run(page_start);
     try page.run(
-        \\globalThis.held = []; globalThis.roots = [];
+        \\globalThis.held = [];
         \\(function () {
         \\  for (let i = 0; i < 600; i++) {
         \\    const n = document.createElement(i % 2 ? 'div' : 'section'), s = n.attachShadow({ mode: 'open', clonable: true, delegatesFocus: i % 5 === 0 });
@@ -226,13 +239,16 @@ fn staysWithItsHost() !void {
         \\    if (i % 4 > 1) s.append('text', document.createElement('slot'));
         \\    if (i % 4 === 2) s.replaceChildren();
         \\    if (i % 3 === 0) held.push(n); else if (i % 3 === 1) place.append(n); else { const p = document.createElement('p'); p.append(n); held.push(p); }
-        \\    roots.push(new WeakRef(s));
         \\  }
         \\})();
     );
     try settle(page);
-    // They died, most of them; and what was freed would be another's by now.
-    try page.run("if (roots.filter((r) => !r.deref()).length < 500) throw new Error('only ' + roots.filter((r) => !r.deref()).length + ' wrappers died');");
+    // They died; and what was freed would be another's by now.
+    var died: usize = 0;
+    var at = (try page.node("place")).firstChild();
+    while (at) |host| : (at = host.next_sibling) died += @intFromBool(dom.tree_helpers.shadowRootForHost(host).?.wrapper.isEmpty());
+    errdefer std.debug.print("{d} of the 200 wrappers died\n", .{died});
+    try testing.expect(died >= 150);
     try page.run("(function () { for (let i = 0; i < 2000; i++) document.createElement('span').attachShadow({ mode: 'closed' }); })();");
     try page.run(
         \\(function () {
@@ -261,40 +277,46 @@ fn isANewOne() !void {
     // What dies was anything but a new component: its options, its IDs, its slots, a tree of other nodes.
     try page.run(
         \\globalThis.use = () => {
-        \\  for (let i = 0; i < 3000; i++) {
+        \\  for (let i = 0; i < 1500; i++) {
         \\    const n = make(i % 2 ? 'div' : 'section', { mode: i % 3 ? 'open' : 'closed', delegatesFocus: i % 5 === 0, slotAssignment: i % 7 ? 'named' : 'manual', clonable: i % 2 === 0, serializable: i % 4 === 0 });
         \\    n.className = 'dead'; n.id = 'dead' + i;
         \\    if (n.shadowRoot) { n.shadowRoot.firstChild.id = 'dead'; n.shadowRoot.append(document.createElement('slot'), 'dead'); if (i % 9 === 0) n.shadowRoot.replaceChildren(); }
         \\    if (i % 4 === 0) { place.append(n); n.remove(); }
         \\  }
         \\};
-        \\use();
     );
-    try page.run("TestUtils.gc(); use(); TestUtils.gc();");
-    try rests(scope, 8000);
-    const before = scope.slab.stats().total_allocated;
-    try page.run(
-        \\(function () {
-        \\  const wrong = [], all = [];
-        \\  for (let i = 0; i < 2000; i++) {
-        \\    const n = document.createElement(i % 2 ? 'div' : 'section'), s = n.attachShadow({ mode: 'open' });
-        \\    if (n.attributes.length || n.parentNode || n.isConnected || n.firstChild || n.shadowRoot !== s) wrong.push(i + ' host');
-        \\    if (s.host !== n || s.mode !== 'open' || s.delegatesFocus || s.slotAssignment !== 'named' || s.clonable || s.serializable) wrong.push(i + ' options');
-        \\    if (s.firstChild || s.getElementById('dead') || s.getElementById('top') || s.querySelector('slot') || s.ownerDocument !== document) wrong.push(i + ' tree');
-        \\    if (s.adoptedStyleSheets.length || s.styleSheets.length || s.customElementRegistry !== customElements || s.activeElement) wrong.push(i + ' own');
-        \\    const p = n.appendChild(document.createElement('p'));
-        \\    if (p.assignedSlot !== null) wrong.push(i + ' assigned to a dead slot');
-        \\    s.append(pattern.content.cloneNode(true));
-        \\    if (p.assignedSlot !== s.lastChild.firstChild || s.getElementById('top') !== s.firstChild) wrong.push(i + ' filled');
-        \\    all.push(n);
-        \\  }
-        \\  if (new Set(all.map((n) => n.shadowRoot)).size !== 2000) wrong.push('two of them are one');
-        \\  if (wrong.length) throw new Error(wrong.slice(0, 5).join('; '));
-        \\})();
-    );
-    // It engaged: of each there are eight nodes. A collection may come in the middle, and what then waits go.
-    try askedAtMost(2000 * 8 * 3 / 4, scope.slab.stats().total_allocated - before);
+    // Engaged once in a round that no collection of its own accord came into, and right in every one.
+    for (0..8) |_| {
+        const whole = try askedBy(page, scope, "use();") != null;
+        try page.run("TestUtils.gc();");
+        const asked = try askedBy(page, scope, a_new_one) orelse continue;
+        if (!whole) continue;
+        // Each has eight nodes.
+        try askedAtMost(1200 * 8 / 2, asked);
+        return;
+    }
+    return error.EachRoundHadACollection;
 }
+
+const a_new_one =
+    \\(function () {
+    \\  const wrong = [], all = [];
+    \\  for (let i = 0; i < 1200; i++) {
+    \\    const n = document.createElement(i % 2 ? 'div' : 'section'), s = n.attachShadow({ mode: 'open' });
+    \\    if (n.attributes.length || n.parentNode || n.isConnected || n.firstChild || n.shadowRoot !== s) wrong.push(i + ' host');
+    \\    if (s.host !== n || s.mode !== 'open' || s.delegatesFocus || s.slotAssignment !== 'named' || s.clonable || s.serializable) wrong.push(i + ' options');
+    \\    if (s.firstChild || s.getElementById('dead') || s.getElementById('top') || s.querySelector('slot') || s.ownerDocument !== document) wrong.push(i + ' tree');
+    \\    if (s.adoptedStyleSheets.length || s.styleSheets.length || s.customElementRegistry !== customElements || s.activeElement) wrong.push(i + ' own');
+    \\    const p = n.appendChild(document.createElement('p'));
+    \\    if (p.assignedSlot !== null) wrong.push(i + ' assigned to a dead slot');
+    \\    s.append(pattern.content.cloneNode(true));
+    \\    if (p.assignedSlot !== s.lastChild.firstChild || s.getElementById('top') !== s.firstChild) wrong.push(i + ' filled');
+    \\    all.push(n);
+    \\  }
+    \\  if (new Set(all.map((n) => n.shadowRoot)).size !== 1200) wrong.push('two of them are one');
+    \\  if (wrong.length) throw new Error(wrong.slice(0, 5).join('; '));
+    \\})();
+;
 
 test "a component made where a dead one was is a new one" {
     try h.onFreshThread(isANewOne);

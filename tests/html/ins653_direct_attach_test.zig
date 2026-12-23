@@ -19,9 +19,8 @@ const direct = [_][]const u8{
     "const r = made[i].attachShadow({ mode: 'closed' }); if (r.mode === 'closed' && made[i].shadowRoot === null && r.host === made[i]) k++;",
     "const r = made[i].attachShadow({ mode: 'open', delegatesFocus: true, slotAssignment: 'manual', clonable: true, serializable: true }); if (r.delegatesFocus && r.slotAssignment === 'manual' && r.clonable && r.serializable) k++;",
     "const r = made[i].attachShadow({ mode: 'open', delegatesFocus: false, slotAssignment: 'named', clonable: undefined, extra: {} }); if (!r.delegatesFocus && r.slotAssignment === 'named' && !r.clonable) k++;",
-    // The same object, changed in between, and one with no prototype.
+    // The same object, changed in between.
     "same.mode = i & 1 ? 'open' : 'closed'; if (made[i].attachShadow(same).mode === same.mode) k++;",
-    "if (made[i].attachShadow(bare).delegatesFocus) k++;",
     // In the document, and what a component does next.
     "const h = el.appendChild(made[i]), r = h.attachShadow({ mode: 'open' }); if (r.isConnected && r.appendChild(doc.createElement('b')).isConnected) k++; h.remove();",
     // More arguments are ignored.
@@ -41,6 +40,7 @@ const generic = [_]Generic{
     .{ .what = "a getter", .change = "let read = 0; const r = made[i].attachShadow({ get mode() { read++; return 'open'; } }); if (read === 1 && made[i].shadowRoot === r) k++;" },
     .{ .what = "a value that script converts", .change = "const r = made[i].attachShadow({ mode: { toString: () => 'closed' } }); if (r.mode === 'closed') k++;" },
     .{ .what = "a proxy", .change = "const asked = []; const r = made[i].attachShadow(new Proxy({ mode: 'open' }, { get(t, p) { asked.push(p); return t[p]; } })); if (asked.join() === 'clonable,customElementRegistry,delegatesFocus,mode,serializable,slotAssignment' && r.mode === 'open') k++;" },
+    .{ .what = "an object with no prototype, whose members the engine keeps in a table of its own", .change = "if (made[i].attachShadow(bare).delegatesFocus) k++;" },
     .{ .what = "an object that inherits a member", .change = "const r = made[i].attachShadow(Object.create({ mode: 'closed' })); if (r.mode === 'closed') k++;" },
     .{ .what = "a registry", .change = "const own = new CustomElementRegistry(), r = made[i].attachShadow({ mode: 'open', customElementRegistry: own }); if (r.customElementRegistry === own) k++;" },
     .{ .what = "no registry", .change = "const r = made[i].attachShadow({ mode: 'open', customElementRegistry: null }); if (r.customElementRegistry === null) k++;" },

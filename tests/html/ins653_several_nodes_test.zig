@@ -83,8 +83,8 @@ const direct_beside = [_]Case{
     .{ "const [a, b] = parts(); range.setStart(el, 1); range.setEnd(el, 3); el.prepend(a, b); const grown = range.startOffset === 3 && range.endOffset === 5; mine[1].before(b); a.remove(); b.remove(); if (grown && range.startOffset === 1 && range.endOffset === 3) k++; range.selectNodeContents(away);", 4 },
     .{ "const [a, b] = parts(); shadowed.append(a, b); if (is(shadowed, a, b) && a.getRootNode() === shadow) k++; a.remove(); b.remove();", 3 },
     .{ "const p = doc.createElement('p'); p.innerHTML = '<b></b>text'; shadowed.append(p); p.replaceChildren(); if (!p.firstChild && p.getRootNode() === shadow) k++; p.remove();", 3 },
-    // A shadow host, filled by the direct path too (ins653_direct_hosts_test.zig).
-    .{ "const n = doc.createElement('p'), [a] = parts(); const inside = n.attachShadow({ mode: 'open' }).appendChild(doc.createElement('u')); el.append(a, n); if (inside.isConnected && is(el, ...mine, a, n)) k++; n.remove(); a.remove();", 4 },
+    // A shadow host, made and filled by the direct path too (ins653_direct_attach_test.zig, ins653_direct_hosts_test.zig).
+    .{ "const n = doc.createElement('p'), [a] = parts(); const inside = n.attachShadow({ mode: 'open' }).appendChild(doc.createElement('u')); el.append(a, n); if (inside.isConnected && is(el, ...mine, a, n)) k++; n.remove(); a.remove();", 5 },
     .{ "range.setStart(el, 1); range.setEnd(el, 3); el.prepend('t' + i); const grown = range.startOffset === 2 && range.endOffset === 4; el.firstChild.remove(); if (grown && range.startOffset === 1 && range.endOffset === 3) k++; range.selectNodeContents(away);", 2 },
 };
 
@@ -93,6 +93,7 @@ const elsewhere =
     \\globalThis.heard = 0; globalThis.away = beside.firstChild; globalThis.range = doc.createRange(); range.selectNodeContents(away);
     \\new MutationObserver((records) => heard += records.length).observe(beside.children[1], { childList: true, subtree: true });
     \\globalThis.shadow = beside.children[2].attachShadow({ mode: 'open' }); shadow.innerHTML = '<div></div><slot></slot>'; globalThis.shadowed = shadow.firstChild;
+    \\for (let i = 0; i < 3; i++) doc.createElement('p').attachShadow({ mode: 'open' });
     \\'ok'
 ;
 

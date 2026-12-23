@@ -63,7 +63,8 @@ const Walk = struct {
         const page = try h.Page.open();
         defer page.close();
         try page.run(walk);
-        try page.run("getComputedStyle(document.body).color;");
+        // Rules of the document's own: with none, the styles have nothing that a slot could make stale.
+        try page.run("document.head.appendChild(document.createElement('style')).textContent = 'section { color: rgb(9, 9, 9) } p > div { color: rgb(8, 8, 8) } #top ~ main { color: rgb(7, 7, 7) }'; getComputedStyle(document.body).color;");
         const styles = dom.style.engine.engineOf((try page.node("document")).instance()) orelse return error.NoStyleEngine;
         const version = styles.slotVersion();
         const heard = styles.dynamicStateChanges();
