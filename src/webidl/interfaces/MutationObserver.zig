@@ -201,6 +201,10 @@ pub const MutationObserver = struct {
         return try MutationObserverImpl.call_takeRecords(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_takeRecords = MutationObserverImpl.direct_takeRecords;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

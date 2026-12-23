@@ -507,6 +507,12 @@ pub fn call_throwIfAborted(instance: *runtime.Instance) anyerror!void {
     return error.ExceptionPending;
 }
 
+/// `call_throwIfAborted`, a direct member (codegen direct_members.zig), of a signal that is not aborted: most calls. The
+/// generic callback throws.
+pub fn direct_throwIfAborted(state: *const State) error{AskGeneric}!void {
+    if (direct_aborted(state)) return error.AskGeneric;
+}
+
 // ============================================================================
 // DOM § 3.3 algorithms other types reach (AbortController, Fetch, Streams)
 // ============================================================================
