@@ -82,8 +82,10 @@ test "the two parts of a span's blocks lie inside it and never on one another, i
         if (block <= heap.node_head_bytes) continue;
         const parts: heap.NodeParts = .of(block);
         const slots = heap.span_bytes / block;
-        try testing.expectEqual(block - heap.node_head_bytes, parts.apart());
-        try testing.expect(parts.statesAt() >= slots * heap.node_head_bytes and parts.statesAt() + slots * parts.apart() <= heap.span_bytes);
+        const state_bytes = block - heap.node_head_bytes;
+        // One alone in its span has no neighbour.
+        if (slots > 1) try testing.expectEqual(state_bytes, parts.apart());
+        try testing.expect(parts.statesAt() >= slots * heap.node_head_bytes and parts.statesAt() + slots * state_bytes <= heap.span_bytes);
         try testing.expectEqual(@as(usize, 0), parts.statesAt() % heap.classes.natural_alignment);
         for (0..slots) |slot| {
             const state = stateAt(parts, span + slot * heap.node_head_bytes);
