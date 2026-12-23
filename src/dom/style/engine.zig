@@ -432,6 +432,10 @@ pub const StyleEngine = struct {
         /// `item(i)` asked for last (`customNames`; GitHub #424, #598). Made
         /// at the first that has any. Owned.
         custom_names: ?*custom_names.Kept = null,
+        /// Debug builds: the resolutions that took the rules kept of an earlier
+        /// match of their element - void in every other build. A test reads it
+        /// (tests/html/bst598_kept_match_test.zig).
+        kept_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
