@@ -2284,7 +2284,7 @@ fn potentiallyResetFocus(instance: *runtime.Instance, internal: *InternalState, 
         (interfaces.Document.get_body(scope.document) catch null) orelse
         (interfaces.Document.get_documentElement(scope.document) catch null) orelse scope.document;
     // 11: the viewport is the fallback even when the body is not focusable.
-    html.focus.focusingSteps(target, scope.document, .other);
+    html.focus.focusInView(target, scope.document, .other);
     // 12. "Move the sequential focus navigation starting point to
     // focusTarget": Tab after the reset starts from it, not from the
     // element focused before the navigation (the point the viewport's focus

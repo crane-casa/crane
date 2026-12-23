@@ -958,8 +958,28 @@ pub fn autofocusDelegate(focus_target: *Instance, trigger: Trigger) ?*Instance {
 }
 
 /// HTML "focusing steps" for `new_focus_target`, an element or a Document
-/// (its viewport).
+/// (its viewport). They scroll nothing: what a pointer pressed is in view, and
+/// what gets the focus back, or takes a selection, stays where it is.
 pub fn focusingSteps(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigger: Trigger) void {
+    takeFocus(new_focus_target_in, fallback_target, trigger, false);
+}
+
+/// The same with the element that gets the focus brought into view: focus()'s
+/// step 4, "scroll a target into view given this, "auto", "center", and
+/// "center"", and what the browsers do for the keyboard's focus, a label's,
+/// `autofocus` and a dialog's or a popover's focusing steps (Blink's
+/// Element::Focus, which each of them calls).
+///
+/// DEPARTURE from that text, which centers an element that is in view too: no
+/// browser moves one. Of one that is in view by a part, Firefox moves the
+/// middle to the middle, and Chrome only as far as it takes to show the rest
+/// (ScrollAlignment::CenterIfNeeded), as a debugger's scrollIntoViewIfNeeded
+/// does: that is the least that a page moves under its user, and Crane's.
+pub fn focusInView(new_focus_target: *Instance, fallback_target: ?*Instance, trigger: Trigger) void {
+    takeFocus(new_focus_target, fallback_target, trigger, true);
+}
+
+fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigger: Trigger, in_view: bool) void {
     var new_focus_target: ?*Instance = new_focus_target_in;
     var verified_not_inert = false;
     // Step 1: "If new focus target is not a focusable area, then set it to
@@ -984,6 +1004,12 @@ pub fn focusingSteps(new_focus_target_in: *Instance, fallback_target: ?*Instance
     // inert, then return."
     if (!(verified_not_inert and resolved == new_focus_target_in) and isElement(resolved) and isInert(resolved)) return;
     const document = nodeDocument(resolved) orelse return;
+    // Scrolled after its focus events: a listener may take it out, and one that
+    // was collected is on no page.
+    const taken = dom.same_object.Link.to(resolved);
+    defer if (in_view and taken.isLive() and isElement(resolved)) {
+        _ = @import("scrolling.zig").reveal(resolved, .{ .x = .if_needed, .y = .if_needed });
+    };
     // Steps 5-6 read the area the traversable focuses - or, without system
     // focus, the one it designates, which the browsers move all the same
     // (`designatedFocusedArea`).
@@ -1047,12 +1073,12 @@ pub const focusSelectionPosition = @import("selection_focus.zig").focusPosition;
 
 /// The HTMLOrSVGElement focus(options) method steps (6.6.6), for every
 /// element type that includes the mixin.
-pub fn focusMethod(element: *Instance, focus_visible: ?bool) void {
+pub fn focusMethod(element: *Instance, focus_visible: ?bool, prevent_scroll: bool) void {
     // Step 1: "If the allow focus steps given this's node document return
     // false, then return."
     const document = nodeDocument(element) orelse return;
     if (!allowFocusSteps(document)) return;
-    focusMethodSteps(element, document, focus_visible);
+    focusMethodSteps(element, document, focus_visible, prevent_scroll);
 }
 
 /// The focus() method steps for a user's gesture - CDP's DOM.focus: Blink's
@@ -1062,11 +1088,11 @@ pub fn focusMethod(element: *Instance, focus_visible: ?bool) void {
 /// step but "allow focus steps", with no focusVisible option.
 pub fn focusForUserGesture(element: *Instance) void {
     const document = nodeDocument(element) orelse return;
-    focusMethodSteps(element, document, null);
+    focusMethodSteps(element, document, null, false);
 }
 
 /// The focus() method steps after step 1.
-fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?bool) void {
+fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?bool, prevent_scroll: bool) void {
     // The browsers' selection side of focus(), BEFORE the focus events: a
     // root editable element about to take the focus gets the caret at its
     // start unless the selection is already in it, so its focus listeners
@@ -1078,8 +1104,10 @@ fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?boo
     // Firefox 160 3/3). Selection.collapse's own editable focus step
     // focuses it; step 2 then finds it focused.
     @import("selection_focus.zig").caretOnFocus(element);
-    // Step 2: "Run the focusing steps for this."
-    focusingSteps(element, null, .other);
+    // Step 2: "Run the focusing steps for this", with step 4, "If
+    // options["preventScroll"] is false, then scroll a target into view given
+    // this" (`focusInView`).
+    takeFocus(element, null, .other, !prevent_scroll);
     // Step 3: "If options["focusVisible"] is true, or does not exist but in
     // an implementation-defined way the user agent determines it would be
     // best to do so, then indicate focus." Nothing is drawn, but
@@ -1087,7 +1115,7 @@ fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?boo
     // so a given focusVisible decides it for this element - until the next
     // focus() or user input - over the heuristic (matchesFocusVisible;
     // Chrome, Firefox and Safari: html/interaction/focus/processing-model/
-    // focusVisible.html). Step 4 (scroll into view): nothing is laid out.
+    // focusVisible.html).
     if (traversableOf(document)) |traversable| {
         const decided: @TypeOf(traversable.focus_visible) = if (focus_visible) |visible| .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .visible = visible } else null;
         if (!sameDecision(traversable.focus_visible, decided)) traversable.focus_visible_revision +%= 1;
@@ -1519,7 +1547,7 @@ pub fn navigateSequentially(document: *Instance, direction: Direction) void {
             // position first (Blink's kReset, Gecko's InitializeSelection:
             // selection_focus.caretOnSequentialFocus).
             @import("selection_focus.zig").caretOnSequentialFocus(candidate);
-            focusingSteps(candidate, null, .keyboard);
+            focusInView(candidate, null, .keyboard);
             return;
         }
         // Step 7: "Otherwise, unset the sequential focus navigation starting

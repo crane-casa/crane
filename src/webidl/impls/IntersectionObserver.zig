@@ -903,42 +903,23 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
 
         std.log.debug("[IntersectionObserver] Target rect: x={d}, y={d}, w={d}, h={d}, area={d}", .{ target_x, target_y, target_width, target_height, target_area });
 
-        // The root intersection rectangle (IntersectionObserver 2.2, "root
-        // intersection rectangle"), in viewport coordinates [ruling
-        // lazy635-16]:
-        // 1. An implicit root observer: "treated as if the root were the
-        //    top-level browsing context's document" - its viewport. Crane
-        //    does not compose a child document's boxes into its ancestors'
-        //    (the lazy load observer's stated approximation,
-        //    docs/deviations.md): the root is the target's own document's
-        //    viewport, which for an iframe's document is the iframe's content
-        //    box (Window innerWidth/innerHeight, [ruling lazy635-11]).
-        // 2. A Document root: "the size of the document's viewport".
-        // 3. An Element root with a content clip: its padding area.
-        // 4. Otherwise: the bounding box of the intersection root.
-        // [[rootMargin]] is not applied yet (the TODO below).
-        // TODO(renderer): [[rootMargin]] is parsed, validated and serialized
-        // (`rootMargin`), and not applied: until lane bind1 it was never
-        // parsed, so the rectangle never had one, and applying one moves
-        // results (intersection-observer/root-margin-rounding.html). When it
-        // is applied: Chrome 157, Firefox 159 and Safari 27 all resolve a top
-        // or bottom percentage against the root's HEIGHT and a left or right
-        // one against its WIDTH (probe tmp/probes/bind1-nullmember/
-        // report-g3.txt, 2026-11-24), where the spec's text says the width
-        // for all four.
-        const root_rect = rootRectangle(internal, target, rects_allocator) catch Rect{};
-        const root_x: f64 = root_rect.x;
-        const root_y: f64 = root_rect.y;
-        const root_width: f64 = root_rect.width;
-        const root_height: f64 = root_rect.height;
+        // Steps 8-9: the root intersection rectangle (IntersectionObserver
+        // 2.2), in the viewport coordinates of the root's page. The margins are
+        // for a target that is same origin-domain with the top-level page
+        // alone; the target of an explicit root is.
+        const root = rootOf(internal);
+        const own_origin = root != null or isOfTopOrigin(target);
+        const root_rect = rootRectangle(internal, target, own_origin, rects_allocator) catch Area.size(0, 0);
 
-        // "Compute the intersection" steps 2-3: what the boxes around the
-        // target, up to the root, show of it; then step 5, the root's.
-        const shown = shownAround(target, internal, .{ .x = target_x, .y = target_y, .width = target_width, .height = target_height });
-        const intersect_left = @max(shown.left, root_x);
-        const intersect_top = @max(shown.top, root_y);
-        const intersect_right = @min(shown.right, root_x + root_width);
-        const intersect_bottom = @min(shown.bottom, root_y + root_height);
+        // "Compute the intersection": what the boxes around the target, up to
+        // the root, show of it (steps 2-4); then the root's own rectangle (5),
+        // and back to the coordinates of the target's page (6).
+        const up_to: visible_area.Root = if (root) |r| (if ((interfaces.Node.get_nodeType(r) catch 0) == 9) .page else .{ .element = r }) else .top;
+        const shown = if (rects.len != 0) visible_area.shownOf(target, .of(.{ .x = target_x, .y = target_y, .width = target_width, .height = target_height }), up_to, if (own_origin) internal.scrollMargin() else margin.zero) else null;
+        const intersection: ?Area = if (shown) |part| blk: {
+            const inside = part.area.within(root_rect) orelse break :blk null;
+            break :blk inside.movedBy(.{ .x = 0 - part.origin.x, .y = 0 - part.origin.y });
+        } else if (stands_in) Area.of(.{ .x = target_x, .y = target_y }).within(root_rect) else null;
 
         var intersect_width: f64 = 0;
         var intersect_height: f64 = 0;
@@ -959,15 +940,15 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             // IntersectionObserver::computeIntersectionState
             // (canComputeIntersection stays false). Golden rule 2, all three
             // aligned, no newer spec: user ruling 2026-11-28 (lane io2).
-        } else if (intersect_right >= intersect_left and intersect_bottom >= intersect_top and shown.right >= shown.left and shown.bottom >= shown.top) {
+        } else if (intersection) |inside| {
             // 11. "Let isIntersecting be true if targetRect and rootBounds
             // intersect or are edge-adjacent, even if the intersection has
             // zero area (because rootBounds or targetRect have zero area)":
             // the intersection rectangle, empty for an edge-adjacent target
             // (whose intersectionArea, step 10, is then 0) - and a zero-area
             // target inside the root's bounds.
-            intersect_width = intersect_right - intersect_left;
-            intersect_height = intersect_bottom - intersect_top;
+            intersect_width = inside.right - inside.left;
+            intersect_height = inside.bottom - inside.top;
             is_intersecting = true;
         }
 
@@ -1057,31 +1038,6 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
 }
 
 const Rect = @import("platform").Rect;
-
-/// The edges of what is left of a rectangle that boxes clip: one past the other
-/// where nothing is.
-const Shown = struct { left: f64, top: f64, right: f64, bottom: f64 };
-
-/// "Compute the intersection" step 3: `rect`, `target`'s, clipped to each box
-/// before the root in its containing block chain that clips what is in it, a
-/// scroll container's moved out by [[scrollMargin]] ("apply scroll margin to a
-/// scrollport": its percentages are of the scrollport). The page alone: Crane
-/// composes no document's boxes into the one around it (`computeIntersections`).
-fn shownAround(target: *runtime.Instance, internal: *const InternalState, rect: Rect) Shown {
-    var out: Shown = .{ .left = rect.x, .top = rect.y, .right = rect.x + rect.width, .bottom = rect.y + rect.height };
-    const layout_reads = @import("html").layout_reads;
-    const root = rootOf(internal);
-    const within = if (root) |r| (if ((interfaces.Node.get_nodeType(r) catch 0) == 9) null else r) else null;
-    var at = target;
-    while (layout_reads.clipAround(at, within)) |clip| : (at = clip.element) {
-        const out_by: [4]f64 = if (clip.scroll_container) margin.resolve(internal.scrollMargin(), clip.right - clip.left, clip.bottom - clip.top) else @splat(0);
-        out.top = @max(out.top, clip.top - out_by[0]);
-        out.right = @min(out.right, clip.right + out_by[1]);
-        out.bottom = @min(out.bottom, clip.bottom + out_by[2]);
-        out.left = @max(out.left, clip.left - out_by[3]);
-    }
-    return out;
-}
 
 /// The root intersection rectangle for `target` (the numbered comment at its
 /// use in `computeIntersections`), in viewport coordinates: a document's

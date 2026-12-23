@@ -133,7 +133,7 @@ fn runActivationBehavior(label: *runtime.Instance, _: *runtime.Instance, dispatc
     // Focusing step 1 resolves a delegating host even though the host is
     // not itself click focusable (HTML 6.6.2). An unfocusable control with
     // no delegate is still a no-op in step 2.
-    html.focus.focusingSteps(control, null, .click);
+    html.focus.focusInView(control, null, .click);
     // Focus listeners may remove the control, repoint the label and run GC.
     // TODO(refcount step 7): hold a counted reference across both steps,
     // as the engines do; meanwhile click the original only if still live.

@@ -6378,6 +6378,8 @@ fn completeLoading(document: *runtime.Instance) void {
     updateReadiness(document, ._complete_);
     // Steps 9.2-9.3: no browsing context, nothing more.
     const window = (get_defaultView(document) catch null) orelse return;
+    // What its fragment names may have moved since the parser ended.
+    @import("dom").fragment_scroll.loaded(document);
     // Step 9.4: the load event start time.
     @import("dom").performance_timeline.recordLoadTiming(document.ctx, .load_event_start);
     // Step 9.5: "Fire an event named load at window, with legacy target

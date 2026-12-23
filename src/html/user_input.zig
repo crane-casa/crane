@@ -2682,7 +2682,7 @@ fn moveInRadioGroup(radio: *Instance, direction: focus.Direction, modifiers: Mod
         // key handler check full focusability, not just disabledness.
         if (!focus.isFocusableArea(candidate)) continue;
         const candidate_ref = Weak.of(candidate);
-        focus.focusingSteps(candidate, null, .keyboard);
+        focus.focusInView(candidate, null, .keyboard);
         // A focus listener can remove and collect the candidate. Reuse the
         // device's generation guard instead of reading that old pointer.
         // TODO(refcount step 7): hold a counted reference across both steps;
