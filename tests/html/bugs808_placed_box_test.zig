@@ -103,7 +103,8 @@ test "one with no size fills what its insets leave, and what is in it is laid ou
         .{ "<select id=t style='position:absolute;inset:0;margin:auto;border:0;padding:0'></select>", "0 0 400 200" },
         .{ "<input type=checkbox id=t style='position:absolute;inset:0;margin:auto'>", "0 0 400 200" },
         .{ "<input type=range id=t style='position:absolute;inset:0;margin:auto'>", "0 0 400 200" },
-        .{ "<progress id=t style='position:absolute;inset:0;margin:auto'></progress>", "150 95 100 10" },
+        // As large as it is anywhere: 160 by 16 here, whatever its font is; 10em by 1em in the browsers.
+        .{ "<progress id=t style='position:absolute;inset:0;margin:auto'></progress>", "120 92 160 16" },
     });
 }
 
