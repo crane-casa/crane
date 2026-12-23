@@ -1984,16 +1984,23 @@ pub inline fn usedResourcesStale(document: *const NodeBase) bool {
 
 /// Whether the styles of the document whose own node is `document_base`, and whose engine is `engine`, take serials
 /// (attributeChanged says who counts them): a realm that has a counter keeps
-/// it, and the document's features remember that it was there.
+/// it for as long as it has its tab, and the document's features remember that
+/// it was there. A document may outlive that: a page that goes changes the
+/// state of its elements in its last steps, and script of another page may hold
+/// those of a frame that is gone.
 inline fn countsSerials(engine: *engine_mod.StyleEngine, document_base: *const NodeBase) bool {
     const features = if (engine.rare) |rare| rare.invalidation.features else null;
-    if (features) |known| if (known.serials_counted) {
-        if (audits and !realmCountsSerials(document_base)) invariant.fail(@src(), "a document's styles took serials, and its realm has no counter");
-        return true;
-    };
+    if (features) |known| if (known.serials_counted and hasTab(document_base)) return true;
     if (!realmCountsSerials(document_base)) return false;
     if (features) |known| known.serials_counted = true;
     return true;
+}
+
+/// Whether the document's realm is a Window's that has not ended: such a one
+/// has its tab at hand, any other is asked in full (runtime.TabScope.ofRealm).
+inline fn hasTab(document_base: *const NodeBase) bool {
+    const document = document_base.registeredInstance() orelse return false;
+    return document.ctx.tab_scope != null;
 }
 
 noinline fn realmCountsSerials(document_base: *const NodeBase) bool {
@@ -2013,6 +2020,7 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
     const record = comptime attribute_names.staticRecord(style_attribute);
     const alone = node.is_connected and !engine.resolving and engine.hasActiveSheets() and
         (if (engine.rare) |rare| if (rare.invalidation.features) |features| features.style_unnamed and features.serials_counted and !features.opaque_selector else false else false) and
+        hasTab(document_base) and
         !inUseShadowTreeOf(node, document_base);
     if (!alone) return attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
     if (audits) {

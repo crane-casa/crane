@@ -2978,13 +2978,13 @@ pub fn colorValue(options: ParseOptions, stream: *Stream, def: *const Info) Allo
     const property_name = def.longhand.name();
     if (color_mod.ColorParser.parse(&tok, property_name, &ctx)) |c| {
         advanceTo(stream, rest, &tok);
-        // A <named-color> keeps its keyword; a hashless hex color (the
-        // quirk) does not.
-        if (t.token_type == .ident and !(options.quirks and def.quirky_color and tokenizer_mod.isHexColor(t.value))) {
-            // One written with an escape: the color parser decoded it.
+        // A <named-color> written with an escape keeps its keyword too. Any
+        // other word the color parser took is a hashless hex color (the
+        // quirk), however it is written, and keeps its numbers.
+        if (t.token_type == .ident and std.mem.indexOfScalar(u8, t.value, '\\') != null) {
             const decoded = try tokenizer_mod.decode(options.allocator, t.value);
             defer options.allocator.free(decoded);
-            return .{ .color = Color.ofName(decoded) orelse invariant.fail(@src(), "the color parser read a name that is no <named-color>") };
+            if (Color.ofName(decoded)) |color| return .{ .color = color };
         }
         return .{ .color = .{ .rgba = c } };
     } else |_| {}
