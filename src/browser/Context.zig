@@ -894,7 +894,7 @@ const StepTimer = struct {
     }
 
     fn of(link: *std.DoublyLinkedList.Node) *StepTimer {
-        return @fieldParentPtr("link", link);
+        return @alignCast(@fieldParentPtr("link", link));
     }
 
     /// Off its window's list.
