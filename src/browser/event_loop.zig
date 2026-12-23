@@ -568,6 +568,8 @@ pub const EventLoop = struct {
             const task = self.tasks.items[at];
             const named = task.document orelse continue;
             if (named != document or task.document_generation != generation) continue;
+            // It settles a promise: that is done, whatever became of the document (`Task.settles`).
+            if (task.settles) continue;
             self.tasks.items[at] = .{ .callback = discardedTask, .context = null, .source = task.source };
             if (task.drop) |drop| drop(task.context);
         }
@@ -1339,7 +1341,7 @@ pub const EventLoop = struct {
     /// the poster): it becomes the task's document, so the drain classifies
     /// it as any task queued here (runtime.global_tasks, lane queuetask1).
     fn taskOfPosted(item: runtime.CrossThreadTask) Task {
-        return .{ .callback = item.run, .context = item.data, .drop = item.drop, .document = item.global, .document_generation = item.global_generation, .source = item.source };
+        return .{ .callback = item.run, .context = item.data, .drop = item.drop, .document = item.global, .document_generation = item.global_generation, .settles = item.settles, .source = item.source };
     }
 
     /// Move what other threads posted to the end of the task queue, in the
@@ -1404,7 +1406,7 @@ pub const EventLoop = struct {
             switch (classify(task)) {
                 .fully_active => self.runTask(task, after),
                 .inactive => queueTask(self, task),
-                .gone => if (task.drop) |drop| drop(task.context),
+                .gone => self.runOrDrop(task, after),
             }
         }
         return true;
@@ -1717,7 +1719,7 @@ pub const EventLoop = struct {
                     self.drain_kept += 1;
                 },
                 .gone => {
-                    if (task.drop) |drop| drop(task.context);
+                    self.runOrDrop(task, after);
                     progressed = true;
                 },
                 .fully_active => {
@@ -1882,6 +1884,19 @@ pub const EventLoop = struct {
             @branchHint(.unlikely);
             self.frameEnded();
         }
+    }
+
+    /// A task whose document can never be fully active again: dropped, its
+    /// `drop` freeing what it carries ("destroy a document" step 5) - but for
+    /// one that only settles a promise, which runs with no document
+    /// (`Task.settles`).
+    fn runOrDrop(self: *Self, task: Task, after: AfterTask) void {
+        if (task.settles) {
+            var settling = task;
+            settling.document = null;
+            return self.runTask(settling, after);
+        }
+        if (task.drop) |drop| drop(task.context);
     }
 
     /// The next input event of the drain, then its checkpoint. One that

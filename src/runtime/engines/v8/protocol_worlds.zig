@@ -670,7 +670,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
         // rule), so a listener closing over the world does not keep it.
         if (realm_global.retainedStore(realm)) |store| {
             defer ffi.v8_Global_Dispose(store);
-            if (isolate) |iso| protocol_agents.weakenHandlesOf(iso, store, w.key, retained_key);
+            if (isolate) |iso| protocol_agents.weakenHandlesOf(iso, store, w.key, retained_key, .go);
         }
         // The global names the Window no more: a world function script
         // still holds finds no Window, not one the main realm freed.

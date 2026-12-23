@@ -2311,6 +2311,12 @@ fn loadImport(realm: runtime.Context, base: ImportBase, specifier: []const u8, t
     // principal realm's (its synthetic realm settings object's API base URL
     // and fetch client are that realm's).
     const window = windowOfRealm(principalRealm(realm)) orelse return finishImportWithTypeError(realm, request, "import() is not supported here");
+    // A removed frame's: its document fetches nothing more, and the task that
+    // finishes the import would go with it, so the import would never end.
+    // Chrome 160, Firefox 162 and Safari 27.3 reject at once (GitHub #156). One
+    // that was under way when the frame went is discarded, as before
+    // (engine.discardDynamicImport; [ruling conf5-2]).
+    if (dom.document_activity.isGone(window.ctx)) return finishImportWithTypeError(realm, request, "import() was called in a window whose document is gone");
     const document = interfaces.Window.get_document(window) catch
         return finishImportWithTypeError(realm, request, "import() has no document to load for");
     var shadow_realm_map: ShadowRealmModuleMap = undefined;

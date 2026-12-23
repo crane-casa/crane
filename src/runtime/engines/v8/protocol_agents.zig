@@ -1837,7 +1837,13 @@ pub fn strongCapabilities(isolate: *ffi.Isolate) usize {
 /// retained store (an array in its private `retained_key`). A capability whose
 /// realm the collector then takes reads empty. On the agent's thread, with
 /// `isolate` entered.
-pub fn weakenHandlesOf(isolate: *ffi.Isolate, store: *ffi.Value, realm_key: usize, retained_key: []const u8) void {
+///
+/// `awaited`: what becomes of a capability that the host is about to settle and
+/// that somebody waits for (engine.promiseAnswerComes). A detached realm's
+/// stays strong, and with it the realm, until the answer is given and the
+/// capability released: the page that awaits it is reached from the promise
+/// alone. An ended realm's goes weak as all others.
+pub fn weakenHandlesOf(isolate: *ffi.Isolate, store: *ffi.Value, realm_key: usize, retained_key: []const u8, awaited: enum { stay, go }) void {
     const key_length: c_int = @intCast(retained_key.len);
     _ = ffi.v8_Object_WeakenTaggedHandles(store, realm_key, retained_key.ptr, key_length);
     const r = fastRecordOf(isolate) orelse endingRecordOf(isolate) orelse return;
@@ -1848,6 +1854,7 @@ pub fn weakenHandlesOf(isolate: *ffi.Isolate, store: *ffi.Value, realm_key: usiz
     while (next) |handle| {
         next = handle.next;
         if (handle.realm_key != realm_key) continue;
+        if (awaited == .stay and handle.answer_comes and ffi.v8_Promise_HasHandler(@ptrCast(handle.promise))) continue;
         letStrongGo(handle);
         handle.next = own;
         if (own) |first| first.linked_at = &handle.next;

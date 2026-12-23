@@ -55,6 +55,9 @@ pub const V8PromiseHandle = struct {
     /// (protocol.keepPromiseCapabilityStrong) - ended once, as the
     /// resolver's.
     one_global: bool = false,
+    /// The host will settle it (engine.promiseAnswerComes): the realm's
+    /// detach leaves it strong while a reaction waits for it.
+    answer_comes: bool = false,
     /// The key of the realm the promise is made in (context_manager.keyOf of
     /// `context`, read once at creation), 0 for none.
     realm_key: usize = 0,
