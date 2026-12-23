@@ -107,7 +107,7 @@ test "a call that asks for anything more than a name of its namespace is answere
     try fixture.expectOk(setup);
     // Each twice: what the first one made is no pattern for the second.
     for (0..2) |_| try fixture.expectOk(
-        \\globalThis.bad = []; globalThis.is = (what, got, want) => { if (got !== want) bad.push(what + ': ' + got + ', not ' + want); };
+        \\(() => { const bad = [], is = (what, got, want) => { if (got !== want) bad.push(what + ': ' + got + ', not ' + want); };
         \\const parts = (e) => [kind(e), e.namespaceURI, e.prefix, e.localName].join('|'), make = (...given) => parts(doc.createElementNS(...given));
         \\is('a prefix', make(SVG, 'svg:path'), 'SVGPathElement|' + SVG + '|svg|path'); is('its tag', doc.createElementNS(SVG, 'svg:path').tagName, 'svg:path');
         \\is('a name to no lower case', make(SVG, 'PATH'), 'SVGElement|' + SVG + '||PATH'); is('of HTML', make(HTML, 'DIV'), 'HTMLUnknownElement|' + HTML + '||DIV');
@@ -119,7 +119,7 @@ test "a call that asks for anything more than a name of its namespace is answere
         \\is('options', make(SVG, 'path', {}), 'SVGPathElement|' + SVG + '||path'); is('null', make(SVG, 'path', null), 'SVGPathElement|' + SVG + '||path'); is('a string', make(HTML, 'div', 'x'), 'HTMLDivElement|' + HTML + '||div');
         \\for (const name of ['', ' ', 'a b', '1', 1, 0, null, undefined, {}, ':a', 'a:', 'a>b']) is(JSON.stringify(name), nameOf(() => doc.createElementNS(SVG, name)), [1, 0, '', ' ', 'a b', '1', ':a', 'a:', 'a>b'].includes(name) || (typeof name === 'object' && name) ? 'InvalidCharacterError' : 'nothing');
         \\is('a prefix of no namespace', nameOf(() => doc.createElementNS(null, 'x:path')), 'NamespaceError'); is('a symbol', nameOf(() => doc.createElementNS(SVG, Symbol())), 'TypeError'); is('one argument', nameOf(() => doc.createElementNS(SVG)), 'TypeError');
-        \\bad.length ? bad.join('\n') : 'ok'
+        \\return bad.length ? bad.join('\n') : 'ok'; })()
     );
 }
 
@@ -149,9 +149,9 @@ test "an element that is dropped goes with all it had, and the next one is new" 
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(setup);
+    // Each of SVG's names: a Debug build runs the destruction chain beside every end that goes without it, and compares the two.
+    try fixture.expectOk("const names = '" ++ comptime joined(&tables.svg_tag_names) ++ "'.trim().split(' '); 'ok'");
     try fixture.expectOk(
-        \\const names = ['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'textPath', 'defs', 'symbol', 'marker', 'clipPath', 'mask', 'pattern', 'linearGradient', 'radialGradient', 'stop', 'filter', 'feFlood', 'feGaussianBlur',
-        \\  'metadata', 'desc', 'title', 'view', 'switch', 'foreignObject', 'a', 'feOffset', 'feMerge', 'feMergeNode', 'feFuncR'];
         \\const every = (e) => { let k = 0; for (let at = Object.getPrototypeOf(e); at; at = Object.getPrototypeOf(at)) for (const name of Object.getOwnPropertyNames(at)) { try { if (e[name] !== undefined) k++; } catch {} } return k; };
         \\globalThis.use = () => { let k = 0; for (const name of names) {
         \\  doc.createElementNS(SVG, name);                                          // nothing was done to it
@@ -167,8 +167,61 @@ test "an element that is dropped goes with all it had, and the next one is new" 
         try fixture.expectOk("use() > 1000 ? 'ok' : 'read nothing'");
         try fixture.collect();
         // What was theirs is nobody's: each made now, some of them where one of those was, has nothing.
-        try fixture.expectOk("const e = Array.from({ length: 300 }, () => doc.createElementNS(SVG, 'path')), first = facts(e[0]); e.every((one) => facts(one) === first && one.onclick === null && one.style.length === 0 && one.className.baseVal === '' && one.transform.baseVal.length === 0) && e[0].attributes.length === 0 ? 'ok' : 'one had something'");
+        try fixture.expectOk("(() => { const e = Array.from({ length: 300 }, () => doc.createElementNS(SVG, 'path')), first = facts(e[0]); return e.every((one) => facts(one) === first && one.onclick === null && one.style.length === 0 && one.className.baseVal === '' && one.transform.baseVal.length === 0) && e[0].attributes.length === 0 ? 'ok' : 'one had something'; })()");
     }
+}
+
+/// `names` with a space behind each.
+fn joined(comptime names: []const []const u8) []const u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var text: []const u8 = "";
+        for (names) |name| text = text ++ name ++ " ";
+        return text;
+    }
+}
+
+/// Where a State keeps the objects its [SameObject] attributes answer, and the pointers to the states its levels make on first use, by its
+/// generated fields: what `dom.plain_teardown.Plain` says of a type has to be all of them.
+fn wordsOf(comptime State: type, comptime at: usize) []const usize {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var words: []const usize = &.{};
+        const Own = @FieldType(State, "own");
+        for (@typeInfo(Own).@"struct".field_names) |name| {
+            const Field = @FieldType(Own, name);
+            if (Field == ?*runtime.Instance or std.mem.eql(u8, name, "_internal") and @sizeOf(Field) != 0) words = words ++ [_]usize{at + @offsetOf(State, "own") + @offsetOf(Own, name)};
+        }
+        return if (@FieldType(State, "base") == void) words else words ++ wordsOf(@FieldType(State, "base"), at + @offsetOf(State, "base"));
+    }
+}
+
+fn expectAllWords(comptime Interface: type) !void {
+    const words = comptime wordsOf(Interface.State, 0);
+    const ends: *const dom.plain_teardown.Plain = @ptrCast(@alignCast(Interface.vtable.plain_teardown orelse return error.NotPlain));
+    try testing.expectEqual(words.len, @intFromBool(ends.object != 0) + ends.more.len);
+    for (words) |word| {
+        if (ends.object == word - dom.node_base.offset_in_state) continue;
+        try testing.expect(std.mem.indexOfScalar(u32, ends.more, @intCast(word - dom.node_base.offset_in_state)) != null);
+    }
+}
+
+test "a type that ends the plain way is asked for every object its State can keep, and an HTML one for one at most" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (tables.svg_tag_names) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        if (comptime dom.prepared_elements.prepares(InterfaceOf(.svg, name))) try expectAllWords(InterfaceOf(.svg, name));
+    }
+    try expectAllWords(interfaces.MathMLElement);
+    try expectAllWords(interfaces.MathMLAnchorElement);
+    var plain_types: usize = 0;
+    inline for (@typeInfo(interfaces).@"struct".decl_names) |name| if (comptime std.mem.startsWith(u8, name, "HTML") and std.mem.endsWith(u8, name, "Element")) {
+        errdefer std.debug.print("{s}\n", .{name});
+        const ends: *const dom.plain_teardown.Plain = @ptrCast(@alignCast(@field(interfaces, name).vtable.plain_teardown orelse continue));
+        plain_types += 1;
+        try testing.expectEqual(0, ends.more.len);
+    };
+    try testing.expect(plain_types > 20);
 }
 
 /// The interface of the elements of `name`, in SVG or in MathML.

@@ -110,8 +110,7 @@ pub const Level = union(enum) {
 
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
     /// base first. Null for a chain that is no node's, for a node that is neither an element nor
-    /// character data, for one with a level that makes a block of its own with the node, and for
-    /// one with two words `keepsObject` would have to read (no type here has).
+    /// character data, and for one with a level that makes a block of its own with the node.
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
@@ -136,13 +135,17 @@ pub const Level = union(enum) {
             }
             if (node_level == null) return null;
             const what = content orelse return null;
-            if (asked.len > 1) return null;
+            // The first has a word of its own in `Plain`; an SVG element's others, `transform` and a rect's `x`, are a list.
+            var others: [asked.len -| 1]u32 = undefined;
+            for (asked[@min(asked.len, 1)..], &others) |at, *other| other.* = at - node_base.offset_in_state;
+            const more = others;
             // The audit keeps a copy of the State on its stack.
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
                 .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
+                .more = &more,
                 .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
             };
         }
@@ -171,6 +174,8 @@ pub const Plain = struct {
     /// level's state made on first use in a block of its own, in bytes from the NodeBase; 0 for a
     /// type that keeps neither.
     object: usize,
+    /// As `object`, those beyond the first, of a type that keeps several: an SVG element's (`Level.compose`).
+    more: []const u32,
     /// What the node's flag bytes read, under `flags_mask`.
     flags: u64,
 
@@ -185,7 +190,10 @@ pub const Plain = struct {
     /// first use: a pointer to either is no longer null.
     inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
         if (self.object == 0) return false;
-        return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;
+        if (@as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + self.object)).* != null) return true;
+        return for (self.more) |at| {
+            if (@as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + at)).* != null) break true;
+        } else false;
     }
 };
 
@@ -477,8 +485,9 @@ pub const Slice = struct {
         style: usize,
         attributes: usize,
         name: usize,
-        /// `Plain.object`: 0 for none.
+        /// `Plain.object`: 0 for none. And `Plain.more`.
         object: usize,
+        more: []const u32,
 
         fn of(plain: *const Plain, state_bytes: usize) ?Places {
             const fields = switch (plain.content) {
@@ -491,6 +500,7 @@ pub const Slice = struct {
                 .attributes = fields.data + @offsetOf(ElementData, "attrs"),
                 .name = fields.data + @offsetOf(ElementData, "name"),
                 .object = plain.object,
+                .more = plain.more,
             };
         }
     };
@@ -525,7 +535,10 @@ pub const Slice = struct {
             if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
             // Its flags say it is no leaf.
             var held = @intFromPtr(node.rare.block) | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
-            if (places.object != 0) held |= wordAt(node, places.object);
+            if (places.object != 0) {
+                held |= wordAt(node, places.object);
+                for (places.more) |other| held |= wordAt(node, other);
+            }
             if (held != 0 or node.document_generation != document or wordAt(node, places.name) != name) break;
             if (builtin.mode == .debug) {
                 invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
