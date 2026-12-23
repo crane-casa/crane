@@ -181,8 +181,8 @@ const Key = struct {
 /// The key whose text is `name` in `root`'s Browser; null when no attribute has it, and then no
 /// element of `root`'s tree has it as its ID or its name.
 fn valueOf(root: *NodeBase, name: []const u8) ?Key {
-    const id = (valuesOf(root) orelse return null).find(name) orelse return null;
-    return .{ .id = id, .hash = attribute_values.halfOf(attribute_values.hashOf(name)) };
+    const found = (valuesOf(root) orelse return null).findHashed(name);
+    return if (found.id == ValueId.none) null else .{ .id = found.id, .hash = found.half };
 }
 
 fn valuesOf(root: *NodeBase) ?*const attribute_values.Table {
@@ -603,6 +603,29 @@ pub const Maps = struct {
         return stopped_named;
     }
 
+    /// `node`'s element has the ID `to` in place of `from`, and each is its alone: `remove` and `add` in one, with the totals as
+    /// they are. False where one of them has, or had, more to it than one element, and then nothing is changed.
+    fn renameId(self: *Maps, node: *NodeBase, from: Key, to: Key) bool {
+        if (self.degraded) return false;
+        // Room for a new key may move the places: it comes first. A free place that nothing is put in is none's still.
+        const new = self.map.findOrFree(self.allocator, to.hash, IsKey{ .key = to }) catch return false;
+        const old = self.placeOf(from) orelse return false;
+        if (!old.isOf(node) or !new.isEmptied()) return false;
+        self.ids_stamp = 0;
+        old.holds = 0;
+        if (!new.isFree()) {
+            // One emptied place for another.
+            new.setNode(node);
+            return true;
+        }
+        new.* = .{ .key = to.id, .hash = to.hash };
+        new.setNode(node);
+        self.map.took(new);
+        self.emptied += 1;
+        if (self.emptied > @max(64, self.live_peak)) self.sweepEmptied();
+        return true;
+    }
+
     fn sweepEmptied(self: *Maps) void {
         var at: u32 = 0;
         while (at < self.map.len) {
@@ -964,6 +987,8 @@ pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void 
     const root = rootOf(node);
     const maps = mapsOfRoot(root) orelse return;
     const values = valuesOf(root) orelse return;
+    // One ID for another, of an element whose name nobody reads: most changes.
+    if (now.named_type == .other and were.id != .empty and now.id != .empty) if (maps.renameId(node, .of(values, were.id), .of(values, now.id))) return;
     maps.unregister(were, node, root, values);
     maps.register(now, node, root, values);
 }
