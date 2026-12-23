@@ -1267,10 +1267,26 @@ pub const View = struct {
 
     /// The VALUE of the attribute at `index`, or null past the end: one
     /// table read, no name decoded (getAttribute's step 3).
+    ///
+    /// Every selector that compares a value, and getAttribute(), read it here.
+    /// Whether the value is written is not a question of its own: a value with
+    /// no record is empty or waits for its text, and `bytesIn` asks for the
+    /// record anyway. The text is made in the last step, so that a read which
+    /// makes none keeps nothing for the call: as a call in the middle it was
+    /// 15 instructions an element of `[data-x="y"]` (query.qs-attr).
     pub fn valueAt(self: View, index: usize) ?[]const u8 {
-        if (index >= self.getAttributeCount()) return null;
-        const entry = self.entryAt(index);
-        return attribute_values.bytesIn(self.valuesTable(), entry.value);
+        const entries = self.data.stored();
+        if (index >= entries.len) return null;
+        const id = entries[index].value;
+        if (!id.hasRecord()) return if (id == .empty) "" else self.unwrittenAt(index);
+        return attribute_values.bytesIn(self.valuesTable(), id);
+    }
+
+    noinline fn unwrittenAt(self: View, index: usize) ?[]const u8 {
+        @branchHint(.cold);
+        // Written first: a Browser's table may be made for its first value.
+        const written = self.entryAt(index).value;
+        return attribute_values.bytesIn(self.valuesTable(), written);
     }
 
     /// The value of the attribute whose namespace is `namespace_uri` and
@@ -1335,6 +1351,14 @@ pub const View = struct {
     pub fn valueIdAt(self: View, index: usize) ?attribute_values.ValueId {
         if (index >= self.getAttributeCount()) return null;
         return self.entryAt(index).value;
+    }
+
+    /// `valueIdAt` for a selector, which knows the attribute's name: any but the
+    /// style attribute's, the one whose value may wait for its text (`entryAt`).
+    pub inline fn recordedValueIdAt(self: View, index: usize) attribute_values.ValueId {
+        const id = self.data.stored()[index].value;
+        if (debug_checks) invariant.assert(id != .unwritten, @src());
+        return id;
     }
 
     /// Index of the FIRST attribute whose qualified name is `qualified_name`.
