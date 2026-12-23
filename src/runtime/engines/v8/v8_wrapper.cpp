@@ -17828,6 +17828,15 @@ bool v8_PropertyCallbackInfo_HolderHasOwn(const PropertyCallbackInfo<Value>* inf
     return info->Holder()->HasRealNamedProperty(isolate->GetCurrentContext(), key).FromMaybe(false);
 }
 
+/// Whether the interceptor's holder or its prototype chain has the property `name` (as HolderHasOwn has it), with no interceptor asked:
+/// bits 0 and 1 of the above, for a name V8 has.
+bool v8_PropertyCallbackInfo_HolderHasReal(const PropertyCallbackInfo<Value>* info, const void* name) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    const Local<Name> key = *reinterpret_cast<const Local<Name>*>(&name);
+    return info->Holder()->GetRealNamedPropertyAttributes(isolate->GetCurrentContext(), key).IsJust();
+}
+
 // PropertyCallbackInfo - whether the return value set so far is undefined.
 // Reads the return slot; makes no handle.
 bool v8_PropertyCallbackInfo_ReturnValueIsUndefined(const PropertyCallbackInfo<Value>* info) {

@@ -178,6 +178,8 @@ pub extern fn v8_ResultStrings_KeepProperty(strings: *ResultStrings, slot: c_int
 pub extern fn v8_PropertyCallbackInfo_SetReturnString(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int, one_byte: bool) void;
 /// Whether the interceptor's holder has an own property `name`, asked of V8 with no interceptor.
 pub extern fn v8_PropertyCallbackInfo_HolderHasOwn(info: *const PropertyCallbackInfo, name: *const Name) bool;
+/// Whether the holder or its prototype chain has the property `name`, with no interceptor asked.
+pub extern fn v8_PropertyCallbackInfo_HolderHasReal(info: *const PropertyCallbackInfo, name: *const Name) bool;
 pub extern fn v8_PropertyCallbackInfo_DebugReturnIsText(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 

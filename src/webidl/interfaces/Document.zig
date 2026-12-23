@@ -1595,8 +1595,7 @@ pub const Document = struct {
     }
 
     pub fn get_defaultView(instance: *runtime.Instance) anyerror!?WindowProxy {
-        if (comptime !implemented.get_defaultView) @compileError("DocumentImpl declares no get_defaultView: Document.defaultView is not implemented");
-        return try DocumentImpl.get_defaultView(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_defaultView")) try DocumentImpl.get_defaultView(instance) else try @import("dom").direct_getter.value(?WindowProxy, instance, direct_defaultView);
     }
 
     /// Extended attributes: [CEReactions]
@@ -2741,6 +2740,7 @@ pub const Document = struct {
     pub const direct_set_title = DocumentImpl.direct_set_title;
     pub const direct_body = DocumentImpl.direct_body;
     pub const direct_head = DocumentImpl.direct_head;
+    pub const direct_defaultView = DocumentImpl.direct_defaultView;
     pub const direct_hidden = DocumentImpl.direct_hidden;
     pub const direct_visibilityState = DocumentImpl.direct_visibilityState;
     pub const direct_activeElement = mixins.DocumentOrShadowRoot.direct_activeElement;
@@ -2757,6 +2757,7 @@ pub const Document = struct {
     pub const direct_createRange = DocumentImpl.direct_createRange;
     pub const direct_getElementsByName = DocumentImpl.direct_getElementsByName;
     pub const direct_hasFocus = DocumentImpl.direct_hasFocus;
+    pub const direct_getSelection = DocumentImpl.direct_getSelection;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
     pub const direct_prepend = mixins.ParentNode.direct_prepend;
     pub const direct_append = mixins.ParentNode.direct_append;
@@ -2917,7 +2918,7 @@ pub const Document = struct {
         .get_forms = @hasDecl(DocumentImpl, "get_forms"),
         .get_scripts = @hasDecl(DocumentImpl, "get_scripts"),
         .get_currentScript = @hasDecl(DocumentImpl, "get_currentScript"),
-        .get_defaultView = @hasDecl(DocumentImpl, "get_defaultView"),
+        .get_defaultView = true,
         .get_designMode = @hasDecl(DocumentImpl, "get_designMode"),
         .set_designMode = @hasDecl(DocumentImpl, "set_designMode"),
         .get_hidden = true,

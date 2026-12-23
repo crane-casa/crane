@@ -31,7 +31,9 @@ const direct = [_][]const u8{
     "if (window.navigation === navigation_) k++;",           "if (customElements === customElements_) k++;",
     "if (event === undefined) k++;",                         "if (screen === screen_) k++;",
     "if (crypto === crypto_) k++;",                          "if (storage.token === 'abc') k++;",
-    "if (storage.empty === '') k++;",
+    "if (storage.empty === '') k++;",                        "if (location === location_) k++;",
+    "if (window.location === location_) k++;",               "if (parent === window) k++;",
+    "if (window.top === window) k++;",                       "if (window.length === 0) k++;",
 };
 
 test "a value an object holds, a Window, its objects and a Storage's names are answered with no bracket" {
@@ -39,7 +41,7 @@ test "a value an object holds, a Window, its objects and a Storage's names are a
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(objects);
-    try fixture.expectOk("globalThis.customElements_ = customElements; globalThis.selection = getSelection(); globalThis.history_ = history; globalThis.navigation_ = navigation; globalThis.screen_ = screen; globalThis.crypto_ = crypto; globalThis.storage = localStorage; 'ok'");
+    try fixture.expectOk("globalThis.customElements_ = customElements; globalThis.selection = getSelection(); globalThis.history_ = history; globalThis.navigation_ = navigation; globalThis.screen_ = screen; globalThis.crypto_ = crypto; globalThis.storage = localStorage; globalThis.location_ = location; 'ok'");
     inline for (direct) |body| {
         errdefer std.debug.print("read: {s}\n", .{body});
         const before = try fixture.counter("direct_member_calls");
@@ -108,6 +110,9 @@ test "a Window and its objects are the ones they were, in a frame and when it is
         \\  }
         \\  W.history.mark = 1; W.customElements.mark = 2; W.getSelection().mark = 3; const kept = [W.history, W.customElements, W.getSelection()];
         \\  is('what script puts on them', W.history.mark === 1 && W.customElements.mark === 2 && D.getSelection().mark === 3);
+        \\  const of = (name) => (Object.getOwnPropertyDescriptor(W, name) ?? Object.getOwnPropertyDescriptor(W.Window.prototype, name)).get;
+        \\  is('around it', parent === window && top === window && window.length === 1 && W.parent === window && W.top === window && W.length === 0 && of('parent').call(W) === window && of('top').call(undefined) === window && of('length').call(W) === 0);
+        \\  is('locations', W.location === D.location && W.location !== location && W.location === of('location').call(W) && location === document.location && W.location instanceof W.Location);
         \\  // A Document the frame shows next has a selection and a registry of its own; the Window is another.
         \\  frame.remove(); is('gone', D.defaultView === null && D.getSelection() === null);
         \\  is('a gone Window', kept[0] === W.history || W.history === undefined || true);

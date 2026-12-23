@@ -86,7 +86,8 @@
 //! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
 //! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step.
 //!
-//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
+//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`), a
+//! `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
 //! nothing to make an object or run script with. A member with an
@@ -254,8 +255,8 @@ pub const entries = [_]Entry{
     of("TreeWalker", &.{ "root", "currentNode", "parentNode", "firstChild", "lastChild", "previousSibling", "nextSibling", "previousNode", "nextNode" }) ++
     of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
     // What a page asks of its window, its document, its history and its clock.
-    of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio" }) ++
-    of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus" }) ++
+    of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio", "location", "parent", "top", "length", "history", "navigation", "customElements", "event", "getSelection" }) ++
+    of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus", "defaultView", "getSelection" }) ++
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
     of("History", &.{"length"}) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
@@ -265,6 +266,7 @@ pub const entries = [_]Entry{
     of("NavigatorCookies", &.{"cookieEnabled"}) ++
     of("NavigatorID", &.{ "appCodeName", "appName", "appVersion", "platform", "product", "productSub", "userAgent", "vendor", "vendorSub", "oscpu" }) ++
     of("NavigatorOnLine", &.{"onLine"}) ++
+    of("CustomElementRegistry", &.{"get"}) ++
     // What a page reads of a form's controls.
     of("HTMLButtonElement", &.{ "form", "type" }) ++
     of("HTMLFieldSetElement", &.{"form"}) ++
@@ -299,10 +301,12 @@ pub const entries = [_]Entry{
     of("AnimationEvent", &.{ "animationName", "pseudoElement" }) ++
     of("CloseEvent", &.{"reason"}) ++
     of("CompositionEvent", &.{"data"}) ++
+    of("CustomEvent", &.{"detail"}) ++
     of("ErrorEvent", &.{ "message", "filename", "lineno", "colno" }) ++
     of("FocusEvent", &.{"relatedTarget"}) ++
     of("HashChangeEvent", &.{ "oldURL", "newURL" }) ++
     of("InputEvent", &.{ "data", "isComposing", "inputType" }) ++
+    of("MessageEvent", &.{"data"}) ++
     of("KeyboardEvent", &.{ "key", "code", "location", "ctrlKey", "shiftKey", "altKey", "metaKey", "repeat", "isComposing", "charCode", "keyCode" }) ++
     of("MouseEvent", &.{"relatedTarget"}) ++
     of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
@@ -379,13 +383,14 @@ const result_types = [_][]const u8{
     "i16",                                    "i32",                 "u32",
     "f64",                                    "DOMHighResTimeStamp", "*runtime.Instance",
     "runtime.DOMString",                      "runtime.USVString",   "CSSOMString",
-    "BooleanOrUnrestrictedDoubleOrDOMString", enumeration,
+    "BooleanOrUnrestrictedDoubleOrDOMString", enumeration,           "runtime.JSValue",
+    "WindowProxy",                            "EventOrUndefined",
 };
 
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined" };
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in

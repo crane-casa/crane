@@ -139,6 +139,8 @@ const dom = @import("dom");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const protocol_realms = @import("protocol_realms.zig");
+const protocol_worlds = @import("protocol_worlds.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
@@ -250,6 +252,14 @@ pub const Receiver = enum {
     /// (context_manager.currentGlobal, step 1 of the Window-receiver rule). Another realm's global, and a `this` that is none, are
     /// the generic callback's.
     own_global,
+    /// The same, of a member that another window may use (HTML 7.2.1.3.1 CrossOriginProperties: `parent`, `length`), whose uses a
+    /// Browser may watch (protocol_realms.reportWindowAccess). The script that asks may be another window's, so a Browser that
+    /// watches has the generic callback say who asked.
+    own_unwatched_global,
+
+    pub fn isGlobal(self: Receiver) bool {
+        return self == .own_global or self == .own_unwatched_global;
+    }
 };
 
 /// What is left of a call its direct member answered, in one word: nothing, or - any other value - the wrapper of the object at
@@ -276,7 +286,7 @@ pub inline fn answer(comptime Interface: type, comptime checked: Receiver, compt
     const left = tryAnswer(Interface, checked, read, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
         // An isolated world's call of the page's own Location and global is the generic callback's.
-        error.Elsewhere => return if (comptime checked == .own_location or checked == .own_global) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
+        error.Elsewhere => return if (comptime checked == .own_location or checked.isGlobal() or Payload(read) == runtime.JSValue) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
     };
     if (left == .nothing) return;
     return returnNewWrapper(info, @ptrFromInt(@backingInt(left)), &rest);
@@ -545,8 +555,12 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
     if (comptime (Interface.vtable.counted != null) != (Of == *const NodeBase)) @compileError("a direct member of " ++ Interface.Meta.name ++ ", or of a mixin of it, takes " ++ (if (Interface.vtable.counted != null) "the node" else "the State or the object") ++ ", not " ++ @typeName(Of));
     const receiver = if (comptime Of == *const NodeBase)
         try nodeReceiver(Interface, checked, isolate, info)
-    else
-        partOf(Of, try objectReceiver(Interface, checked, isolate, info, returnsWrapper(function.return_type.?)));
+    else object: {
+        const object = try objectReceiver(Interface, checked, isolate, info, returnsWrapper(function.return_type.?));
+        // A value a script gave the object is an object of that script's world, and each world has its own of it.
+        if (comptime Payload(read) == runtime.JSValue) if (protocol_worlds.realmMayHaveWorlds(object.instance.ctx)) return error.AskGeneric;
+        break :object partOf(Of, object);
+    };
     if (comptime writesTexts(read)) {
         try answerTexts(read, receiver, info);
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
@@ -835,10 +849,8 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
             owner = node.instance();
             break :child if (comptime Reads == *const NodeBase) kept(node) else kept(owner.stateAs(Interface.State) orelse return error.AskGeneric);
         }
-        const link = platformLinkOfReceiver(checked, isolate, info);
-        const object = try stateOfLink(Interface, link);
+        const object = try objectReceiver(Interface, checked, isolate, info, true);
         owner = object.instance;
-        if (!isMainWorlds(link, owner)) return error.Elsewhere;
         break :child kept(object.state);
     } orelse return error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;
@@ -939,9 +951,11 @@ inline fn nodeReceiver(comptime Interface: type, comptime checked: Receiver, iso
 /// The object `this` is, and its `Interface` State, when it is a non-node platform object's own wrapper and the object
 /// implements `Interface`; with `main_world`, only when the wrapper is the main world's.
 inline fn objectReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) Unanswered!Linked(Interface) {
-    if (comptime checked == .own_global) {
-        if (comptime main_world) @compileError("a direct member of a global answers with no object: its global's wrapper does not say which world's it is");
+    if (comptime checked.isGlobal()) {
         const global = context_manager.currentGlobalObject(info) orelse return error.AskGeneric;
+        if (comptime checked == .own_unwatched_global) if (protocol_realms.windowAccessMonitored(global)) return error.AskGeneric;
+        // An isolated world has a context of its own for the realm, and its own wrapper of each object.
+        if (comptime main_world) if (protocol_worlds.realmMayHaveWorlds(global.ctx)) return error.AskGeneric;
         return .{ .instance = global, .state = global.stateAs(Interface.State) orelse return error.AskGeneric };
     }
     const link = platformLinkOfReceiver(checked, isolate, info);
@@ -1093,14 +1107,41 @@ inline fn optionalBoolean(isolate: *ffi.Isolate, info: *const ffi.FunctionCallba
     return if (layout.nullishArgument(isolate, info, index) == .undefined) null else error.AskGeneric;
 }
 
-/// Whether a direct member's result is a platform object, whose wrapper is one world's.
+/// What `read` answers with where it can.
+fn Payload(comptime read: anytype) type {
+    const Result = @typeInfo(@TypeOf(read)).@"fn".return_type.?;
+    return if (@typeInfo(Result) == .error_union) @typeInfo(Result).error_union.payload else Result;
+}
+
+/// Whether a direct member's result is one world's: a platform object, by its wrapper, or a value of script's.
 fn returnsWrapper(comptime Result: type) bool {
+    if (Result == runtime.JSValue) return true;
     return switch (@typeInfo(Result)) {
         .error_union => |failable| returnsWrapper(failable.payload),
         .optional => |nullable| returnsWrapper(nullable.child),
         .pointer => |pointer| pointer.size == .one,
         else => false,
     };
+}
+
+/// The result `instance`, an object of any kind: a node by its own slot, another by its main-world record, a Window by the global it is
+/// bound to.
+inline fn setObject(info: *const ffi.FunctionCallbackInfo, instance: *const runtime.Instance) AskGeneric!Left {
+    if (instance.vtable.counted != null) {
+        const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
+        return if (layout.returnNodeWrapper(info, @ptrCast(slot))) .nothing else .wrapperOf(@constCast(instance));
+    }
+    const record = wrapper_cache.mainRecordOf(instance) orelse return .wrapperOf(@constCast(instance));
+    if (record.bits.boxed) try returnGlobal(info, instance) else if (!layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
+    return .nothing;
+}
+
+/// The result `window`, a realm's Window, whose one wrapper is that realm's global (conversions.zig windowProxyOrNull). One whose realm
+/// ended has none, and a global of another kind is no Window: the generic conversion's.
+inline fn returnGlobal(info: *const ffi.FunctionCallbackInfo, window: *const runtime.Instance) AskGeneric!void {
+    if (!window.ctx.hasEngine()) return error.AskGeneric;
+    const global = dom.window_globals.boundGlobal(@constCast(window)) orelse return error.AskGeneric;
+    if (!layout.returnHandle(info, @ptrCast(@alignCast(global)))) return error.AskGeneric;
 }
 
 /// The result `text`, put together for the call. A longer one than `longest_joined` is the generic callback's.
@@ -1130,17 +1171,17 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
         ?*const NodeBase, ?*NodeBase => if (value) |node| {
             if (!layout.returnNodeWrapper(info, &node.wrapper)) return .wrapperOf(node.registeredInstance() orelse return error.AskGeneric);
         } else layout.returnNull(isolate, info),
-        // An object of any kind: a node by its own slot, another by its main-world record - but a realm's global, whose
-        // record is a box, by the generic conversion.
-        ?*const runtime.Instance, ?*runtime.Instance => if (value) |instance| {
-            if (instance.vtable.counted != null) {
-                const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
-                if (!layout.returnNodeWrapper(info, @ptrCast(slot))) return .wrapperOf(@constCast(instance));
-            } else {
-                const record = wrapper_cache.mainRecordOf(instance) orelse return .wrapperOf(@constCast(instance));
-                if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
-            }
-        } else layout.returnNull(isolate, info),
+        ?*const runtime.Instance, ?*runtime.Instance => if (value) |instance| return setObject(info, instance) else layout.returnNull(isolate, info),
+        // A value a script gave the object, or that stands for none: BORROWED.
+        runtime.JSValue => switch (value) {
+            .undefined => {},
+            .null => layout.returnNull(isolate, info),
+            .boolean => |given| layout.returnBool(isolate, info, given),
+            .number => |number| layout.returnNumber(info, number),
+            .string => |text| binding_plumbing.returnText(isolate, info, text.data),
+            .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
+            .instance => |instance| return setObject(info, instance),
+        },
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         dom.JoinedText => {

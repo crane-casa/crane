@@ -152,6 +152,11 @@ pub fn get_detail(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return (try engine.retainValue(instance.ctx, internal.detail.value())).take();
 }
 
+/// `event.detail`: the event's own hold of it.
+pub fn direct_detail(state: *const State) error{AskGeneric}!runtime.JSValue {
+    return (Own.ofState(state) orelse return error.AskGeneric).detail.value();
+}
+
 /// Operation: initCustomEvent (legacy)
 /// Spec: https://dom.spec.whatwg.org/#dom-customevent-initcustomevent
 ///

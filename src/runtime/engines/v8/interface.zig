@@ -4485,21 +4485,21 @@ pub fn V8Interface(comptime Interface: type) type {
                 const of_location = plain_but_checked and plumbing.checks_receiver;
 
                 /// A [Global] interface's attribute, Window's `innerWidth`: the one step of its own is the rule of which global `this`
-                /// is, which a direct member's receiver answers where a realm asks its own (direct_members.Receiver.own_global). An
-                /// attribute whose reads are reported (`window_access`) is none.
-                const of_global = stepless and is_global_interface;
+                /// is, which a direct member's receiver answers where a realm asks its own (direct_members.Receiver.own_global). It
+                /// answers for an attribute whose reads may be reported (`window_access`) too, where nobody watches.
+                const of_global = unreported and is_global_interface;
 
                 /// The attribute is [SameObject] and its owner keeps the object
                 /// (codegen's `kept_<attribute>`): a read that finds it kept,
                 /// and its wrapper tied to the owner, has nothing more to do.
-                const keeps_child = plain and same_object and direct_members.keeps(Interface, prop_name);
+                const keeps_child = (plain or of_global) and same_object and direct_members.keeps(Interface, prop_name);
 
                 /// Whether this getter's template has the interface's as its
                 /// v8::Signature (`signs_receivers`; registerEagerProperties).
                 /// Not an unforgeable attribute's: it is made anew for each
                 /// heir, and for some realm by realm.
                 pub const signed = signs_receivers and (direct or keeps_child) and !isUnforgeableMember(prop_name);
-                const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) .own_global else if (signed) .signed else .any;
+                const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) (if (stepless) .own_global else .own_unwatched_global) else if (signed) .signed else .any;
 
                 /// The getter's fast call (direct_members.fastOf), if it has one.
                 pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(prop_name))) else null;
@@ -4526,8 +4526,11 @@ pub fn V8Interface(comptime Interface: type) type {
                 const plain_but_checked = stepless and !is_global_interface;
 
                 /// An instance attribute with none of the generic callback's steps past the receiver's.
-                const stepless = kind == .instance and !returns_promise and
-                    !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and plumbing.window_access == null and
+                const stepless = unreported and plumbing.window_access == null;
+
+                /// `stepless`, but that its reads may be reported.
+                const unreported = kind == .instance and !returns_promise and
+                    !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and
                     !frozenArrayAttribute(prop_name) and !freshResultAttribute(prop_name);
 
                 /// The getter's result type, its error union unwrapped.

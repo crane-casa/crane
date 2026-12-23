@@ -127,10 +127,7 @@ pub noinline fn named(comptime Interface: type, comptime Definer: type, comptime
         protocol_agents.countReadPath(isolate, "direct_named_misses");
         return .no_such_name;
     };
-    if (comptime whole == .when_no) return .ask_generic;
-    if (comptime whole == .unless_own) if (dom.node_base.ofState(state).child_facts.own_names) {
-        if (ffi.v8_PropertyCallbackInfo_HolderHasOwn(info, name)) return .no_such_name;
-    };
+    if (named_members.isHidden(whole, state, name, info)) return .no_such_name;
     if (!layout.returnPropertyWrapper(info, wrapperBeside(link, instanceOf(value)) orelse return .ask_generic)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
