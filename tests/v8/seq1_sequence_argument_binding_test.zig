@@ -61,8 +61,8 @@ const Probe = struct {
         pub const exposed_in_all_contexts = true;
         pub const properties = .{};
         pub const methods = .{};
-        pub const static_methods = .{ .{ "order", "call_static_order", 2 }, .{ "first", "call_static_first", 2 }, .{ "objects", "call_static_objects", 2 } };
-        pub const own_methods = .{ "order", "first", "objects" };
+        pub const static_methods = .{ .{ "order", "call_static_order", 2 }, .{ "first", "call_static_first", 2 }, .{ "objects", "call_static_objects", 2 }, .{ "ranged", "call_static_ranged", 2 }, .{ "clamped", "call_static_clamped", 2 }, .{ "doubles", "call_static_doubles", 2 }, .{ "bytes", "call_static_bytes", 2 }, .{ "matrix", "call_static_matrix", 2 } };
+        pub const own_methods = .{ "order", "first", "objects", "ranged", "clamped", "doubles", "bytes", "matrix" };
         pub const inherited_methods = .{};
         pub const eager_properties = .{};
         pub const lazy_properties = .{};
@@ -77,10 +77,21 @@ const Probe = struct {
         .{ "call_static_order", 0b1 },
         .{ "call_static_first", 0b1 },
         .{ "call_static_objects", 0b1 },
+        .{ "call_static_ranged", 0b1 },
+        .{ "call_static_clamped", 0b1 },
+        .{ "call_static_doubles", 0b1 },
+        .{ "call_static_bytes", 0b1 },
+        .{ "call_static_matrix", 0b1 },
     };
     pub const object_arguments = .{
         .{ "call_static_objects", 0b1 },
     };
+    /// `sequence<[EnforceRange] unsigned long>`, `sequence<[Clamp] unsigned short>`, `sequence<double>`, `sequence<ByteString>` and
+    /// `sequence<sequence<double>>`: what each element is asked.
+    pub const enforce_range = .{.{ "call_static_ranged", 0b1 }};
+    pub const clamp = .{.{ "call_static_clamped", 0b1 }};
+    pub const restricted_floats = .{ .{ "call_static_doubles", 0b1 }, .{ "call_static_matrix", 0b1 } };
+    pub const byte_string_arguments = .{.{ "call_static_bytes", 0b1 }};
     pub const interface_arguments = .{
         .{ "call_static_order", 0, "EventTarget" },
         .{ "call_static_first", 0, "EventTarget" },
@@ -100,6 +111,37 @@ const Probe = struct {
         _ = label;
         seen.calls += 1;
         seen.items = items.len;
+    }
+
+    pub fn call_static_ranged(_: *runtime.Instance, items: []const u32, _: runtime.DOMString) anyerror!f64 {
+        return sum(items);
+    }
+
+    pub fn call_static_clamped(_: *runtime.Instance, items: []const u16, _: runtime.DOMString) anyerror!f64 {
+        return sum(items);
+    }
+
+    pub fn call_static_doubles(_: *runtime.Instance, items: []const f64, _: runtime.DOMString) anyerror!f64 {
+        return sum(items);
+    }
+
+    pub fn call_static_matrix(_: *runtime.Instance, items: []const []const f64, _: runtime.DOMString) anyerror!f64 {
+        var all: f64 = 0;
+        for (items) |row| all += sum(row);
+        return all;
+    }
+
+    /// How many bytes the elements have.
+    pub fn call_static_bytes(_: *runtime.Instance, items: []const runtime.ByteString, _: runtime.DOMString) anyerror!f64 {
+        var all: f64 = 0;
+        for (items) |item| all += @floatFromInt(item.len);
+        return all;
+    }
+
+    fn sum(items: anytype) f64 {
+        var all: f64 = 0;
+        for (items) |item| all += if (@typeInfo(@TypeOf(item)) == .float) item else @as(f64, @floatFromInt(item));
+        return all;
     }
 
     /// The first element, as the operation got it.
@@ -271,6 +313,40 @@ test "a sequence of objects leaves no handle of its own behind: the array's goes
 // had at the start, the binding ignored a replaced @@iterator and read the
 // popped element (webidl/ecmascript-binding/sequence-conversion.html,
 // FileAPI/blob/Blob-constructor.any.js "Changes to the blobParts array").
+test "each element is asked what its type says as it is converted: the iterator goes no further than the one that is refused (GitHub #607)" {
+    try open();
+    const said = try evalString(
+        \\const lines = [];
+        \\const call = (name, items) => { let steps = 0, labels = 0;
+        \\  const given = { [Symbol.iterator]() { const inner = items[Symbol.iterator](); return { next() { steps++; return inner.next(); } }; } };
+        \\  let said; try { said = Seq1SequenceProbe[name](given, { toString() { labels++; return 'l'; } }); } catch (e) { said = e.name; }
+        \\  lines.push(`${name}: ${said}, ${steps} steps, ${labels} label`); };
+        \\call('ranged', [1, 2.9, 4294967295]); call('ranged', [1, -1, 2, 3]); call('ranged', [NaN, 2]); call('ranged', [4294967296, 2]);
+        \\call('clamped', [1, -5, 70000, 2.5]);
+        \\call('doubles', [1, 2.5]); call('doubles', [1, Infinity, 2, 3]); call('doubles', [NaN, 1]);
+        \\call('bytes', ['ab', '\u00e9', 'c']); call('bytes', ['ab', '\u0100', 'c', 'd']);
+        \\call('matrix', [[1, 2], [3]]); call('matrix', [[1, 2], [3, NaN, 4], [5]]);
+        \\call('objects', [{}, 1, {}, {}]);
+        \\return lines.join('\n');
+    );
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings(
+        \\ranged: 4294967298, 4 steps, 1 label
+        \\ranged: TypeError, 2 steps, 0 label
+        \\ranged: TypeError, 1 steps, 0 label
+        \\ranged: TypeError, 1 steps, 0 label
+        \\clamped: 65538, 5 steps, 1 label
+        \\doubles: 3.5, 3 steps, 1 label
+        \\doubles: TypeError, 2 steps, 0 label
+        \\doubles: TypeError, 1 steps, 0 label
+        \\bytes: 4, 4 steps, 1 label
+        \\bytes: TypeError, 2 steps, 0 label
+        \\matrix: 6, 3 steps, 1 label
+        \\matrix: TypeError, 2 steps, 0 label
+        \\objects: TypeError, 2 steps, 0 label
+    , said);
+}
+
 test "an Array is iterated as any iterable: its own @@iterator, gotten once, and the length at each step" {
     defer test_agent.close();
     try open();
