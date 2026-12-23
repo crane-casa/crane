@@ -2630,10 +2630,20 @@ fn dictionaryMembers(comptime T: type) [dictionaryMemberCount(T)]v8.DictionaryMe
                     .none => !callback and !isAnyMember(T, field.name),
                 },
                 .required = required,
+                .quiet = isPlatformObjectMember(T, field),
             };
         }
         return members;
     }
+}
+
+/// Whether dictionary `T`'s member `field` is of an interface type, nullable or
+/// not: "If V implements I, then return the IDL interface type value", else a
+/// TypeError (WebIDL 3.2.15) - nothing is asked of the object that script could
+/// answer.
+fn isPlatformObjectMember(comptime T: type, comptime field: Zig017Field) bool {
+    const Payload = if (@typeInfo(field.type) == .optional) @typeInfo(field.type).optional.child else field.type;
+    return Payload == *runtime.Instance and memberInterface(T, field.name) != null;
 }
 
 /// What the adapter reads for dictionary `T`. Its address names the

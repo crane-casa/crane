@@ -4163,6 +4163,7 @@ struct DictionaryMember {
     uint8_t kind;
     bool last;
     bool required;
+    bool quiet;
 };
 static constexpr uint8_t kDictionaryBoolean = 0;
 static constexpr uint8_t kDictionaryNumber = 1;
@@ -4231,38 +4232,54 @@ class AddressTable {
 };
 }  // extern "C++"
 
-/// An isolate's dictionary member keys: one array for each dictionary type it
-/// has converted, in the order the members are read, found by the type's
-/// address - Blink's V8PerIsolateData::FindOrCreateEternalNameCache, which
-/// finds a dictionary's v8::Eternal<v8::Name> array by its static name array's
-/// address. A key is an internalized String, Eternal for the isolate's life: a
-/// bounded set, the members of the dictionary types the binding converts. An
-/// array never moves or goes while the isolate lives, so a reader keeps it
-/// across a getter that converts another dictionary.
-class DictionaryKeys {
+/// What an isolate keeps for a dictionary type it converts, from the type's
+/// first conversion to the isolate's end.
+struct DictionaryType {
+    /// The member keys, one a member in the order the members are read: each an
+    /// internalized String.
+    std::unique_ptr<Eternal<String>[]> keys;
+    /// The members its conversions asked an ordinary object for one by one that
+    /// the object had not: what a reader would have saved (dictionaryReader).
+    uint32_t absent = 0;
+    /// No reader can be made of it (dictionaryReader).
+    bool no_reader = false;
+    /// Its reader, once it is converted often ("DICTIONARY READERS").
+    Eternal<Function> reader;
+};
+
+/// The dictionary types an isolate has converted, each found by its address -
+/// Blink's V8PerIsolateData::FindOrCreateEternalNameCache, which finds a
+/// dictionary's v8::Eternal<v8::Name> array by its static name array's address.
+/// A bounded set: the dictionary types the binding converts. One never moves or
+/// goes while the isolate lives, so a conversion keeps it across a getter that
+/// converts another dictionary.
+class DictionaryTypes {
  public:
-    /// `dictionary`'s keys, or null when its first conversion could not make
-    /// them (an exception is pending).
-    const Eternal<String>* of(Isolate* isolate, const Dictionary* dictionary) {
+    /// `dictionary`'s record, or null when its first conversion could not make
+    /// the keys (an exception is pending).
+    DictionaryType* of(Isolate* isolate, const Dictionary* dictionary) {
         if (const auto* kept = table_.find(dictionary)) return kept->get();
-        auto keys = std::make_unique<Eternal<String>[]>(static_cast<size_t>(dictionary->count));
+        auto type = std::make_unique<DictionaryType>();
+        type->keys = std::make_unique<Eternal<String>[]>(static_cast<size_t>(dictionary->count));
         for (int i = 0; i < dictionary->count; i++) {
             const DictionaryMember& member = dictionary->members[i];
             Local<String> key;
             if (!String::NewFromUtf8(isolate, member.name, NewStringType::kInternalized, member.length).ToLocal(&key)) return nullptr;
-            keys[static_cast<size_t>(i)].Set(isolate, key);
-            made_++;
+            type->keys[static_cast<size_t>(i)].Set(isolate, key);
+            keys_made_++;
         }
-        return table_.put(dictionary, std::move(keys))->get();
+        return table_.put(dictionary, std::move(type))->get();
     }
 
     /// The keys made so far.
-    uint64_t made() const { return made_; }
+    uint64_t keysMade() const { return keys_made_; }
 
  private:
-    AddressTable<std::unique_ptr<Eternal<String>[]>> table_;
-    uint64_t made_ = 0;
+    AddressTable<std::unique_ptr<DictionaryType>> table_;
+    uint64_t keys_made_ = 0;
 };
+
+struct GivenMembers;
 
 /// ffi.MemberFunction, field for field: a function the binding installs on
 /// each realm's objects - an operation, an attribute's getter or setter - by
@@ -5689,9 +5706,27 @@ struct IsolateData {
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
-    /// Each dictionary type's member keys, made at its first conversion
-    /// (readDictionary; node650, GitHub #650). The isolate's thread only.
-    DictionaryKeys dictionary_keys;
+    /// Each dictionary type's member keys, made at its first conversion, and
+    /// its reader (readDictionary; node650, GitHub #650, #843). The isolate's
+    /// thread only.
+    DictionaryTypes dictionary_types;
+    /// What the readers share, made with the first of them (dictionaryReader):
+    /// the function that hands over a member an object gives.
+    Eternal<Function> dictionary_given;
+    /// The conversion a reader is reading for, on the C++ stack
+    /// (readTogether); null outside one.
+    GivenMembers* given_members = nullptr;
+    /// The sum of every type's DictionaryType::absent, and the readers made
+    /// (v8_Debug_DictionaryReadersMade).
+    uint64_t dictionary_absent = 0;
+    uint64_t dictionary_readers_made = 0;
+    /// A client enabled the debugger in this agent (CraneInspectorSession): it
+    /// steps through script, and no function of the adapter's own may be
+    /// called where it would step into it (dictionaryReader). Kept until the
+    /// isolate ends.
+    bool debugged = false;
+    /// The adapter's own context (utilityContext), made on first use.
+    Eternal<Context> utility_context;
     /// The reads readDictionary made: the tests' proof that a dictionary's
     /// members are read in one call (v8_Debug_DictionaryReads).
     uint64_t dictionary_reads = 0;
@@ -13226,6 +13261,329 @@ void v8_Dictionary_Layout(size_t* out) {
     out[5] = sizeof(Dictionary);
     out[6] = sizeof(MemberRead);
     out[7] = offsetof(MemberRead, state);
+    out[8] = offsetof(DictionaryMember, quiet);
+}
+
+/// What takeMember did with a member's value.
+enum class Taken : uint8_t {
+    /// Read; the next member may be read.
+    kReadOn,
+    /// Read; the caller converts it, or ends the conversion, before the next.
+    kReadAndStop,
+    /// Not read: its conversion is one that may run script.
+    kNotRead,
+};
+
+/// One member's value `got`, taken into `read` (readDictionary). With
+/// `in_reader` nothing may run the page's script: a member whose ToNumber could
+/// is left. And the read goes on past a member whose conversion is still to
+/// come, or may fail, as long as it runs no script - a primitive's never does,
+/// whatever the type (WebIDL 3.2), nor does an interface's: nobody can see that
+/// the members after it were read, which are data as well.
+static Taken takeMember(Isolate* isolate, Local<Context> context, const DictionaryMember& member, Local<Value> got, MemberRead& read, bool in_reader) {
+    // Step 4.1.4.4: not present, or a required member's TypeError.
+    if (got->IsUndefined()) {
+        read.state = kMemberUndefined;
+        return member.required ? Taken::kReadAndStop : Taken::kReadOn;
+    }
+    const bool is_null = got->IsNull();
+    switch (member.kind) {
+        case kDictionaryBoolean:
+            read.state = is_null ? kMemberNull : got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
+            return Taken::kReadOn;
+        case kDictionaryValue:
+        case kDictionaryCallback: {
+            const bool is_callback = member.kind == kDictionaryCallback;
+            if (is_callback && !is_null && !got->IsFunction()) {
+                read.state = kMemberRefused;
+                return Taken::kReadAndStop;
+            }
+            read.handle = trackHandle(new Global<Value>(isolate, got));
+            read.state = is_null ? kMemberNull : kMemberValue;
+            if (in_reader && (member.quiet || !got->IsObject())) return Taken::kReadOn;
+            return member.last || (is_callback && is_null) ? Taken::kReadAndStop : Taken::kReadOn;
+        }
+        // An `any` is the value itself (3.2.1): nothing runs and nothing can
+        // fail, so the next member may be read. A primitive that is plain data
+        // needs no handle.
+        case kDictionaryAny:
+            if (is_null) {
+                read.state = kMemberNull;
+            } else if (got->IsBoolean()) {
+                read.state = got->IsTrue() ? kMemberTrue : kMemberFalse;
+            } else if (got->IsNumber()) {
+                read.number = got.As<Number>()->Value();
+                read.state = kMemberNumber;
+            } else {
+                read.handle = trackHandle(new Global<Value>(isolate, got));
+                read.state = got->IsString() ? kMemberString : kMemberValue;
+            }
+            return Taken::kReadOn;
+        default:
+            break;
+    }
+    if (is_null) {
+        read.state = kMemberNull;
+        return Taken::kReadOn;
+    }
+    if (got->IsNumber()) {
+        read.number = got.As<Number>()->Value();
+    } else if (got->IsSymbol() || got->IsBigInt()) {
+        read.state = kMemberRefused;
+        return Taken::kReadAndStop;
+    } else if (in_reader && got->IsObject()) {
+        return Taken::kNotRead;
+    } else if (!got->NumberValue(context).To(&read.number)) {
+        read.state = kMemberThrew;
+        return Taken::kReadAndStop;
+    }
+    read.state = kMemberNumber;
+    return member.last && !in_reader ? Taken::kReadAndStop : Taken::kReadOn;
+}
+
+/// WebIDL 3.2.18 step 4.1 for member `i` of `dictionary`: "? Get(jsDict, key)",
+/// and what its conversion may do with the value at once. Whether the next
+/// member may be read.
+static bool readMember(Isolate* isolate, Local<Context> context, Local<Object> object, IsolateData* record, const DictionaryType* type, const Dictionary* dictionary, int i, MemberRead* reads) {
+    const DictionaryMember& member = dictionary->members[i];
+    MemberRead& read = reads[i];
+    Local<String> key;
+    // An isolate this file did not make has no record: it makes each key for
+    // its read.
+    if (type) {
+        key = type->keys[static_cast<size_t>(i)].Get(isolate);
+    } else if (record || !String::NewFromUtf8(isolate, member.name, NewStringType::kInternalized, member.length).ToLocal(&key)) {
+        read.state = kMemberThrew;
+        return false;
+    }
+    Local<Value> got;
+    if (record) COUNT_FOR_TESTS(record->dictionary_member_gets, 1);
+    if (!object->Get(context, key).ToLocal(&got)) {
+        read.state = kMemberThrew;
+        return false;
+    }
+    return takeMember(isolate, context, member, got, read, false) == Taken::kReadOn;
+}
+
+// ---- DICTIONARY READERS (GitHub #843) ----
+//
+// A dictionary of thirty members read from an object that gives one of them was
+// thirty property reads, each a call into V8 that looks for a name on the
+// object and on Object.prototype: 22,000 of the 36,000 instructions of `new
+// MouseEvent(type, { relatedTarget })` with its dispatch. What a conversion
+// costs followed what the interface names and not what script gave. It does in
+// every browser: Blink's generated FillMembers makes one v8::Object::Get a
+// member (generated_dictionary_helper.h, GetDictionaryMemberFromV8Object),
+// Gecko's <Dict>::Init one JS_GetPropertyById, WebKit's convertDictionary<T>
+// one JSObject::get.
+//
+// V8's own code asks an object whose shape it has seen before for all the
+// names for next to nothing - its inline caches know that the shape has none of
+// them, and that no prototype has gained one - and native code reaches that in
+// one way alone, by a function of script. So a type that is converted often
+// gets a reader, a function made from its members:
+//
+//     (object, first) => {
+//       let end;
+//       switch (first) {
+//         case 0: if ('bubbles' in object && (end = given(object, 0, 'bubbles')) !== 0) return end;
+//         case 1: if ('cancelable' in object && (end = given(object, 1, 'cancelable')) !== 0) return end;
+//         ...
+//       }
+//       return 30;
+//     }
+//
+// THE ORDER is WebIDL 3.2.18's, and what script can see of it, because nothing
+// that script can see is done here:
+// - `in` asks an ordinary object, whose prototypes are ordinary (isOrdinary),
+//   which runs nothing of the page's;
+// - `given` reads the member's own property by its descriptor. For a data
+//   property that is its Get. An accessor, a property of a prototype, and a
+//   number given as an object, whose ToNumber may call the object's valueOf,
+//   are not read: the reader returns, the member is read as every member was
+//   (readMember), with all that its script does, and the reader is asked again
+//   for the members after it, which sees the object as that script left it;
+// - an object given for a text, a sequence, a dictionary or the like, whose
+//   conversion the caller makes and may run script, ends the reader too
+//   (Taken::kReadAndStop), and the members after it are asked for once it has
+//   converted. A primitive, or an object given for an interface's, is read on
+//   past: its conversion may still fail, but runs nothing, and that members
+//   after it were read, which are data as well, nobody can see.
+//
+// The functions live in the adapter's utility context, whose intrinsics no
+// script can reach, so the descriptor is V8's own. Nothing of the page's runs
+// beneath one: no stack trace, incumbent realm or error of the page's has it.
+// What can fail in one is its own - the stack's end - and is dropped: the
+// members are read one by one instead, which finds the stack's end again if
+// script of the page's comes to it.
+//
+// WHAT SWITCHES IT OFF: an object that is not ordinary, or fewer members left
+// than kFewestTogether, for that read; a debugger enabled in the agent, for the
+// agent's life, since a step into the constructor would enter the reader.
+
+/// The fewest members a reader is asked for: a call into script costs what
+/// about one read alone costs.
+static constexpr int kFewestTogether = 3;
+
+/// A reader is worth its making once as much has been spent without it, which
+/// never costs more than twice the best choice, whatever the page does next
+/// (the rule of the ski rental: Karlin, Manasse, Rudolph and Sleator,
+/// "Competitive Snoopy Caching", Algorithmica 3, 1988). One read of a member
+/// the object has not is about 800 instructions; the utility context is 3.0
+/// million, once an agent, and a reader's compile some 400,000.
+static constexpr uint32_t kAbsentWorthReader = 512;
+static constexpr uint64_t kAbsentWorthContext = 4096;
+
+/// Where a reader's `given` leaves what the object gives.
+struct GivenMembers {
+    Local<Context> context;
+    const Dictionary* dictionary;
+    MemberRead* reads;
+    GivenMembers* outer;
+};
+
+/// `member(index, value)`: the value of a data property of the object's own.
+/// 0 to read on; the index after this member when it was read and the next may
+/// not be; and ~index when it was not read.
+static void memberGiven(const FunctionCallbackInfo<Value>& info) {
+    Isolate* isolate = info.GetIsolate();
+    const GivenMembers& given = *isolateData(isolate)->given_members;
+    const int i = info[0].As<Int32>()->Value();
+    const Taken taken = takeMember(isolate, given.context, given.dictionary->members[i], info[1], given.reads[i], true);
+    info.GetReturnValue().Set(taken == Taken::kReadOn ? 0 : taken == Taken::kReadAndStop ? i + 1 : ~i);
+}
+
+/// The function that `body` returns: compiled in `context`, which is entered,
+/// as a function of one parameter, `parameter`, and called with `argument`.
+static MaybeLocal<Function> functionOf(Isolate* isolate, Local<Context> context, const std::string& body, const char* parameter, Local<Value> argument) {
+    Local<String> text;
+    Local<String> name;
+    if (!String::NewFromUtf8(isolate, body.data(), NewStringType::kNormal, static_cast<int>(body.size())).ToLocal(&text)) return {};
+    if (!String::NewFromUtf8(isolate, parameter, NewStringType::kInternalized).ToLocal(&name)) return {};
+    ScriptCompiler::Source source(text);
+    Local<Function> outer;
+    if (!ScriptCompiler::CompileFunction(context, &source, 1, &name).ToLocal(&outer)) return {};
+    Local<Value> made;
+    if (!outer->Call(isolate, context, Undefined(isolate), 1, &argument).ToLocal(&made) || !made->IsFunction()) return {};
+    return made.As<Function>();
+}
+
+/// The agent's utility context: the adapter's own, made on first use and kept
+/// to the isolate's end, a plain global whose intrinsics no script has touched
+/// or can reach. The dictionary readers and the regexps of
+/// engine.matchesPatternAttribute and URLPattern (RegExpContext) are made in it.
+/// Empty when none could be made (the heap is exhausted).
+static Local<Context> utilityContext(Isolate* isolate, IsolateData* record) {
+    if (record->utility_context.IsEmpty()) {
+        Local<Context> made = NewPlainGlobalContext(isolate);
+        if (made.IsEmpty()) return made;
+        record->utility_context.Set(isolate, made);
+    }
+    return record->utility_context.Get(isolate);
+}
+
+/// Makes `type`'s reader. What fails in it is V8's own (out of memory, the
+/// stack's end) and is dropped.
+static bool makeDictionaryReader(Isolate* isolate, IsolateData* record, const Dictionary* dictionary, DictionaryType* type) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    TryCatch failure(isolate);
+    Local<Context> context = utilityContext(isolate, record);
+    if (context.IsEmpty()) return false;
+    Context::Scope context_scope(context);
+    if (record->dictionary_given.IsEmpty()) {
+        Local<Function> member;
+        if (!Function::New(context, memberGiven, Local<Value>(), 2, ConstructorBehavior::kThrow, SideEffectType::kHasNoSideEffect).ToLocal(&member)) return false;
+        Local<Function> given;
+        if (!functionOf(isolate, context,
+                        "'use strict';"
+                        "const describe = Object.getOwnPropertyDescriptor;"
+                        "return (object, index, name) => {"
+                        "  const found = describe(object, name);"
+                        "  return found !== undefined && 'value' in found ? member(index, found.value) : ~index;"
+                        "};",
+                        "member", member)
+                 .ToLocal(&given)) return false;
+        record->dictionary_given.Set(isolate, given);
+    }
+    std::string body = "'use strict'; return (object, first) => { let end; switch (first) {";
+    for (int i = 0; i < dictionary->count; i++) {
+        const DictionaryMember& member = dictionary->members[i];
+        // An identifier of the IDL's (WebIDL 2.2): letters, digits, '_' and '-'.
+        const std::string name = "'" + std::string(member.name, static_cast<size_t>(member.length)) + "'";
+        const std::string index = std::to_string(i);
+        body += " case " + index + ": ";
+        if (member.required) body += "if (!(" + name + " in object)) return " + std::to_string(i + 1) + "; if ((end = ";
+        else body += "if (" + name + " in object && (end = ";
+        body += "given(object, " + index + ", " + name + ")) !== 0) return end;";
+    }
+    body += " } return " + std::to_string(dictionary->count) + "; };";
+    Local<Function> reader;
+    if (!functionOf(isolate, context, body, "given", record->dictionary_given.Get(isolate)).ToLocal(&reader)) return false;
+    type->reader.Set(isolate, reader);
+    record->dictionary_readers_made++;
+    return true;
+}
+
+/// Whether `type` has a reader to ask now, made here when it is worth it.
+static bool dictionaryReader(Isolate* isolate, IsolateData* record, const Dictionary* dictionary, DictionaryType* type) {
+    if (record->debugged) return false;
+    if (!type->reader.IsEmpty()) [[likely]] return true;
+    if (type->absent < kAbsentWorthReader || type->no_reader) return false;
+    if (record->utility_context.IsEmpty() && record->dictionary_absent < kAbsentWorthContext) return false;
+    if (g_snapshot_mode || !makeDictionaryReader(isolate, record, dictionary, type)) {
+        type->no_reader = true;
+        return false;
+    }
+    return true;
+}
+
+/// Whether asking `object` for a name, and for its own property's descriptor,
+/// runs nothing of the page's: it and every object above it are ordinary here -
+/// no Proxy, no object of a template of the binding's (its interceptors and its
+/// access checks, a WindowProxy among them). A long chain is not looked at: an
+/// object literal has one object above it.
+static bool isOrdinary(Local<Object> object) {
+    for (int above = 0; above < 4; above++) {
+        if (object->IsApiWrapper()) return false;
+        Local<Value> prototype = object->GetPrototype();
+        // A Proxy says so too: its own is asked of its handler.
+        if (prototype->IsNull()) return !object->IsProxy();
+        object = prototype.As<Object>();
+    }
+    return false;
+}
+
+/// The members of `object` from `first` on that a reader reads: the index after
+/// the last one read, where the read ends, or, as ~i, that of a member the
+/// caller reads itself, those before it read.
+static int readTogether(Isolate* isolate, Local<Context> context, IsolateData* record, const DictionaryType& type, Local<Object> object, const Dictionary* dictionary, int first, MemberRead* reads) {
+    // What the reader has nothing to say of is a member that is not present.
+    static_assert(kMemberUndefined == 0);
+    const auto rest = static_cast<size_t>(dictionary->count - first);
+    memset(static_cast<void*>(reads + first), 0, rest * sizeof(MemberRead));
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    TryCatch failure(isolate);
+    GivenMembers given{context, dictionary, reads, record->given_members};
+    record->given_members = &given;
+    Local<Value> arguments[] = {object, Integer::New(isolate, first)};
+    Local<Value> answer;
+    const bool ended = type.reader.Get(isolate)->Call(isolate, context, Undefined(isolate), 2, arguments).ToLocal(&answer);
+    record->given_members = given.outer;
+    if (ended) [[likely]] return answer.As<Int32>()->Value();
+    // The stack's end, or the agent's: what was read is let go, as the members
+    // read past a failure are.
+    for (int i = first; i < dictionary->count; i++) {
+        const uint8_t kind = dictionary->members[i].kind;
+        const int32_t state = reads[i].state;
+        const bool has_handle = state == kMemberValue || state == kMemberString ||
+                                (state == kMemberNull && (kind == kDictionaryValue || kind == kDictionaryCallback));
+        if (has_handle) v8_Value_Dispose(reads[i].handle);
+    }
+    if (!failure.HasTerminated()) return ~first;
+    failure.ReThrow();
+    reads[first].state = kMemberThrew;
+    return first + 1;
 }
 
 /// WebIDL 3.2.18 step 4 (ffi.v8_Dictionary_Read): `dictionary`'s members from
@@ -13250,81 +13608,37 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
         return value->IsNull() ? kDictionaryIsNull : kDictionaryIsRefused;
     }
     Local<Object> object = value.As<Object>();
-    // An isolate this file did not make has no record: it makes each key for
-    // its read.
-    const Eternal<String>* keys = record ? record->dictionary_keys.of(isolate, dictionary) : nullptr;
-    for (int i = first; i < dictionary->count; i++) {
-        const DictionaryMember& member = dictionary->members[i];
-        MemberRead& read = reads[i];
-        Local<String> key;
-        if (keys) {
-            key = keys[i].Get(isolate);
-        } else if (record || !String::NewFromUtf8(isolate, member.name, NewStringType::kInternalized, member.length).ToLocal(&key)) {
-            read.state = kMemberThrew;
-            return i + 1;
-        }
-        Local<Value> got;
-        if (record) COUNT_FOR_TESTS(record->dictionary_member_gets, 1);
-        if (!object->Get(context, key).ToLocal(&got)) {
-            read.state = kMemberThrew;
-            return i + 1;
-        }
-        // Step 4.1.4.4: not present, or a required member's TypeError.
-        if (got->IsUndefined()) {
-            read.state = kMemberUndefined;
-            if (member.required) return i + 1;
-            continue;
-        }
-        const bool is_null = got->IsNull();
-        if (member.kind == kDictionaryBoolean) {
-            read.state = is_null ? kMemberNull : got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
-            continue;
-        }
-        if (member.kind == kDictionaryValue || member.kind == kDictionaryCallback) {
-            const bool is_callback = member.kind == kDictionaryCallback;
-            if (is_callback && !is_null && !got->IsFunction()) {
-                read.state = kMemberRefused;
-                return i + 1;
-            }
-            read.handle = trackHandle(new Global<Value>(isolate, got));
-            read.state = is_null ? kMemberNull : kMemberValue;
-            if (member.last || (is_callback && is_null)) return i + 1;
-            continue;
-        }
-        // An `any` is the value itself (3.2.1): nothing runs and nothing can
-        // fail, so the next member may be read. A primitive that is plain data
-        // needs no handle.
-        if (member.kind == kDictionaryAny) {
-            if (is_null) {
-                read.state = kMemberNull;
-            } else if (got->IsBoolean()) {
-                read.state = got->IsTrue() ? kMemberTrue : kMemberFalse;
-            } else if (got->IsNumber()) {
-                read.number = got.As<Number>()->Value();
-                read.state = kMemberNumber;
-            } else {
-                read.handle = trackHandle(new Global<Value>(isolate, got));
-                read.state = got->IsString() ? kMemberString : kMemberValue;
-            }
-            continue;
-        }
-        if (is_null) {
-            read.state = kMemberNull;
-            continue;
-        }
-        if (got->IsNumber()) {
-            read.number = got.As<Number>()->Value();
-        } else if (got->IsSymbol() || got->IsBigInt()) {
-            read.state = kMemberRefused;
-            return i + 1;
-        } else if (!got->NumberValue(context).To(&read.number)) {
-            read.state = kMemberThrew;
-            return i + 1;
-        }
-        read.state = kMemberNumber;
-        if (member.last) return i + 1;
+    DictionaryType* type = record ? record->dictionary_types.of(isolate, dictionary) : nullptr;
+    int at = first;
+    // With a reader (above), which leaves a member that script may run for: the
+    // script may have changed the object. One that leaves a third is of an
+    // object that a reader does not suit.
+    bool ordinary = false;
+    for (int left = 0; type && left < 3 && dictionary->count - at >= kFewestTogether; left++) {
+        ordinary = isOrdinary(object);
+        if (!ordinary || !dictionaryReader(isolate, record, dictionary, type)) break;
+        const int end = readTogether(isolate, context, record, *type, object, dictionary, at, reads);
+        if (end >= 0) return end;
+        at = ~end;
+        if (!readMember(isolate, context, object, record, type, dictionary, at, reads)) return at + 1;
+        at++;
     }
-    return dictionary->count;
+    // One by one: the members an ordinary object has not are what a reader
+    // would save.
+    uint32_t absent = 0;
+    int end = dictionary->count;
+    for (int i = at; i < dictionary->count; i++) {
+        const bool on = readMember(isolate, context, object, record, type, dictionary, i, reads);
+        if (reads[i].state == kMemberUndefined) absent++;
+        if (on) continue;
+        end = i + 1;
+        break;
+    }
+    if (ordinary) {
+        type->absent += absent;
+        record->dictionary_absent += absent;
+    }
+    return end;
 }
 
 int v8_Dictionary_Read(Isolate* isolate, Global<Value>* value, Global<Context>* context, const Dictionary* dictionary, int first, MemberRead* reads) {
@@ -13350,15 +13664,16 @@ uint64_t v8_Debug_DictionaryMemberGets(Isolate* isolate) {
     return record ? record->dictionary_member_gets : 0;
 }
 
-/// The dictionary readers this isolate made (GitHub #843): none yet.
-uint64_t v8_Debug_DictionaryReadersMade(Isolate*) {
-    return 0;
+/// The dictionary readers this isolate made (GitHub #843).
+uint64_t v8_Debug_DictionaryReadersMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_readers_made : 0;
 }
 
-/// The dictionary member keys this isolate made (DictionaryKeys::made).
+/// The dictionary member keys this isolate made (DictionaryTypes::keysMade).
 uint64_t v8_Debug_DictionaryKeysMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
-    return record ? record->dictionary_keys.made() : 0;
+    return record ? record->dictionary_types.keysMade() : 0;
 }
 
 // Check if an object has an own property (not inherited)
@@ -26930,8 +27245,9 @@ static Local<Context> RegExpContext(Isolate* isolate, PatternMatcher* matcher) {
         // A plain global, never a bare Context::New: that crashed in a
         // snapshot agent (NewPlainGlobalContext; lesson architecture-a-
         // bare-context-new-in-a-snapshot-agent-deserializes-crane-s-
-        // window-context).
-        Local<Context> made = NewPlainGlobalContext(isolate);
+        // window-context). The agent's one utility context.
+        IsolateData* record = isolateData(isolate);
+        Local<Context> made = record ? utilityContext(isolate, record) : NewPlainGlobalContext(isolate);
         if (made.IsEmpty()) return made;
         matcher->context.Reset(isolate, made);
         matcher->contexts += 1;
@@ -28827,6 +29143,8 @@ public:
             session_ = owner->inspector()->connect(group, this, saved,
                                                    v8_inspector::V8Inspector::kFullyTrusted,
                                                    v8_inspector::V8Inspector::kNotWaitingForDebugger);
+            // The state may say that the debugger was enabled.
+            if (state) noteDebugger();
         }
     }
 
@@ -28850,6 +29168,8 @@ public:
     void Dispatch(const uint8_t* utf8, size_t length) {
         if (!session_) return;
         Isolate* isolate = owner_->isolate();
+        // Named in the message's "method" member, where alone it matters.
+        if (std::string_view(reinterpret_cast<const char*>(utf8), length).find("\"Debugger.enable\"") != std::string_view::npos) noteDebugger();
         if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
         std::vector<uint16_t> wide;
         InspectorCommandScope command(isolate);
@@ -28940,6 +29260,11 @@ private:
         std::string utf8;
         CraneAppendUtf8(utf8, view);
         send_(host_, reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size());
+    }
+
+    /// The agent has a debugger from here on (IsolateData::debugged).
+    void noteDebugger() {
+        if (IsolateData* record = isolateData(owner_->isolate())) record->debugged = true;
     }
 
     CraneInspector* owner_;

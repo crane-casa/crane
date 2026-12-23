@@ -594,9 +594,9 @@ test "node650: a dictionary argument is read from the call: undefined is not pas
 }
 
 test "node650: the bridge's dictionary structs are the binding's" {
-    var layout: [8]usize = undefined;
+    var layout: [9]usize = undefined;
     ffi.v8_Dictionary_Layout(&layout);
-    try testing.expectEqual([8]usize{
+    try testing.expectEqual([9]usize{
         @sizeOf(ffi.DictionaryMember),
         @offsetOf(ffi.DictionaryMember, "length"),
         @offsetOf(ffi.DictionaryMember, "kind"),
@@ -605,5 +605,6 @@ test "node650: the bridge's dictionary structs are the binding's" {
         @sizeOf(ffi.Dictionary),
         @sizeOf(ffi.MemberRead),
         @offsetOf(ffi.MemberRead, "state"),
+        @offsetOf(ffi.DictionaryMember, "quiet"),
     }, layout);
 }

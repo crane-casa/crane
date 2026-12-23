@@ -1894,6 +1894,11 @@ pub const DictionaryMember = extern struct {
     last: bool,
     /// A required member: the read stops at it when it is undefined.
     required: bool,
+    /// Its conversion runs no script, whatever the value: an interface's, which
+    /// looks at what the object is. A reader of the type reads on past it,
+    /// since nothing of the members after it that a reader reads can be seen
+    /// (v8_wrapper.cpp "DICTIONARY READERS").
+    quiet: bool,
 
     pub const Kind = enum(u8) {
         /// ToBoolean of the value: MemberRead `.false`, `.true` or `.null`.
@@ -1958,7 +1963,7 @@ pub const dictionary_is_refused: c_int = -3;
 
 /// sizeof and field offsets of the C++ side's three structs, for the test
 /// that pins this file's against them.
-pub extern fn v8_Dictionary_Layout(out: *[8]usize) void;
+pub extern fn v8_Dictionary_Layout(out: *[9]usize) void;
 
 /// WebIDL 3.2.18 step 4 for `value`: members `first` on of `dictionary`, in
 /// order, each with one Get, into `reads` - up to the first member the

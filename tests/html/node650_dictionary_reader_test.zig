@@ -36,7 +36,7 @@ test "#843: a plain object is asked one by one for nothing it does not give" {
     inline for (.{
         "{}",                                                 "{ relatedTarget: el }",                    "{ bubbles: true, cancelable: true }",
         "{ detail: 3, view: window, clientX: i }",            "{ button: 1, buttons: 4, altKey: true }",  "Object.create(null)",
-        "Object.defineProperty({}, 'clientX', { value: 8 })", "{ relatedTarget: undefined, clientY: 5 }", "{ detail: '7' }",
+        "Object.defineProperty({}, 'clientX', { value: 8 })", "{ relatedTarget: undefined, clientY: 5 }", "{ detail: '7', relatedTarget: el, screenX: 1 }",
     }) |given| {
         const before = try fixture.counter("dictionary_member_gets");
         try fixture.expectOk(comptime loopOf("if (new MouseEvent('x', " ++ given ++ ").type === 'x') k++;"));
@@ -100,6 +100,8 @@ const scenarios =
     \\  noNumber: () => ({ clientX: Object.create(null), get clientY() { return say('clientY', 1); } }),
     \\  noTarget: () => ({ relatedTarget: 5, get screenX() { return say('screenX', 1); }, get bubbles() { return say('bubbles', 1); } }),
     \\  noWindow: () => ({ view: {}, get which() { return say('which', 1); } }),
+    \\  noWindowThenAThrow: () => ({ view: {}, clientX: { valueOf() { return say('clientX', 1); } }, screenX: Symbol('s') }),
+    \\  textByScript: () => ({ view: window, detail: { valueOf: () => say('detail', 3) }, relatedTarget: el, screenX: { valueOf: () => say('screenX', 4) } }),
     \\  aNumber: () => 5,
     \\};
     \\const rejection = {
@@ -107,6 +109,12 @@ const scenarios =
     \\  requiredByAccessor: () => ({ get promise() { return say('promise', Promise.resolve(1)); }, get bubbles() { return say('bubbles', 1); }, get reason() { return say('reason', 'r'); } }),
     \\  requiredMissing: () => ({ get reason() { return say('reason', 1); } }),
     \\  requiredUndefined: () => ({ promise: undefined, get reason() { return say('reason', 1); } }),
+    \\};
+    \\const key = {
+    \\  texts: () => ({ key: 'a', code: 'KeyA', location: 2, repeat: true }),
+    \\  textsOfOthers: () => ({ key: 5, code: true, location: '3' }),
+    \\  textsByScript: () => { const o = { key: { toString() { log.push('key'); o.location = 7; return 'b'; } }, code: { toString: () => say('code', 'C') }, location: 1 }; return o; },
+    \\  aText: () => ({ code: Symbol('s'), key: { toString: () => say('key', 'b') } }),
     \\};
     \\const seen = (make, given, show) => {
     \\  log.length = 0;
@@ -121,6 +129,7 @@ const scenarios =
     \\  const lines = {};
     \\  for (const name of Object.keys(mouse)) lines[name] = seen((init) => new MouseEvent('x', init), mouse[name], showMouse);
     \\  for (const name of Object.keys(rejection)) lines[name] = seen((init) => new PromiseRejectionEvent('x', init), rejection[name], (e) => [e.bubbles, e.promise instanceof Promise, e.reason].join());
+    \\  for (const name of Object.keys(key)) lines[name] = seen((init) => new KeyboardEvent('x', init), key[name], (e) => [e.key, e.code, e.location, e.repeat].join());
     \\  return lines;
     \\};
     \\globalThis.different = (before, after) => { const which = Object.keys(before).filter((name) => before[name] !== after[name]).map((name) => name + ': ' + before[name] + ' | ' + after[name]); return which.length ? which.join('\n') : 'ok'; };
@@ -151,12 +160,16 @@ test "#843: the page's script runs in the order it did, and sees and throws what
         \\  accessorThrows: 'clientX -> ReferenceError of this realm: notThere is not defined',
         \\  numberThrows: 'clientX -> thrown',
         \\  requiredByAccessor: 'bubbles,promise,reason -> true,true,r',
+        \\  texts: ' -> a,KeyA,2,true',
+        \\  textsOfOthers: ' -> 5,true,3,false',
+        \\  textsByScript: 'code,key -> b,C,7,false',
         \\}, before)
     );
     try fixture.expectOk("before.requiredMissing.startsWith(' -> TypeError of this realm') && before.requiredUndefined.startsWith(' -> TypeError of this realm') && before.numberIsNone.startsWith(' -> TypeError of this realm') && before.noTarget.startsWith('bubbles -> TypeError of this realm') && before.proxy.startsWith('get bubbles,get cancelable,get composed,') && !before.proxy.includes('has ') ? 'ok' : JSON.stringify(before)");
     try fixture.expectOk(often_mouse);
     try fixture.expectOk(often("new PromiseRejectionEvent('x', { promise: Promise.resolve() })"));
-    try testing.expectEqual(@as(i64, 2), try fixture.counter("dictionary_readers_made"));
+    try fixture.expectOk(often("new KeyboardEvent('x', { key: 'k' })"));
+    try testing.expectEqual(@as(i64, 3), try fixture.counter("dictionary_readers_made"));
     for (0..3) |_| try fixture.expectOk("different(before, all())");
     // And when the reader has seen more shapes than V8 keeps for one place.
     try fixture.expectOk("for (let i = 0; i < 4000; i++) new MouseEvent('x', { ['k' + i % 40]: 1, button: 1 }); different(before, all())");
