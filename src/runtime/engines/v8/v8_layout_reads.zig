@@ -96,6 +96,10 @@ comptime {
     if (constant("try_catch_alignment") != @alignOf(TryCatchStorage)) @compileError("a TryCatch is not aligned as a word");
 }
 
+/// An iterator object's internal fields (iterator_objects.zig).
+pub const iterator_target_field: u32 = constant("iterator_target_field");
+pub const iterator_place_field: u32 = constant("iterator_place_field");
+
 /// The reads; the adapter's are v8_layout.zig's, with nothing moved.
 pub fn Reads(comptime moved: ?Moved) type {
     return struct {
@@ -325,14 +329,26 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// Argument `index` when it is a Smi (`Internals::SmiValue`); null for anything else - a missing argument, any other
         /// number, a value with a conversion to run - which the caller reads as before.
         pub inline fn smiArgument(info: *const FunctionCallbackInfo, index: c_int) ?i32 {
-            const value = argumentAt(info, index) orelse return null;
-            if (value & ((1 << smi_shift) - 1) != 0) return null;
-            const integer = @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
+            const integer = smiOf(argumentAt(info, index) orelse return null) orelse return null;
             if (comptime compared) {
                 var answer: i32 = undefined;
                 agree(ffi.v8_FunctionCallbackInfo_DebugArgumentInt32(info, index, &answer) and answer == integer, @src());
             }
             return integer;
+        }
+
+        /// The integer `value` is when it is a Smi (`Internals::HasHeapObjectTag`, `SmiValue`); null for a heap object's address.
+        pub inline fn smiOf(value: Tagged) ?i32 {
+            if (value & ((1 << smi_shift) - 1) != 0) return null;
+            return @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
+        }
+
+        /// `Object::GetInternalField` of `this`: field `index`, the tagged half of its slot. For a call whose receiver V8 checked and
+        /// whose objects' template has the field - an iterator's `next` - so that its type and its count are known.
+        pub inline fn receiverField(info: *const FunctionCallbackInfo, comptime index: u32) Tagged {
+            const value = taggedField(frameOf(info)[receiver_index], placed("internal_fields_offset") + index * placed("internal_field_size"));
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReceiverField(info, index) == value, @src());
+            return value;
         }
 
         /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
@@ -437,6 +453,11 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// The platform object argument `index` is the own wrapper of (`wrappedOf`).
         pub inline fn wrappedArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Wrapped {
             return wrappedOf(isolate, heapObjectArgument(info, index) orelse return .none);
+        }
+
+        /// The platform object `value`, what `receiverField` read, is the own wrapper of.
+        pub inline fn wrappedValue(isolate: *Isolate, value: Tagged) Wrapped {
+            return if (isHeapObject(value)) wrappedOf(isolate, value) else .none;
         }
 
         /// Argument `index`, for a parameter of type `Node?`.

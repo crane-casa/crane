@@ -91,6 +91,10 @@ CRANE_V8_LAYOUT(map_object_words_offset, 4, internal::Internals::kMapInstanceTyp
 CRANE_V8_LAYOUT(internal_fields_offset, 16, internal::Internals::kJSAPIObjectWithEmbedderSlotsHeaderSize)
 CRANE_V8_LAYOUT(internal_field_size, 8, internal::Internals::kEmbedderDataSlotSize)
 
+// v8_wrapper.cpp's own: which internal field of an iterator object is which (IteratorField).
+CRANE_V8_LAYOUT(iterator_target_field, 0, kIteratorTarget)
+CRANE_V8_LAYOUT(iterator_place_field, 1, kIteratorPlace)
+
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
 CRANE_V8_LAYOUT(node_anchor_slot_offset, 8, kNodeAnchorSlotOffset)

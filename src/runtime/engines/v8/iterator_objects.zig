@@ -41,7 +41,10 @@ const Place = struct {
     kind: Kind,
 
     fn of(number: f64) Place {
-        const bits: u64 = @intFromFloat(number);
+        return ofBits(@intFromFloat(number));
+    }
+
+    fn ofBits(bits: u64) Place {
         return .{ .at = bits >> 2, .kind = @fromBackingInt(@as(u2, @truncate(bits))) };
     }
 
@@ -49,6 +52,28 @@ const Place = struct {
         return @floatFromInt(self.at << 2 | @backingInt(self.kind));
     }
 };
+
+const State = struct { ?*runtime.Instance, Place };
+
+/// What `this`, an iterator object, goes over, and where it is: its two fields, read in place. The API reads them for one that goes over
+/// nothing any more - it let its target go at the end, or its target's realm ended - and for a place that no Smi holds.
+inline fn stateOf(isolate: *Isolate, info: *const FunctionCallbackInfo) State {
+    if (layout.smiOf(layout.receiverField(info, layout.iterator_place_field))) |number| {
+        switch (layout.wrappedValue(isolate, layout.receiverField(info, layout.iterator_target_field))) {
+            .object => |link| if (link.instance()) |instance| return .{ @ptrCast(instance), .ofBits(@as(u32, @bitCast(number))) },
+            // No interface of a node's is iterable.
+            .node, .none => {},
+        }
+    }
+    return askedState(isolate, info);
+}
+
+noinline fn askedState(isolate: *Isolate, info: *const FunctionCallbackInfo) State {
+    protocol_agents.countReadPath(isolate, "iterator_api_reads");
+    var number: f64 = undefined;
+    const target = ffi.v8_FunctionCallbackInfo_ReadIterator(info, &number);
+    return .{ @ptrCast(@alignCast(target)), .of(number) };
+}
 
 /// A key or a value on its way to script: a text, BORROWED from the object for the step, or a handle.
 pub const Part = struct {
@@ -112,21 +137,17 @@ pub fn IteratorObjects(comptime name: []const u8, comptime parent: ffi.IteratorI
         /// `next` (3.7.10.2 step 5 on: V8 has asked what `this` is).
         pub fn next(info: *const FunctionCallbackInfo) callconv(.c) void {
             const isolate = layout.isolateOf(info);
-            var number: f64 = undefined;
-            const target = ffi.v8_FunctionCallbackInfo_ReadIterator(info, &number);
-            protocol_agents.countReadPath(isolate, "iterator_api_reads");
-            const place: Place = .of(number);
+            const target, const place = stateOf(isolate, info);
             var pair: Pair = .{};
             defer pair.release();
             // A target whose realm ended is an object no more: nothing is left of it.
             const after = if (target) |object|
-                Source.read(isolate, @ptrCast(@alignCast(object)), place.at, place.kind, &pair) catch |err| return interface_binding.throwSpecialOperationError(isolate, err)
+                Source.read(isolate, object, place.at, place.kind, &pair) catch |err| return interface_binding.throwSpecialOperationError(isolate, err)
             else
                 null;
             const at = after orelse {
                 if (comptime Source.ends) ffi.v8_FunctionCallbackInfo_EndIterator(info);
-                _ = ffi.v8_FunctionCallbackInfo_SetReturnStep(info, null, null, number);
-                return;
+                return ffi.v8_FunctionCallbackInfo_SetReturnEnd(info);
             };
             const key, const value = pair.items(place.kind);
             if (!ffi.v8_FunctionCallbackInfo_SetReturnStep(info, key, value, (Place{ .at = at, .kind = place.kind }).toNumber())) throwNoString(isolate);

@@ -221,6 +221,8 @@ pub const LastCall = extern struct {
 };
 pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;
 pub extern fn v8_FunctionCallbackInfo_DebugReceiver(info: *const FunctionCallbackInfo) usize;
+/// Internal field `index` of `this`, as the API reads it. Debug comparisons only.
+pub extern fn v8_FunctionCallbackInfo_DebugReceiverField(info: *const FunctionCallbackInfo, index: u32) usize;
 /// Whether `context` is V8's current context or one of a function of its realm. Debug comparisons only.
 pub extern fn v8_FunctionCallbackInfo_DebugIsInContext(info: *const FunctionCallbackInfo, context: usize) bool;
 /// The entry `context` names as its realm, the context script runs in now names, and the realm a script function was made in
@@ -2331,11 +2333,14 @@ pub extern fn v8_FunctionCallbackInfo_SetReturnIterator(info: *const FunctionCal
 pub extern fn v8_FunctionCallbackInfo_ReadIterator(info: *const FunctionCallbackInfo, place: *f64) ?*anyopaque;
 /// `this`, an iterator object, lets go of its target.
 pub extern fn v8_FunctionCallbackInfo_EndIterator(info: *const FunctionCallbackInfo) void;
-/// `{ value, done }` as the call's result, a step of `this`: `key`, `value`, or
-/// an Array of both - one value twice when they are one item - and `this` is at
-/// `place` from here on; for neither, the end. False, and nothing set, for a
-/// text V8 makes no String of.
+/// `{ value, done: false }` as the call's result, a step of `this`: `key`,
+/// `value`, or an Array of both - one value twice when they are one item - and
+/// `this` is at `place` from here on. False, and nothing set, for a text V8
+/// makes no String of.
 pub extern fn v8_FunctionCallbackInfo_SetReturnStep(info: *const FunctionCallbackInfo, key: ?*const ListItem, value: ?*const ListItem, place: f64) bool;
+/// `{ value: undefined, done: true }` as the call's result, the end of a walk:
+/// a new object, a copy of the one the current realm prepared.
+pub extern fn v8_FunctionCallbackInfo_SetReturnEnd(info: *const FunctionCallbackInfo) void;
 /// The call's first argument, a callable, called with « `value`, `key`, this »
 /// and the second argument for its `this`. False when it threw, which is the
 /// call's exception from there on, or - `made` false - when V8 made no String

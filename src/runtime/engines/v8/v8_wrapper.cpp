@@ -4689,6 +4689,11 @@ struct SpareAnchors {
 static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
 static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, link_);
 #pragma clang diagnostic pop
+/// An iterator object's internal fields. WebIDL gives a default iterator
+/// object a target, a kind and an index (3.7.10.1): the last two are one
+/// Number, `iterator_objects.Place`. A target is an object, null once the
+/// iterator let go of it, and undefined in the one a realm prepares.
+enum IteratorField : int { kIteratorTarget, kIteratorPlace, kIteratorFieldCount };
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
@@ -4730,6 +4735,12 @@ bool v8_FunctionCallbackInfo_RunsInContext(const FunctionCallbackInfo<Value>* in
 /// The tagged value `this` is, as `This()` reads it. Debug comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugReceiver(const FunctionCallbackInfo<Value>* info) {
     return *reinterpret_cast<const uintptr_t*>(*info->This());
+}
+
+/// Internal field `index` of `this`, as `GetInternalField` reads it. Debug
+/// comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReceiverField(const FunctionCallbackInfo<Value>* info, uint32_t index) {
+    return *reinterpret_cast<const uintptr_t*>(*info->This()->GetInternalField(static_cast<int>(index)));
 }
 
 /// Whether the tagged `context`, a call's, is the current context itself, or a function's of its realm: no public name of
@@ -5830,6 +5841,9 @@ struct IsolateData {
     /// `{ value, done }`, what a step of one gives (iteratorResult). Reset by
     /// v8_Isolate_Dispose while the isolate lives.
     Global<DictionaryTemplate> iterator_result;
+    /// Where a realm keeps the end of a walk that it prepared (iteratorEnd): a
+    /// slot like those of `prepared_slots`, 0 before the first.
+    uint16_t iterator_end_slot = 0;
     /// Where a realm of this isolate keeps the prepared object of the
     /// interface whose registration index is the position here: the context's
     /// embedder-data slot, 0 for an interface no realm has wrapped an object
@@ -16023,10 +16037,6 @@ uint64_t v8_Debug_PreparedObjects(Isolate* isolate) {
 // The iterator objects of an interface (iterator_objects.zig; GitHub #828)
 // ============================================================================
 
-/// An iterator object's internal fields. WebIDL gives a default iterator
-/// object a target, a kind and an index (3.7.10.1): the last two are one
-/// Number, `iterator_objects.Place`, undefined in a prepared one.
-enum IteratorField : int { kIteratorTarget, kIteratorPlace, kIteratorFieldCount };
 /// iterator_objects.Kind.
 enum IteratorKind : uint32_t { kIteratorEntries, kIteratorKeys, kIteratorValues };
 
@@ -16087,6 +16097,8 @@ static Local<Object> preparedIterator(Isolate* isolate, IsolateData* record, Loc
     // iterator prototype object has none.
     Local<Object> prototype = made->GetPrototype().As<Object>();
     if (!prototype->Delete(ctx, String::NewFromUtf8Literal(isolate, "constructor", NewStringType::kInternalized)).FromMaybe(false)) return Local<Object>();
+    // Where most begin: at the first pair, giving entries.
+    made->SetInternalField(kIteratorPlace, Integer::New(isolate, 0));
     prepareIn(isolate, record, ctx, slot, made);
     return made;
 }
@@ -16103,7 +16115,7 @@ bool v8_FunctionCallbackInfo_SetReturnIterator(const FunctionCallbackInfo<Value>
     if (prepared.IsEmpty()) return false;
     Local<Object> iterator = prepared->Clone(isolate);
     iterator->SetInternalField(kIteratorTarget, target ? target->Get(isolate) : info->This().As<Value>());
-    iterator->SetInternalField(kIteratorPlace, Number::New(isolate, place));
+    if (place != 0) iterator->SetInternalField(kIteratorPlace, Number::New(isolate, place));
     info->GetReturnValue().Set(iterator);
     return true;
 }
@@ -16123,7 +16135,7 @@ void* v8_FunctionCallbackInfo_ReadIterator(const FunctionCallbackInfo<Value>* in
 /// `this`, a set's or a map's iterator, is done for good: it lets go of what it
 /// went over.
 void v8_FunctionCallbackInfo_EndIterator(const FunctionCallbackInfo<Value>* info) {
-    info->This()->SetInternalField(kIteratorTarget, Undefined(info->GetIsolate()));
+    info->This()->SetInternalField(kIteratorTarget, Null(info->GetIsolate()));
 }
 
 /// ECMA-262 CreateIteratorResultObject(value, done) in the current realm: its
@@ -16142,24 +16154,49 @@ static Local<Object> iteratorResult(Isolate* isolate, IsolateData* record, Local
     return result->NewInstance(isolate->GetCurrentContext(), std::span<MaybeLocal<Value>>(values));
 }
 
+/// The end of a walk in the current realm, `{ value: undefined, done: true }`:
+/// a copy of the one the realm prepared, for preparedObject's reasons and by its
+/// rules. Every walk ends in one, and all are the same, so the copy is all
+/// there is to make: 190 instructions where the template's was 640. Empty when
+/// V8 could not make it.
+static Local<Object> iteratorEnd(Isolate* isolate, IsolateData* record) {
+    Local<Context> realm = isolate->GetCurrentContext();
+    Local<Object> prepared = preparedIn(realm, record->iterator_end_slot);
+    if (prepared.IsEmpty()) {
+        prepared = iteratorResult(isolate, record, Undefined(isolate), true);
+        if (prepared.IsEmpty()) return prepared;
+        if (record->iterator_end_slot == 0) record->iterator_end_slot = newPreparedSlot(record);
+        prepareIn(isolate, record, realm, record->iterator_end_slot, prepared);
+    }
+    return prepared->Clone(isolate);
+}
+
+void v8_FunctionCallbackInfo_SetReturnEnd(const FunctionCallbackInfo<Value>* info) {
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    HandleScope handle_scope(isolate);
+    Local<Object> end = iteratorEnd(isolate, record);
+    if (!end.IsEmpty()) info->GetReturnValue().Set(end);
+}
+
 /// The result of a step of `this`, an iterator object, as the call's: `key`, or
-/// `value`, or a new Array of both, and the iterator is at `place` from here on;
-/// for neither, the end, with the iterator as it was. The two are one value when
-/// they are one item. False, and nothing set, when V8 makes no String of a text.
+/// `value`, or a new Array of both, and the iterator is at `place` from here on.
+/// The two are one value when they are one item. False, and nothing set, when V8
+/// makes no String of a text.
 bool v8_FunctionCallbackInfo_SetReturnStep(const FunctionCallbackInfo<Value>* info, const ListItem* key, const ListItem* value, double place) {
     Isolate* isolate = info->GetIsolate();
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
     HandleScope handle_scope(isolate);
-    const bool done = !key && !value;
-    Local<Value> pair[2] = {Undefined(isolate), Undefined(isolate)};
+    Local<Value> pair[2];
     if (key && !valueOfItem(isolate, *key).ToLocal(&pair[0])) return false;
     if (key && key == value) pair[1] = pair[0];
     else if (value && !valueOfItem(isolate, *value).ToLocal(&pair[1])) return false;
     Local<Value> stepped = key && value ? Array::New(isolate, pair, 2).As<Value>() : key ? pair[0] : pair[1];
-    Local<Object> result = iteratorResult(isolate, record, stepped, done);
+    Local<Object> result = iteratorResult(isolate, record, stepped, false);
     if (result.IsEmpty()) return false;
-    if (!done) info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
+    info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
     info->GetReturnValue().Set(result);
     return true;
 }
@@ -16200,15 +16237,12 @@ void v8_Iterator_NextOfTaken(const FunctionCallbackInfo<Value>& info) {
     Local<Array> taken = iterator->GetInternalField(kIteratorTarget).As<Value>().As<Array>();
     const uint32_t place = static_cast<uint32_t>(iterator->GetInternalField(kIteratorPlace).As<Value>().As<Number>()->Value());
     const uint32_t kind = place & 3, at = (place >> 2) * 2;
-    Local<Value> value = Undefined(isolate);
-    const bool done = at >= taken->Length();
-    if (!done) {
-        Local<Value> pair[2];
-        if (!taken->Get(realm, at).ToLocal(&pair[0]) || !taken->Get(realm, at + 1).ToLocal(&pair[1])) return;
-        value = kind == kIteratorEntries ? Array::New(isolate, pair, 2).As<Value>() : kind == kIteratorKeys ? pair[0] : pair[1];
-        iterator->SetInternalField(kIteratorPlace, Number::New(isolate, place + 4));
-    }
-    Local<Object> result = iteratorResult(isolate, record, value, done);
+    if (at >= taken->Length()) return v8_FunctionCallbackInfo_SetReturnEnd(&info);
+    Local<Value> pair[2];
+    if (!taken->Get(realm, at).ToLocal(&pair[0]) || !taken->Get(realm, at + 1).ToLocal(&pair[1])) return;
+    Local<Value> value = kind == kIteratorEntries ? Array::New(isolate, pair, 2).As<Value>() : kind == kIteratorKeys ? pair[0] : pair[1];
+    iterator->SetInternalField(kIteratorPlace, Number::New(isolate, place + 4));
+    Local<Object> result = iteratorResult(isolate, record, value, false);
     if (!result.IsEmpty()) info.GetReturnValue().Set(result);
 }
 
@@ -29864,7 +29898,7 @@ public:
     /// here: two an interface that the page uses, and what V8 or Crane made of
     /// a template that is neither.
     bool isInspectableHeapObject(Local<Object> object) override {
-        if (!object->IsApiWrapper()) return true;
+        if (!object->IsApiWrapper()) return !isPreparedEnd(object);
         // Any anchor: a node's, another platform object's, a realm's global's -
         // a window is an EventTarget's instance too.
         NODE_ANCHOR_IN_FRAME(isolate_);
@@ -29872,8 +29906,8 @@ public:
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
         if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;
-        // A realm's prepared iterator, and V8's: at no place yet.
-        if (object->InternalFieldCount() == kIteratorFieldCount) return !object->GetInternalField(kIteratorPlace).As<Value>()->IsUndefined();
+        // A realm's prepared iterator, and V8's: over nothing yet.
+        if (object->InternalFieldCount() == kIteratorFieldCount) return !object->GetInternalField(kIteratorTarget).As<Value>()->IsUndefined();
         if (!hooks_.any_interface) return true;
         HandleScope scope(isolate_);
         struct Asked {
@@ -29884,6 +29918,15 @@ public:
             const Asked* of = static_cast<const Asked*>(data);
             return tpl->Get(of->isolate)->HasInstance(of->object);
         });
+    }
+
+    /// Whether `object` is the end of a walk that its realm prepared
+    /// (iteratorEnd): the one ordinary object the adapter keeps for copies.
+    bool isPreparedEnd(Local<Object> object) {
+        HandleScope each(isolate_);
+        IsolateData* record = isolateData(isolate_);
+        Local<Context> realm;
+        return record && record->iterator_end_slot != 0 && object->GetCreationContext(isolate_).ToLocal(&realm) && preparedIn(realm, record->iterator_end_slot) == object;
     }
 
     /// The description of a value valueSubtype named (Blink's
