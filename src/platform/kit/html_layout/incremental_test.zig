@@ -188,7 +188,7 @@ pub const Fixture = struct {
 fn dumpContentEnds(tree: *root.box_tree.Tree) void {
     for (tree.content_ends.keys(), tree.content_ends.values()) |index, end| {
         const box = tree.get(index);
-        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end });
+        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}, its lines at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end.all, end.lines });
     }
 }
 
@@ -1354,7 +1354,49 @@ test "display: none to block generates the element's boxes; back to none frees t
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
-test "a block inserted into an inline box makes it a block-in-inline and wraps its parent's inline runs" {
+test "a block in an inline box follows the block container around them: its direction, its width and its lines" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+    const span = try f.tree.element(p, "span", test_tree.inlineBox());
+    const block = try f.tree.element(span, "div", sized(test_tree.block(), 50, 10));
+    // Beside another block, the span is in an anonymous one.
+    const q = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    _ = try f.tree.element(q, "div", sized(test_tree.block(), null, 5));
+    const other_span = try f.tree.element(q, "span", test_tree.inlineBox());
+    const other = try f.tree.element(other_span, "div", sized(test_tree.block(), 50, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    for ([_]u64{ p, q }, [_]u64{ block, other }) |container, inner| {
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        f.tree.at(container).style.direction = .rtl;
+        f.restyled(container);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 150), (try f.rect(inner)).x);
+        f.tree.at(container).style.width = LayoutLength.fixed(120);
+        f.restyled(container);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 70), (try f.rect(inner)).x);
+    }
+    // An edge of the span makes a line before the block, and lets it go again.
+    const y = (try f.rect(block)).y;
+    f.tree.at(span).style.padding[3] = LayoutLength.fixed(3);
+    f.restyled(span);
+    try f.expectWhole();
+    try testing.expect((try f.rect(block)).y > y);
+    f.tree.at(span).style.padding[3] = LayoutLength.fixed(0);
+    f.restyled(span);
+    try f.expectWhole();
+    try testing.expectEqual(y, (try f.rect(block)).y);
+    // What the block gives the lines after it.
+    f.tree.at(block).style.margin[2] = LayoutLength.fixed(7);
+    f.restyled(block);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "a block inserted into an inline box stands among its lines, and goes again" {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
@@ -2462,3 +2504,4 @@ test "fuzz rounds that differed only without the inserted element's style report
     try fuzzRound(0x870029610bb44bb, 4);
     try fuzzRound(0x65ef452a382ebdb5, 4);
 }
+

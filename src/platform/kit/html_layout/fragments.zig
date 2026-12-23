@@ -545,7 +545,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const moved = tree.offsetOf(child);
         if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
             const own_right, const own_bottom = reach(tree, child, contents);
-            const flow_right, const flow_bottom = inFlowReach(tree, c, contents);
+            const flow_right, const flow_bottom = inFlowReach(tree, child, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
             if (c.out_of_flow == .no and c.isInlineLevel()) holds_lines = true;
@@ -573,8 +573,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     if ((scrolls or holds_lines) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
         // Of a box that is no scroll container, the margins under the last
         // child are no content; its lines are.
-        if (holds_lines) max_bottom = @max(max_bottom, child_y + below);
-        end_bottom = @max(end_bottom, child_y + below);
+        if (holds_lines) max_bottom = @max(max_bottom, child_y + below.lines);
+        end_bottom = @max(end_bottom, child_y + below.all);
     };
     if (scrolls) {
         max_right = @max(max_right, end_right + box.padding[right]);
@@ -618,7 +618,7 @@ noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held
         const moved = x + tree.offsetOf(child).x;
         if (held.counts(c.out_of_flow)) {
             const contents = tree.lefts.items[child];
-            min_left = @min(min_left, moved + ownLeft(tree, child, contents), x + inFlowLeft(tree, c, contents));
+            min_left = @min(min_left, moved + ownLeft(tree, child, contents), x + inFlowLeft(tree, child, c, contents));
             if (ends_left) end_left = @min(end_left, x + flowEndLeft(tree, box, child));
         }
         if (held.absolute and c.flags.escapes) min_left = @min(min_left, moved + escapedLeft(tree, child, held));
@@ -646,6 +646,10 @@ fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
 fn ownLeft(tree: *const Tree, index: Index, contents: f64) f64 {
     const box = tree.get(index);
     const in_left = if (letsAllOut(box.style)) contents else clippedLeft(tree, index, contents);
+    if (box.flags.block_line) {
+        const own = linesOf(tree, index, box) orelse return in_left;
+        return @min(own.x, in_left);
+    }
     if (in_left == no_left and !hasArea(box)) return no_left;
     return @min(0, in_left);
 }
@@ -661,13 +665,13 @@ fn clippedLeft(tree: *const Tree, index: Index, contents: f64) f64 {
 }
 
 /// `inFlowReach` to the left.
-fn inFlowLeft(tree: *const Tree, box: *const Box, contents: f64) f64 {
+fn inFlowLeft(tree: *const Tree, index: Index, box: *const Box, contents: f64) f64 {
     if (box.out_of_flow.isPositioned()) return no_left;
     return switch (box.kind) {
         .text => if (hasArea(box)) 0 else no_left,
         .line_break => no_left,
         .atomic_inline => if (box.margin[left] + box.width + box.margin[right] > 0) -box.margin[left] else no_left,
-        .inline_box => if (hasArea(box)) @min(inlineStart(tree, box), contents) else contents,
+        .inline_box => if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box), contents) else contents,
         .block, .anonymous_block => no_left,
     };
 }
@@ -677,7 +681,18 @@ fn inFlowLeft(tree: *const Tree, box: *const Box, contents: f64) f64 {
 fn inlineStart(tree: *const Tree, box: *const Box) f64 {
     const own = tree.fragmentsOf(box);
     if (own.len == 0) return 0;
-    return @min(0, own[0].x - box.x - box.margin[left]);
+    return own[0].x - box.x - box.margin[left];
+}
+
+/// Where the lines of inline box `box` are, from its origin: its rectangle, but
+/// for the lines that a block in it has (`Tree.line_areas`). Null with no area.
+fn linesOf(tree: *const Tree, index: Index, box: *const Box) ?Rect {
+    if (!box.flags.block_line) return if (hasArea(box)) .{ .width = box.width, .height = box.height } else null;
+    var own = tree.line_areas.get(index).?;
+    if (own.width <= 0 or own.height <= 0) return null;
+    own.x -= box.x;
+    own.y -= box.y;
+    return own;
 }
 
 /// `flowEnd` to the left, where the content of a right-to-left `container` ends.
@@ -701,7 +716,7 @@ fn lineStart(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) 0 else no_left,
         .atomic_inline => return -box.margin[left],
         .inline_box => {
-            var start = if (hasArea(box)) inlineStart(tree, box) else no_left;
+            var start = if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box)) else no_left;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);
@@ -787,8 +802,17 @@ inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
     const box = tree.get(index);
     const in_right, const in_bottom = if (letsAllOut(box.style)) contents else clippedContents(tree, index, contents);
     const holds = in_right != nothing and in_bottom != nothing;
+    if (box.flags.block_line) return reachAroundBlocks(tree, index, contents);
     if (!holds and !hasArea(box)) return nowhere;
     return .{ @max(box.width, in_right), @max(box.height, in_bottom) };
+}
+
+/// `reach` of an inline box that has a block's line: its other lines, and its
+/// contents. The block stands in the anonymous box around the inline box's
+/// pieces (CSS 2 9.2.1.1), and nothing of the inline box is there.
+noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) Reach {
+    const own = linesOf(tree, index, tree.get(index)) orelse return contents;
+    return .{ @max(own.x + own.width, contents[0]), @max(own.y + own.height, contents[1]) };
 }
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
@@ -869,7 +893,7 @@ noinline fn clippedContents(tree: *const Tree, index: Index, contents: Reach) Re
 /// nothing on it makes none, CSS 2 9.4.2; a <br> makes one as high as its
 /// font), and what an inline box holds, a block too. How far down the last line
 /// reaches past what stands on it, `Tree.content_ends` says.
-inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach {
+inline fn inFlowReach(tree: *const Tree, index: Index, box: *const Box, contents: Reach) Reach {
     if (box.out_of_flow.isPositioned()) return nowhere;
     switch (box.kind) {
         .text => return if (hasArea(box)) .{ box.width, box.height } else nowhere,
@@ -877,7 +901,8 @@ inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach
         .atomic_inline => return .{ if (box.margin[left] + box.width + box.margin[right] > 0) box.width + box.margin[right] else nothing, box.height },
         .inline_box => {
             const in_right, const in_bottom = contents;
-            return if (hasArea(box)) .{ @max(inlineEnd(tree, box), in_right), @max(box.height, in_bottom) } else contents;
+            const own = linesOf(tree, index, box) orelse return contents;
+            return .{ @max(own.x + own.width, inlineEnd(tree, box), in_right), @max(own.y + own.height, in_bottom) };
         },
         .block, .anonymous_block => return nowhere,
     }
@@ -887,9 +912,9 @@ inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach
 /// fragment has its end margin, which those before it have not.
 fn inlineEnd(tree: *const Tree, box: *const Box) f64 {
     const own = tree.fragmentsOf(box);
-    if (own.len == 0) return box.width;
+    if (own.len == 0) return nothing;
     const last = own[own.len - 1];
-    return @max(box.width, last.x - box.x + last.width + box.margin[right]);
+    return last.x - box.x + last.width + box.margin[right];
 }
 
 /// Where `child` ends the content of `container`, a scroll container, from the
@@ -927,7 +952,7 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) box.width else nothing,
         .atomic_inline => return box.width + box.margin[right],
         .inline_box => {
-            var end = if (hasArea(box)) inlineEnd(tree, box) else nothing;
+            var end = if (linesOf(tree, index, box)) |own| @max(own.x + own.width, inlineEnd(tree, box)) else nothing;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);

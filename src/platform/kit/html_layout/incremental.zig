@@ -1055,12 +1055,18 @@ const Pass = struct {
             if (lines == none) return error.Whole;
             try self.markLayout(lines);
         }
-        if (tree.get(index).isFrame()) {
-            var it = tree.children(index);
-            while (it.next()) |child| {
-                const c = tree.get(child);
-                if (c.isFrame()) c.flags.needs_layout = true;
-            }
+        if (tree.get(index).isFrame()) self.layOutBlocksOf(index);
+    }
+
+    /// The boxes that `index`'s contents are laid out in read its style: each
+    /// lays out again, one in an inline box too.
+    fn layOutBlocksOf(self: *Pass, index: Index) void {
+        const tree = self.tree;
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const c = tree.get(child);
+            if (c.isFrame()) c.flags.needs_layout = true;
+            if (c.kind == .inline_box or c.kind == .anonymous_block) self.layOutBlocksOf(child);
         }
     }
 

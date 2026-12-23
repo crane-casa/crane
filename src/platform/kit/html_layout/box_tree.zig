@@ -175,6 +175,11 @@ pub const Cache = struct {
     bottom: Strut = .{},
 };
 
+/// How far down the content of a box goes in the flow, from its content box's
+/// top: all of it, the margins that end it too, and its last line, which none
+/// of the blocks in its inline boxes is.
+pub const ContentEnd = struct { all: f64, lines: f64 };
+
 pub const Flags = packed struct(u16) {
     /// Laid out at least once: `cache` holds what it was laid out in.
     laid_out: bool = false,
@@ -219,7 +224,9 @@ pub const Flags = packed struct(u16) {
     /// above it, so that box counts there (fragments.escaped). Known while
     /// `overflow_valid`.
     escapes: bool = false,
-    unused: u1 = 0,
+    /// An inline box that has a block's line among its own: `Tree.line_areas`
+    /// has where those are.
+    block_line: bool = false,
 };
 
 pub const Box = struct {
@@ -385,7 +392,12 @@ pub const Tree = struct {
     /// scrolled to there (fragments.extent; CSS Overflow 3 3.3). Beside the
     /// boxes, as `offsets`: few boxes are lower than what is in them. Each
     /// layout of the box sets it or drops it (`setContentEnd`).
-    content_ends: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    content_ends: std.AutoArrayHashMapUnmanaged(Index, ContentEnd) = .empty,
+    /// The rectangle of an inline box without the lines that the blocks in it
+    /// have to themselves, for one that has such a line (`Flags.block_line`):
+    /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
+    /// its fragments are as wide as the line.
+    line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
     /// How far left each box's contents reach, by box, from its border box's
     /// origin (fragments.leftReach), while `Flags.overflow_valid`: what a
     /// right-to-left box is scrolled to. Kept from the first such box on
@@ -443,6 +455,7 @@ pub const Tree = struct {
         self.naturals.deinit(allocator);
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
+        self.line_areas.deinit(allocator);
         self.lefts.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
@@ -465,6 +478,7 @@ pub const Tree = struct {
         self.naturals.clearRetainingCapacity();
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
+        self.line_areas.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.has_rtl = false;
         self.has_fixed = false;
@@ -630,6 +644,7 @@ pub const Tree = struct {
         if (box.flags.free) return;
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
+        if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         self.dropContentEnd(index);
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
@@ -814,7 +829,7 @@ pub const Tree = struct {
     /// `content_ends` of `index`, which is laid out: `end` when its content is
     /// higher than its content box, else null. A box that never was laid out
     /// has none to drop.
-    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?f64) Allocator.Error!void {
+    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
         if (end) |below| return self.content_ends.put(allocator, index, below);
         if (self.get(index).flags.laid_out) self.dropContentEnd(index);
     }
@@ -824,9 +839,19 @@ pub const Tree = struct {
     }
 
     /// `content_ends` of `index`; null when its content box holds its content.
-    pub fn contentEnd(self: *const Tree, index: Index) ?f64 {
+    pub fn contentEnd(self: *const Tree, index: Index) ?ContentEnd {
         if (self.content_ends.count() == 0) return null;
         return self.content_ends.get(index);
+    }
+
+    /// `line_areas` of inline box `index`: `area`, or null when it has no
+    /// block's line.
+    pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: ?platform.Rect) Allocator.Error!void {
+        const box = self.get(index);
+        if (area) |own| {
+            try self.line_areas.put(allocator, index, own);
+        } else if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
+        box.flags.block_line = area != null;
     }
 
     /// The absolute position of frame `frame`'s content box: (0, 0) for

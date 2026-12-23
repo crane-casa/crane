@@ -354,11 +354,15 @@ pub const FloatContext = struct {
 
 const counts_floats = builtin.mode == .debug;
 
-/// The direction of `box`'s containing block (its parent box's; the root's
-/// is ltr).
+/// The direction of `box`'s containing block (its parent box's, past the inline
+/// boxes it is in; the root's is ltr).
 fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
-    if (box.parent == box_tree.none) return .ltr;
-    return tree.get(box.parent).style.direction;
+    var at = box.parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        const parent = tree.get(at);
+        if (parent.kind != .inline_box) return parent.style.direction;
+    }
+    return .ltr;
 }
 
 /// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width an
@@ -624,6 +628,8 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const may_collapse_through = !top_separated and zero_height and frame_v == 0;
     box.baseline = std.math.nan(f64);
 
+    // Its last line's end, where a block in an inline box comes after it.
+    var lines_end: ?f64 = null;
     if (box.replaced != .no) {
         content_height = replaced_height.?;
     } else if (hasOnlyInlineChildren(tree, index)) {
@@ -632,6 +638,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         if (lines.first_baseline) |b| box.baseline = border[top] + box.padding[top] + b;
         if (lines.flow) |flow| {
             content_height = endFlow(flow, bottom_separated, may_collapse_through, &result);
+            lines_end = lines.lines_end;
         } else if (!lines.has_lines and style.line_if_empty) {
             // An empty editing host keeps one line, the strut's (its
             // out-of-flow children are no content): Blink's
@@ -676,7 +683,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
     // root - each at least its normal size.
     if (quirkFill(ctx, index, available)) |fill| content_height = @max(content_height, fill - frame_v);
-    try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) content_end else null);
+    try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) .{ .all = content_end, .lines = lines_end orelse content_end } else null);
     box.height = content_height + frame_v;
     if (box.height > 0 or frame_v > 0) result.collapses_through = false;
     box.flags.placed_floats = shares and available.floats.?.count > floats_before;

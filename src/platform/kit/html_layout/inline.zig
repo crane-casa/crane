@@ -70,6 +70,8 @@ pub const Lines = struct {
     /// a forced break, or an inline box with margins, borders or padding at its
     /// start or end.
     has_lines: bool = false,
+    /// Where the last of those ends.
+    lines_end: f64 = 0,
     /// The blocks in its inline boxes, and the lines around them, as the blocks
     /// of a box; null where there is none.
     flow: ?block.FlowResult = null,
@@ -118,6 +120,7 @@ const Collector = struct {
                     c.padding = @splat(0);
                     c.baseline = std.math.nan(f64);
                     c.flags.overflow_valid = false;
+                    if (c.flags.block_line) try tree.setLineArea(self.ctx.allocator, child, null);
                 },
                 else => {},
             }
@@ -824,6 +827,7 @@ const Breaker = struct {
         line.height = @max(0, extent.above + extent.below);
         line.baseline = extent.above;
         self.result.has_lines = true;
+        self.result.lines_end = line.top + line.height;
         if (self.result.first_baseline == null) self.result.first_baseline = line.top + line.baseline;
     }
 };
@@ -979,6 +983,9 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
         first = end;
         const b = tree.get(box_index);
         rects.clearRetainingCapacity();
+        // Its rectangle without the lines of the blocks in it.
+        var area: ?platform.Rect = null;
+        var on_block_line = false;
         for (own) |sp| {
             const line = lines[sp.line];
             if (!line.visible and b.kind == .text) continue;
@@ -987,6 +994,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
                 // it.
                 const from = if (std.math.isInf(sp.x0)) line.left else sp.x0;
                 try rects.append(scratch, .{ .x = from, .y = line.top, .width = if (line.block) sp.x1 - from else 0, .height = line.height });
+                if (line.block) on_block_line = true;
                 continue;
             }
             const font = Font.of(b.style);
@@ -1005,7 +1013,9 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
                 rect.height += b.padding[top] + b.padding[bottom] + border[top] + border[bottom];
             }
             try rects.append(scratch, rect);
+            area = if (area) |a| around(a, rect) else rect;
         }
+        if (on_block_line) try tree.setLineArea(ctx.allocator, box_index, area orelse .{});
         // In the box's own slots while they are enough (Tree.reserveFragments).
         const slots = try tree.reserveFragments(ctx.allocator, box_index, @intCast(rects.items.len));
         @memcpy(slots, rects.items);
@@ -1013,23 +1023,22 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
         // union of its fragments.
         if (b.fragment_count > 0) {
             const frags = tree.fragmentsOf(b);
-            var x0 = frags[0].x;
-            var y0 = frags[0].y;
-            var x1 = frags[0].x + frags[0].width;
-            var y1 = frags[0].y + frags[0].height;
-            for (frags[1..]) |r| {
-                x0 = @min(x0, r.x);
-                y0 = @min(y0, r.y);
-                x1 = @max(x1, r.x + r.width);
-                y1 = @max(y1, r.y + r.height);
-            }
-            b.x = x0;
-            b.y = y0;
-            b.width = x1 - x0;
-            b.height = y1 - y0;
+            var whole = frags[0];
+            for (frags[1..]) |r| whole = around(whole, r);
+            b.x = whole.x;
+            b.y = whole.y;
+            b.width = whole.width;
+            b.height = whole.height;
         }
     }
     _ = index;
+}
+
+/// The rectangle around two.
+fn around(a: platform.Rect, b: platform.Rect) platform.Rect {
+    const x = @min(a.x, b.x);
+    const y = @min(a.y, b.y);
+    return .{ .x = x, .y = y, .width = @max(a.x + a.width, b.x + b.width) - x, .height = @max(a.y + a.height, b.y + b.height) - y };
 }
 
 /// The min-content and max-content widths of `index`'s inline content

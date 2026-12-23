@@ -100,9 +100,16 @@ fn offsets() !void {
     );
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("27 200,27 40", got);
+    // Beside a block that is less wide than its line, the inline element is what is there.
+    const hit = try page.evaluate(
+        \\document.body.innerHTML = '<div id=o style="width:200px"><span id=s><div id=t style="width:50px;height:20px"></div></span></div>';
+        \\[20, 100].map(x => document.elementsFromPoint(x, 10).map(e => e.id || e.localName).join('>')).join()
+    );
+    defer testing.allocator.free(hit);
+    try testing.expectEqualStrings("t>s>o>body>html,s>o>body>html", hit);
 }
 
-test "an inline element's offsetLeft is its first line's" {
+test "an inline element's offsetLeft is its first line's, and a block's line in it is hit as it" {
     try helpers.onFreshThread(offsets);
 }
 
