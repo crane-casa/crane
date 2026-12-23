@@ -432,10 +432,10 @@ test "node650: a dictionary is read in one call, its inherited members with it, 
         // EventInit's three and CustomEventInit's own, from the one object.
         .{ dictionaries.CustomEventInit, "({ bubbles: true, cancelable: false })", 1 },
         .{ dictionaries.CustomEventInit, "({ detail: 1 })", 1 },
-        // Numbers are read on past, but one its [EnforceRange] can refuse.
+        // Numbers are read on past, and so is one that its [EnforceRange] or a restricted double could refuse and does not.
         .{ Mixed, "({ alpha: 1, clamped: 9, count: 2, single: 1, zeta: 0 })", 1 },
-        .{ Mixed, "({ enforced: 1 })", 2 },
-        .{ Mixed, "({ enforced: 1, ratio: 0.5 })", 3 },
+        .{ Mixed, "({ enforced: 1 })", 1 },
+        .{ Mixed, "({ enforced: 1, ratio: 0.5 })", 1 },
         .{ Mixed, "({ enforced: null, ratio: undefined })", 1 },
     }) |case| {
         const value = try eval(case[1]);

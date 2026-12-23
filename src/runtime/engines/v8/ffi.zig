@@ -1960,9 +1960,8 @@ pub const DictionaryMember = extern struct {
     /// A required member: the read stops at it when it is undefined.
     required: bool,
     /// Its conversion runs no script, whatever the value: an interface's, which
-    /// looks at what the object is. A reader of the type reads on past it,
-    /// since nothing of the members after it that a reader reads can be seen
-    /// (v8_wrapper.cpp "DICTIONARY READERS").
+    /// looks at what the object is. Members that are data are read ahead of it:
+    /// nobody can see that (v8_wrapper.cpp "WHAT AN OPTIONS OBJECT GIVES").
     quiet: bool,
 
     pub const Kind = enum(u8) {
@@ -2044,11 +2043,11 @@ pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallba
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
 /// The members `isolate` asked an object for one at a time (tests, in the
-/// builds that count: none for a plain object of a type read often).
+/// builds that count: none for a plain object, but the first of a small type).
 pub extern fn v8_Debug_DictionaryMemberGets(isolate: *Isolate) u64;
-/// The dictionary readers `isolate` made (tests: one a type, and none for a
-/// page that converts few).
-pub extern fn v8_Debug_DictionaryReadersMade(isolate: *Isolate) u64;
+/// The shapes of options objects `isolate` learned (tests: one for the objects
+/// made alike, between two collections).
+pub extern fn v8_Debug_DictionaryShapesLearned(isolate: *Isolate) u64;
 /// The dictionary member keys `isolate` made (tests: a key is made once).
 pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
