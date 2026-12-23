@@ -46,6 +46,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const engine = @import("engine");
 const dom = @import("dom");
+const webidl = @import("webidl");
 const drag_data_store = dom.drag_data_store;
 const KeptInstance = dom.custom_elements.KeptInstance;
 const DataTransferItemList = interfaces.DataTransferItemList;
@@ -65,6 +66,7 @@ pub const InternalState = struct {
     /// The DataTransferItem that represents an item, by the item's id, once
     /// one was asked for. Weak: what keeps it is the edge, or `made`.
     objects: std.AutoHashMapUnmanaged(u32, KeptInstance) = .empty,
+    objects_guard: webidl.utils.tombstones.TombstoneGuard = .{},
     /// Whether the edges to the DataTransferItems it made are drawn (an
     /// engine): then their wrappers own them. Engine-free, this list frees
     /// the ones it made (`made`).
@@ -147,6 +149,7 @@ fn itemObject(instance: *runtime.Instance, store: *drag_data_store.Store, index:
     if (internal.objects.get(id)) |kept| if (kept.get()) |object| return object;
     const data_transfer = internal.data_transfer.get() orelse return error.InvalidStateError;
     // Room first: nothing fails once the object is kept.
+    internal.objects_guard.beforeInsert(&internal.objects);
     try internal.objects.ensureUnusedCapacity(internal.allocator, 1);
     const object = try drag_data_store.makeItem(data_transfer, store, id);
     if (internal.traced) {
@@ -170,7 +173,7 @@ fn itemObject(instance: *runtime.Instance, store: *drag_data_store.Store, index:
 /// (which reads as disabled from now on).
 fn forgetItem(instance: *runtime.Instance, id: u32) void {
     const internal = getInternal(instance) orelse return;
-    _ = internal.objects.remove(id);
+    if (internal.objects.remove(id)) internal.objects_guard.noteRemoval(&internal.objects);
     if (!internal.traced) return;
     var buffer: [32]u8 = undefined;
     engine.forgetTracedChild(instance, itemSlot(&buffer, id));
