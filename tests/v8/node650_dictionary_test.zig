@@ -632,7 +632,7 @@ test "node650: a plain options object is read from the call with its enumeration
         .{ "({ mode: 'Open' })", null },
         .{ "({ mode: 'opened' })", null },
         .{ "({ mode: '' })", null },
-        .{ "({ mode: 'open\u2028' })", null },
+        .{ "({ mode: 'open\u{2028}' })", null },
         .{ "({ mode: 1 })", null },
         .{ "({ mode: true })", null },
         .{ "({ mode: { toString() { globalThis.ran = true; return 'open'; } } })", null },
