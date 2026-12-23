@@ -50,8 +50,9 @@ const dropped = [_]Dropped{
     // More nodes than go in one go.
     .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1024); }", .nodes = 1025, .of = 10 },
     .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1025); }", .nodes = 1026, .trees = 0, .of = 10 },
-    // A listener on a node in it, and an object that a node keeps for script.
-    .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b onclick=\"1\"></b><i></i>';", .nodes = 3, .trees = 0 },
+    // A listener on a node in it, which goes with the node, and a nonce, whose node takes its whole chain.
+    .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b onclick=\"1\"></b><i></i>';", .nodes = 3 },
+    .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b></b><i></i>'; p.firstChild.nonce = 'n';", .nodes = 3, .trees = 0 },
 };
 
 test "a small tree that dead wrappers held is freed with the last of them, and never queued" {

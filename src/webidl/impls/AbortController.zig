@@ -146,6 +146,22 @@ pub inline fn kept_signal(state: *const State) ?*runtime.Instance {
     return if (@import("dom").same_object_cache.liveChild(signal, internal.signal_generation)) signal else null;
 }
 
+/// The first read of `signal`, which the binding answers with no call of the getter: it ties the two wrappers between these halves
+/// (engines/v8 direct_members.zig `answerFirst`; lane bind621, GitHub #950).
+pub const first_signal = struct {
+    pub const owner_field = 0;
+    pub const object_field: ?u8 = null;
+    pub const how: @import("dom").same_object_cache.Made = .impl_keeps;
+
+    pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
+        return signalOf(instance, Own.get(instance) orelse return error.InvalidState);
+    }
+
+    pub inline fn name(instance: *runtime.Instance, _: *runtime.Instance) void {
+        instance.getState(State)._embedded.signal_edge.drawn = true;
+    }
+};
+
 /// Getter for signal
 ///
 /// Spec: § 3.2.2 "The signal getter steps are to return this's signal"

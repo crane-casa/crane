@@ -85,6 +85,13 @@ pub fn keepForCall(isolate: *v8.Isolate, handle: *v8.Value) error{OutOfMemory}!v
     try storage.call_roots.keep(storage.allocator, handle);
 }
 
+/// Whether a frame is on the agent's stack, to keep what `keepForCall` is
+/// given.
+pub fn hasFrame(isolate: *v8.Isolate) bool {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+    return storage.call_roots.frames != 0;
+}
+
 /// THE HAND-OFF ROOTS (isolate_templates.CallRoots; lane wedge1, GitHub
 /// #604, [ruling wedge1-2]): `handle`, the Global a native-to-script call
 /// made of `instance`'s wrapper for its `this` or an argument, stays alive

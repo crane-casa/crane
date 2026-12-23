@@ -4092,6 +4092,25 @@ pub fn generateNamespace(
         }
     }
 
+    // The operations that the binding answers of the call's arguments alone.
+    const direct_members = @import("direct_members.zig");
+    var any_direct = false;
+    for (direct_members.of_namespaces) |entry| {
+        if (!std.mem.eql(u8, entry.definer, namespace.name)) continue;
+        for (overload_sets) |set| {
+            if (std.mem.eql(u8, set.name, entry.member)) break;
+        } else {
+            std.debug.print("codegen: direct_members.zig: {s} has no operation {s}\n", .{ namespace.name, entry.member });
+            return error.DirectMember;
+        }
+        if (!any_direct) {
+            try w.writeAll("    /// Direct members (codegen direct_members.zig `of_namespaces`): each is a function\n");
+            try w.writeAll("    /// of its arguments alone, which the binding answers script with.\n");
+        }
+        any_direct = true;
+        try w.print("    pub const direct_{s} = {s}_impl.direct_{s};\n", .{ entry.member, namespace.name, entry.member });
+    }
+
     try w.writeAll("};\n");
 
     try file_writer.finish(output_path);

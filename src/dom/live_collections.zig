@@ -14,10 +14,12 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const tree_ordered_map = @import("tree_ordered_map.zig");
 
+const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
+const kept_lists = @import("kept_lists.zig");
 
 /// A document version covers tree, attribute and character data mutations,
 /// adoption included, and the form association changes that are not
@@ -47,7 +49,7 @@ pub const root_slot: @import("engine").TracedSlot = .{ .name = "live-collection:
 /// A teardown check, not a hold: a cached entry, or a root a collection
 /// reads. A mutation invalidates the cache before a removed node can be
 /// reused. The collection's hold on its root is a node_holds.MemberHold.
-pub const Link = struct {
+pub const Link = extern struct {
     instance: *runtime.Instance,
     generation: u64,
 
@@ -67,7 +69,7 @@ pub const Link = struct {
     /// finalizer at the agent's next safe point, its slot still its own: it
     /// reads as gone from the collection's pause on
     /// (instance_lifecycle.isCleanedUpOrCollected), so the document's caches
-    /// (tree_ordered_map `cachedList`, `cachedCollection`) make a new one
+    /// (kept_lists.Table, tree_ordered_map `cachedCollection`) make a new one
     /// instead of handing script the dropped one with a new wrapper and
     /// none of what its old wrapper carried (lane nl687, GitHub #687). A
     /// node is never marked so (its wrapper's end is `wrapper_gone`'s).
@@ -105,6 +107,54 @@ pub fn placeOf(links: []const Link, node: *const NodeBase, from: usize) ?u32 {
     return null;
 }
 
+/// The elements that a collection was filled with, in its own State: the first two in the list itself, and more of them in an array, which
+/// stays from one filling to the next. What a page asks of one row of a table finds an element or two (`row.getElementsByClassName('cell')`).
+pub const LinkList = struct {
+    kept: extern union { few: [most_few]Link, many: [*]Link } = undefined,
+    len: u32 = 0,
+    /// How many there is room for.
+    room: u32 = most_few,
+
+    pub const most_few = 2;
+    const least_many = 8;
+
+    pub inline fn slice(self: *const LinkList) []const Link {
+        return if (self.room == most_few) self.kept.few[0..self.len] else self.kept.many[0..self.len];
+    }
+
+    pub fn append(self: *LinkList, allocator: std.mem.Allocator, links: []const Link) error{OutOfMemory}!void {
+        const len = self.len + links.len;
+        if (len > self.room) try self.grow(allocator, len);
+        const all: [*]Link = if (self.room == most_few) &self.kept.few else self.kept.many;
+        @memcpy(all[self.len..len], links);
+        self.len = @intCast(len);
+    }
+
+    fn grow(self: *LinkList, allocator: std.mem.Allocator, len: usize) error{OutOfMemory}!void {
+        const room = @max(least_many, 2 * @as(usize, self.room), len);
+        const many = try allocator.alloc(Link, room);
+        @memcpy(many[0..self.len], self.slice());
+        const count = self.len;
+        self.deinit(allocator);
+        self.* = .{ .kept = .{ .many = many.ptr }, .len = count, .room = @intCast(room) };
+    }
+
+    /// No element: the array stays.
+    pub fn clear(self: *LinkList) void {
+        self.len = 0;
+    }
+
+    pub fn deinit(self: *LinkList, allocator: std.mem.Allocator) void {
+        if (self.room != most_few) allocator.free(self.kept.many[0..self.room]);
+        self.* = .{};
+    }
+
+    /// The bytes of the array.
+    pub fn outsideBytes(self: *const LinkList) usize {
+        return if (self.room == most_few) 0 else self.room * @sizeOf(Link);
+    }
+};
+
 /// What a node's tree node names as its node document - a document names
 /// itself - as a key `IndexCache.fresh` compares (NodeBase.documentKey).
 fn documentKey(root_base: *const NodeBase) usize {
@@ -127,6 +177,61 @@ pub fn nodeDocument(root: *runtime.Instance) ?*runtime.Instance {
     if (!base.documentIsLive()) return null;
     return document;
 }
+
+/// The state of its root's document that something was found in below the root: what was found stands while the document's number of that
+/// has not moved. For a collection that keeps no cursor (`IndexCache` is this and one), and for the reasons that `IndexCache.fresh` gives.
+pub const Seen = struct {
+    /// What the root named as its document then (`documentKey`). 0: nothing is known.
+    key: usize = 0,
+    version: u64 = 0,
+    /// Set with `key`.
+    document: Link = undefined,
+
+    /// Which of a document's numbers: that of its tree, attributes and data, or that of what its forms hold (`treeVersion`, `formsVersion`).
+    pub const Number = enum { tree, forms };
+
+    /// What is found below `root` from here on is known by the document's `number` as it is now. False: there is no document to ask.
+    pub fn begin(self: *Seen, comptime number: Number, root: *const NodeBase) bool {
+        self.* = .{};
+        const document = nodeDocument(root.instance()) orelse return false;
+        const version = switch (number) {
+            .tree => treeVersion(document),
+            .forms => watchForms(document, root, 0),
+        } orelse return false;
+        self.* = .{ .key = documentKey(root), .version = version, .document = .to(document) };
+        return self.key != 0;
+    }
+
+    /// Whether it is as it was.
+    pub inline fn isStill(self: *const Seen, comptime number: Number, root: *const NodeBase) bool {
+        const is_document = root.node_type == NodeBase.DOCUMENT_NODE;
+        const key = if (is_document) root.keyAsDocument() else root.documentKey();
+        if (self.key == 0 or key != self.key) return false;
+        // The key is an address: a root that is its own document is the one
+        // `begin` read, and another's may have another document there now.
+        const document = if (is_document) @constCast(root) else named: {
+            if (runtime.SlabAllocator.generationOf(self.document.instance) != self.document.generation) return false;
+            break :named root.documentBase() orelse return self.isStillByRegistry(number);
+        };
+        const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return false;
+        const now: u64 = switch (number) {
+            .tree => counts.version.tree,
+            .forms => counts.forms,
+        };
+        if (builtin.mode == .debug) invariant.assert((now == self.version) == self.isStillByRegistry(number), @src());
+        return now == self.version;
+    }
+
+    /// `isStill` for a document that has no node of its own, once the keys
+    /// agree.
+    noinline fn isStillByRegistry(self: *const Seen, comptime number: Number) bool {
+        if (runtime.SlabAllocator.generationOf(self.document.instance) != self.document.generation) return false;
+        return switch (number) {
+            .tree => treeVersion(self.document.instance),
+            .forms => formsVersion(self.document.instance),
+        } == self.version;
+    }
+};
 
 /// DOM's live view, amortized across unchanged reads. As in Blink's
 /// core/dom/collection_index_cache.h (NodeCount/NodeAt), remember a cursor
@@ -196,39 +301,10 @@ pub const IndexCache = struct {
         return self.freshBy(.forms, root_base);
     }
 
-    const Number = enum { tree, forms };
-
-    inline fn freshBy(self: *const IndexCache, comptime number: Number, root_base: *const NodeBase) bool {
-        const is_document = root_base.node_type == NodeBase.DOCUMENT_NODE;
-        const key = if (is_document) root_base.keyAsDocument() else root_base.documentKey();
-        if (self.document_key == 0 or key != self.document_key) return false;
-        // The key is an address: a root that is its own document is the one
-        // `begin` read, and another's may have another document there now.
-        const document = if (is_document) @constCast(root_base) else named: {
-            const link = self.document orelse return false;
-            if (runtime.SlabAllocator.generationOf(link.instance) != link.generation) return false;
-            break :named root_base.documentBase() orelse return self.freshByRegistry(number);
-        };
-        const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return false;
-        const now: u64 = switch (number) {
-            .tree => counts.version.tree,
-            .forms => counts.forms,
-        };
-        const same = if (self.version) |version| now == version else false;
-        if (builtin.mode == .debug) invariant.assert(same == self.freshByRegistry(number), @src());
-        return same;
-    }
-
-    /// `fresh` for a document that has no node of its own, once the keys
-    /// agree.
-    noinline fn freshByRegistry(self: *const IndexCache, comptime number: Number) bool {
-        const version = self.version orelse return false;
-        const document = self.document orelse return false;
-        if (runtime.SlabAllocator.generationOf(document.instance) != document.generation) return false;
-        return switch (number) {
-            .tree => treeVersion(document.instance),
-            .forms => formsVersion(document.instance),
-        } == version;
+    inline fn freshBy(self: *const IndexCache, comptime number: Seen.Number, root_base: *const NodeBase) bool {
+        if (self.document_key == 0) return false;
+        const seen: Seen = .{ .key = self.document_key, .version = self.version orelse return false, .document = self.document orelse return false };
+        return seen.isStill(number, root_base);
     }
 
     /// After `begin`: remember the document key of the root whose document
@@ -271,7 +347,7 @@ pub const IndexCache = struct {
 
     pub fn count(self: *IndexCache, walk: anytype) u32 {
         if (self.length) |length| return length;
-        _ = self.item(walk, @import("std").math.maxInt(u32));
+        _ = self.item(walk, std.math.maxInt(u32));
         return self.length.?;
     }
 };
@@ -297,7 +373,7 @@ pub const IndexCache = struct {
 /// bytes more per childNodes list on 53,000 elements (the Mac memory pass of
 /// a1bf44dbc).
 pub const ItemList = struct {
-    items: @import("std").ArrayList(Link) = .empty,
+    items: std.ArrayList(Link) = .empty,
     /// `items` holds every item in tree order: `count` walked them all since
     /// the index cache last began.
     complete: bool = false,
@@ -317,7 +393,7 @@ pub const ItemList = struct {
     /// The number of items, keeping each one walked; `cache` is the index
     /// cache it was counted under. Out of memory, the count is the index
     /// cache's alone, as before.
-    pub fn count(self: *ItemList, cache: *IndexCache, allocator: @import("std").mem.Allocator, walk: anytype) u32 {
+    pub fn count(self: *ItemList, cache: *IndexCache, allocator: std.mem.Allocator, walk: anytype) u32 {
         if (self.complete) return @intCast(self.items.items.len);
         // A list kept for a cache with no document version to check it
         // against would be read across changes: none is kept.
@@ -351,7 +427,7 @@ pub const ItemList = struct {
         return cache.item(walk, index);
     }
 
-    pub fn deinit(self: *ItemList, allocator: @import("std").mem.Allocator) void {
+    pub fn deinit(self: *ItemList, allocator: std.mem.Allocator) void {
         self.items.deinit(allocator);
         self.* = .{};
     }
@@ -367,15 +443,10 @@ pub const TableFilter = enum { bodies, table_rows, section_rows, row_cells };
 pub const Implementation = struct {
     /// Make `collection` live over `root`'s element children, in tree order.
     element_children: *const fn (collection: *runtime.Instance, root: *runtime.Instance) void,
-    /// Make `collection` DOM's "list of elements with class names
-    /// `class_names`" for `root` (a non-empty set of classes).
-    class_names: *const fn (collection: *runtime.Instance, root: *runtime.Instance, class_names: []const u8) error{OutOfMemory}!void,
-    /// Make `collection` DOM's "list of elements with qualified name
-    /// `qualified_name`" for `root`.
-    qualified_name: *const fn (collection: *runtime.Instance, root: *runtime.Instance, qualified_name: []const u8) error{OutOfMemory}!void,
-    /// Make `collection` DOM's "list of elements with namespace `namespace`
-    /// and local name `local_name`" for `root`.
-    namespace_local_name: *const fn (collection: *runtime.Instance, root: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) error{OutOfMemory}!void,
+    /// Make `collection` the one of DOM 4.2.6's lists by argument that is asked for.
+    by_argument: *const fn (collection: *runtime.Instance, asked: *const kept_lists.Asked) error{OutOfMemory}!void,
+    /// Whether `collection` is that one.
+    is_of: kept_lists.IsOf,
     document_elements: *const fn (collection: *runtime.Instance, document: *runtime.Instance, filter: DocumentFilter) void,
     form_controls: *const fn (*runtime.Instance, *runtime.Instance, bool) void,
     select_options: *const fn (*runtime.Instance, *runtime.Instance, bool) void,
@@ -404,38 +475,6 @@ pub fn install(impl: Implementation) void {
 pub fn elementChildren(collection: *runtime.Instance, root: *runtime.Instance) !void {
     const impl = implementation.get() orelse return error.NotSupported;
     impl.element_children(collection, root);
-}
-
-/// Make `collection` - just created, empty - DOM's "list of elements with
-/// class names `class_names`" for `root`: live, over `root`'s descendant
-/// elements that have every class in the set `class_names` names.
-///
-/// Spec: https://dom.spec.whatwg.org/#concept-getelementsbyclassname
-pub fn elementsWithClassNames(collection: *runtime.Instance, root: *runtime.Instance, class_names: []const u8) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.class_names(collection, root, class_names);
-}
-
-/// Make `collection` - just created, empty - DOM's "list of elements with
-/// qualified name `qualified_name`" for `root`: live, over `root`'s
-/// descendant elements; in an HTML document an HTML element's qualified name
-/// is compared with `qualified_name` in ASCII lowercase. Whether the document
-/// is an HTML document is read now, once, as the spec's steps do.
-///
-/// Spec: https://dom.spec.whatwg.org/#concept-getelementsbytagname
-pub fn elementsWithQualifiedName(collection: *runtime.Instance, root: *runtime.Instance, qualified_name: []const u8) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.qualified_name(collection, root, qualified_name);
-}
-
-/// Make `collection` - just created, empty - DOM's "list of elements with
-/// namespace `namespace` and local name `local_name`" for `root` (live; "*"
-/// in either matches any; an empty namespace is null).
-///
-/// Spec: https://dom.spec.whatwg.org/#concept-getelementsbytagnamens
-pub fn elementsWithNamespaceAndLocalName(collection: *runtime.Instance, root: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.namespace_local_name(collection, root, namespace, local_name);
 }
 
 /// The live document collection for HTML's corresponding tree accessor.
@@ -479,59 +518,78 @@ pub const Query = union(enum) {
     /// "the list of elements with qualified name `qualifiedName`".
     qualified_name: []const u8,
     /// "the list of elements with namespace `namespace` and local name
-    /// `localName`" (step 1, "" as null, is the list's own).
+    /// `localName`", whose step 1, "If namespace is the empty string, then set
+    /// it to null", is `askedOf`'s: ("", x) and (null, x) are one list.
     namespace_local_name: struct { namespace: ?[]const u8, local_name: []const u8 },
 };
+
+fn askedOf(root: *const NodeBase, query: Query) kept_lists.Asked {
+    return switch (query) {
+        .class_names => |names| .{ .kind = .class_names, .root = root, .name = .of(names) },
+        .qualified_name => |name| .{ .kind = .qualified_name, .root = root, .name = .of(name) },
+        .namespace_local_name => |q| .{
+            .kind = .namespace_local_name,
+            .root = root,
+            .name = .of(q.local_name),
+            .namespace = if (q.namespace) |namespace| (if (namespace.len == 0) null else namespace) else null,
+        },
+    };
+}
 
 /// What getElementsByClassName, getElementsByTagName and
 /// getElementsByTagNameNS return for `root` (lane perf2): the live
 /// collection made for this root and argument before, while it lives, else
-/// a new one, kept. DOM 4.2.6: "When invoked with the same argument[s], the
-/// same HTMLCollection object may be returned as returned by an earlier
-/// call" (for the qualified-name list, "as long as root's node document's
-/// type has not changed": the list is kept under the root's CURRENT node
-/// document, so an adopted root gets one of its new document's). All three
-/// browsers do: Blink and WebKit keep each list in the root's
-/// NodeListsNodeData (EnsureCachedCollection<ClassCollection /
-/// TagCollection / TagCollectionNS>, keyed by type and name, weakly), Gecko
-/// in nsContentList's hashtables (NS_GetContentList,
-/// GetFuncStringContentList). The cache is weak (dom.tree_ordered_map
-/// `cachedList`): the wrapper owns the collection, as for a new one.
+/// a new one, kept (dom.kept_lists). DOM 4.2.6: "When invoked with the same
+/// argument[s], the same HTMLCollection object may be returned as returned by
+/// an earlier call" (for the qualified-name list, "as long as root's node
+/// document's type has not changed": the list is kept under the root's
+/// CURRENT node document, so an adopted root gets one of its new document's).
 ///
 /// So the caller hands it to script and NEVER frees it: another caller may
 /// hold the same object. A native step that reads a list and lets it go
 /// makes its own with `newCollection`.
 pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
-    const document = nodeDocument(root) orelse return newCollection(root, query);
-    const key = keyOf(root, query);
-    if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
-    const collection = try newCollection(root, query);
-    tree_ordered_map.rememberList(document, key, collection);
+    const base = @import("instance_bridge.zig").getNodeBase(root) orelse return error.NotSupported;
+    return keptOrNew(&askedOf(base, query));
+}
+
+/// `collectionFor` the class names or the qualified name `text`, as `kind` says, for a direct member: nothing of V8's is reached. Null: with
+/// no memory for one.
+pub inline fn collectionBy(root: *const NodeBase, kind: kept_lists.Kind, text: *const @import("call_text.zig").CallText) ?*runtime.Instance {
+    return keptOrNew(&.{ .kind = kind, .root = root, .name = .ofText(text) }) catch null;
+}
+
+/// Whether `names` has a class: something besides ASCII whitespace (DOM 4.2.6 "the list of elements with class names", steps 1 and 2).
+pub inline fn namesClass(names: *const @import("call_text.zig").CallText) bool {
+    for (names.bytes()) |byte| switch (byte) {
+        '\t', '\n', 0x0c, '\r', ' ' => {},
+        else => return true,
+    };
+    return false;
+}
+
+inline fn keptOrNew(asked: *const kept_lists.Asked) !*runtime.Instance {
+    const document = documentOf(asked.root) orelse return newOf(asked);
+    return keptBy(document, asked) orelse newKept(document, asked);
+}
+
+/// The collection that `document`, the root's node document, remembers for what is asked, while it stands.
+pub inline fn keptBy(document: *runtime.Instance, asked: *const kept_lists.Asked) ?*runtime.Instance {
+    const lists = tree_ordered_map.keptLists(document) orelse return null;
+    return lists.find(asked, (implementation.get() orelse return null).is_of);
+}
+
+noinline fn newKept(document: *runtime.Instance, asked: *const kept_lists.Asked) !*runtime.Instance {
+    const collection = try newOf(asked);
+    tree_ordered_map.keepList(document, asked, collection);
     return collection;
 }
 
-/// The collection `collectionFor` made before for the node `root` and the class names or the qualified name `text`, as `kind`
-/// says, while it lives: read, and nothing written.
-pub inline fn knownCollection(root: *const NodeBase, kind: tree_ordered_map.ListKind, text: *const @import("call_text.zig").CallText) ?*runtime.Instance {
-    const instance = root.instance();
-    if (root.node_type == NodeBase.DOCUMENT_NODE) return tree_ordered_map.knownList(instance, kind, instance, text);
+/// `nodeDocument` of a node that the caller has.
+inline fn documentOf(root: *const NodeBase) ?*runtime.Instance {
+    if (root.node_type == NodeBase.DOCUMENT_NODE) return root.instance();
     const document = root.documentInstance() orelse return null;
-    if (!root.documentIsLive()) return null;
-    return tree_ordered_map.knownList(document, kind, instance, text);
-}
-
-inline fn keyOf(root: *runtime.Instance, query: Query) tree_ordered_map.ListKey {
-    return switch (query) {
-        .class_names => |names| .{ .kind = .class_names, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .name = names },
-        .qualified_name => |name| .{ .kind = .qualified_name, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .name = name },
-        .namespace_local_name => |q| blk: {
-            // Step 1, "If namespace is the empty string, then set it to
-            // null", before the key: ("", x) and (null, x) are one list, as
-            // in Blink's getElementsByTagNameNS.
-            const namespace: ?[]const u8 = if (q.namespace) |ns| (if (ns.len == 0) null else ns) else null;
-            break :blk .{ .kind = .namespace_local_name, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .has_namespace = namespace != null, .namespace = namespace orelse "", .name = q.local_name };
-        },
-    };
+    return if (root.documentIsLive()) document else null;
 }
 
 /// A NEW live collection for `query` over `root`, the caller's own: no one
@@ -541,27 +599,26 @@ inline fn keyOf(root: *runtime.Instance, query: Query) tree_ordered_map.ListKey 
 /// its kMapAreas collection). Script's getElementsBy* calls get the kept one
 /// instead (`collectionFor`).
 pub fn newCollection(root: *runtime.Instance, query: Query) !*runtime.Instance {
+    const base = @import("instance_bridge.zig").getNodeBase(root) orelse return error.NotSupported;
+    return newOf(&askedOf(base, query));
+}
+
+fn newOf(asked: *const kept_lists.Asked) !*runtime.Instance {
     const interfaces = @import("interfaces");
+    const impl = implementation.get() orelse return error.NotSupported;
+    const root = asked.root.instance();
     const collection = try interfaces.HTMLCollection.init(root.ctx.getAllocator(), root.ctx);
-    errdefer interfaces.HTMLCollection.deinit(collection);
-    switch (query) {
-        .class_names => |names| try elementsWithClassNames(collection, root, names),
-        .qualified_name => |name| try elementsWithQualifiedName(collection, root, name),
-        .namespace_local_name => |q| try elementsWithNamespaceAndLocalName(collection, root, q.namespace, q.local_name),
-    }
+    errdefer runtime.gc.releaseOwned(collection);
+    try impl.by_argument(collection, asked);
     return collection;
 }
 
 test "elementChildren without an installed implementation reports NotSupported" {
-    const std = @import("std");
     const override = implementation.overrideForTest(null);
     defer override.restore();
     // Never dereferenced: with no implementation the call does not reach it.
     var object: runtime.Instance = undefined;
     try std.testing.expectError(error.NotSupported, elementChildren(&object, &object));
-    try std.testing.expectError(error.NotSupported, elementsWithClassNames(&object, &object, "a"));
-    try std.testing.expectError(error.NotSupported, elementsWithQualifiedName(&object, &object, "a"));
-    try std.testing.expectError(error.NotSupported, elementsWithNamespaceAndLocalName(&object, &object, null, "a"));
     try std.testing.expectError(error.NotSupported, documentElements(&object, &object, .images));
     try std.testing.expectError(error.NotSupported, selectOptions(&object, &object, false));
     try std.testing.expectEqual(null, rootOf(&object));

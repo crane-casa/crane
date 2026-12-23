@@ -26,6 +26,11 @@
 //! as it made since the one before. A page that draws a list again for every message makes as many as it drops, and the heap
 //! is asked for none.
 //!
+//! A CUSTOM ELEMENT (lane bind621, GitHub #951) of an autonomous definition is made so too, from what the HTML element
+//! constructors' step 9 left (`construct`, `learnConstructed`): its State names its definition and the interned record of its
+//! name, and each copy counts itself in both. The class that a script wrote runs around that, as it does for the first
+//! (html custom_elements/construction.zig), so what is prepared is what super() gives, before the class has seen it.
+//!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
 //! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or when nobody used it for several
@@ -52,6 +57,7 @@ const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const CallText = @import("call_text.zig").CallText;
 const ElementData = @import("element_data.zig").ElementData;
+const element_name = @import("element_name.zig");
 const node_base = @import("node_base.zig");
 const plain_teardown = @import("plain_teardown.zig");
 const refcount = @import("refcount.zig");
@@ -70,6 +76,10 @@ pub const PreparedElements = struct {
     of_tag: []?*const Prepared = &.{},
     /// The same by the place among SVG's names and then MathML's (`Place`).
     others: []?*const Prepared = &.{},
+    /// Those of custom element definitions, in no order. A definition and a text say which is theirs, with this document's stamp
+    /// beside it (Definition.prepared_stamp, CallText.found_stamp): 0 before the first.
+    constructed: std.ArrayListUnmanaged(*Constructed) = .empty,
+    stamp: u64 = 0,
     /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
     /// (`storageForCopies`). OWNED.
     storage: ?*Storage = null,
@@ -109,6 +119,8 @@ pub const PreparedElements = struct {
             for (list) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
             self.allocator.free(list);
         }
+        for (self.constructed.items) |one| one.destroy(self);
+        self.constructed.deinit(self.allocator);
         while (self.storage) |storage| {
             self.storage = storage.next;
             storage.dead.letGo();
@@ -277,6 +289,11 @@ fn Like(comptime Interface: type) type {
         fn keep(elements: *PreparedElements, element: *const runtime.Instance) ?*const Prepared {
             const storage = elements.makeStorage(&Interface.vtable) orelse return null;
             const image = elements.allocator.create(Image) catch return null;
+            fill(image, storage, element);
+            return &image.prepared;
+        }
+
+        fn fill(image: *Image, storage: *runtime.DeadStorage, element: *const runtime.Instance) void {
             image.* = .{
                 .prepared = .{
                     .state = &image.state,
@@ -290,7 +307,6 @@ fn Like(comptime Interface: type) type {
                 .state = @as(*const State, @ptrCast(@alignCast(element.state))).*,
             };
             node_base.ofState(&image.state).setOwnerInstance(null);
-            return &image.prepared;
         }
 
         fn destroy(allocator: std.mem.Allocator, prepared: *const Prepared) void {
@@ -319,7 +335,7 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
     @as(*Bytes, @ptrCast(instance.state)).* = @as(*const Bytes, @ptrCast(prepared.state)).*;
     const node = node_base.ofState(instance.state);
     node.setOwnerInstance(instance);
-    if (comptime builtin.mode == .debug) audit(node, document);
+    if (comptime builtin.mode == .debug) if (node.rare.loneDefinition() == null) audit(node, document);
     return node;
 }
 
@@ -447,6 +463,145 @@ pub fn learn(document: *runtime.Instance, place: Place, comptime Interface: type
     const elements = field.* orelse PreparedElements.create(document, field) orelse return;
     const slot = slotOf(elements, place) orelse return;
     if (slot.* == null) slot.* = Like(Interface).keep(elements, element);
+}
+
+// ============================================================================
+// Custom elements
+// ============================================================================
+
+/// What the elements of one autonomous custom element definition are made from: an HTMLElement as the HTML element constructors'
+/// step 9 made it (HTML 3.2.3), before its class saw it.
+const Constructed = struct {
+    const Made = Like(interfaces.HTMLElement);
+
+    image: Made.Image,
+    /// RETAINED, for the State kept, which counts in it as each copy does.
+    definition: *custom_elements.Definition,
+
+    /// The record of its elements' name, in which the State kept counts too.
+    inline fn name(self: *const Constructed) *const element_name.ElementName {
+        return dataOf(node_base.ofState(&self.image.state)).name;
+    }
+
+    fn destroy(self: *Constructed, elements: *PreparedElements) void {
+        element_name.release(elements.scope, self.name());
+        self.definition.deinit();
+        elements.allocator.destroy(self);
+    }
+};
+
+/// The name and the attributes of `node`, an HTMLElement's, where its type keeps them.
+inline fn dataOf(node: *const NodeBase) *const ElementData {
+    const plain: *const plain_teardown.Plain = comptime @ptrCast(@alignCast(interfaces.HTMLElement.vtable.plain_teardown.?));
+    return @ptrFromInt(@intFromPtr(node) + comptime plain.content.element.data);
+}
+
+/// Which of the document's `definition`'s is; null for none.
+inline fn placeOfDefinition(elements: *const PreparedElements, definition: *custom_elements.Definition) ?usize {
+    if (elements.stamp == 0) return null;
+    if (definition.prepared_stamp == elements.stamp) return definition.prepared_place;
+    return findDefinition(elements, definition);
+}
+
+/// `placeOfDefinition` for one that another document asked for last.
+noinline fn findDefinition(elements: *const PreparedElements, definition: *custom_elements.Definition) ?usize {
+    for (elements.constructed.items, 0..) |one, place| if (one.definition == definition) {
+        definition.prepared_stamp = elements.stamp;
+        definition.prepared_place = place;
+        return place;
+    };
+    return null;
+}
+
+/// Another element of `definition`, an autonomous custom element's, as the HTML element constructors' step 9 makes it in `document`, a
+/// live Document's node: held by its creator's reference, in every figure, its class not run and its wrapper not made. Null, with
+/// nothing done, when nothing is prepared for it, and without memory: the steps themselves are the caller's then.
+///
+/// Counted as one that may live long: V8 keeps an object of a script's class through its young collections, and the element with it.
+pub fn construct(document: *const NodeBase, definition: *custom_elements.Definition) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const one = elements.constructed.items[placeOfDefinition(elements, definition) orelse return null];
+    const node = another(interfaces.HTMLElement.State, &one.image.prepared, elements, document) orelse return null;
+    _ = definition.retain();
+    element_name.retain(one.name());
+    if (comptime builtin.mode == .debug) auditConstructed(node, document, definition);
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, one.image.prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+/// The HTML element constructors just made `element` in `document` for `definition`, by its steps, and nobody has seen it: the next one is
+/// made like it, when its State is all there is of it. Without memory, the one after. (In a document that is no HTML document
+/// `createElement` gives a name no namespace, and it asks here by the name alone.)
+pub fn learnConstructed(document: *runtime.Instance, definition: *custom_elements.Definition, element: *const runtime.Instance) void {
+    const Interface = interfaces.HTMLElement;
+    comptime std.debug.assert(prepares(Interface));
+    if (element.vtable != &Interface.vtable or !definition.isAutonomous()) return;
+    const document_node = node_base.ofState(document.state);
+    if (stateOf(document_node).doc_type != .html) return;
+    const node = node_base.ofState(element.state);
+    if (node.rare.loneDefinition() != definition or node.element.registry_place != .node_document or !plain_teardown.isAsConstructed(node)) return;
+    // Its definition is where a new element of a tag has nothing.
+    var state = @as(*const Interface.State, @ptrCast(@alignCast(element.state))).*;
+    node_base.ofState(&state).rare = .{};
+    if (!allNull(&state, comptime nullsOf(Interface.State, 0).?)) return;
+
+    const field = fieldOf(document_node);
+    const elements = field.* orelse PreparedElements.create(document, field) orelse return;
+    if (placeOfDefinition(elements, definition) != null) return;
+    if (elements.stamp == 0) {
+        const last = @import("agent_hosts.zig").stampsOf(document.ctx) orelse return;
+        last.* += 1;
+        elements.stamp = last.*;
+    }
+    const storage = elements.makeStorage(&Interface.vtable) orelse return;
+    const one = elements.allocator.create(Constructed) catch return;
+    elements.constructed.append(elements.allocator, one) catch return elements.allocator.destroy(one);
+    Constructed.Made.fill(&one.image, storage, element);
+    one.definition = definition.retain();
+    element_name.retain(one.name());
+    definition.prepared_stamp = elements.stamp;
+    definition.prepared_place = elements.constructed.items.len - 1;
+}
+
+/// The definition of the custom element that `document.createElement(name)` makes, when the document, a live one, has made an element of
+/// it before; null for any other name. BORROWED of the document's registry.
+pub inline fn definitionNamed(document: *const NodeBase, name: *CallText) ?*custom_elements.Definition {
+    const elements = of(document) orelse return null;
+    if (elements.stamp == 0) return null;
+    if (name.found_stamp != elements.stamp and !findName(elements, name)) return null;
+    return elements.constructed.items[name.found.place].definition;
+}
+
+noinline fn findName(elements: *const PreparedElements, name: *CallText) bool {
+    const bytes = name.bytes();
+    for (elements.constructed.items, 0..) |one, place| if (std.mem.eql(u8, one.definition.name, bytes)) {
+        name.found_stamp = elements.stamp;
+        name.found = .{ .place = place };
+        return true;
+    };
+    return false;
+}
+
+/// Whether `element`, which `construct` made in `document` and whose class has run, is still what DOM "create an element" takes from it
+/// (steps 5.1.4.4-7): its attribute list is empty, it has no children and no parent, and its node document is `document`. Its local
+/// name is the definition's for good (step 5.1.4.8).
+pub fn isAsConstructed(element: *const runtime.Instance, document: *const runtime.Instance) bool {
+    const node = node_base.ofState(element.state);
+    if (comptime builtin.mode == .debug) invariant.assert(element.vtable == &interfaces.HTMLElement.vtable, @src());
+    return node.parent_node == null and node.firstChild() == null and node.documentInstance() == document and dataOf(node).getAttributeCount() == 0;
+}
+
+/// Debug builds: `node`, made in `document` from what is prepared for `definition`, is what the HTML element constructors' step 9 makes now.
+fn auditConstructed(node: *const NodeBase, document: *const NodeBase, definition: *const custom_elements.Definition) void {
+    invariant.assert(plain_teardown.isAsConstructed(node) and node.rare.loneDefinition() == definition, @src());
+    invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
+    // Steps 9.3-9.7: the namespace, no prefix, the local name, the registry, "custom".
+    const name = dataOf(node).name;
+    invariant.assert(name.is(.html, definition.local_name) and name.prefix == null, @src());
+    const registry = interfaces.Document.get_customElementRegistry(document.instance()) catch null;
+    invariant.assert(node.element.registry_place == .node_document and custom_elements.RegistryPlace.of(registry, registry) == .node_document, @src());
+    invariant.assert(custom_elements.lookup(registry, namespaces.HTML_NAMESPACE, definition.name, null) == definition, @src());
 }
 
 /// `document`'s custom element registry is about to change: what it prepared is let go of.

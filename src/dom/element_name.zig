@@ -601,8 +601,10 @@ const debug_checks = builtin.mode == .debug;
 
 /// One more reference to an interned record: its count, checked for
 /// overflow in every build (string_cache's count overflow became a
-/// use-after-free: review oss/report.md R8).
-fn retain(record: *const ElementName) void {
+/// use-after-free: review oss/report.md R8). For a record the caller has,
+/// which `intern` would find by its text.
+pub fn retain(record: *const ElementName) void {
+    if (debug_checks and record.is_static) @panic("a static element name is never counted");
     const counted: *ElementName = @constCast(record);
     if (counted.references == std.math.maxInt(u32)) @panic("an element name record's count overflowed");
     counted.references += 1;

@@ -22,6 +22,7 @@ const event_listener_list = @import("event_listener_list.zig");
 const event_dispatch = @import("event_dispatch.zig");
 const performance_timeline = @import("performance_timeline.zig");
 const CallText = @import("call_text.zig").CallText;
+const Words = @import("call_text.zig").Words;
 
 /// EventInit's members.
 pub const EventInit = struct {
@@ -93,8 +94,11 @@ pub fn ownedTypeIn(allocator: std.mem.Allocator, event_type: runtime.DOMString, 
     // browser makes.
     const key: event_listener_list.Key = .of(bytes);
     if (bytes.len == 0 or bytes.len > storage.len or key.static_bits != 0) return ownedTypeOf(allocator, event_type, key);
-    // `bytes` may be `storage` itself (initEvent(event.type)): copy forwards.
-    if (@intFromPtr(bytes.ptr) != @intFromPtr(storage)) std.mem.copyForwards(u8, storage[0..bytes.len], bytes);
+    // `bytes` may be `storage` itself (initEvent(event.type)), and is no other part of it.
+    if (@intFromPtr(bytes.ptr) != @intFromPtr(storage)) {
+        // Nearly every type is a word or two: its bytes, and no loop over them.
+        if (bytes.len <= Words.most) _ = Words.copy(storage, bytes.ptr, bytes.len) else @memcpy(storage[0..bytes.len], bytes);
+    }
     return runtime.DOMString.initInterned(storage[0..bytes.len]);
 }
 

@@ -986,26 +986,37 @@ inline fn storeDirectly(comptime named: Named, element: *dom.NodeBase, attribute
     if (named == .reflected) {
         if (@import("builtin").mode == .debug) invariant.assert(name != style_attribute, @src());
     } else if (name == style_attribute) if (index) |at| if (attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return storeObserved(element, first, attributes, index, document, name, record, new_value, writer);
-    return storeNow(element, attributes, index, document, name, record, new_value, writer, null);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first|
+        return storeTold(element, attributes, index, document, name, record, new_value, writer, &.{ .first = first, .itself = try observerOf(element, record, writer) });
+    if (try observerOf(element, record, writer)) |itself| return storeTold(element, attributes, index, document, name, record, new_value, writer, &.{ .itself = itself });
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, null, null);
 }
 
-/// `storeDirectly` for a change that a MutationObserver registered on `first`, or above it, wants to hear of: "handle attribute
-/// changes" step 1 is a record for each that does. No script runs for it, the observers hear of it in a microtask; the records,
-/// their room and that microtask are there before the first store.
-noinline fn storeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
-    var records: Records = .{};
+/// Who hears of a change, asked before the first store. Of most changes nobody does, and their write has no such thing.
+const HeardBy = struct {
+    /// A MutationObserver registered on this node, or above it: "handle attribute changes" step 1 is a record for each that
+    /// wants one. No script runs for it, the observers hear of it in a microtask; the records, their room and that microtask are
+    /// there before the first store.
+    first: ?*dom.NodeBase = null,
+    /// The element, by its definition: step 2.
+    itself: ?Observer,
+};
+
+/// `storeDirectly` for a change that somebody hears of.
+noinline fn storeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
+    const first = hearers.first orelse return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, null);
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
-    return storeNow(element, attributes, index, document, name, record, new_value, writer, &records);
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, &records);
 }
 
-/// Each of the two list writes allocates before it changes anything, and who hears of the change is asked before that.
-inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, records: ?*Records) error{AskGeneric}!void {
+/// Each of the two list writes allocates before it changes anything.
+inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
-    const observer = try observerOf(element, record, writer);
     if (index) |at| {
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
         changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, observer, records);
@@ -1059,23 +1070,26 @@ inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     if (name == style_attribute and attributes.data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return takeObserved(element, first, attributes, index, document, name, record, writer);
-    return takeNow(element, attributes, index, document, name, record, writer, null);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first|
+        return takeTold(element, attributes, index, document, name, record, writer, &.{ .first = first, .itself = try observerOf(element, record, writer) });
+    if (try observerOf(element, record, writer)) |itself| return takeTold(element, attributes, index, document, name, record, writer, &.{ .itself = itself });
+    return takeNow(element, attributes, index, document, name, record, writer, null, null);
 }
 
-/// `takeDirectly` for a change that a MutationObserver hears of (`storeObserved`).
-noinline fn takeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
-    var records: Records = .{};
+/// `takeDirectly` for a change that somebody hears of (`storeTold`).
+noinline fn takeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
+    const first = hearers.first orelse return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, null);
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     const old_value = attributes.data.storedAt(index).?.value;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
-    return takeNow(element, attributes, index, document, name, record, writer, &records);
+    return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, &records);
 }
 
-inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, records: ?*Records) error{AskGeneric}!void {
+inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
-    const observer = try observerOf(element, record, writer);
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
     changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, observer, records);
@@ -3124,16 +3138,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 }
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
-/// while it lives. A new one is call_getElementsByTagName's to make.
+/// while it lives, or a new one. A page asks it of each row that it makes or comes to, as jQuery's `$(row).find('td')`.
 pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
-    return kept;
+    return dom.live_collections.collectionBy(element, .qualified_name, qualifiedName) orelse error.AskGeneric;
 }
 
-/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+/// `getElementsByClassName`, likewise. No class at all is the generic callback's: its collection is empty for good.
 pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
-    return kept;
+    if (!dom.live_collections.namesClass(classNames)) return error.AskGeneric;
+    return dom.live_collections.collectionBy(element, .class_names, classNames) orelse error.AskGeneric;
 }
 
 /// Operation: closest

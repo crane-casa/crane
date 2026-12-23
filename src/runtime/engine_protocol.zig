@@ -3188,6 +3188,74 @@ pub inline fn constructCallbackFunctionAs(
     return impl.constructCallbackFunctionAs(R, return_options, realm, callback, args, allocator);
 }
 
+/// What `constructElement`'s caller answers in place of HostHooks.
+/// htmlConstructor's two steps: it knows what they would look up. In the
+/// caller's frame, for as long as the class runs.
+pub const ElementMaker = struct {
+    /// HTML 3.2.3 "HTML element constructors" for a construct call whose
+    /// NewTarget is the class being constructed and whose active function
+    /// object is `interface`'s interface object in the realm it is constructed
+    /// in, steps 10-11 done: step 9, or steps 12, 13 and 15, as
+    /// HTMLConstructorHooks.finish has them - steps 2-8 are what the caller
+    /// knows. Asked for each such call: a class may construct itself again.
+    /// Runs no script, leaves nothing pending and starts no collection. Null,
+    /// with nothing done: the hooks are asked.
+    make: *const fn (maker: *ElementMaker) ?HTMLConstructed,
+    interface: *const runtime.VTable,
+};
+
+/// Who keeps the wrapper of an element that `constructElement` answers with
+/// as `made`: nothing of it is the caller's to release.
+pub const ElementKeeper = enum {
+    /// The binding call whose steps the caller runs, until it returns - with
+    /// nothing of the engine's between it and the caller but the call itself.
+    binding_call,
+    /// The innermost binding call or native frame on the agent's stack
+    /// (`enterNativeFrame`), until it returns (`keepForCall`).
+    frame,
+    /// Nobody: the caller holds the element.
+    caller,
+};
+
+pub const ConstructedElement = union(enum) {
+    /// The constructor returned the wrapper of the element that the maker
+    /// gave last.
+    made: *Instance,
+    /// Any other end, as `constructCallbackFunctionAs` has it.
+    returned: Returned(*Instance),
+};
+
+/// Whether `constructor` is a class - or a function that behaves as one - that
+/// a script wrote in `realm`: `constructElement` asks nothing more of it. Its
+/// realm is `realm` and its code a script's, for good, and its `prototype` is
+/// an object that no script can replace, so nothing that constructs it can
+/// find another (HTML 3.2.3 steps 10-11). Runs no script. An engine that makes
+/// nothing of it says false.
+pub inline fn constructsPlainly(realm: Context, constructor: JSValue) bool {
+    return impl.constructsPlainly(realm, constructor);
+}
+
+/// DOM "create an element" step 5.1.2 and HTML "upgrade an element" step
+/// 10.4, "construct C, with no arguments" [html_constructor]: WebIDL
+/// "construct a callback function" (3.12), its result converted by
+/// `return_options`, of a class that `constructsPlainly` in `realm`, whose
+/// call of super() `maker` answers. Everything `constructCallbackFunctionAs`
+/// does is done, and where an engine cannot tell that nothing more is to be -
+/// a call that is the outermost script on its agent's stack, a realm that
+/// runs no script, a host that records user callbacks - it is what runs.
+/// `constructor` is BORROWED, and read before any script runs.
+pub inline fn constructElement(
+    comptime return_options: ReturnOptions,
+    realm: Context,
+    constructor: *const CallbackFunction,
+    maker: *ElementMaker,
+    keeper: ElementKeeper,
+    allocator: std.mem.Allocator,
+) Error!ConstructedElement {
+    runtime.native_holds.assertNone(realm.agent, "constructElement");
+    return impl.constructElement(return_options, realm, constructor, maker, keeper, allocator);
+}
+
 /// WebIDL "call a user object's operation" (3.11) with typed arguments
 /// (step 11) and typed return conversion to `R` (step 14, inside the
 /// callback's prepared realm and incumbent scope before step 15 clean-up).
@@ -5044,6 +5112,17 @@ pub inline fn keepInNativeFrame(instance: *Instance) bool {
     return impl.keepInNativeFrame(instance);
 }
 
+/// Keep `value` until the innermost binding call or native frame on the stack
+/// of `realm`'s agent returns (`enterNativeFrame`): what an algorithm made for
+/// script and hands to its caller by the instance alone, across whatever runs
+/// before the binding converts it - a [CEReactions] member's reactions. TAKES
+/// `value`, unless it answers false: outside any frame, and in an engine whose
+/// wrappers a frame need not keep, it is the caller's still. Out of memory it
+/// is taken, and gone.
+pub inline fn keepForCall(realm: Context, value: Owned) Error!bool {
+    return impl.keepForCall(realm, value);
+}
+
 /// Which of its children an owner keeps through `traceChild`: the member that
 /// holds it, by name ("selection", "navigator") - Blink's `Member<>` field that
 /// the owner's `Trace` visits. A key, never a property: script cannot see or
@@ -5198,6 +5277,10 @@ pub inline fn traceChildChecked(owner: *Instance, child: *Instance, slot: Traced
 /// each object's wrapper made first if script has not seen it, so neither edge
 /// waits for one. They are kept whole while anything reaches either, and
 /// collected together otherwise.
+///
+/// `b` may be the object of a [SameObject] attribute of `a`'s
+/// (`TracedSlot.same_object` in `to_b`): then the binding finds the pair tied, as
+/// after `traceChildChecked`'s own link, and draws nothing at a read.
 ///
 /// Success: both have a wrapper and both edges are drawn. error.OutOfMemory:
 /// not both - an object with no wrapper then is its maker's to free
@@ -5408,9 +5491,9 @@ pub inline fn keepOpaqueRoot(owner: *Instance, member: *Instance, slot: TracedSl
 
 /// `keep` true: `instance` - a platform object - is kept for script from now
 /// on by something the collector reaches only in a FULL collection's
-/// marking: a node that keeps values the walk traces from it (refcount step
-/// 8: a listener's callback, a registered observer; dom.wrapper_tracing.
-/// noteNodeHoldsValues), or a MutationObserver a node's registered observer
+/// marking: a node below another that keeps values the walk traces from it
+/// (refcount step 8: a listener's callback, a registered observer;
+/// dom.wrapper_tracing.stay), or a MutationObserver a node's registered observer
 /// list holds (DOM 4.3; the walk's engine.traceWrapperOf). Each wrapper it
 /// has - in every world it is wrapped in (section 4.2a) - is kept by
 /// young-generation collections from here, and is still no root in a full

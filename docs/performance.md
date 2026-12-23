@@ -222,9 +222,14 @@ has to end right before the samples.)
 | `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
 | `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
 | `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
-| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the two below: `workloads/list-arrays.html`, GitHub #864) | |
+| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the four below: `workloads/list-arrays.html`, GitHub #864, #934) | |
 | `dom.list-for-of` | `for (const item of list)` over the same list | |
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
+| `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
+| `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
+| `query.few-none`, `query.few-two`, `query.few-mixed` | `querySelectorAll()` on an element with ten below it that finds none, two and three (this and the two below: `workloads/query-few.html`) | |
+| `query.few-by-id` | `document.querySelectorAll('#last')` in the same page | |
+| `query.few-read` | the same search with three finds, and `list[i].nodeType` of each | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
@@ -356,6 +361,8 @@ has to end right before the samples.)
 | `style.custom-shared-3000` | a custom property on the root changed, then `clientHeight`, over 3,000 elements that each run the cascade (a style attribute of their own) under a `*` rule of 50 custom properties, 20 through `var()`: the custom-property store cache's hit row (lane cprop1, 2026-12-13, GitHub #426) | |
 | `style.custom-unique-3000` | the same change over 1,500 parents that each declare a custom property of their own, each with a child whose custom properties read it: every child's lookup misses and enters, past the cache's 512-entry cap - its all-miss row | |
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |
+| `style.css-escape` | `CSS.escape()` of eight class names and IDs in turn, five of which need it (GitHub #971) | |
+| `style.css-supports` | `CSS.supports(property, value)` of eight declarations in turn (GitHub #971) | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |
@@ -398,6 +405,8 @@ has to end right before the samples.)
 | `dom.tree-walker-set-current` | `walker.currentNode = node` | |
 | `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
 | `dom.tree-walker-texts` | a TreeWalker made over one paragraph, and each of its five texts read (this row to `dom.range-select-node`: workloads/ranges.html, GitHub #785) | |
+| `dom.tree-walker-new` | a TreeWalker made over one paragraph and dropped (GitHub #973) | |
+| `dom.node-iterator-new` | a NodeIterator made the same way | |
 | `dom.range-around-word` | a range made, its start and its end set in a text | |
 | `dom.range-move` | the start and the end of one range set in another text | |
 | `dom.range-select-node` | `range.selectNode(node)` of one range | |
@@ -436,6 +445,8 @@ has to end right before the samples.)
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
+| `encoding.encode-into` | `encoder.encodeInto(text, memory)` of the same eight, into a WebAssembly memory (GitHub #906) | |
+| `encoding.encode-long` | `encoder.encode(text)` of 2,000 characters, one in a hundred of which takes two bytes (GitHub #906) | |
 | `encoding.base64-decode` | `atob(text)` of 60,000 bytes, as a page carries a font or a WebAssembly program | |
 | `encoding.base64-encode` | `btoa(text)` of the same 60,000 characters | |
 | `storage.local-set-get` | `localStorage.setItem` then `getItem` of one key, each value new (from crane/partition1-storage-blob-cost.html) | |
