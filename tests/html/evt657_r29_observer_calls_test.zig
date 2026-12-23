@@ -45,6 +45,8 @@ test "evt657 r29: an observer is made, and told what to observe, by calls that n
     try fixture.expectOk(page_start);
     var failed = false;
     inline for (direct) |body| {
+        // The first options object of a shape is read the general way.
+        try fixture.expectOk(comptime loopOf(body));
         const before = try fixture.bindingEntries();
         try fixture.expectOk(comptime loopOf(body));
         const entered = try fixture.bindingEntries() - before;
