@@ -694,6 +694,7 @@ const Receiver = struct {
             .undefined => .{},
             // Context::Global is the global proxy: a Window realm's WindowProxy.
             .global_this => blk: {
+                // realm-global: the callback's `this` is the WindowProxy itself
                 const global = ffi.v8_Context_Global(entered.context()) orelse return error.OperationFailed;
                 break :blk .{ .value = @ptrCast(global), .global = global };
             },
