@@ -603,8 +603,7 @@ fn isByteStringMember(comptime T: type, comptime name: []const u8) bool {
 /// restricted `double` or `float` for its finiteness, a ByteString for its code units, an `object` for being one, an integer by its
 /// [EnforceRange] or [Clamp]. It stands where the conversions below take the interface that an element converts to: an element has the
 /// one or the other. Part of the element's conversion, so the iterator is asked for no other when one is refused (WebIDL 3.2.21.1 step
-/// 3; GitHub #607). Blink's and Gecko's element types carry it in the type (NativeValueTraits<IDLSequence<IDLObject>>, Codegen.py's
-/// getJSToNativeConversionInfo for the element), WebKit's too (IDLSequence<IDLObject>, JSDOMConvertSequences.h).
+/// 3; GitHub #607), as in Chrome 159, Firefox 161 and Safari 27.3.
 pub const ElementChecks = struct {
     restricted: bool = false,
     byte_string: bool = false,
@@ -633,13 +632,7 @@ fn elementChecksOf(comptime Interface: ?type) ?ElementChecks {
 /// Whether `T` is a sequence, nullable or an optional argument included, whose elements `checks` are for.
 pub fn elementsHaveChecks(comptime T: type, comptime checks: ElementChecks) bool {
     comptime {
-        if (!checks.any()) return false;
-        if (isOptValue(T)) return elementsHaveChecks(@FieldType(T, "value"), checks);
-        return switch (@typeInfo(T)) {
-            .optional => |optional| elementsHaveChecks(optional.child, checks),
-            .pointer => |pointer| pointer.size == .slice and pointer.child != u8 and !interface_mod.isRecordEntryType(pointer.child),
-            else => false,
-        };
+        return checks.any() and isSequenceShape(T);
     }
 }
 
@@ -1161,6 +1154,26 @@ fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
 fn sequenceFromMethod(comptime S: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!S {
     const Elem = @typeInfo(S).pointer.child;
     return sequenceFromIterable(Elem, allocator, isolate, context, value, method, ItemConversion(Elem, Interface).convert);
+}
+
+/// Whether `T` is a sequence, nullable or an optional argument included.
+pub fn isSequenceShape(comptime T: type) bool {
+    comptime {
+        if (isOptValue(T)) return isSequenceShape(@FieldType(T, "value"));
+        return switch (@typeInfo(T)) {
+            .optional => |optional| isSequenceShape(optional.child),
+            .pointer => |pointer| pointer.size == .slice and pointer.child != u8 and !interface_mod.isRecordEntryType(pointer.child),
+            else => false,
+        };
+    }
+}
+
+/// `value` as the sequence `T` (`isSequenceShape`) by `method`, its
+/// @@iterator (BORROWED): overload resolution's step 14.
+pub fn sequenceByMethod(comptime T: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!T {
+    if (comptime isOptValue(T)) return T.passed(try sequenceByMethod(@FieldType(T, "value"), Interface, allocator, isolate, context, value, method));
+    if (comptime @typeInfo(T) == .optional) return try sequenceByMethod(@typeInfo(T).optional.child, Interface, allocator, isolate, context, value, method);
+    return sequenceFromMethod(T, Interface, allocator, isolate, context, value, method);
 }
 
 /// WebIDL 3.2.21, converting V to sequence<ByteString> - HeadersInit's
