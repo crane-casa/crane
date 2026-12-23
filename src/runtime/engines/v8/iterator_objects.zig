@@ -26,6 +26,7 @@ const ffi = @import("ffi.zig");
 const conv = @import("conversions.zig");
 const interface_binding = @import("interface.zig");
 const layout = @import("v8_layout.zig");
+const protocol_agents = @import("protocol_agents.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 
 const Isolate = ffi.Isolate;
@@ -113,6 +114,7 @@ pub fn IteratorObjects(comptime name: []const u8, comptime parent: ffi.IteratorI
             const isolate = layout.isolateOf(info);
             var number: f64 = undefined;
             const target = ffi.v8_FunctionCallbackInfo_ReadIterator(info, &number);
+            protocol_agents.countReadPath(isolate, "iterator_api_reads");
             const place: Place = .of(number);
             var pair: Pair = .{};
             defer pair.release();
