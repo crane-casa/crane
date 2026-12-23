@@ -51,14 +51,19 @@ fn engages() !void {
     defer page.close();
     const scope = try scopeOf(page);
     try testing.expect(try askedOf(scope, page, round("document", "div")) >= round_size);
-    for (0..3) |_| {
+    var most_asked: usize = 0;
+    for (0..4) |i| {
         try page.run("TestUtils.gc();");
         const resting = prepared_elements.resting(scope);
-        // The last few a loop made may be named by a register still.
-        try testing.expect(resting >= round_size - 100 and resting <= round_size + 100);
+        // The last few a loop made may be named by a register still. The newest thousand of the period before wait on, beside
+        // these, once a loop took all that it could.
+        errdefer std.debug.print("round {d}: {d} wait, and at most {d} were asked for before\n", .{ i, resting, most_asked });
+        try testing.expect(resting >= round_size - 100 and resting <= round_size + 100 + 1040);
         const asked = try askedOf(scope, page, round("document", "div"));
-        // All but the newest thousand were written into dead ones.
-        try testing.expect(asked >= 512 and asked <= 1200);
+        most_asked = @max(most_asked, asked);
+        // All but the newest thousand of the first period were written into dead ones; and once those are old enough, all.
+        try testing.expect(asked <= 1200);
+        if (i == 3) try testing.expect(asked <= 200);
     }
 }
 
