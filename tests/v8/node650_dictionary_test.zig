@@ -618,7 +618,7 @@ test "node650: a plain options object is read from the call with its enumeration
     defer test_agent.close();
     _ = try env();
     try install("takesPlain", takesPlain);
-    const Plain = @TypeOf(plain);
+    const Plain = std.meta.Child(@TypeOf(plain));
     inline for (.{
         .{ "({ mode: 'open' })", Plain{ .closed = false, .manual = null, .focus = null, .clonable = null } },
         .{ "({ mode: 'closed', delegatesFocus: 1 })", Plain{ .closed = true, .manual = null, .focus = true, .clonable = null } },

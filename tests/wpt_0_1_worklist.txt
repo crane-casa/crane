@@ -3153,6 +3153,7 @@ crane/or2-message-cost.html
 crane/or2-named-opener.html
 crane/or2-origin-cost.html
 crane/or2-origin-message-record.html
+crane/orb-video-signatures.sub.html
 crane/orb1-opaque-response-blocking.sub.html
 crane/orb1-opaque-response-streaming.sub.html
 crane/orb1-preload-scanner-charset.sub.html
@@ -3586,6 +3587,10 @@ crane/sel3-selector-cost.html
 crane/sel3-typeahead-closed.html
 crane/sel3-typeahead.html
 crane/sel3-writing-mode.html
+crane/sel667-closed-details.html
+crane/sel667-list-arrays.html
+crane/sel667-svg-link.html
+crane/sel667-svg-transform-attribute.html
 crane/select-textarea-option-state.html
 crane/ser-global-operation-this-cross-realm.html
 crane/ser-transfer-port-in-value.html
