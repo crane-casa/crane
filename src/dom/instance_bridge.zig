@@ -103,6 +103,12 @@ pub const Bridge = struct {
         self.live.store(self.live.load(.monotonic) + n, .monotonic);
     }
 
+    /// `nodesMade` for one node script makes by itself, which has its wrapper before script goes on.
+    inline fn nodeMadeForScript(self: *Bridge, scope: *runtime.BrowserScope, bytes: usize) void {
+        scope.dom_memory.addMade(bytes);
+        self.live.store(self.live.load(.monotonic) + 1, .monotonic);
+    }
+
     /// `n` registered nodes that hold `bytes` were torn down.
     inline fn nodesGone(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
         scope.dom_memory.sub(bytes);
@@ -240,6 +246,19 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
 /// one is not running - at the agent's end too.
 pub inline fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
     bridge.nodesMade(scope, copies, bytes);
+}
+
+/// `registerCopies` for one element that script asked for and gets with its wrapper (dom.prepared_elements): when script
+/// drops it the next young collection frees it, and the engine is told of it after that collection
+/// (runtime.gc.ExternalMemory.made). Not for a copy or a parsed node, which come by the thousand behind one wrapper or none.
+pub inline fn registerMade(bridge: *Bridge, scope: *runtime.BrowserScope, bytes: usize) void {
+    bridge.nodeMadeForScript(scope, bytes);
+}
+
+/// `instance`, a registered node in no tree, got a wrapper it had not: a text, a comment, a fragment or a copy script just
+/// made, most often. Its storage is as young as that wrapper (runtime.gc.ExternalMemory.youngFromHere).
+pub inline fn youngFromHere(instance: *const runtime.Instance) void {
+    runtime.BrowserScope.ofInstance(instance).dom_memory.youngFromHere(storageBytes(instance));
 }
 
 /// The native storage a registered node holds for as long as it lives, as

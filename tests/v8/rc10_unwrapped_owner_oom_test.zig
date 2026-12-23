@@ -96,19 +96,26 @@ test "a keep whose unwrapped owner cannot be registered fails with OutOfMemory a
     const value = try page.evaluate("({ kept: true })");
     defer value.release();
 
+    // Another such owner, noted before it: a realm's one owner is kept in a
+    // field (unwrapped_owners.zig), and only a second needs memory.
+    const other = try interfaces.Headers.init(testing.allocator, page.realm);
+    defer runtime.Instance.deinit(other);
+
     const before = liveHolds();
     const cache = page.cache();
     // The registration's map insert is the cache's first allocation here: on
-    // an empty map it must allocate (the realm's own map, which may have room
+    // an empty map it must allocate (the realm's own list, which may have room
     // already, is set aside for the attempt and put back after it).
     const map = cache.unwrapped_traced_owners;
-    cache.unwrapped_traced_owners = .empty;
+    cache.unwrapped_traced_owners = .{};
+    try cache.unwrapped_traced_owners.note(cache.allocator, other, false);
     var failing = std.testing.FailingAllocator.init(cache.allocator, .{ .fail_index = 0 });
     const saved = cache.allocator;
     cache.allocator = failing.allocator();
     const result = protocol.keepValueTracedFor(headers, page.realm, value.value);
     cache.allocator = saved;
-    try testing.expectEqual(@as(usize, 0), cache.unwrapped_traced_owners.count());
+    try testing.expectEqual(@as(usize, 1), cache.unwrapped_traced_owners.count());
+    try testing.expect(cache.unwrapped_traced_owners.get(headers) == null and cache.unwrapped_traced_owners.get(other) != null);
     cache.unwrapped_traced_owners.deinit(cache.allocator);
     cache.unwrapped_traced_owners = map;
 

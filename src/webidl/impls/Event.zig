@@ -13,7 +13,6 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const infra = @import("infra");
-const performance_timeline = @import("dom").performance_timeline;
 const event_dispatch = @import("dom").event_dispatch;
 const event_construction = @import("dom").event_construction;
 const Event = interfaces.Event;
@@ -54,7 +53,7 @@ fn initializeStateHook(instance: *runtime.Instance) anyerror!void {
     const state = instance.stateAs(State) orelse return error.InvalidStateError;
     const internal = getInternal(instance) orelse try createInternal(instance);
     internal.initialized_flag = true;
-    state.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
+    event_construction.takeTimeStamp(state, internal, instance.ctx);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -162,7 +161,16 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.defaultPrevented = false;
     // DOM inner event creation steps 3: relative high resolution coarse time
     // for the event's relevant global, also used by that global's performance.
-    state.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
+    event_construction.takeTimeStamp(state, internal, instance.ctx);
+}
+
+/// `new Event(type)` with nothing else passed, answered from the call's own words (engines/v8 direct_members.zig
+/// `tryConstruct`): what `call_constructor` makes for it. A type longer than the event has room for is that function's.
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
+    const instance = Event.init(realm.allocator, realm) catch return error.AskGeneric;
+    event_construction.startPlainly(State, State, realm, instance, event_type);
+    return instance;
 }
 
 /// Getter for type
@@ -264,7 +272,11 @@ pub fn get_isTrusted(instance: *runtime.Instance) anyerror!bool {
 /// Spec: https://dom.spec.whatwg.org/#dom-event-timestamp
 pub fn get_timeStamp(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
     const state = instance.getState(State);
-    return state.own.timeStamp;
+    const internal = getInternal(instance) orelse return state.own.timeStamp;
+    return switch (internal.time_kept) {
+        .milliseconds => state.own.timeStamp,
+        .nanoseconds, .nanoseconds_isolated => |kept| @import("hr_time").time_origin.relativeMilliseconds(@bitCast(state.own.timeStamp), kept == .nanoseconds_isolated),
+    };
 }
 
 // The getters above that a handler reads, as direct members (codegen direct_members.zig): of the event's State alone.
@@ -454,7 +466,7 @@ fn innerEventCreationSteps(instance: *runtime.Instance, @"type": runtime.DOMStri
     // 3. Initialize event's timeStamp attribute to the relative high
     //    resolution coarse time given time (now) and event's relevant global
     //    object.
-    state.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
+    event_construction.takeTimeStamp(state, internal, instance.ctx);
 
     // 4. For each member -> value of dictionary: if event has an attribute
     //    whose identifier is member, initialize that attribute to value.

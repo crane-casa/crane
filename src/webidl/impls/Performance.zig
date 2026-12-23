@@ -120,6 +120,9 @@ fn globalOf(ctx: runtime.Context) ?*runtime.Instance {
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
+        if (instance.ctx.relative_clock) |clock| if (clock.origin == @as(*const anyopaque, &internal.time_origin)) {
+            instance.ctx.relative_clock = null;
+        };
         internal.timeline.deinit();
         internal.allocator.destroy(internal);
         state.own._internal = null;
@@ -165,7 +168,21 @@ fn timelineOfPerformance(performance: *runtime.Instance) ?*performance_timeline.
 fn nowOfRealm(realm: runtime.Context) ?f64 {
     const performance = performanceOfRealm(realm) orelse return null;
     const internal = getInternal(performance) orelse return null;
-    return internal.time_origin.currentRelativeTimestampMs();
+    // Every event's timeStamp is this: the realm names what says it, until
+    // this Performance ends (`deinitOwn`). A realm has one global, and the
+    // global one Performance.
+    realm.relative_clock = .{ .origin = &internal.time_origin, .now = &relativeNow, .since_origin = &sinceOrigin, .isolated = internal.time_origin.cross_origin_isolated };
+    return relativeNow(&internal.time_origin);
+}
+
+/// runtime.RelativeClock's `now`, of a Performance's time origin.
+fn relativeNow(origin: *const anyopaque) f64 {
+    return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).currentRelativeTimestampMs();
+}
+
+/// runtime.RelativeClock's `since_origin`.
+fn sinceOrigin(origin: *const anyopaque) i64 {
+    return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).sinceOrigin();
 }
 
 /// The time origin of `realm`'s global becomes the navigation's start time,

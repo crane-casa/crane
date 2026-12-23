@@ -29,6 +29,7 @@
     {"page": "workloads/events.html", "kind": "timed", "timeout_s": 600, "workloads": ["events.dispatch", "events.add-remove-listener", "events.custom-event"]},
     {"page": "workloads/observers-mutation-construct.html", "kind": "timed", "timeout_s": 600, "workloads": ["observers.mutation-construct"]},
     {"page": "workloads/observers-mutation-deliver.html", "kind": "timed", "timeout_s": 600, "workloads": ["observers.mutation-deliver"]},
+    {"page": "workloads/native-loops.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.tree-walker-filter", "observers.mutation-deliver-in-listener"]},
     {"page": "workloads/observers-resize-construct.html", "kind": "timed", "timeout_s": 600, "workloads": ["observers.resize-construct"]},
     {"page": "workloads/observers-intersection-construct.html", "kind": "timed", "timeout_s": 600, "workloads": ["observers.intersection-construct"]},
     {"page": "workloads/parser.html", "kind": "timed", "timeout_s": 600, "workloads": ["parser.inner-html-large", "parser.dom-parser", "parser.document-write"]},

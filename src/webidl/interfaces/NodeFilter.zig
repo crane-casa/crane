@@ -299,7 +299,7 @@ pub const NodeFilter = struct {
     const engine = @import("engine");
 
     /// WebIDL 3.11 "call a user object's operation" for `acceptNode`.
-    pub fn invoke_acceptNode(
+    pub inline fn invoke_acceptNode(
         realm: engine.Context,
         callback: *const engine.CallbackInterface,
         this_arg: engine.CallbackThis,

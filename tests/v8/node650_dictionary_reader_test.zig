@@ -1,0 +1,54 @@
+//! What a dictionary reader reads (GitHub #843; v8_wrapper.cpp "DICTIONARY READERS") has the handles that one member's read
+//! after another has, and lets them go as they do: tests/html/node650_dictionary_reader_test.zig pins what script sees.
+const std = @import("std");
+const testing = std.testing;
+const v8 = @import("v8");
+const ffi = v8.ffi;
+const rounds_lib = @import("handle_rounds.zig");
+
+/// Conversions enough for the readers of the three types, by objects that give what the types keep a handle of.
+const often =
+    \\globalThis.nothing = () => {};
+    \\for (let i = 0; i < 4000; i++) {
+    \\  new ReadableStream({ start: nothing });
+    \\  new WritableStream({ write: nothing });
+    \\  new TransformStream({ transform: nothing });
+    \\}
+    \\'ok'
+;
+
+test "#843: a conversion leaves no handle of what a reader read: one that ends well, one that fails, one at the stack's end" {
+    var page: rounds_lib.Page = undefined;
+    try page.start("https://node650.test");
+    defer page.end();
+    try rounds_lib.expectEval(page.realm, often, "ok");
+    const isolate: *ffi.Isolate = ffi.v8_Isolate_GetCurrent().?;
+    try testing.expect(ffi.v8_Debug_DictionaryReadersMade(isolate) >= 3);
+    const threw = "const threw = (make) => { try { make(); return false; } catch { return true; } }; let n = 0; for (let i = 0; i < 10; i++) n += ";
+    const scripts = [_][]const u8{
+        "(() => { for (let i = 0; i < 10; i++) { new ReadableStream({ cancel() {}, pull() {}, start() {} }); new WritableStream({ abort() {}, close() {}, start() {}, write() {} }); } return 'ok'; })()",
+        // A value that is refused, after two that have handles.
+        "(() => { " ++ threw ++ "threw(() => new ReadableStream({ cancel() {}, pull() {}, start: 5 })); return n === 10 ? 'ok' : n; })()",
+        // An accessor in their midst, whose script throws.
+        "(() => { " ++ threw ++ "threw(() => new WritableStream({ abort() {}, close() {}, get start() { throw 1; }, write() {} })); return n === 10 ? 'ok' : n; })()",
+        // A conversion here, after them, that fails.
+        "(() => { " ++ threw ++ "threw(() => new ReadableStream({ cancel() {}, pull() {}, start() {}, type: 'other' })); return n === 10 ? 'ok' : n; })()",
+        \\(() => {
+        \\  // Of the frames that unwind, one in fifty makes one, until three were made: the nearest to the stack's end fail in
+        \\  // a different place each, and how much stack a conversion takes is the build's.
+        \\  let deepest = 0, made = 0;
+        \\  const look = () => { try { new WritableStream({ abort: nothing, close: nothing, start: nothing, write: nothing }); made++; } catch {} };
+        \\  const down = (depth) => { deepest = depth; try { down(depth + 1); } catch {} if (made < 3 && (deepest - depth) % 50 === 0) look(); };
+        \\  down(0);
+        \\  return made > 0 ? 'ok' : 'none';
+        \\})()
+    };
+    for (scripts) |script| {
+        try rounds_lib.expectEval(page.realm, script, "ok");
+        const left = try rounds_lib.handleBytesPerRound(page.agent, page.realm, script, 8);
+        testing.expectEqual(@as(i64, 0), left) catch |err| {
+            std.debug.print("{s}\n", .{script});
+            return err;
+        };
+    }
+}

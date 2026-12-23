@@ -436,11 +436,12 @@ test "300,000 Events dropped in one script at the slowest pacing: no record of a
     page.slicing(.{ .gap_ns = 600 * ns_per_s });
     const scope = test_agent.own_scope.?;
     const freed_before = scope.slab.stats().total_freed;
-    const made_before = scope.slab.stats().total_allocated;
+    // A generation for each instance, whether the heap gave its storage or a dead event left it (runtime.DeadObjects).
+    const made_before = scope.slab.generationNow();
 
     try page.run("for (let i = 0; i < 300000; i++) new Event('x');");
 
-    const made = scope.slab.stats().total_allocated - made_before;
+    const made = scope.slab.generationNow() - made_before;
     const freed = scope.slab.stats().total_freed - freed_before;
     const stats = page.stats();
     const waiting = page.queued();

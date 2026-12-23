@@ -91,3 +91,34 @@ test "node650: a relative time stamp stays on the grid and never goes back" {
         }
     }
 }
+
+/// A clock that reads what it is told.
+const ToldClock = struct {
+    now: u64,
+
+    fn read(context: ?*anyopaque) callconv(.c) u64 {
+        const self: *const ToldClock = @ptrCast(@alignCast(context.?));
+        return self.now;
+    }
+};
+
+test "node650: a moment kept as the nanoseconds since the time origin reads later what it would have read at once" {
+    var prng = std.Random.DefaultPrng.init(65000);
+    const random = prng.random();
+    for ([_]bool{ false, true }) |coi| {
+        var clock: ToldClock = .{ .now = random.intRangeAtMost(u64, std.time.ns_per_s, 400 * std.time.ns_per_day) };
+        var origin = hr_time.TimeOrigin.initOn(.{ .context = &clock, .monotonic_now = &ToldClock.read }, coi);
+        for (0..100_000) |_| {
+            clock.now += random.intRangeAtMost(u64, 0, 300_000);
+            try testing.expectEqual(origin.currentRelativeTimestampMs(), hr_time.time_origin.relativeMilliseconds(origin.sinceOrigin(), coi));
+        }
+        // The origin moves, as a navigation moves it: what was kept reads as it did, before the new origin too.
+        const at_once = origin.currentRelativeTimestampMs();
+        const kept = origin.sinceOrigin();
+        for ([_]u64{ clock.now / 2, clock.now + 12_345_678 }) |moment| {
+            origin.moveTo(moment);
+            try testing.expectEqual(at_once, hr_time.time_origin.relativeMilliseconds(kept, coi));
+            try testing.expectEqual(origin.currentRelativeTimestampMs(), hr_time.time_origin.relativeMilliseconds(origin.sinceOrigin(), coi));
+        }
+    }
+}
