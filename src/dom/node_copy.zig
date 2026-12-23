@@ -465,8 +465,9 @@ pub const Last = struct {
         const last = &bridge.last_clone;
         if (!last.stands(document, source, fallback_registry)) return last.read(document, source, fallback_registry);
         last.destination.copies.base_is_blob = null;
-        // What the document kept for the last clone may be gone.
+        // What the document kept for the last clone may be gone, and so may the document that keeps it for an inert one.
         last.destination.dead_of = null;
+        last.destination.keeper = prepared_elements.keeperOf(last.document.?);
         return last;
     }
 
