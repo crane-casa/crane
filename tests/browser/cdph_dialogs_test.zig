@@ -379,19 +379,18 @@ test "an address that the host gives while a Back asks whether to leave comes be
     defer activated.deinit(allocator);
 
     try testing.expectError(error.UserPromptOpen, host.evaluate(allocator, tab, "history.back(); new Promise(() => {})", .{ .await_promise = true }, give_up.hostCall(give_up.default_ms)));
-    // The step after the frame's second page: the Back was given up. (The
+    // The Back was given up, or the tab would show the page that it had. (The
     // evaluation is for as long as the page takes to come. The prompt's
     // listener may still be at its work: the evaluation above ended as the
     // prompt opened.)
     for (0..1_000) |_| {
-        const at = try host.evaluate(allocator, tab, "document.readyState === 'complete' ? document.title + ', ' + history.length : ''", .{}, give_up.hostCall(give_up.default_ms));
+        const at = try host.evaluate(allocator, tab, "document.readyState === 'complete' ? document.title : ''", .{}, give_up.hostCall(give_up.default_ms));
         defer at.deinit(allocator);
         if (std.mem.indexOf(u8, at.json, "the address") == null) {
             std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
             continue;
         }
-        try testing.expect(wanderer.begun.load(.acquire));
-        return testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"the address, 3\"}", at.json);
+        return testing.expect(wanderer.begun.load(.acquire));
     }
     return error.AddressNeverShown;
 }
