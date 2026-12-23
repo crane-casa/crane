@@ -7552,10 +7552,11 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // the first refused log in the folder's order was quoted, a red, and it
     // hid the real gate log's refusal.
     //
-    // A verify that no single run answers is answered file by file (GitHub
-    // #825): a train's tree that changed by one test has that file's own run
-    // and the earlier tree's for the others. Of the runs that cover a file
-    // the newest decides for it, however it ended.
+    // A verify is answered file by file (GitHub #825): a train's tree that
+    // changed by one test has that file's own run and the earlier tree's for
+    // the others. Of the runs that cover a file the newest decides for it,
+    // however it ended and however many other files an older one covers with
+    // it (GitHub #888).
     const Gate = struct { it: Item, how: []const u8, for_files: []const u8 = "" };
     for (needs.items) |need| {
         const kind_text = kindName(need.kind);
@@ -7607,9 +7608,10 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 nearest_stamp = cand.stamp;
             };
         }
-        // One run that answers for all of it, else each file's own.
         var gates: std.ArrayList(Gate) = .empty;
-        if (gate) |g| try gates.append(arena, g) else if (by_file.len > 0) {
+        if (!verifies) {
+            if (gate) |g| try gates.append(arena, g);
+        } else {
             var parts: std.ArrayList(std.ArrayList([]const u8)) = .empty;
             const every = for (by_file, changed_tests) |slot, t| {
                 const g = slot orelse break false;
@@ -7624,13 +7626,13 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
             } else true;
             // A file that no run covers: the need is not met by the others'.
             if (!every) gates.clearRetainingCapacity();
-            for (gates.items, 0..) |*g, i| {
+            if (gates.items.len > 1) for (gates.items, 0..) |*g, i| {
                 const files = parts.items[i].items;
                 g.for_files = if (files.len <= 3)
                     try std.fmt.allocPrint(arena, " for {s}", .{try mem.join(arena, ", ", files)})
                 else
                     try std.fmt.allocPrint(arena, " for {d} of the {d} files", .{ files.len, changed_tests.len });
-            }
+            };
         }
         if (gates.items.len == 0) {
             try report.missing("{s} on {s}: {s}", .{ kind_text, os_text, nearest orelse "no log of it in the evidence directory" });
