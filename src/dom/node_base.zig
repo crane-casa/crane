@@ -638,11 +638,12 @@ pub const NodeBase = extern struct {
         /// dom.wrapper_tracing.noteWrapWaits, for every source; never
         /// cleared: such a node is wrapped the long way for its life.
         waits: bool = false,
-        /// An IntersectionObserver or a ResizeObserver observes the node, or
-        /// did: they hold it weakly and are told when it goes, so its teardown
-        /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
-        /// noteObserved; never cleared.
-        observed: bool = false,
+        /// How many IntersectionObservers and ResizeObservers observe the
+        /// node: they hold it weakly and are told when it goes, so its
+        /// teardown runs whole while there is one (dom.plain_teardown). A
+        /// count that reached the most it can say stays there. Kept by
+        /// dom.intersection_targets.
+        observed: u3 = 0,
         /// The node keeps an object for script that the engine alone has
         /// (node_rare_data's `style_object`), traced from it
         /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
@@ -650,7 +651,6 @@ pub const NodeBase = extern struct {
         /// wrapper one takes had no object that anything could tell from the
         /// next.
         objects: bool = false,
-        _: u2 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {

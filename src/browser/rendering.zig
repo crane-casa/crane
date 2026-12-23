@@ -674,6 +674,7 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64
     const realm = document.ctx;
     if (!realm.hasEngine()) return;
     const frames = framesOf(realm) orelse return;
+    if (isAskedFor(frames, document, event_timing_only)) return;
     const window = Context.realmWindow(realm) orelse return;
     const navigable = Context.realmNavigable(realm, window) orelse return;
     if (navigable.active_document != @as(?*anyopaque, @ptrCast(document))) return;
@@ -697,6 +698,17 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64
         .realm = realm,
     } }) catch return;
     scheduleFrom(frames, since);
+}
+
+/// Whether `document` has asked for the next frame already, and it is coming: what asks again then - each observe() of a page
+/// that observes a list - changes nothing.
+fn isAskedFor(frames: *const Frames, document: *runtime.Instance, event_timing_only: bool) bool {
+    if (frames.timer_id == null) return false;
+    for (frames.requests.items) |*request| {
+        if (request.document.document != document or request.document.document_generation != runtime.SlabAllocator.generationOf(document)) continue;
+        return request.fresh and request.asked_in == frames.frame_number and (event_timing_only or !request.event_timing_only);
+    }
+    return false;
 }
 
 /// Whether `document`'s owners still have work for a frame although nothing

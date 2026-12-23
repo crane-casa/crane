@@ -116,6 +116,9 @@
 //! child that goes and that nobody holds is queued for its teardown, as any tree is whose last holder is gone
 //! (dom.refcount_teardown): it is freed at the exit, or later.
 //!
+//! So is an observer that is given an element (`observer.observe(target)`; lane bst598, GitHub #968): it is a writer of its own
+//! object, `dom.ToWrite(State)`, and of what it says of the element.
+//!
 //! An operation that takes any number of arguments - `parent.append(...)`, `classList.add(...)` - is direct for the call a
 //! page makes most, with one, and says so by nothing: that its last parameter is a list is read of the generic function
 //! (`Arguments`), so an impl cannot forget the count: it is handed a list of up to eight (dom/call_lists.zig).
@@ -795,6 +798,8 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         change(object, try nodeToWrite(isolate, info, 0), try nodeToWrite(isolate, info, 1))
     else if (comptime takes[1].? == *NodeBase and takes[2].? == u32)
         change(object, try nodeToWrite(isolate, info, 0), @bitCast(layout.smiArgument(info, 1) orelse return error.AskGeneric))
+    else if (comptime takes[1].? == *NodeBase and takes[2].? == dom.Omitted)
+        change(object, try nodeToWrite(isolate, info, 0), try madeFrom(dom.Omitted, isolate, info, 1))
     else if (comptime takes[1].? == *NodeBase)
         change(object, try nodeToWrite(isolate, info, 0), @constCast(try nodeArgument(isolate, info, 1)))
     else if (comptime takes[2].? == ?bool)

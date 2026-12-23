@@ -287,8 +287,9 @@ pub const Animation = struct {
 
     /// 4.5.1 with an unresolved hold time (4.5.12 step 1's "unconstrained").
     fn currentTimeIgnoringHold(self: *const Animation) ?f64 {
-        const timeline_time = self.timelineTime() orelse return null;
+        // The start time first: one that has not started asks its timeline for nothing.
         const start = self.start_time orelse return null;
+        const timeline_time = self.timelineTime() orelse return null;
         // "+ 0" turns a negative zero (a zero offset times a negative rate)
         // into zero: Blink's AnimationTimeDelta and Gecko's TimeDuration keep
         // times as integers, which have no negative zero, and script reads

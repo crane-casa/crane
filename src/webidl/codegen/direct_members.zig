@@ -92,6 +92,10 @@
 //!                                                                                 boundary point
 //!     fn (state: *State, given: ?bool) error{AskGeneric}!void                     one optional `boolean`, null where the call has
 //!                                                                                 none
+//!     fn (object: dom.ToWrite(State), target: *NodeBase) error{AskGeneric}!void    one `Element`, given as its node: the member asks
+//!                                                                                 whether it is one's
+//!     fn (object: dom.ToWrite(State), target: *NodeBase, options: dom.Omitted) error{AskGeneric}!void    ... with an optional argument
+//!                                                                                 after it, called without
 //!
 //! The setter of an attribute that reflects a content attribute has no entry: codegen writes it from the IDL (writer.zig
 //! writeReflectingSetters, dom.reflection.directSetter), with an integer for its value too.
@@ -307,6 +311,9 @@ pub const entries = [_]Entry{
     [_]Entry{ .{ .definer = "Element", .member = "getClientRects", .makes = true }, .{ .definer = "Element", .member = "getBoundingClientRect", .makes = true } } ++
     of("Element", &.{ "scrollWidth", "scrollHeight", "clientTop", "clientLeft", "clientWidth", "clientHeight" }) ++
     of("HTMLElement", &.{ "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight" }) ++
+    of("DOMRectList", &.{"length"}) ++
+    of("ResizeObserver", &.{ "observe", "unobserve", "disconnect" }) ++
+    of("IntersectionObserver", &.{ "observe", "unobserve", "disconnect" }) ++
     // The nodes and the words of what a page observes and walks.
     [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
@@ -526,11 +533,12 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         const string = takesText(argument) or (plain and isString(argument.idlType.type));
         // Its member is given the bytes: TextDecoder.decode.
         const buffer = plain and std.mem.eql(u8, argument.idlType.type, "AllowSharedBufferSource");
-        if (one_more and !string and !buffer) return "it takes a second argument after one that is neither a string nor a buffer";
+        const element = plain and std.mem.eql(u8, argument.idlType.type, "Element");
+        if (one_more and !string and !buffer and !element) return "it takes a second argument after one that is neither a string, a buffer nor an element";
         const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
         // An optional argument's member is the call's that leaves it out, or is told so; one of any number is the call's that passes one.
-        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index or buffer;
-        if (!taken) return "its argument is not optional, nor a `Node`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
+        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or element or string or index or buffer;
+        if (!taken) return "its argument is not optional, nor a `Node`, an `Element`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
         const second = op.arguments[1];

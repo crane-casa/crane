@@ -203,6 +203,12 @@ pub const ResizeObserver = struct {
         return try ResizeObserverImpl.call_disconnect(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_observe = ResizeObserverImpl.direct_observe;
+    pub const direct_unobserve = ResizeObserverImpl.direct_unobserve;
+    pub const direct_disconnect = ResizeObserverImpl.direct_disconnect;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

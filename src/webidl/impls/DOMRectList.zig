@@ -143,7 +143,12 @@ fn fill(list: *runtime.Instance, rects: []const Rect) error{ OutOfMemory, Invali
 /// "The length attribute must return the total number of DOMRect objects
 /// associated with the object."
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
+    return direct_length(instance.getState(State));
+}
+
+/// `length`, a direct member (codegen/direct_members.zig).
+pub fn direct_length(state: *const State) u32 {
+    const internal = state.own._internal orelse return 0;
     return @intCast(internal.rects.len);
 }
 
