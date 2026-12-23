@@ -87,15 +87,16 @@ fn oneDeadTree(page: Page) !void {
         nodes = dom.instance_bridge.entryCount(scope);
         memory = scope.dom_memory.live;
     };
-    // Text among them: the first, which can have no child, is an item of its own; a parent of texts alone queues each.
-    try run(page, "box.innerHTML = '\\n<p>a</p>\\n<p>b</p>\\n'");
+    // Text among them: the first, which can have no child, is an item of its own; a parent of texts alone queues each. (Up to
+    // eight children go by the direct member, one at a time: dom.mutation replaceAllDirectly.)
+    try run(page, "box.innerHTML = '\\n<p>a</p>'.repeat(5) + '\\n'");
     const queued = books.queued;
-    try testing.expectEqual(@as(u64, 5), try droppedBy(page, "box.textContent = ''"));
+    try testing.expectEqual(@as(u64, 11), try droppedBy(page, "box.textContent = ''"));
     try testing.expectEqual(queued + 2, books.queued);
     // An element's id is found no more once it went. What asks for it first holds no element: an element that was looked up,
     // or is in a list, goes the long way for as long as its object lives.
-    try run(page, "document.getElementById('too'); box.innerHTML = '<p id=\"gone\">a</p><p><b id=\"too\">b</b></p>'; if (!box.matches(':has(#too)')) throw 0;");
-    try testing.expectEqual(@as(u64, 1), try droppedBy(page, "globalThis.kept = document.getElementById('gone'); box.textContent = ''"));
+    try run(page, "document.getElementById('too'); box.innerHTML = '<p id=\"gone\">a</p><p><b id=\"too\">b</b></p>' + '<p>c</p>'.repeat(8); if (!box.matches(':has(#too)')) throw 0;");
+    try testing.expectEqual(@as(u64, 9), try droppedBy(page, "globalThis.kept = document.getElementById('gone'); box.textContent = ''"));
     try expectText(page, "null,null,P", "[document.getElementById('gone'), document.getElementById('too'), kept.nodeName].map(String).join()");
 }
 
@@ -119,9 +120,10 @@ fn longList(page: Page) !void {
     try testing.expect(dropped > 4 * queue.small_tree);
     // Each is as long as may be, but the last.
     try testing.expect(trees >= dropped / queue.small_tree and trees <= dropped / (queue.small_tree - 4096) + 1);
-    // Script that goes on without the event loop frees them: a return at a time, but for the last few.
-    try run(page, "for (let i = 0; i < 8; i++) document.hasFocus();");
-    for (0..8) |_| try run(page, "void document.hasFocus();");
+    // Script that goes on without the event loop frees them: at the end of each call that may change something, but for the
+    // last few.
+    try run(page, "for (let i = 0; i < 8; i++) box.title = i;");
+    for (0..8) |_| try run(page, "box.title = 'x'");
     try testing.expect(books.queued_bytes - bytes == dropped and runtime.BrowserScope.ofInstance(page.document).dom_memory.dying < queue.small_tree);
     try settle(page);
 }
