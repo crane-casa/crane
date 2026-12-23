@@ -427,12 +427,15 @@ pub const LegacyInput = struct {
     /// (`made`).
     html: []const u8,
     made: ?[]u8 = null,
-    options: ?ParserOptions = null,
+    /// Out of line: no page without such a policy has any, and each call moved the room for them.
+    options: ?*ParserOptions = null,
 
-    pub fn deinit(self: *LegacyInput, allocator: Allocator) void {
+    pub inline fn deinit(self: *const LegacyInput, allocator: Allocator) void {
         if (self.made) |bytes| allocator.free(bytes);
-        if (self.options) |*options| options.deinit();
-        self.* = undefined;
+        if (self.options) |options| {
+            options.deinit();
+            allocator.destroy(options);
+        }
     }
 };
 
@@ -450,8 +453,16 @@ pub fn legacyCompliantInput(allocator: Allocator, this: *runtime.Instance, value
     const is_xml = if (document) |d| dom.document_internals.getDocumentType(d) == .xml else false;
     const options = try ParserOptions.fromDictionary(this.ctx, null, null);
     const compliant = try compliantInput(allocator, global, value, options, sink, if (is_xml) .xml else .html, false);
-    if (compliant.options.isTrusted()) return .{ .html = compliant.html, .made = compliant.html, .options = compliant.options };
-    var plain = compliant.options;
-    plain.deinit();
-    return .{ .html = compliant.html, .made = compliant.html };
+    var given = compliant.options;
+    if (!given.isTrusted()) {
+        given.deinit();
+        return .{ .html = compliant.html, .made = compliant.html };
+    }
+    errdefer {
+        given.deinit();
+        allocator.free(compliant.html);
+    }
+    const kept = try allocator.create(ParserOptions);
+    kept.* = given;
+    return .{ .html = compliant.html, .made = compliant.html, .options = kept };
 }

@@ -2324,7 +2324,7 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // global object, the given value, "Element innerHTML", and "script"."
     // HTML 8.5.5: (compliantString, compliantOptions), with a new
     // SetHTMLUnsafeOptions, this's node document's type, and false.
-    var compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element innerHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element innerHTML");
     defer compliant.deinit(runtime.allocatorOf(instance));
     const html_string: []const u8 = compliant.html;
 
@@ -2381,7 +2381,7 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // invoking the get trusted type compliant string algorithm with
     // TrustedHTML, this's relevant global object, the given value, "Element
     // outerHTML", and "script"."
-    var compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element outerHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element outerHTML");
     defer compliant.deinit(runtime.allocatorOf(instance));
 
     // Steps 2–4: only a detached element is a no-op; a Document parent is
@@ -2410,7 +2410,7 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     } else parent;
 
     // Step 6: parse with the adjusted parent as context.
-    const fragment = @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null) catch |err| switch (err) {
+    const fragment = @import("html").html_insertion.legacyParse(context, compliant.html, compliant.options) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // The XML fragment parsing algorithm's step 7.
         error.SyntaxError => return error.SyntaxError,
@@ -3724,16 +3724,19 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
     // type compliant string algorithm with TrustedHTML, this's relevant
     // global object, string, "Element insertAdjacentHTML", and "script"."
     const allocator = instance.ctx.allocator;
-    var compliant = try @import("html").parser_options.legacyCompliantInput(allocator, instance, dom.trusted_types.inputFrom(string), "Element insertAdjacentHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(allocator, instance, dom.trusted_types.inputFrom(string), "Element insertAdjacentHTML");
     defer compliant.deinit(allocator);
     // HTML 8.5.6 steps 2–3: choose a context or throw before parsing.
     const Position = enum { beforebegin, afterbegin, beforeend, afterend };
-    const where: Position = blk: {
-        inline for (comptime std.meta.fieldNames(Position), @typeInfo(Position).@"enum".field_values) |field_name, field_value| {
-            if (std.ascii.eqlIgnoreCase(position.asSlice(), field_name)) break :blk @fromBackingInt(@intCast(field_value));
-        }
-        return error.SyntaxError;
+    // Each has a length of its own, and nearly every page writes them so.
+    const where: Position = switch (position.asSlice().len) {
+        "beforebegin".len => .beforebegin,
+        "afterbegin".len => .afterbegin,
+        "beforeend".len => .beforeend,
+        "afterend".len => .afterend,
+        else => return error.SyntaxError,
     };
+    if (!std.mem.eql(u8, position.asSlice(), @tagName(where)) and !std.ascii.eqlIgnoreCase(position.asSlice(), @tagName(where))) return error.SyntaxError;
     var context = switch (where) {
         .beforebegin, .afterend => (try interfaces.Node.get_parentNode(instance)) orelse return error.NoModificationAllowedError,
         .afterbegin, .beforeend => instance,
