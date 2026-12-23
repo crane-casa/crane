@@ -110,6 +110,7 @@ const element_references = @import("element_references.zig");
 const slot_helpers = @import("slot_helpers.zig");
 const event_listener_list = @import("event_listener_list.zig");
 const origin_record = @import("origin_record.zig");
+const NameAnswers = @import("name_answers.zig").NameAnswers;
 
 /// The fields, one presence bit each, in the order of their use.
 pub const Field = enum(u6) {
@@ -117,7 +118,7 @@ pub const Field = enum(u6) {
     // (webidl/codegen/held_results.zig "Kept objects", GitHub #764, #945):
     // each the hold (engine.TracedHold) of what an attribute answers the page's
     // script. Written by the engine at the attribute's first read, traced from
-    // the node (dom.wrapper_tracing.keepsObject), ended with the element
+    // the node (dom.wrapper_tracing.keepsObject), ended with it
     // (`releaseKeptObjects`). Empty once the collector took the object, and its
     // place the next one's. They are `object_holds`, below.
     /// Element's classList (Blink's kClassList). A grid reads it 58,137 times in
@@ -134,6 +135,10 @@ pub const Field = enum(u6) {
     rel_list_object,
     /// Element's part (Blink's kPart).
     part_object,
+    /// Node's childNodes, of whatever kind of node (Blink's kNodeLists, as the next).
+    child_nodes_object,
+    /// The children of an element, a document or a fragment.
+    children_object,
     /// classList's DOMTokenList with an instance ([SameObject]): an isolated
     /// world's, and every reader's in an engine that keeps no
     /// `class_list_object`. The generated getter's cache
@@ -271,6 +276,12 @@ pub const Field = enum(u6) {
     /// 4.2.6) and childElementCount.
     element_index,
     element_cursor,
+    /// Where script's names were found among those, for `children.header` and
+    /// `children.namedItem('header')`: made when a second name is asked for in
+    /// one state of them (Blink's NamedItemCache, in the collection its
+    /// NodeListsNodeData holds). A block of its own. Written only by
+    /// HTMLCollection, whose lists of a node's children share it.
+    child_names,
 };
 
 /// A node's name brand: borrowed bytes (a literal), or bytes the node owns.
@@ -282,7 +293,7 @@ pub const NodeName = struct {
 /// The fields whose slot is the hold of an object that the engine alone keeps.
 /// Most elements ever get one of them and no other field, whose hold is then in
 /// the element's own word (`Holder`): the word has room for the number of eight.
-pub const object_holds = [_]Field{ .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object };
+pub const object_holds = [_]Field{ .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object, .child_nodes_object, .children_object };
 
 /// `field`'s place among `object_holds`; null for any other field.
 fn holdNumber(comptime field: Field) ?comptime_int {
@@ -294,7 +305,7 @@ fn holdNumber(comptime field: Field) ?comptime_int {
 /// What each field's slot holds.
 pub fn Value(comptime field: Field) type {
     return switch (field) {
-        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object => *anyopaque,
+        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object, .child_nodes_object, .children_object => *anyopaque,
         .class_list, .style, .named_node_map, .shadow_root, .element_internals => *runtime.Instance,
         .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name, .child_nodes => *runtime.Instance,
         .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
@@ -309,6 +320,7 @@ pub fn Value(comptime field: Field) type {
         .references => *element_references.State,
         .slottable => *slot_helpers.SlottableState,
         .registered_observers => *std.DoublyLinkedList,
+        .child_names => *NameAnswers,
         .hyperlink_url_origin => *origin_record.OriginRecord,
         .node_name => *NodeName,
         .event_listeners => *event_listener_list.Header,
@@ -502,7 +514,7 @@ pub const Holder = extern struct {
     }
 
     /// Whether `field`'s value is, or with nothing in the holder would be, the
-    /// holder's word itself.
+    /// holder's word itself: there is no block, and no other's value there.
     inline fn isWordOf(self: Holder, comptime field: Field) bool {
         const mark = (comptime markOf(field)) orelse return false;
         return self.isEmpty() or self.address() & mark.bits == mark.is;
@@ -793,7 +805,7 @@ pub fn ensureWith(
 /// freed by `destroy`.
 fn isOwnBlock(comptime field: Field) bool {
     return switch (field) {
-        .attr_nodes, .custom_element_registry, .references, .slottable, .registered_observers, .node_name => true,
+        .attr_nodes, .custom_element_registry, .references, .slottable, .registered_observers, .node_name, .child_names => true,
         else => false,
     };
 }
@@ -1012,7 +1024,7 @@ fn keptClear(holder: *Holder, comptime kept: Kept) void {
 /// block (`releaseElementFields`) for its NodeBase's (`destroy`).
 fn isNodeField(comptime field: Field) bool {
     return switch (field) {
-        .registered_observers, .node_name, .child_nodes, .event_listeners, .child_index, .child_cursor, .element_index, .element_cursor => true,
+        .registered_observers, .node_name, .child_nodes, .child_nodes_object, .event_listeners, .child_index, .child_cursor, .element_index, .element_cursor, .child_names => true,
         else => false,
     };
 }
@@ -1058,11 +1070,15 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
             if (value.allocated) ctx.allocator.free(value.name);
             destroyOwn(ctx, field, value);
         },
-        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object => {
-            // Element's teardown ended the hold first (`releaseKeptObjects`):
+        .child_names => {
+            value.deinit(ctx.allocator);
+            destroyOwn(ctx, field, value);
+        },
+        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object, .child_nodes_object, .children_object => {
+            // The node's teardown ended the hold first (`releaseKeptObjects`):
             // what an engine keeps is not this step's to release. One still
             // here is that step skipped: a bug in every build's tests.
-            if (builtin.mode == .debug) @panic("an element's rare data is freed with the hold of an object still in it that the engine alone keeps (dom.node_rare_data.releaseKeptObjects must run first)");
+            if (builtin.mode == .debug) @panic("a node's rare data is freed with the hold of an object still in it that the engine alone keeps (dom.node_rare_data.releaseKeptObjects must run first)");
         },
         .event_listeners => {
             // The node's teardown had EventTarget release the list first
@@ -1079,11 +1095,11 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
     clear(holder, field);
 }
 
-/// The element is going, at either of its exits: the holds of the objects the
+/// The node is going, at either of its exits: the holds of the objects the
 /// engine keeps for it alone end (`object_holds`; engine.TracedHold, which an
-/// owner that outlives its agent ends all the same). Before
-/// `releaseElementFields`. A step of its own, because it is the one that needs
-/// an engine to link with.
+/// owner that outlives its agent ends all the same). An element's teardown asks
+/// for it before `releaseElementFields`, and every node's before `destroy`. A
+/// step of its own, because it is the one that needs an engine to link with.
 pub fn releaseKeptObjects(holder: *Holder) void {
     const b = holder.block() orelse {
         const hold = holder.loneHold() orelse return;
@@ -1208,6 +1224,7 @@ pub fn nodeFieldsOwnBytes(holder: Holder) usize {
     var bytes: usize = 0;
     if (get(holder, .registered_observers) != null) bytes += @sizeOf(std.DoublyLinkedList);
     if (get(holder, .node_name) != null) bytes += @sizeOf(NodeName);
+    if (get(holder, .child_names) != null) bytes += @sizeOf(NameAnswers);
     return bytes;
 }
 

@@ -394,7 +394,7 @@ pub const DOMTokenList = struct {
     /// held_objects.zig): functions of the node.
     pub const kept_part = struct {
         /// The number of the kind of object this is a view of.
-        pub const kept_view = 6;
+        pub const kept_view = 8;
         pub const Meta = DOMTokenList.Meta;
         pub const State = DOMTokenList.State;
         pub const implemented = DOMTokenList.implemented;

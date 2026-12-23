@@ -103,8 +103,9 @@ pub const KeptName = struct {
 /// What a call asks for a list by.
 pub const Asked = struct {
     kind: Kind,
-    /// The node whose list it is: the document's own, for getElementsByName().
+    /// The node whose list it is, the document's own for getElementsByName(); and its Instance, which the table and the list know it by.
     root: *const NodeBase,
+    instance: *runtime.Instance,
     /// The class names, the qualified name, the local name or the name, as it was given.
     name: Name,
     /// getElementsByTagNameNS()'s, after its step 1: none is null, and so is the empty string.
@@ -113,7 +114,7 @@ pub const Asked = struct {
     /// The node counts by its slot, which another has after it, and the generation with that: a table grows and is made anew by what it
     /// has, and never asks a list.
     inline fn hash(self: *const Asked) u32 {
-        const root = self.root.instance();
+        const root = self.instance;
         const fixed = @intFromPtr(root) ^ (runtime.SlabAllocator.generationOf(root) *% 0x9E3779B97F4A7C15) ^ (@as(u64, @backingInt(self.kind)) << 56);
         const of_name = fold(fixed, self.name.hash());
         const whole = if (self.namespace) |namespace| fold(of_name ^ 1, attribute_values.hashOf(namespace)) else of_name;

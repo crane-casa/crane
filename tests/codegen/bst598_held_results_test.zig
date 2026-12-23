@@ -184,6 +184,7 @@ test "a kept legacy platform object has its anonymous operations, with their rea
         "pub const call_setter = runtime.CEReactions.reacting(TableImpl.kept_call_setter);",
         "pub const call_deleter = runtime.CEReactions.reacting(TableImpl.kept_call_deleter);",
         "pub const getSupportedPropertyNames = TableImpl.kept_getSupportedPropertyNames;",
+        "pub const isSupportedPropertyName = if (@hasDecl(TableImpl, \"isSupportedPropertyName\")) TableImpl.kept_isSupportedPropertyName else {};",
         "pub const ce_reactions = .{\n            \"call_setter\",\n            \"call_deleter\",\n        };",
     }) |wanted| {
         errdefer std.debug.print("missing: {s}\nin:\n{s}\n", .{ wanted, kept.written() });
@@ -193,7 +194,7 @@ test "a kept legacy platform object has its anonymous operations, with their rea
     var held: std.Io.Writer.Allocating = .init(testing.allocator);
     defer held.deinit();
     try writer.writeHeldMembers(&held.writer, "TableImpl", "Table", table.attributes, table.operations, null, &parsed.model, &.{});
-    for ([_][]const u8{ "call_getter", "getSupportedPropertyNames", "direct_" }) |unwanted| {
+    for ([_][]const u8{ "call_getter", "SupportedPropertyName", "direct_" }) |unwanted| {
         errdefer std.debug.print("not wanted: {s}\nin:\n{s}\n", .{ unwanted, held.written() });
         try testing.expect(std.mem.indexOf(u8, held.written(), unwanted) == null);
     }
@@ -214,6 +215,23 @@ test "a kept object's view has the direct members of its interface where its imp
     }) |wanted| try testing.expect(std.mem.indexOf(u8, buffer.written(), wanted) != null);
     // `supports` has no direct member on any object.
     try testing.expect(std.mem.indexOf(u8, buffer.written(), "direct_supports") == null);
+}
+
+test "a kept list whose indexed getter answers for the whole of it says so of its view too" {
+    var parsed = try Parsed.of("interface NodeList { getter Node? item(unsigned long index); readonly attribute unsigned long length; }; interface Node { };");
+    defer parsed.deinit();
+    const list_members = try parsed.members("NodeList");
+    var entry = keptOf("NodeList");
+    entry[0].view = "child_nodes";
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writer.writeKeptMembers(&buffer.writer, &entry, "NodeListImpl", "NodeList", list_members.attributes, list_members.operations, null, &parsed.model);
+    errdefer std.debug.print("{s}\n", .{buffer.written()});
+    for ([_][]const u8{
+        "pub const direct_item = NodeListImpl.kept_child_nodes.kept_direct_item;",
+        "pub const direct_item_run = NodeListImpl.kept_child_nodes.kept_direct_item_run;",
+        "pub const direct_item_place = NodeListImpl.kept_child_nodes.kept_direct_item_place;",
+    }) |wanted| try testing.expect(std.mem.indexOf(u8, buffer.written(), wanted) != null);
 }
 
 /// Tabs of a page, and of a page's side: one interface, which reads another thing of the page for each.

@@ -1,7 +1,7 @@
-//! What an element keeps of the object of its `style`, `classList`, `dataset`, `attributes`, `relList` or
-//! `part` attribute alone (dom.node_rare_data's `object_holds`, GitHub #764, #945): the hold, in the
-//! element's own word, with no block round it. The first other field takes it into the block that it makes,
-//! and another of the six is one. And when nothing of it is to end (`isSpent`), so that the element goes
+//! What a node keeps of the object of its `style`, `classList`, `dataset`, `attributes`, `relList`, `part`,
+//! `childNodes` or `children` attribute alone (dom.node_rare_data's `object_holds`, GitHub #764, #945): the
+//! hold, in the node's own word, with no block round it. The first other field takes it into the block that it makes,
+//! and another of the eight is one. And when nothing of it is to end (`isSpent`), so that the node goes
 //! back to the heap the plain way (dom.plain_teardown). With an object that lives and one that the
 //! collector took: tests/html/parse2_plain_words_test.zig, tests/html/bst598_kept_style_test.zig.
 

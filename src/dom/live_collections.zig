@@ -525,11 +525,12 @@ pub const Query = union(enum) {
 
 fn askedOf(root: *const NodeBase, query: Query) kept_lists.Asked {
     return switch (query) {
-        .class_names => |names| .{ .kind = .class_names, .root = root, .name = .of(names) },
-        .qualified_name => |name| .{ .kind = .qualified_name, .root = root, .name = .of(name) },
+        .class_names => |names| .{ .kind = .class_names, .root = root, .instance = root.instance(), .name = .of(names) },
+        .qualified_name => |name| .{ .kind = .qualified_name, .root = root, .instance = root.instance(), .name = .of(name) },
         .namespace_local_name => |q| .{
             .kind = .namespace_local_name,
             .root = root,
+            .instance = root.instance(),
             .name = .of(q.local_name),
             .namespace = if (q.namespace) |namespace| (if (namespace.len == 0) null else namespace) else null,
         },
@@ -556,7 +557,7 @@ pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
 /// `collectionFor` the class names or the qualified name `text`, as `kind` says, for a direct member: nothing of V8's is reached. Null: with
 /// no memory for one.
 pub inline fn collectionBy(root: *const NodeBase, kind: kept_lists.Kind, text: *const @import("call_text.zig").CallText) ?*runtime.Instance {
-    return keptOrNew(&.{ .kind = kind, .root = root, .name = .ofText(text) }) catch null;
+    return keptOrNew(&.{ .kind = kind, .root = root, .instance = root.instance(), .name = .ofText(text) }) catch null;
 }
 
 /// Whether `names` has a class: something besides ASCII whitespace (DOM 4.2.6 "the list of elements with class names", steps 1 and 2).
@@ -606,7 +607,7 @@ pub fn newCollection(root: *runtime.Instance, query: Query) !*runtime.Instance {
 fn newOf(asked: *const kept_lists.Asked) !*runtime.Instance {
     const interfaces = @import("interfaces");
     const impl = implementation.get() orelse return error.NotSupported;
-    const root = asked.root.instance();
+    const root = asked.instance;
     const collection = try interfaces.HTMLCollection.init(root.ctx.getAllocator(), root.ctx);
     errdefer runtime.gc.releaseOwned(collection);
     try impl.by_argument(collection, asked);

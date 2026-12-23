@@ -3302,6 +3302,16 @@ pub extern fn v8_FunctionTemplate_PrototypeTemplate(tpl: *FunctionTemplate) *Obj
 /// object of the interface, which `interface_index` - its registration index
 /// in this isolate (isolate_templates.Registered) - finds in the context.
 pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context, interface_index: u16) ?*Object;
+/// Make `context`'s prepared object of `template`, whose registration index
+/// is `interface_index`: the second template of the interface whose own is
+/// `own`, for its objects with no native half (held_objects.zig), an heir of
+/// that one. Its [[Prototype]] is the realm's interface prototype object, as
+/// theirs is. False when it could not be made.
+pub extern fn v8_FunctionTemplate_PrepareHeir(template: *FunctionTemplate, own: *FunctionTemplate, context: *Context, interface_index: u16) bool;
+/// Give `template`, such an heir whose objects are lists, the `length` that
+/// `own`'s prototype template has: V8 makes an Array of a list in one call only
+/// where the two are one (v8_wrapper.cpp says where it asks).
+pub extern fn v8_FunctionTemplate_TakeLength(template: *FunctionTemplate, own: *FunctionTemplate) void;
 /// The prepared objects `isolate`'s realms have made: one a realm for each
 /// interface it wraps an object of (tests). 0 for an isolate the adapter did
 /// not make.

@@ -83,8 +83,10 @@ test "an operation of an object with named properties asks for itself: V8 would 
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(objects);
-    // Not an attribute map's: it has no native half, and says itself what it is (node650_kept_children_test.zig).
-    inline for (.{ "if (coll.item(0) !== null) k++;", "if (options.item(0) !== null) k++;" }) |body| {
+    // Not an attribute map's, nor a node's children's: they have no native half, and say themselves what they are
+    // (node650_kept_children_test.zig).
+    try fixture.expectOk("globalThis.tagged = el.getElementsByTagName('*'); tagged.length > 0 ? 'ok' : 'none'");
+    inline for (.{ "if (tagged.item(0) !== null) k++;", "if (options.item(0) !== null) k++;" }) |body| {
         const direct = try fixture.counter("direct_member_calls");
         const asked = try fixture.counter("receiver_type_checks");
         errdefer std.debug.print("member: {s}\n", .{body});
