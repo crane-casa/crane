@@ -690,9 +690,14 @@ inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Tol
 /// `bumpTreeVersion` for an insertion (`.inserted`) or a removal
 /// (`.removed`) of `child` under `parent`: the layout is told both (GitHub
 /// #584: it attaches or detaches the child's boxes, not its parent's level).
-fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
+inline fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
+    // In a document that nobody watches the version moves, and that is all.
+    if (counts.version.unwatched()) return counts.version.move();
+    watchedChildChanged(counts, parent, child, layout);
+}
+
+noinline fn watchedChildChanged(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
     counts.version.move();
-    if (counts.version.unwatched()) return;
     if (counts.version.forms_watch) counts.formsChanged(form_watch.linkMatters(parent, child, counts.formsWatch()));
     if (counts.version.query_watch and parent.isConnected()) queryChanged(counts, .{ .node = parent }, .{ .child = .{ .parent = parent, .node = child, .came = layout == .inserted } });
     if (counts.version.layout_watch) if (Told.of(counts, parent, layout) == .report) {
@@ -875,9 +880,15 @@ pub fn layoutAsks(document: *runtime.Instance) ?u64 {
 /// and what it does to the element's style is the style invalidation's to say, or it
 /// leaves every style of the document stale (dom.style.engine.inlineStyleChanged,
 /// attributeChanged).
-pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
+pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
     const its = document orelse return;
     const counts = countsOfDocumentNode(its) orelse return;
+    // In a document that nobody watches the version moves, and that is all.
+    if (counts.version.unwatched()) return counts.version.move();
+    watchedAttributeChanged(element, its, counts, name, old);
+}
+
+noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, name: NameId, old: ?ValueId) void {
     const node = @import("node_base.zig").ofState(element.state);
     if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
     const change: QueryChange = if (!counts.version.mayList(name)) .none else change: {

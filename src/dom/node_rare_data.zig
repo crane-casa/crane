@@ -372,11 +372,11 @@ pub const Holder = extern struct {
     /// (prepared_elements.nullsOf).
     word: ?*align(1) anyopaque = null,
 
-    /// Set beside a hold's address, and clear in a block's: each is aligned to a word
-    /// at the least. It is the hold's, so that a block's address is the word itself:
-    /// the child count of a parent, the `children` of an element and its listeners are
-    /// each read through it.
-    const lone: usize = 1;
+    /// The word's sign: set beside a hold's address, and clear in a block's, as it is in
+    /// every address of a process. So one question tells a block from a hold and from
+    /// nothing, is the word more than 0, where the child count of a parent, the `children`
+    /// of an element and its listeners are each read through it.
+    const lone: usize = 1 << (@bitSizeOf(usize) - 1);
 
     /// Whether the element has nothing rare: no block, and no hold.
     pub inline fn isEmpty(self: Holder) bool {
@@ -389,7 +389,7 @@ pub const Holder = extern struct {
 
     /// The block, or null.
     pub inline fn block(self: Holder) ?*Block {
-        if (self.address() & lone != 0) return null;
+        if (@as(isize, @bitCast(self.address())) <= 0) return null;
         // Read as what `setBlock` wrote: a cast would ask its alignment each time.
         const Word = extern union { word: ?*align(1) anyopaque, block: ?*Block };
         return (Word{ .word = self.word }).block;
@@ -397,7 +397,7 @@ pub const Holder = extern struct {
 
     /// `style_object`'s hold of an element with no block, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
-        return if (self.address() & lone != 0) @ptrFromInt(self.address() - lone) else null;
+        return if (@as(isize, @bitCast(self.address())) < 0) @ptrFromInt(self.address() - lone) else null;
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
