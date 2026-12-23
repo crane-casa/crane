@@ -1019,7 +1019,7 @@ cargo_toml_field() {
 }
 
 # The license expression's SPDX ids, one per line.
-license_ids() { printf '%s\n' "$1" | tr '()' '  ' | tr ' ' '\n' | grep -vE '^(AND|OR|WITH|)$' || true; }
+license_ids() { printf '%s\n' "$1" | tr '()' '  ' | tr ' ' '\n' | grep -vE '^(AND|OR|WITH)?$' || true; }
 
 # The "component" record of $1 ($2 how it is reached: linked, gn-source, gn-dep), on stdout, and its license
 # files appended to $3.
