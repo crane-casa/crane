@@ -279,6 +279,12 @@ pub const Box = struct {
         return self.out_of_flow == .no;
     }
 
+    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or has layout
+    /// containment as one that skips its contents does (CSS Contain 2 3.3, 4).
+    pub fn holdsPositioned(self: *const Box) bool {
+        return self.style.position != .static or self.style.content_visibility_hidden;
+    }
+
     /// Whether its children are laid out in its own content box (a block
     /// container, an atomic inline, a replaced box): every box but inline
     /// flow content, which is laid out in its frame's.
@@ -368,6 +374,10 @@ pub const Tree = struct {
     /// Painting order (hit_test.zig), made on the first hit test after the
     /// tree's structure or a box's stacking changed; null until then.
     paint_order: ?[]Index = null,
+    /// Whether contents that `content-visibility: hidden` skips have boxes too (CSS Contain 2 4). Script asked for the geometry of
+    /// some, and is given what they would have: they are laid out with the document from then on, take no room in it, and nothing
+    /// but such a read sees them. Of the document, not of one pass: `clear` keeps it.
+    lays_out_skipped: bool = false,
     /// How many times a box was laid out (not answered from its cache), over
     /// the tree's life: what a test reads to see a change laid out only what
     /// it reached.
@@ -415,6 +425,14 @@ pub const Tree = struct {
 
     pub fn get(self: *const Tree, index: Index) *Box {
         return &self.boxes.items[index];
+    }
+
+    /// Whether `index` is in contents that a box around it skips.
+    pub fn isSkipped(self: *const Tree, index: Index) bool {
+        if (!self.lays_out_skipped) return false;
+        var at = self.get(index).parent;
+        while (at != none) : (at = self.get(at).parent) if (self.get(at).style.content_visibility_hidden) return true;
+        return false;
     }
 
     pub fn of(self: *const Tree, node: LayoutNode) ?Index {
@@ -645,7 +663,7 @@ pub const Tree = struct {
             .fixed => return none,
             .absolute => {
                 var at = box.parent;
-                while (at != none and self.get(at).style.position == .static) at = self.get(at).parent;
+                while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
                 return at;
             },
         }
@@ -884,6 +902,8 @@ pub const ReadStyles = struct {
 pub const Offered = struct {
     /// The box whose level it is.
     level: Index,
+    /// The anonymous box in it that the source's nodes are in, where there is one: a details element's contents (`detailsChildren`).
+    inner: Index = none,
     entries: std.ArrayList(Entry) = .empty,
     /// The entry after the one linked last, and the first one not linked.
     after: usize = 0,
@@ -891,7 +911,7 @@ pub const Offered = struct {
     /// The entries by their nodes, once one was not the next.
     // tombstones: none - nothing is removed.
     by_node: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    /// The boxes made new in the level itself.
+    /// The boxes made new in the level itself, or in `inner`.
     made: std.ArrayList(Index) = .empty,
 
     pub const Entry = struct {
@@ -1100,7 +1120,7 @@ pub const Builder = struct {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             return index;
         }
-        if (style.content_visibility_hidden) return index;
+        if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
         if (node_kind != .element) {
             // A pseudo-element's generated text, read when laid out.
             const content = self.reader.text(node);
@@ -1114,10 +1134,58 @@ pub const Builder = struct {
         defer self.depth -= 1;
         if (base_select) {
             try self.selectChildren(index, node, style);
+        } else if (style.details) {
+            try self.detailsChildren(index, node, style);
         } else {
             try self.childrenOf(index, node, style);
         }
         return index;
+    }
+
+    /// A details element's children (HTML 15.5.5), in the two slots of its shadow tree: its first summary child - a line for "its own
+    /// legend", which the user agent provides where there is none - and the rest in a block of its own, whose contents a closed
+    /// one skips as `content-visibility: hidden` does.
+    ///
+    /// Its own `display` lays the two out as a block's whatever it is (APPROXIMATION: a flex or grid details' items are these
+    /// two in the browsers).
+    pub fn detailsChildren(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+        const children = try self.reader.children(node);
+        const summary = for (children) |child| {
+            if (self.reader.kind(child) != .element) continue;
+            const named = self.reader.name(child);
+            if (named[1] == .html and std.mem.eql(u8, named[0], "summary")) break child.id;
+        } else 0;
+        // ::marker and ::before stand first, ::after last (LayoutSource.children).
+        for (children) |child| switch (self.reader.kind(child)) {
+            .marker, .before => try self.childOf(parent, child, style),
+            else => {},
+        };
+        var legend = anonymousStyle(style);
+        if (summary != 0) {
+            for (children) |child| if (child.id == summary) try self.childOf(parent, child, style);
+        } else {
+            legend.line_if_empty = true;
+            const legend_style = try self.tree.styles.intern(self.allocator, &legend);
+            _ = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
+        }
+        var contents = anonymousStyle(style);
+        if (!style.details_open) {
+            contents.content_visibility_hidden = true;
+            contents.size_containment = .size;
+            contents.contained = true;
+        }
+        const contents_style = try self.tree.styles.intern(self.allocator, &contents);
+        const slot = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = contents_style });
+        if (self.offered) |offered| if (parent == offered.level) {
+            offered.inner = slot;
+        };
+        for (children) |child| switch (self.reader.kind(child)) {
+            .marker, .before, .after => {},
+            else => if (child.id != summary) {
+                if (style.details_open or self.tree.lays_out_skipped) try self.childOf(slot, child, style) else self.noBox(child);
+            },
+        };
+        for (children) |child| if (self.reader.kind(child) == .after) try self.childOf(parent, child, style);
     }
 
     /// A customizable select's children (HTML 15.5.16): its first button
@@ -1264,7 +1332,7 @@ pub const Builder = struct {
                     return null;
                 }
                 const made = try self.element(parent, child, kind, style);
-                if (self.offered) |offered| if (parent == offered.level) try offered.made.append(self.reader.scratch, made);
+                if (self.offered) |offered| if (parent == offered.level or parent == offered.inner) try offered.made.append(self.reader.scratch, made);
             },
             .document, .none => {},
         }

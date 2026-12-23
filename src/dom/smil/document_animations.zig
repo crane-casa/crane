@@ -44,7 +44,9 @@
 //!   a string, enumeration or boolean discretely here, every typed attribute
 //!   through dom.svg_animation_values (lane svgtyped1, batch D). Read by the
 //!   SVG DOM's animVal; computed again on read after any change
-//!   (`values_dirty`); the DOM attribute itself never changes.
+//!   (`values_dirty`); the DOM attribute itself never changes. A transform's
+//!   is the element's style too (`buildStyles`), and a class's is the class
+//!   that selectors match (`giveClasses`).
 //!
 //! Lifetimes. The per-element states are their impls' (SVGAnimationElement
 //! owns an `AnimationState`, SVGSVGElement a `Timeline`), reached through
@@ -62,6 +64,7 @@ const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const dictionaries = @import("dictionaries");
 const Hook = @import("process").hook.Hook;
+const attribute_values = @import("../attribute_values.zig");
 const element_data = @import("../element_data.zig");
 const element_references = @import("../element_references.zig");
 const instance_bridge = @import("../instance_bridge.zig");
@@ -73,12 +76,14 @@ const animations_registry = @import("../animations/registry.zig");
 const document_internals = @import("../document_internals.zig");
 const document_lifecycle = @import("../document_lifecycle.zig");
 const event_construction = @import("../event_construction.zig");
+const refcount = @import("../refcount.zig");
 const fire_event = @import("../fire_event.zig");
 const reflected_with_fallback = @import("../reflected_with_fallback.zig");
 const event_handlers = @import("../event_handlers.zig");
 const css = @import("css");
 const infra = @import("infra");
 const resource_loading = @import("../style/resource_loading.zig");
+const style_engine = @import("../style/engine.zig");
 const style_hooks = @import("../style/hooks.zig");
 const csp_violations = @import("../csp_violations.zig");
 const time_mod = @import("time.zig");
@@ -227,11 +232,29 @@ pub const AnimatedValue = struct {
     namespace: ?[]u8,
     local_name: []u8,
     value: []u8,
+    /// The attribute's own value that the animations were applied to; null
+    /// where the element had no such attribute.
+    base: ?attribute_values.Hold,
 
     fn deinit(self: *AnimatedValue, allocator: Allocator) void {
+        if (self.base) |base| base.end();
         if (self.namespace) |ns| allocator.free(ns);
         allocator.free(self.local_name);
         allocator.free(self.value);
+    }
+
+    /// Whether the attribute still has the value that the animations were
+    /// applied to. "If a base value is modified while an animation element is
+    /// animating the corresponding attribute or property, the animations are
+    /// required to adjust dynamically to the new base value" (SVG Animations
+    /// 2 3): nobody tells the animations of it, so who reads the value asks,
+    /// and has the new one at once; Chrome's and Firefox's readers have it at
+    /// the next frame.
+    fn isOfBase(self: *const AnimatedValue) bool {
+        const data = element_data.of(self.target.instance) orelse return true;
+        const now: ?attribute_values.ValueId = if (data.indexOfAttribute(self.namespace, self.local_name)) |index| data.valueIdAt(index) else null;
+        const base = self.base orelse return now == null;
+        return if (now) |id| id == base.id else false;
     }
 };
 
@@ -240,6 +263,9 @@ pub const AnimatedValue = struct {
 pub const AnimatedStyle = struct {
     target: Link,
     block: css.declarations.DeclarationBlock,
+    /// The animated value (`DocumentState.values`) that the block's transform
+    /// is made of.
+    transform: ?usize = null,
 };
 
 /// When an outermost svg element's timeline began, for one that has no
@@ -250,7 +276,9 @@ pub const LateBegin = struct {
 };
 
 /// A document's SVG animation state, in its rare data: the outermost svg
-/// elements with a timeline, and the animated values computed last.
+/// elements with a timeline, and the animated values computed last. `values`,
+/// `styles` and `computed` are each in the order of their targets' addresses
+/// (`entriesOf`).
 pub const DocumentState = struct {
     timelines: std.ArrayListUnmanaged(Link) = .empty,
     values: std.ArrayListUnmanaged(AnimatedValue) = .empty,
@@ -264,6 +292,12 @@ pub const DocumentState = struct {
     /// re-keys the document's cached styles.
     style_signature: u64 = 0,
     values_dirty: bool = false,
+    /// The elements whose class an animation gives, as `giveClasses` left
+    /// them: in the order of their addresses.
+    classes: std.ArrayListUnmanaged(Link) = .empty,
+    /// What an animation makes of a class may be another than `giveClasses`
+    /// left: the next frame gives the classes again.
+    classes_dirty: bool = false,
     /// The time the document's timelines began at its load: the begin of
     /// every outermost svg element connected then that has no timeline yet.
     loaded_at: ?Time = null,
@@ -287,6 +321,7 @@ pub const DocumentState = struct {
         for (self.styles.items) |*style| style.block.deinit();
         self.styles.deinit(allocator);
         self.computed.deinit(allocator);
+        self.classes.deinit(allocator);
     }
 };
 
@@ -442,10 +477,25 @@ fn unregisterTimeline(svg: *runtime.Instance, document: *runtime.Instance) void 
     state.timelines.shrinkRetainingCapacity(kept);
 }
 
+/// The animation or svg element `node` changed what its document's animated
+/// values are.
 fn markValuesDirty(node: *runtime.Instance) void {
     const document = documentOf(node) orelse return;
     const state = documentState(document, false) orelse return;
     state.values_dirty = true;
+    state.classes_dirty = true;
+    // An element that has a style of the animations' is read again: nothing
+    // of its own says that they changed, and the animation may be anywhere.
+    if (state.styles.items.len != 0 or state.computed.items.len != 0) if (style_hooks.engineOf(document)) |engine| engine.animatedOverrideStyleChanged();
+    // animVal and a style ask for the values when they are read. A selector
+    // asks nobody: the next frame gives the elements their classes.
+    if (state.classes.items.len != 0 or animatesClass(node)) update_the_rendering.requestFrame(document);
+}
+
+/// Whether `element`, an animation element, animates its target's class.
+fn animatesClass(element: *runtime.Instance) bool {
+    const view = element_data.of(element) orelse return false;
+    return std.mem.eql(u8, view.findValue(null, "attributeName") orelse return false, "class");
 }
 
 /// Whether the document's timelines can start: its load event fired, and
@@ -538,16 +588,34 @@ fn animationInserted(state: *AnimationState) void {
 }
 
 fn animationRemoved(state: *AnimationState) void {
-    if (state.timed.container) |container| {
+    const container = state.timed.container;
+    if (container) |c| {
         // An active element raises its end as it leaves its timeline
         // (Blink SVGSMILElement::RemovedFromTimeContainer).
-        if (state.timed.active_state == .active and container.started) queueEvents(state.element, .{ .end = true }, 0);
-        container.unschedule(&state.timed);
+        if (state.timed.active_state == .active and c.started) queueEvents(state.element, .{ .end = true }, 0);
+        c.unschedule(&state.timed);
     }
     state.timeline_svg = null;
     state.timed.disconnectSyncBases();
+    const target = state.target;
     state.target = null;
     markValuesDirty(state.element);
+    if (target) |link| if (link.isLive()) classAnimationRemoved(state.element, link.instance, container);
+}
+
+/// An animation of `target` left `container`: the class it gave goes with it,
+/// at once, as in Chrome and Firefox. Another animation of the class shows
+/// what it gives.
+fn classAnimationRemoved(animation: *runtime.Instance, target: *runtime.Instance, container: ?*TimeContainer) void {
+    const view = element_data.of(target) orelse return;
+    if (!view.hasAnimatedClass() or !animatesClass(animation)) return;
+    const others = if (container) |c| c.elements.items else &.{};
+    for (others) |timed_element| {
+        const other = AnimationState.fromTimed(timed_element);
+        const link = other.target orelse continue;
+        if (link.instance == target and animatesClass(other.element)) return refreshValues(documentOf(animation) orelse return);
+    }
+    giveClass(target, null);
 }
 
 /// Read every timing attribute of `state`'s element into its timed element.
@@ -722,7 +790,8 @@ pub fn serviceAnimations(document: *runtime.Instance) void {
         dispatchQueued(container);
         any = true;
     }
-    if (any) recomputeValues(document, state);
+    if (any or state.values_dirty) recomputeValues(document, state);
+    if (any or state.classes_dirty) giveClasses(document, state);
     requestFrameIfNeeded(document);
 }
 
@@ -746,7 +815,7 @@ pub fn startAnimations(document: *runtime.Instance) void {
         dispatchQueued(&timeline.container);
         state.values_dirty = true;
     }
-    if (state.values_dirty) recomputeValues(document, state);
+    if (state.values_dirty) refreshValues(document);
     requestFrameIfNeeded(document);
 }
 
@@ -932,15 +1001,38 @@ pub fn setCurrentTime(svg: *runtime.Instance, seconds: f32) void {
 /// the highest-priority <set> or <animate> contributing to it, or null when no
 /// animation does. BORROWED until the document's animations next change.
 pub fn animatedAttributeValue(target: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) ?[]const u8 {
+    // The class that selectors match, which a frame gives.
+    if (namespace == null and std.mem.eql(u8, local_name, "class")) {
+        const view = element_data.of(target) orelse return null;
+        return if (view.hasAnimatedClass()) view.classValue() else null;
+    }
     const document = documentOf(target) orelse return null;
     const state = documentState(document, false) orelse return null;
     if (state.values_dirty) recomputeValues(document, state);
-    for (state.values.items) |value| {
-        if (value.target.instance != target or !value.target.isLive()) continue;
-        if (!optionalEql(value.namespace, namespace) or !std.mem.eql(u8, value.local_name, local_name)) continue;
-        return value.value;
+    const value = valueOf(state, target, namespace, local_name) orelse return null;
+    if (value.isOfBase()) return value.value;
+    recomputeValues(document, state);
+    return (valueOf(state, target, namespace, local_name) orelse return null).value;
+}
+
+fn valueOf(state: *const DocumentState, target: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) ?*const AnimatedValue {
+    for (entriesOf(AnimatedValue, state.values.items, target)) |*value| {
+        if (optionalEql(value.namespace, namespace) and std.mem.eql(u8, value.local_name, local_name)) return value;
     }
     return null;
+}
+
+/// The entries of `items` whose target is `element`. The style engine asks it
+/// for every SVG element that it matches, a page's animated ones among them.
+fn entriesOf(comptime T: type, items: []T, element: *runtime.Instance) []T {
+    const range = std.sort.equalRange(T, items, @intFromPtr(element), struct {
+        fn order(address: usize, item: T) std.math.Order {
+            return std.math.order(address, @intFromPtr(item.target.instance));
+        }
+    }.order);
+    const found = items[range[0]..range[1]];
+    // Another element's, whose place it has now.
+    return if (found.len != 0 and !found[0].target.isLive()) found[0..0] else found;
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {
@@ -1015,13 +1107,16 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
             // attributes name (Blink SVGElement::CssPropertyIdForSVGAttributeName;
             // Gecko SMILCSSProperty::IsPropertyAnimatable). <animateTransform>
             // animates the transform list itself (2.16): its value is the
-            // attribute's, read by animVal; the computed transform style it
-            // gives in Chrome and Firefox (Safari reports none) is queue item
-            // 155.
+            // attribute's, read by animVal, and declared as the property's
+            // (buildStyles).
             const target_name = svgName(target) orelse continue;
             if (kind != .animate_transform and std.mem.indexOfScalar(u8, attribute_name, ':') == null and
                 css.svg_presentation.lookup(svg_namespace, target_name, attribute_name) != null)
             {
+                // "Remove animation support of transform attribute with
+                // animate and set elements" (CSS Transforms 1, changes):
+                // <animateTransform> alone animates one, in every browser.
+                if (isTransform(attribute_name)) continue;
                 var candidate: CssCandidate = .{ .target = target, .property = attribute_name, .value = "", .source = timed_element, .time = time };
                 switch (kind) {
                     // <set>: the value is its 'to' attribute (SVG Animations 2 2.14).
@@ -1073,8 +1168,91 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
     }
     foldAttributes(allocator, state, attribute_candidates.items);
     const specified = splitComputed(allocator, state, css_candidates.items);
-    buildStyles(document, state, specified);
+    var declared: std.ArrayListUnmanaged(Declared) = .empty;
+    defer declared.deinit(allocator);
+    for (specified) |candidate| declared.append(allocator, .{ .target = candidate.target, .property = candidate.property, .value = candidate.value }) catch break;
+    for (state.values.items, 0..) |*value, index| {
+        if (value.namespace != null or !isTransform(value.local_name)) continue;
+        declared.append(allocator, .{ .target = value.target.instance, .property = value.local_name, .value = value.value, .transform = index }) catch break;
+    }
+    sorting.stable(Declared, declared.items, {}, struct {
+        fn lessThan(_: void, a: Declared, b: Declared) bool {
+            return @intFromPtr(a.target) < @intFromPtr(b.target);
+        }
+    }.lessThan);
+    buildStyles(document, state, declared.items);
 }
+
+/// Whether `name` is a presentation attribute of the transform property.
+fn isTransform(name: []const u8) bool {
+    const value_type = attribute_types.ofCssProperty(name) orelse return false;
+    return value_type == .transform_list;
+}
+
+/// The class that selectors match on each animation's target is what its
+/// animations come to (`DocumentState.values`), and its attribute's where they
+/// come to nothing (GitHub #140). "class" is no presentation attribute: what
+/// is animated is the attribute, and its animated value is what the element
+/// uses. All three browsers match selectors on it, and leave the attribute to
+/// those who read the attribute: getAttribute(), classList, className.baseVal
+/// and an attribute selector (Blink SVGElement::SvgAttributeChanged gives
+/// ClassAttributeChanged the current value, as WebKit's svgAttributeChanged
+/// does; Gecko Element::DoGetClasses asks GetAnimatedClassName).
+///
+/// Given at a frame, a seek and a script's begin and end, when no style is
+/// being resolved and no query runs; an animation's removal is told at once.
+fn giveClasses(document: *runtime.Instance, state: *DocumentState) void {
+    state.classes_dirty = false;
+    const allocator = document.ctx.allocator;
+    var given: std.ArrayListUnmanaged(Link) = .empty;
+    for (state.values.items) |*value| {
+        if (value.namespace != null or !std.mem.eql(u8, value.local_name, "class") or !value.target.isLive()) continue;
+        given.append(allocator, value.target) catch break;
+        giveClass(value.target.instance, value.value);
+    }
+    // Both lists are in the order of the elements' addresses.
+    var next: usize = 0;
+    for (state.classes.items) |link| {
+        if (!link.isLive()) continue;
+        while (next < given.items.len and @intFromPtr(given.items[next].instance) < @intFromPtr(link.instance)) next += 1;
+        if (next < given.items.len and given.items[next].instance == link.instance) continue;
+        giveClass(link.instance, null);
+    }
+    state.classes.deinit(allocator);
+    state.classes = given;
+}
+
+/// Selectors match the class `text` on `element` from now on; null: its class
+/// attribute's. The styles, the collections and the queries that read the one
+/// before are told, as when the attribute changes.
+fn giveClass(element: *runtime.Instance, text: ?[]const u8) void {
+    const view = element_data.of(element) orelse return;
+    const scope = view.scope;
+    const id: ?attribute_values.ValueId = if (text) |bytes| attribute_values.intern(scope, bytes) catch return else null;
+    defer if (id) |held| attribute_values.release(scope, held);
+    if (id) |given| {
+        if (view.hasAnimatedClass() and view.classId() == given) return;
+    } else if (!view.hasAnimatedClass()) return;
+    const old: attribute_values.Hold = .take(scope, view.classId());
+    defer old.end();
+    const data: *element_data.ElementData = @constCast(view.data);
+    data.animateClass(scope, id) catch return;
+    const new = view.classId();
+    if (new == old.id) return;
+    refcount.animatedClassChanged(element);
+    style_engine.animatedClassChanged(instance_bridge.getNodeBase(element) orelse return, old.id, new);
+}
+
+/// One declaration of the override style: a specified value, by the
+/// presentation attribute that takes it. Its strings are borrowed from the
+/// animation elements' attributes and from `DocumentState.values`.
+const Declared = struct {
+    target: *runtime.Instance,
+    property: []const u8,
+    value: []const u8,
+    /// A transform list that animations gave (`AnimatedStyle.transform`).
+    transform: ?usize = null,
+};
 
 /// SVG 2's geometry properties (geometry.html) that the SVG DOM reflects as
 /// lengths: x, y, width, height (rect, svg, image, foreignObject, use), cx,
@@ -1139,11 +1317,15 @@ fn foldAttributes(allocator: Allocator, state: *DocumentState, candidates: []Att
 /// animated value.
 fn foldAttribute(allocator: Allocator, state: *DocumentState, layers: []const AttributeCandidate) Allocator.Error!void {
     const first = layers[0];
-    const base: ?[]const u8 = blk: {
+    // Held: script may give the attribute another value while the animated
+    // one stands (AnimatedValue.isOfBase).
+    var held: ?attribute_values.Hold = blk: {
         const data = element_data.of(first.target) orelse break :blk null;
-        const entry = element_data.getAttributeByNamespaceAndLocalName(data, first.namespace, first.local_name) orelse break :blk null;
-        break :blk entry.value;
+        const index = data.indexOfAttribute(first.namespace, first.local_name) orelse break :blk null;
+        break :blk attribute_values.Hold.take(data.scope, data.valueIdAt(index) orelse break :blk null);
     };
+    defer if (held) |hold| hold.end();
+    const base: ?[]const u8 = if (held) |hold| hold.bytes() else null;
     var current: ?[]u8 = null;
     defer if (current) |c| allocator.free(c);
     for (layers) |layer| {
@@ -1157,8 +1339,9 @@ fn foldAttribute(allocator: Allocator, state: *DocumentState, layers: []const At
     errdefer allocator.free(local_copy);
     const namespace_copy: ?[]u8 = if (first.namespace) |ns| try allocator.dupe(u8, ns) else null;
     errdefer if (namespace_copy) |ns| allocator.free(ns);
-    try state.values.append(allocator, .{ .target = Link.to(first.target), .namespace = namespace_copy, .local_name = local_copy, .value = value });
+    try state.values.append(allocator, .{ .target = Link.to(first.target), .namespace = namespace_copy, .local_name = local_copy, .value = value, .base = held });
     current = null;
+    held = null;
 }
 
 /// One layer's value over `below` (the layer below's value, or the base
@@ -1419,9 +1602,22 @@ fn cssValueParses(allocator: Allocator, target: *runtime.Instance, target_name: 
     return css.svg_presentation.parse(context.options(), svg_namespace, target_name, property, value, &assignments) catch false;
 }
 
-/// Each target's override style block, from its winning candidates; a
+/// Each target's override style block, from what its animations declare; a
 /// changed set re-keys the document's cached styles.
-fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: []const CssCandidate) void {
+///
+/// An animated transform list is among them: "transform" is the name of a CSS
+/// property, so the animation of it is the property's (SVG Animations 2 2.6),
+/// over the style sheets' and the style attribute's normal declarations, as an
+/// animated fill is. gradientTransform and patternTransform are presentation
+/// attributes of the same property (CSS Transforms 1 6.1) and go the same way.
+/// Firefox 162 does it (SVGElement::DidAnimateTransformList sets the SMIL
+/// override style); Chrome 160 gives the property the animated value at the
+/// presentation attribute's level, where a rule of the page's stops the
+/// animation; Safari's computed transform has neither the attribute nor the
+/// animation.
+///
+/// `candidates` are in the order of their targets' addresses.
+fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: []const Declared) void {
     const allocator = document.ctx.allocator;
     var hasher = std.hash.Wyhash.init(0x534d_494c);
     var assignments: std.ArrayList(css.properties.Assignment) = .empty;
@@ -1437,18 +1633,12 @@ fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: [
         hasher.update(&.{0});
         hasher.update(candidate.value);
         hasher.update(&.{0});
-        var found: ?usize = null;
-        for (state.styles.items, 0..) |style, i| {
-            if (style.target.instance == candidate.target) {
-                found = i;
-                break;
-            }
-        }
-        if (found == null) {
+        const count = state.styles.items.len;
+        if (count == 0 or state.styles.items[count - 1].target.instance != candidate.target) {
             state.styles.append(allocator, .{ .target = Link.to(candidate.target), .block = css.declarations.DeclarationBlock.init(allocator) }) catch continue;
-            found = state.styles.items.len - 1;
         }
-        const index = found.?;
+        const style = &state.styles.items[state.styles.items.len - 1];
+        if (candidate.transform) |index| style.transform = index;
         // The value parses as the presentation attribute's would (SVG 2
         // 6.6: a property value, attribute syntax).
         var context = resource_loading.inlineParseContext(candidate.target, allocator, false, candidate.value) catch continue;
@@ -1457,7 +1647,7 @@ fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: [
         const parsed = css.svg_presentation.parse(context.options(), svg_namespace, target_name, candidate.property, candidate.value, &assignments) catch continue;
         defer for (assignments.items) |a| a.value.release();
         if (!parsed) continue;
-        _ = state.styles.items[index].block.setValidatedProperty(property, assignments.items) catch {};
+        _ = style.block.setValidatedProperty(property, assignments.items) catch {};
     }
     // The computed layers' samples: each frame of an interpolation moves
     // its value, so it re-keys the cached styles too.
@@ -1493,13 +1683,20 @@ fn buildStyles(document: *runtime.Instance, state: *DocumentState, candidates: [
 /// its SVG animations, or null. BORROWED until the animations next change.
 pub fn animatedStyleBlock(document: *runtime.Instance, element: *runtime.Instance) ?*const css.declarations.DeclarationBlock {
     const state = documentState(document, false) orelse return null;
-    if (state.values_dirty) recomputeValues(document, state);
-    for (state.styles.items) |*style| {
-        if (style.target.instance != element or !style.target.isLive()) continue;
-        if (style.block.length() == 0) return null;
-        return &style.block;
+    if (!areCurrent(state, element)) recomputeValues(document, state);
+    const styles = entriesOf(AnimatedStyle, state.styles.items, element);
+    if (styles.len == 0 or styles[0].block.length() == 0) return null;
+    return &styles[0].block;
+}
+
+/// Whether the values are those of the animations as they are, and of
+/// `element`'s transform attribute as it is.
+fn areCurrent(state: *const DocumentState, element: *runtime.Instance) bool {
+    if (state.values_dirty) return false;
+    for (entriesOf(AnimatedStyle, state.styles.items, element)) |style| {
+        if (style.transform) |index| return state.values.items[index].isOfBase();
     }
-    return null;
+    return true;
 }
 
 /// Whether `element` (an SVG element of `document`) has a CSS property
@@ -1507,11 +1704,8 @@ pub fn animatedStyleBlock(document: *runtime.Instance, element: *runtime.Instanc
 /// computedOverrideBlock over its style without SMIL.
 pub fn hasComputedEffects(document: *runtime.Instance, element: *runtime.Instance) bool {
     const state = documentState(document, false) orelse return false;
-    if (state.values_dirty) recomputeValues(document, state);
-    for (state.computed.items) |layer| {
-        if (layer.target.instance == element and layer.target.isLive()) return true;
-    }
-    return false;
+    if (!areCurrent(state, element)) recomputeValues(document, state);
+    return entriesOf(ComputedLayer, state.computed.items, element).len != 0;
 }
 
 /// The computed values `element`'s CSS property animations give, as a
@@ -1530,16 +1724,12 @@ pub fn computedOverrideBlock(allocator: Allocator, document: *runtime.Instance, 
     var block = css.declarations.DeclarationBlock.init(allocator);
     errdefer block.deinit();
     var any = false;
-    const layers = state.computed.items;
+    const layers = entriesOf(ComputedLayer, state.computed.items, element);
     var i: usize = 0;
     while (i < layers.len) {
         // The layers of one property are adjacent, lowest priority first.
-        if (layers[i].target.instance != element or !layers[i].target.isLive()) {
-            i += 1;
-            continue;
-        }
         var end = i + 1;
-        while (end < layers.len and layers[end].target.instance == element and std.mem.eql(u8, layers[end].property, layers[i].property)) end += 1;
+        while (end < layers.len and std.mem.eql(u8, layers[end].property, layers[i].property)) end += 1;
         if (try foldProperty(allocator, element, target_name, layers[i..end], underlying, cascader, &block)) any = true;
         i = end;
     }
@@ -1677,10 +1867,12 @@ const ValueComputer = struct {
 
 /// Compute the animated values now, after a change that moved no tree
 /// version (a timeline's update, a seek, a script instance time): a changed
-/// override style must re-key the cached styles before the next read.
+/// override style must re-key the cached styles before the next read, and an
+/// element must have its class before the next query.
 fn refreshValues(document: *runtime.Instance) void {
     const state = documentState(document, false) orelse return;
     recomputeValues(document, state);
+    giveClasses(document, state);
 }
 
 /// Number `container`'s elements in tree order (the sandwich's tie-break).

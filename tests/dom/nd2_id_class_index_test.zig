@@ -12,8 +12,9 @@
 //! `class_names_`; WebKit Source/WebCore/dom/ElementData.h m_idForStyleResolution,
 //! m_classNames). N3 keeps two one-byte indices in the attribute list's
 //! header (which only an element with attributes has): the position of its
-//! id and class attributes in no namespace, 0xFF for none and 0xFE for "at a
-//! position past 253: scan" - no element has a cap on its attributes (the
+//! id and class attributes in no namespace, 0xFF for none and 0xFD for "at a
+//! position past 252: scan" (0xFE, of the class alone, since GitHub #140: an
+//! SVG animation gives it) - no element has a cap on its attributes (the
 //! integrator, 2026-11-10: an element with 70,000 attributes still answers;
 //! the length stays 32 bits wide). Each list change (append, remove,
 //! replace, change, a clone's appends) re-derives them structurally.
@@ -37,6 +38,7 @@ const dom = @import("dom");
 const element_data = dom.element_data;
 const ElementData = element_data.ElementData;
 const AttributeList = element_data.AttributeList;
+const saturated = AttributeList.saturated_index;
 
 /// Whether N3's header indices are in this build.
 const has_indices = @hasField(AttributeList, "id_index");
@@ -91,7 +93,8 @@ test "the attribute list's header keeps the two indices in its 8 bytes; the leng
         try testing.expect(@FieldType(AttributeList, "class_index") == u8);
         try testing.expect(@FieldType(AttributeList, "len") == u32);
         try testing.expectEqual(@as(u8, 0xFF), AttributeList.no_index);
-        try testing.expectEqual(@as(u8, 0xFE), AttributeList.saturated_index);
+        try testing.expectEqual(@as(u8, 0xFE), AttributeList.animated_index);
+        try testing.expectEqual(@as(u8, 0xFD), AttributeList.saturated_index);
     }
 }
 
@@ -218,20 +221,21 @@ const Page = struct {
 };
 
 // ============================================================================
-// The boundary: 253 indexes exactly, 254 and on saturate and scan
+// The boundary: 252 indexes exactly, 253 and on saturate and scan
 // ============================================================================
 
-test "an id and class at positions 253, 254, 255 and 300 all answer" {
+test "an id and class at positions 252, 253, 254, 255 and 300 all answer" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
 
     const cases = [_]struct { at: usize, index: u8 }{
         .{ .at = 0, .index = 0 },
-        .{ .at = 253, .index = 253 },
-        .{ .at = 254, .index = 0xFE },
-        .{ .at = 255, .index = 0xFE },
-        .{ .at = 300, .index = 0xFE },
+        .{ .at = 252, .index = 252 },
+        .{ .at = 253, .index = saturated },
+        .{ .at = 254, .index = saturated },
+        .{ .at = 255, .index = saturated },
+        .{ .at = 300, .index = saturated },
     };
     for (cases, 0..) |case, n| {
         const el = try page.withAttributes(case.at);
@@ -242,7 +246,7 @@ test "an id and class at positions 253, 254, 255 and 300 all answer" {
         try Page.set(el, "id", id);
         try Page.set(el, "class", class_name);
         try page.expectIdAndClass(el, id, class_name);
-        const class_index: u8 = if (case.at + 1 >= 0xFE) 0xFE else @intCast(case.at + 1);
+        const class_index: u8 = if (case.at + 1 >= saturated) saturated else @intCast(case.at + 1);
         try Page.expectIndices(el, case.index, class_index);
         // A change of value keeps the position.
         try Page.set(el, "id", "changed");
@@ -256,25 +260,25 @@ test "removing attributes before a saturated id brings it back to an exact index
     try page.open(testing.allocator);
     defer page.close();
 
-    // The id at 254: saturated.
-    const el = try page.withAttributes(254);
+    // The id at 253: saturated.
+    const el = try page.withAttributes(253);
     try Page.set(el, "id", "sat");
     try Page.set(el, "class", "k");
-    try Page.expectIndices(el, 0xFE, 0xFE);
+    try Page.expectIndices(el, saturated, saturated);
     try page.expectIdAndClass(el, "sat", "k");
-    // One attribute before it goes: the id is at 253 now, exact again.
+    // One attribute before it goes: the id is at 252 now, exact again.
     try Page.remove(el, "data-a0");
-    try Page.expectIndices(el, 253, 0xFE);
+    try Page.expectIndices(el, 252, saturated);
     try page.expectIdAndClass(el, "sat", "k");
     // One after it goes: nothing moves.
     try Page.remove(el, "class");
-    try Page.expectIndices(el, 253, 0xFF);
+    try Page.expectIndices(el, 252, 0xFF);
     try page.expectIdAndClass(el, "sat", "");
     // Back past the boundary, then the id itself goes while saturated.
     try Page.fill(el, 1000, 1001);
     try Page.remove(el, "id");
     try Page.set(el, "id", "again");
-    try Page.expectIndices(el, 0xFE, 0xFF);
+    try Page.expectIndices(el, saturated, 0xFF);
     try page.expectIdAndClass(el, "again", "");
     try Page.remove(el, "id");
     try Page.expectIndices(el, 0xFF, 0xFF);
@@ -305,7 +309,7 @@ test "an id and class set first follow every removal before them and the list's 
     try testing.expect(!try interfaces.Element.call_toggleAttribute(el, str("class"), .{ .was_passed = false, .value = undefined }));
     try Page.expectIndices(el, 2, 0xFF);
     try testing.expect(try interfaces.Element.call_toggleAttribute(el, str("class"), .{ .was_passed = false, .value = undefined }));
-    try Page.expectIndices(el, 2, 0xFE);
+    try Page.expectIndices(el, 2, saturated);
     try Page.set(el, "class", "z");
     try page.expectIdAndClass(el, "first", "z");
 }
@@ -318,13 +322,13 @@ test "setAttributeNode replaces a saturated id in place: its value changes, its 
     const el = try page.withAttributes(260);
     try Page.set(el, "id", "old");
     try Page.fill(el, 260, 270);
-    try Page.expectIndices(el, 0xFE, 0xFF);
+    try Page.expectIndices(el, saturated, 0xFF);
     const attr = try interfaces.Document.call_createAttribute(page.document, str("id"));
     try interfaces.Attr.set_value(attr, str("new"));
     const replaced = (try interfaces.Element.call_setAttributeNode(el, attr)).?;
     try testing.expect((try interfaces.Attr.get_ownerElement(replaced)) == null);
     try page.expectIdAndClass(el, "new", "");
-    try Page.expectIndices(el, 0xFE, 0xFF);
+    try Page.expectIndices(el, saturated, 0xFF);
     // Still at position 260.
     try testing.expectEqualStrings("id", dom.element_attributes.at(el, 260).?.local_name);
     try testing.expect((try interfaces.Document.call_getElementById(page.document, str("old"))) == null);
@@ -342,13 +346,13 @@ test "a clone of a 300-attribute element keeps its id and classes" {
     try Page.set(el, "class", "early");
     try Page.fill(el, 5, 299);
     try Page.set(el, "id", "late");
-    try Page.expectIndices(el, 0xFE, 5);
+    try Page.expectIndices(el, saturated, 5);
     const clone = try interfaces.Node.call_cloneNode(el, .{ .was_passed = true, .value = false });
     // The original leaves the tree, so getElementById finds the clone.
     _ = try interfaces.Node.call_removeChild(page.div, el);
     _ = try interfaces.Node.call_appendChild(page.div, clone);
     try page.expectIdAndClass(clone, "late", "early");
-    try Page.expectIndices(clone, 0xFE, 5);
+    try Page.expectIndices(clone, saturated, 5);
     try testing.expectEqual(@as(usize, 301), dom.element_attributes.count(clone));
 }
 
@@ -362,7 +366,7 @@ test "an element with 70,000 attributes still answers its id and classes" {
     try Page.set(el, "id", "deep");
     try testing.expectEqual(@as(usize, 70_002), dom.element_attributes.count(el));
     try page.expectIdAndClass(el, "deep", "many");
-    try Page.expectIndices(el, 0xFE, 0xFE);
+    try Page.expectIndices(el, saturated, saturated);
     try testing.expectEqualStrings("deep", dom.element_attributes.at(el, 70_001).?.value);
 }
 
@@ -424,7 +428,7 @@ test "a saturated ID changed inside a shadow root keeps that root's maps exact, 
     _ = try interfaces.Node.call_appendChild(shadow, el);
     try Page.fill(el, 0, 260);
     try Page.set(el, "id", "inner");
-    try Page.expectIndices(el, 0xFE, 0xFF);
+    try Page.expectIndices(el, saturated, 0xFF);
     try Page.expectMapsHold(shadow, "inner", 1);
     try Page.set(el, "id", "renamed");
     try Page.expectMapsHold(shadow, "renamed", 1);
@@ -465,7 +469,7 @@ test "a live getElementsByClassName list made before a saturated class changes f
 
     const el = try page.withAttributes(300);
     try Page.set(el, "class", "before");
-    try Page.expectIndices(el, 0xFF, 0xFE);
+    try Page.expectIndices(el, 0xFF, saturated);
     const before = try interfaces.Document.call_getElementsByClassName(page.document, str("before"));
     defer runtime.gc.onObjectFreed(before);
     const after = try interfaces.Document.call_getElementsByClassName(page.document, str("after"));

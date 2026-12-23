@@ -48,6 +48,7 @@ const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
+const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -3062,6 +3063,10 @@ pub fn V8Interface(comptime Interface: type) type {
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDefiner));
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDescriptor));
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
+                if (comptime list_arrays_of) |Of| {
+                    ext_refs.registerPointer(@intFromPtr(&Of.iterableToList));
+                    if (comptime Of.index_of) |index_of| ext_refs.registerPointer(@intFromPtr(index_of));
+                }
             }
             if (forwards_indices) {
                 ext_refs.registerPointer(@intFromPtr(&forwardedIndexGetter));
@@ -4075,7 +4080,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (has_indexed_item) {
                 if (has_length) {
                     // Use full indexed property handler with query and descriptor callbacks
-                    v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+                    v8.v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
                         instance_tmpl,
                         indexedPropertyGetter,
                         if (has_indexed_setter) indexedPropertySetter else indexedPropertySetterReadOnly,
@@ -4084,6 +4089,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         indexedPropertyEnumerator,
                         indexedPropertyDefiner,
                         indexedPropertyDescriptor,
+                        if (comptime list_arrays_of) |Of| Of.index_of else null,
+                        if (comptime list_arrays_of) |Of| &Of.iterableToList else null,
                     );
                 } else {
                     // No length property - just use getter without enumerator
@@ -5871,6 +5878,18 @@ pub fn V8Interface(comptime Interface: type) type {
         /// of the operation that is this interface's indexed getter, if there
         /// is one.
         const direct_item_of: ?type = if (indexed_getter_name) |getter| direct_members.definerOf(Interface, getter) else null;
+
+        /// What answers for a list of this interface when script makes an
+        /// Array of it, or looks a node up in it, in one call
+        /// (list_arrays.zig), or null for what V8 iterates: a list whose named
+        /// properties hide its members, and one that has no `length` or, as
+        /// Window, no @@iterator.
+        const list_arrays_of: ?type = if (!has_indexed_getter or !exposes(Interface, "get_length") or is_global_interface or masking_named_interceptor)
+            null
+        else if (direct_item_of) |Definer|
+            list_arrays.Nodes(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?))
+        else
+            list_arrays.Items(Interface);
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.

@@ -773,7 +773,7 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
     // A copy for the caller (the binding frees it): the attribute's value
     // can change before a native caller is done with it. (`get_id` borrows:
     // its callers are audited; this one's are not yet.)
-    return runtime.DOMString.initDupe(instance.ctx.allocator, attrsOf(instance, internal).classValue());
+    return runtime.DOMString.initDupe(instance.ctx.allocator, attrsOf(instance, internal).classAttributeValue());
 }
 
 // ----------------------------------------------------------------------------
@@ -787,7 +787,7 @@ pub fn direct_id(element: *const dom.NodeBase) []const u8 {
 }
 
 pub fn direct_className(element: *const dom.NodeBase) []const u8 {
-    return dom.element_data.ofElement(element).classValueHere();
+    return dom.element_data.ofElement(element).classAttributeValueHere();
 }
 
 pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
@@ -1146,7 +1146,7 @@ pub fn get_classList(instance: *runtime.Instance) anyerror!*runtime.Instance {
     errdefer interfaces.DOMTokenList.deinit(token_list);
 
     // Initialize with current class attribute value
-    interfaces.DOMTokenList.set_value(token_list, runtime.DOMString.initInterned(attrsOf(instance, internal).classValue())) catch return error.OutOfMemory;
+    interfaces.DOMTokenList.set_value(token_list, runtime.DOMString.initInterned(attrsOf(instance, internal).classAttributeValue())) catch return error.OutOfMemory;
 
     // Associate with this element and the "class" attribute (DOMTokenList's
     // step, through dom.token_lists)
@@ -3888,12 +3888,13 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
     const opts: dictionaries.CheckVisibilityOptions = if (options.wasPassed()) options.getValue() else .{};
     dom.style.engine.updateStyleForRead(instance);
     // Step 1: "If this does not have an associated box, return false" - the
-    // renderer's box (layoutBox); with none compiled in, HTML's being
-    // rendered stands in for having one.
+    // renderer's box, where it is shown (isShown: not in what a closed
+    // details or step 2's content-visibility: hidden skips); with none
+    // compiled in, HTML's being rendered stands in for having one.
     const has_box = if (@import("platform").capabilities.layout == .unsupported)
         dom.style.engine.isBeingRendered(instance) catch false
     else
-        clientBox(instance) != null;
+        @import("html").layout_reads.isShown(instance);
     if (!has_box) return false;
     const check_opacity = (opts.opacityProperty orelse false) or (opts.checkOpacity orelse false);
     const check_visibility = (opts.visibilityProperty orelse false) or (opts.checkVisibilityCSS orelse false);

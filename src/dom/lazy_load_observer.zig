@@ -274,6 +274,7 @@ fn intersects(document: *runtime.Instance, element: *runtime.Instance, kind: Kin
     if (@import("platform").capabilities.layout == .unsupported) {
         return style_engine.isBeingRendered(element) catch false;
     } else {
+        if (!@import("html").layout_reads.isShown(element)) return false;
         const allocator = document.ctx.allocator;
         const rects = @import("html").layout_reads.clientRects(element, allocator) catch return true;
         defer allocator.free(rects);

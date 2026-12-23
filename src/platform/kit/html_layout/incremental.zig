@@ -359,8 +359,16 @@ const Pass = struct {
             const level = self.levelParent(boxed);
             if (level != none) return .{ .box = level };
         }
+        if (self.detailsOf(report.node)) |level| return .{ .box = level };
         if (tree.contents.get(report.child.id)) |node| if (tree.of(.{ .id = node })) |level| return .{ .box = level };
         return self.levelOf(report.node);
+    }
+
+    /// The box of `node`, if it is a details element's.
+    fn detailsOf(self: *Pass, node: LayoutNode) ?Index {
+        const index = self.tree.of(node) orelse return null;
+        const box = self.tree.get(index);
+        return if (box.node_kind == .element and box.style.details) index else null;
     }
 
     fn levelOf(self: *Pass, node: LayoutNode) Level {
@@ -404,8 +412,8 @@ const Pass = struct {
         const parent_box = tree.get(p);
         if (parent_box.node_kind == .text) return;
         // A replaced element's children, a hidden content's, a customizable
-        // select's, a block-in-inline's: the level as before.
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.flags.promoted)
+        // select's, a details element's, a block-in-inline's: the level as before.
+        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details or parent_box.flags.promoted)
             return self.regenerateLevel(p, true);
         const level_block = parent_box.flags.level_block;
         const level_inline = parent_box.flags.level_inline;
@@ -494,7 +502,6 @@ const Pass = struct {
     fn removed(self: *Pass, parent: LayoutNode, child: LayoutNode) Error!void {
         // The parent is what a renderer that keeps no boxes reads (`.tree`
         // on it); the boxes kept say where the child's were.
-        _ = parent;
         const tree = self.tree;
         // The box it had at the last layout, in the level it left (its
         // parent's, or past a display: contents parent its nearest boxed
@@ -508,8 +515,13 @@ const Pass = struct {
         // box, display: none, a node freed since that was neither). The
         // level is found by its node: the box it had when the entry was made
         // may be freed, and its slot another box's since.
-        const entry = tree.contents.fetchSwapRemove(child.id) orelse return;
-        const level = tree.of(.{ .id = entry.value }) orelse return;
+        const entry = tree.contents.fetchSwapRemove(child.id);
+        // But a details element's first summary with no box had its place all
+        // the same (`detailsChildren`): another summary has it now, or the user
+        // agent's line. Freed, it no longer says what it was; and an entry it
+        // left where it was display: contents once names another level.
+        if (self.detailsOf(parent)) |at| return self.regenerateLevel(at, true);
+        const level = tree.of(.{ .id = (entry orelse return).value }) orelse return;
         if (tree.get(level).node_kind == .text) return;
         return self.regenerateLevel(level, true);
     }
@@ -528,7 +540,7 @@ const Pass = struct {
             if (level == none) return error.Whole;
             return self.regenerateLevel(level, true);
         }
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.flags.promoted)
+        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.style.details or parent_box.flags.promoted)
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
         if (box.inFlow() and box.isBlockLevel()) {
@@ -693,6 +705,7 @@ const Pass = struct {
         if (!style_mod.sameStyle(tree.get(index).style, &value)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
         switch (node_kind) {
             .element => {
+                if (self.skipsContents(index)) return;
                 const children = try self.reader.children(node);
                 var wanted: [3]LayoutNode = .{ .none, .none, .none };
                 for (children[0..@min(children.len, 2)]) |child| switch (self.reader.kind(child)) {
@@ -793,6 +806,7 @@ const Pass = struct {
     /// An element's pseudo-elements, which its style report covers too
     /// (Crane invalidates them with it): which it has, and each one's style.
     fn recheckPseudos(self: *Pass, index: Index) Error!void {
+        if (self.skipsContents(index)) return;
         const tree = self.tree;
         const node = tree.get(index).node;
         const children = try self.reader.children(node);
@@ -827,6 +841,11 @@ const Pass = struct {
         }
     }
 
+    /// Whether box `index` skips its contents, its element's pseudo-elements among them: none of them has a box (CSS Contain 2 4).
+    fn skipsContents(self: *const Pass, index: Index) bool {
+        return self.tree.get(index).style.content_visibility_hidden and !self.tree.lays_out_skipped;
+    }
+
     /// Whether the element box `index` has a box for its ::marker (slot 0),
     /// ::before (1) or ::after (2) among its level's boxes.
     fn hasPseudoBox(self: *Pass, index: Index, slot: usize) bool {
@@ -846,6 +865,12 @@ const Pass = struct {
             }
         }
         return false;
+    }
+
+    fn isSummary(self: *Pass, node: LayoutNode) bool {
+        if (self.reader.kind(node) != .element) return false;
+        const named = self.reader.name(node);
+        return named[1] == .html and std.mem.eql(u8, named[0], "summary");
     }
 
     /// A node with no box changed (`reason`): whether it now makes boxes,
@@ -875,7 +900,12 @@ const Pass = struct {
         }
         const boxed = self.tree.get(ancestor);
         // A replaced element's children, a hidden content's: no box.
-        if (boxed.replaced != .no or boxed.style.content_visibility_hidden or boxed.node_kind != .element) return;
+        if (boxed.replaced != .no or boxed.node_kind != .element) return;
+        if (!self.tree.lays_out_skipped) {
+            if (boxed.style.content_visibility_hidden) return;
+            // What a closed details skips: all but a summary, which may be its first.
+            if (boxed.style.details and !boxed.style.details_open and !self.isSummary(chain.items[chain.items.len - 1])) return;
+        }
         // From the top: the chain's elements under the boxed ancestor.
         var k = chain.items.len;
         while (k > 0) {
@@ -987,6 +1017,8 @@ const Pass = struct {
         if (old.position != new.position or old.float != new.float) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
+        // Open or closed; and the block its contents are in is made from its style.
+        if (new.details) return true;
         // Which runs of white space have boxes (box_tree's anonymous blocks).
         if (old.white_space_collapse != new.white_space_collapse) return true;
         if (old.list_style_position != new.list_style_position) return true;
@@ -1252,10 +1284,12 @@ const Pass = struct {
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
         if (box.node_kind == .element) {
-            if (style.content_visibility_hidden) {
+            if (style.content_visibility_hidden and !tree.lays_out_skipped) {
                 // No children.
             } else if (style.base_select) {
                 try builder.selectChildren(index, node, style);
+            } else if (style.details) {
+                try builder.detailsChildren(index, node, style);
             } else {
                 try builder.childrenOf(index, node, style);
             }
@@ -1274,6 +1308,7 @@ const Pass = struct {
         // The new boxes' own levels first, then this one's.
         if (can_reuse) {
             for (offered.made.items) |child| try builder.fixup(child);
+            if (offered.inner != none) _ = try builder.fixupLevel(offered.inner);
         } else {
             var it = tree.children(index);
             while (it.next()) |child| try builder.fixup(child);

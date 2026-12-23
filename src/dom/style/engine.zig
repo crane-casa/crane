@@ -52,6 +52,7 @@ const css = @import("css");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const details_contents = @import("../details_contents.zig");
 const character_data = @import("../character_data.zig");
 const refcount = @import("../refcount.zig");
 const script_timing = @import("../script_timing.zig");
@@ -3424,14 +3425,16 @@ pub const TreeStyleReader = struct {
     }
 
     /// `isBeingRenderedOrDelegating(element)`, its style read through the
-    /// reader.
+    /// reader - and true of what only a closed details keeps from view: the
+    /// reader's walks write a page down for someone who cannot open one, and
+    /// the text of its contents is in what they write.
     pub fn isBeingRenderedOrDelegating(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, true, false);
+        return renderedInFlatTreeWith(null, self, element, true, false, .shown);
     }
 
-    /// `isBeingRendered(element)`, its style read through the reader.
+    /// `isBeingRendered(element)` in the same way.
     pub fn isBeingRendered(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, false, false);
+        return renderedInFlatTreeWith(null, self, element, false, false, .shown);
     }
 
     /// The index in `lineage` of `node`, searched from the deepest entry.
@@ -6573,7 +6576,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     // (dimension_hints.zig; GitHub #522).
     const dimension_eligible = pseudo == null and is_html and dimension_hints.eligible(local);
     var dimension_attributes: dimension_hints.Attributes = .{};
-    var has_href = false;
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
         if (entry.namespace_uri == null) {
@@ -6585,7 +6587,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
                 if (dimension_eligible) dimension_attributes.take(entry.local_name, value);
                 if (background_eligible and std.mem.eql(u8, entry.local_name, "background")) background = value;
             }
-            if (std.mem.eql(u8, entry.local_name, "href")) has_href = true;
         }
         if (entry.namespace_uri != null or !all_attribute_names) continue;
         if (name_count == names_storage.len) {
@@ -6607,8 +6608,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         name_count += 1;
     }
     const is_root = pseudo == null and node.parent_node != null and node.parent_node.?.node_type == NodeBase.DOCUMENT_NODE;
-    const is_link = pseudo == null and has_href and ((is_html and (std.mem.eql(u8, local, "a") or std.mem.eql(u8, local, "area"))) or
-        (data.name.namespace == .mathml and std.mem.eql(u8, local, "a")));
     // The element's class tokens, split once for every sheet and every
     // generated-content request of this resolution: its class value's token
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
@@ -6646,7 +6645,8 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(quirks, local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
-        .is_link = is_link,
+        // The link bucket's rules, by what matches :link and :any-link.
+        .is_link = pseudo == null and element_data.isHyperlink(data),
         // The :autofill bucket's rules (lane smalls3 item 1c): read through
         // the predicate selector matching answers :autofill with, which
         // matches HTML elements only.
@@ -7565,6 +7565,17 @@ pub fn checkInlineText(element: *runtime.Instance, block: *const css.declaration
     if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
 }
 
+/// The class that selectors match on `node`'s element was `old` and is `new`,
+/// and no attribute changed: an SVG animation gives it, or gives it no more
+/// (dom.smil calls it after refcount.animatedClassChanged; GitHub #140). What
+/// a change of the class attribute reaches, this reaches.
+pub fn animatedClassChanged(node: *NodeBase, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId) void {
+    const names = @import("../attribute_names.zig");
+    const class = comptime names.comptimeLocalId("class");
+    const document = node.getNodeDocument() orelse return;
+    if (document.documentBits().styles_read) invalidation.attributeChanged(node, document, class, names.staticRecord(class), old, new);
+}
+
 /// DOM insert and remove steps, at each link and unlink of `node` under
 /// `parent` (dom.mutation calls it beside every refcount.linkChild and
 /// refcount.unlinkChildHeld, one call per tree version move): the style
@@ -8349,12 +8360,15 @@ pub fn flatTreeParentElement(element: *runtime.Instance) ?*runtime.Instance {
 
 /// `selection`: the resource selection asking, if one is (its count).
 fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool) Error!bool {
-    return renderedInFlatTreeWith(selection, null, element, accepts_contents, check_interactivity);
+    return renderedInFlatTreeWith(selection, null, element, accepts_contents, check_interactivity, .skipped);
 }
+
+/// What the contents of a closed details are to who asks (dom.details_contents): not rendered, or as if it were open.
+const ClosedDetails = enum { skipped, shown };
 
 /// renderedInFlatTree, the element's style read through `reader` when one
 /// is given (TreeStyleReader.isBeingRendered*).
-fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool) Error!bool {
+fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool, comptime closed_details: ClosedDetails) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
@@ -8373,7 +8387,7 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // (crbug.com/413291835); the current text and WPT require this rule.
     if (check_interactivity and style.keyword(.interactivity) == .inert) return false;
     if (ResourceSelection.sharing(selection)) |shared| return sharedLineage(shared, node);
-    return ancestorsRendered(selection, node);
+    return ancestorsRendered(selection, node, closed_details);
 }
 
 /// Whether `container` - a frame's, for its document's reads - is being
@@ -8385,12 +8399,12 @@ fn containerRendered(container: *runtime.Instance) Error!bool {
     // it holds only for a document with a view.
     const box = style.display().box;
     if (box == .none or box == .contents) return false;
-    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false);
+    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, .skipped);
 }
 
 /// Whether no flat-tree ancestor of `node`, whose lineage's cached styles
 /// are current, keeps it from being rendered.
-fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
+fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime closed_details: ClosedDetails) Error!bool {
     var current: *NodeBase = node;
     while (true) {
         var slotted = false;
@@ -8398,6 +8412,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase) Error!bool
             .root => return true,
             .none => return false,
             .element => |p| {
+                if (closed_details == .skipped and details_contents.skips(p, current)) return false;
                 current = p;
                 const e = instanceOf(current) orelse return false;
                 ResourceSelection.noteRead(selection);
@@ -8539,6 +8554,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .root => break true,
             .none => break false,
             .element => |parent| {
+                if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;

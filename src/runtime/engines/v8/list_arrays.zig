@@ -1,0 +1,115 @@
+//! What script asks of a whole list at once: an Array of its items, and where an object is in it (lane sel667, GitHub #864).
+//!
+//! `[...list]`, `Array.from(list)` and `f(...list)` are ECMA-262's iteration: %Array.prototype.values% makes an iterator, and
+//! each of its steps reads the list's `length` and then one item. `Array.prototype.indexOf.call(list, object)` reads one item after
+//! another. V8 has a callback for each that answers it in one call, beside the indexed interceptor's others
+//! (IndexedPropertyHandlerConfiguration, `iterable_to_list` and `index_of`).
+//!
+//! V8 asks for the Array only where no page can tell the difference: the realm's array iterators step as they were made to, the
+//! list has no property of its own, and its prototype's @@iterator and `length` are the interface's (v8 src/codegen/
+//! code-stub-assembler.cc BranchIfFastIterableToListInterceptor, src/runtime/runtime-object.cc CheckFastIterableToListPrototype). It
+//! does not ask the names an object answers to, so an interface whose named properties hide its members (WebIDL
+//! [LegacyOverrideBuiltIns]) gives neither callback: `form.length` is the control named "length". Everything else is iterated.
+//!
+//! The Array is of the realm the call was made in, whose context V8 calls with, and its items are the list's in the list's world.
+//! Neither callback runs script, so the list is the same from the first item to the last.
+//!
+//! The browsers: Blink gives both callbacks to NodeList alone, [V8EnableIterableToList] and [V8EnableIndexOf], and asks
+//! `item(i)` for each item (bind_gen/interface.py make_indexed_property_iterable_to_list_callback). Gecko's proxies hand any list with
+//! indexed properties to SpiderMonkey in one call too, for `Array.prototype.slice` (dom/bindings/Codegen.py
+//! CGDOMJSProxyHandler_getElements). Crane gives the first to every list that is iterated this way, `[...el.children]` and
+//! `[...el.classList]` too, and the second to every list of nodes.
+
+const std = @import("std");
+const runtime = @import("runtime");
+const dom = @import("dom");
+const ffi = @import("ffi.zig");
+const layout = @import("v8_layout.zig");
+const direct_members = @import("direct_members.zig");
+const world_members = @import("world_members.zig");
+const protocol_agents = @import("protocol_agents.zig");
+
+const NodeBase = dom.NodeBase;
+
+/// `index_of`'s "no": V8's kMaxUInt32.
+const not_found = std.math.maxInt(u32);
+
+/// `iterable_to_list` of a list whose items only its indexed getter gives: V8 reads each through it.
+pub fn Items(comptime Interface: type) type {
+    return struct {
+        pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = null;
+
+        pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
+            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), null);
+        }
+    };
+}
+
+/// Both callbacks of a list of nodes, whose indexed getter is `getter` and is answered by `read`, a direct member of `Definer`'s.
+pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime getter: anytype) type {
+    return struct {
+        pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = &indexOf;
+
+        pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
+            protocol_agents.countReadPath(layout.isolateOfProperty(info), "direct_member_calls");
+            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), &wrappers);
+        }
+
+        /// Where the wrappers are of the items from `from` on: at most `room` of them, and none from the first on that has no
+        /// wrapper in the list's world yet, which its getter makes.
+        ///
+        /// Nothing here makes anything, so no wrapper goes between its place being read and V8 holding it.
+        fn wrappers(info: *const ffi.PropertyCallbackInfo, from: u32, places: [*]*const anyopaque, room: u32) callconv(.c) u32 {
+            const list = direct_members.holderState(Interface, layout.isolateOfProperty(info), info, true) catch |why| switch (why) {
+                error.AskGeneric => return 0,
+                error.Elsewhere => return world_members.wrappersOf(Interface, Definer, read, info, from, places[0..room]),
+            };
+            for (places[0..room], from..) |*place, index| {
+                const item = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch null) orelse return @intCast(index - from);
+                if (!layout.hasWrapper(&item.wrapper)) return @intCast(index - from);
+                place.* = &item.wrapper;
+            }
+            return room;
+        }
+
+        /// `index_of`: the first index in `[start, end)` whose item is `value`, and in `length`, which comes as what script read,
+        /// how many items there are: V8 looks past them itself. The list and a wrapper of the same node are of one world, so the item
+        /// is `value` when it is its node.
+        fn indexOf(value: *const ffi.Value, start: u32, end: u32, length: *u32, info: *const ffi.PropertyCallbackInfo) callconv(.c) u32 {
+            const isolate = layout.isolateOfProperty(info);
+            const instance = listOf(info) orelse {
+                length.* = 0;
+                return not_found;
+            };
+            length.* = Interface.get_length(instance) catch 0;
+            const wanted = nodeOf(isolate, value) orelse return not_found;
+            protocol_agents.countReadPath(isolate, "direct_member_calls");
+            const list: *const Interface.State = instance.stateAs(Interface.State) orelse return not_found;
+            for (start..@max(start, @min(end, length.*))) |index| {
+                const item = direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch
+                    dom.instance_bridge.getNodeBase((getter(instance, @intCast(index)) catch return not_found) orelse return not_found);
+                if ((item orelse return not_found) == wanted) return @intCast(index);
+            }
+            return not_found;
+        }
+    };
+}
+
+/// The list `info`'s holder is the wrapper of; null for one its realm's end took it from.
+fn listOf(info: *const ffi.PropertyCallbackInfo) ?*runtime.Instance {
+    return @ptrCast(@alignCast(info.holderInstance() orelse return null));
+}
+
+/// How many items the list has, or -1 for V8 to read `length` as script does: that read throws what script is to catch.
+fn lengthOf(comptime Interface: type, info: *const ffi.PropertyCallbackInfo) i64 {
+    return Interface.get_length(listOf(info) orelse return -1) catch -1;
+}
+
+/// The node `value` is a wrapper of, in whichever world.
+fn nodeOf(isolate: *ffi.Isolate, value: *const ffi.Value) ?*const NodeBase {
+    return switch (layout.wrappedLocal(isolate, value)) {
+        .none => null,
+        .node => |slot| direct_members.nodeOfSlot(slot orelse return null) catch null,
+        .object => |link| world_members.nodeOf(link),
+    };
+}

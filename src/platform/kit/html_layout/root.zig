@@ -486,6 +486,7 @@ pub const Layout = struct {
         defer doc.reports.shrinkRetainingCapacity(kept);
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
+        whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
         layOut(&whole, self.allocator, src, document, true) catch return;
         // The incremental pass read everything it needed (`ensure` asked
         // first); a read of this whole layout ran out of memory, so it is not
@@ -518,8 +519,32 @@ pub const Layout = struct {
 
     fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         const doc = self.ensure(document) orelse return null;
-        const index = doc.tree.of(node) orelse return null;
-        return .{ doc, index };
+        return .{ doc, doc.tree.of(node) orelse return self.skippedBoxOf(document, doc, node) };
+    }
+
+    /// `boxOf` for a node with no box in `doc`: one in contents that an element around it skips is laid out for whoever asks where
+    /// it would be (CSS Contain 2 4, whose example calls getBoundingClientRect() of one; Tree.lays_out_skipped). The browsers lay out
+    /// the skipped subtree alone, at each such read: Blink's DisplayLockUtilities::ScopedForcedUpdate, Gecko's
+    /// PresShell::EnsureReflowIfFrameHasHiddenContent, WebKit's LayoutOptions::ContentVisibilityForceLayout. Here the document is,
+    /// once, and its changes are laid out as any others are.
+    noinline fn skippedBoxOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
+        if (doc.tree.lays_out_skipped or doc.tree.root == box_tree.none) return null;
+        const src = self.source orelse return null;
+        const skipped = skipped: {
+            var at = node;
+            while (true) {
+                at = src.parent(src.context, at);
+                if (at.id == 0) break :skipped false;
+                const around = doc.tree.get(doc.tree.of(at) orelse continue).style;
+                break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
+            }
+        };
+        if (!skipped) return null;
+        doc.tree.lays_out_skipped = true;
+        doc.revision = null;
+        doc.clean = false;
+        const again = self.ensure(document) orelse return null;
+        return .{ again, again.tree.of(node) orelse return null };
     }
 
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
@@ -604,8 +629,10 @@ pub const Layout = struct {
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
+    /// Whether `node` has a box that is shown: one in contents that are skipped (`skippedBoxOf`) is not.
     pub fn isRendered(self: *Layout, document: LayoutNode, node: LayoutNode) bool {
-        return self.boxOf(document, node) != null;
+        const doc = self.ensure(document) orelse return false;
+        return !doc.tree.isSkipped(doc.tree.of(node) orelse return false);
     }
 };
 

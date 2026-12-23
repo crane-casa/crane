@@ -28,7 +28,10 @@ tool and harness tests - runs through `tools/test_launcher` (`addSuiteRun` in
 build.zig; the configuration fails if a step runs one directly). The launcher
 runs a binary's tests in seeded, shuffled batches of child processes, several
 at once, with a per-test timeout (300 s; a test listed as slow in build.zig's
-`suite_configs` gets 4x), and re-runs every test that did not pass alone:
+`suite_configs` gets 4x), names when it ends the ten slowest of the tests that
+took more than ten seconds (test-verify runs a changed test fifteen times:
+[lesson](../docs/lessons/testing-a-deep-test-needs-little-stack-for-a-level-not-many-levels.md)),
+and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and
 seed), **FLAKY** (the runs disagree). None of the three is a pass; each prints

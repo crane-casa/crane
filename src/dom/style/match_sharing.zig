@@ -295,8 +295,10 @@ pub const Memo = struct {
     }
 
     /// The path of the element `view` under `parent`, made when new;
-    /// `untracked` past the cap.
+    /// `untracked` past the cap, and for an element whose class is an SVG
+    /// animation's: its attributes do not say what matches it.
     pub fn pathOf(self: *Memo, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!Path {
+        if (view.hasAnimatedClass()) return untracked;
         var entries = view.data.stored();
         const tables = view.tables();
         if (self.dynamic_names.len == 0) {

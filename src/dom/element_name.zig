@@ -165,10 +165,13 @@ pub const Styling = packed struct(u8) {
     document_wide_parent: bool = false,
     /// What the element's coming or going reaches.
     document_wide: DocumentWide = .nothing,
-    _: u2 = 0,
+    /// The attribute that makes the element the source anchor of a hyperlink (element_data.isHyperlink).
+    links: Links = .nothing,
 
     /// invalidation.zig's `DocumentWide`, by the names it is for.
     pub const DocumentWide = enum(u2) { nothing, form, document_metadata, root };
+
+    pub const Links = enum(u2) { nothing, href, href_or_xlink, _ };
 
     /// Whether a style may read the text under the element by its name alone.
     pub inline fn readsText(self: Styling) bool {
@@ -180,8 +183,13 @@ pub const Styling = packed struct(u8) {
     const form_names = [_][]const u8{ "form", "button", "fieldset", "legend", "input", "object", "output", "select", "textarea", "option", "optgroup", "datalist" };
 
     fn of(namespace: Namespace, local_name: []const u8) Styling {
-        if (namespace != .html) return .{};
+        if (namespace != .html) return if (!std.mem.eql(u8, local_name, "a")) .{} else switch (namespace) {
+            .svg => .{ .links = .href_or_xlink },
+            .mathml => .{ .links = .href },
+            else => .{},
+        };
         return .{
+            .links = if (isOneOf(local_name, &.{ "a", "area" })) .href else .nothing,
             .select = isOneOf(local_name, &.{"select"}),
             .textarea = isOneOf(local_name, &.{"textarea"}),
             .bdi = isOneOf(local_name, &.{"bdi"}),
