@@ -171,9 +171,11 @@ test "the frames of a page that is shown again are told after it, each before it
     _ = try f.call("Runtime.disable", "{}");
     _ = try f.call("Runtime.enable", "{}");
     var found = false;
-    for (f.rec.log.items[from..]) |message| {
-        if (!std.mem.eql(u8, cdp.stringAt(message.value, "method") orelse "", "Runtime.executionContextCreated")) continue;
-        const context = cdp.at(message.value, "params.context").?;
+    // By index: each command adds to the log, which may move as it grows.
+    for (from..f.rec.log.items.len) |i| {
+        const message = f.rec.at(i);
+        if (!std.mem.eql(u8, cdp.stringAt(message, "method") orelse "", "Runtime.executionContextCreated")) continue;
+        const context = cdp.at(message, "params.context").?;
         const arena = f.arena_state.allocator();
         const answer = try f.call("Runtime.evaluate", try std.fmt.allocPrint(arena, "{{\"expression\":\"location.pathname\",\"contextId\":{d}}}", .{context.object.get("id").?.integer}));
         if (std.mem.eql(u8, cdp.stringAt(answer, "result.value").?, "/f1")) found = true;
