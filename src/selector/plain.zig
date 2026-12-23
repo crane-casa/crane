@@ -5,6 +5,8 @@
 //! memory of its own, and then the lists that stay, each a block of the heap. Here the text is gone over twice: `Counts.of` says how many of each
 //! kind it is made of, so that who keeps the selectors has room for all of them in its own block, and `write` puts them there.
 //!
+//! In a rule that stands in another, `&` too (CSS Nesting 1), written or implied.
+//!
 //! For any other text the answer is null, and the parser's: an invalid one, an escape, a letter that is not ASCII, a function, a string, a
 //! namespace. What is read is what the parser reads, and its text what the parser writes for CSSOM (`parser.parseCssomOwned`); Debug compares them.
 //!
@@ -71,7 +73,8 @@ pub fn check(general: Allocator, source: []const u8, nested: bool, list: *const 
         std.debug.panic("a plain selector is not what the parser reads: {s}, and {s}", .{ text, read.text });
 }
 
-fn same(a: *const parser.SelectorList, b: *const parser.SelectorList) bool {
+/// Whether two lists select the same, part by part. (Of the pseudo-classes with an argument those alone whose argument is one list.)
+pub fn same(a: *const parser.SelectorList, b: *const parser.SelectorList) bool {
     if (a.selectors.len != b.selectors.len) return false;
     for (a.selectors, b.selectors) |*x, *y| {
         if (!sameCompound(&x.compound, &y.compound) or x.combinators.len != y.combinators.len) return false;
@@ -92,7 +95,7 @@ fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSele
             .Type => |one| std.mem.eql(u8, one.tag_name, y.Type.tag_name) and std.mem.eql(u8, one.lower_name, y.Type.lower_name) and one.namespace == y.Type.namespace,
             .Class => |one| std.mem.eql(u8, one.class_name, y.Class.class_name),
             .Id => |one| std.mem.eql(u8, one.id, y.Id.id),
-            .PseudoClass => |one| std.meta.activeTag(one.kind) == std.meta.activeTag(y.PseudoClass.kind),
+            .PseudoClass => |one| std.meta.activeTag(one.kind) == std.meta.activeTag(y.PseudoClass.kind) and (one.kind != .Is or one.kind.Is == y.PseudoClass.kind.Is),
             else => false,
         }) return false;
     }
@@ -112,6 +115,7 @@ const Kind = enum(u8) {
     /// `.`, `#`, `:`, each of which is followed by a name.
     mark,
     star,
+    ampersand,
     combinator,
     comma,
     space,
@@ -128,6 +132,7 @@ const kinds: [256]Kind = blk: {
     for (">+~") |c| out[c] = .combinator;
     for (white_space) |c| out[c] = .space;
     out['*'] = .star;
+    out['&'] = .ampersand;
     out[','] = .comma;
     out['{'] = .end;
     break :blk out;
@@ -157,10 +162,11 @@ inline fn nameLength(source: []const u8, start: usize) ?usize {
 inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
     var at = afterSpace(source, 0);
     while (true) {
-        // <complex-selector>; of a nested rule a <relative-selector>, with `&` before it where none is written (CSS Nesting 1 3.1).
+        // <complex-selector>; of a nested rule a <relative-selector>, with `&` before it where it begins with a combinator, or has none in it
+        // (CSS Nesting 1 3.1).
         if (nested) {
             const written = kindAt(source, at) == .combinator;
-            to.nesting(if (written) source[at] else null);
+            if (written or !names(source, at)) to.nesting(if (written) source[at] else null);
             if (written) at = afterSpace(source, at + 1);
         }
         while (true) {
@@ -168,7 +174,7 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
             const start = at;
             // CSSOM "serialize a simple selector": `*` is left out where the compound has more.
             const starred = kindAt(source, at) == .star;
-            to.begins(start + @intFromBool(starred and kindAt(source, at + 1) == .mark));
+            to.begins(start + @intFromBool(starred and (kindAt(source, at + 1) == .mark or kindAt(source, at + 1) == .ampersand)));
             if (starred) {
                 at += 1;
                 to.universal();
@@ -179,11 +185,20 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
                 to.element(at, length);
                 at += length;
             }
-            while (kindAt(source, at) == .mark) {
-                const length = nameLength(source, at + 1) orelse return null;
-                if (!to.marked(source[at], at + 1, length)) return null;
-                at += 1 + length;
-            }
+            while (true) switch (kindAt(source, at)) {
+                .mark => {
+                    const length = nameLength(source, at + 1) orelse return null;
+                    if (!to.marked(source[at], at + 1, length)) return null;
+                    at += 1 + length;
+                },
+                .ampersand => {
+                    // (Outside of any rule it is :scope, and the parser's.)
+                    if (!nested) return null;
+                    to.parent();
+                    at += 1;
+                },
+                else => break,
+            };
             if (at == start) return null;
             const end = at;
             to.ends(end);
@@ -209,6 +224,16 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
             }
         }
     }
+}
+
+/// Whether the complex selector at `start` has an `&`.
+fn names(source: []const u8, start: usize) bool {
+    var at = start;
+    while (true) : (at += 1) switch (kindAt(source, at)) {
+        .ampersand => return true,
+        .comma, .end => return false,
+        else => {},
+    };
 }
 
 /// A combinator as CSSOM writes it, a space on either side.
@@ -247,6 +272,10 @@ const Counter = struct {
     inline fn marked(self: *Counter, _: u8, _: usize, _: usize) bool {
         self.counts.simples += 1;
         return true;
+    }
+
+    inline fn parent(self: *Counter) void {
+        self.counts.simples += 1;
     }
 
     inline fn ends(self: *Counter, end: usize) void {
@@ -319,6 +348,11 @@ const Writer = struct {
         self.pointed = false;
         const name = self.placed(start, length);
         self.put(.{ .Type = .{ .tag_name = name, .lower_name = name } });
+    }
+
+    inline fn parent(self: *Writer) void {
+        self.pointed = false;
+        self.put(.Nesting);
     }
 
     inline fn marked(self: *Writer, mark: u8, start: usize, length: usize) bool {

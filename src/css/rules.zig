@@ -202,8 +202,6 @@ pub fn parseDeclarationList(allocator: Allocator, text: []const u8) Allocator.Er
 /// its order; Debug compares them (declarations.zig `fromPlain`).
 pub const PlainDeclarations = struct {
     text: []const u8,
-    /// How many declarations are in it, at most: the pieces between its `;`s.
-    most: u32,
     at: usize = 0,
     /// The name of the last one that was written with an upper case letter.
     lowered: [64]u8 = undefined,
@@ -213,15 +211,8 @@ pub const PlainDeclarations = struct {
 
     /// Null for a text that is not plain.
     pub fn of(text: []const u8) ?PlainDeclarations {
-        var most: u32 = 1;
-        for (text) |c| {
-            if (!plain_bytes[c]) return null;
-            most += @intFromBool(c == ';');
-        }
-        // A `;` behind the last one, as most rules have it.
-        const written = std.mem.trimEnd(u8, text, white_space);
-        if (written.len == 0 or written[written.len - 1] == ';') most -= 1;
-        return .{ .text = text, .most = most };
+        for (text) |c| if (!plain_bytes[c]) return null;
+        return .{ .text = text };
     }
 
     pub fn next(self: *PlainDeclarations) ?Item {
@@ -280,6 +271,81 @@ pub const PlainDeclarations = struct {
         for (white_space ++ ".,#%+/!:;") |c| out[c] = true;
         break :blk out;
     };
+};
+
+/// The block of a style rule whose declarations are plain, and behind them perhaps rules, each to be read by itself (CSS Nesting 1): what most
+/// rules have that a script inserts. No byte in it is a string's, a bracket's, a comment's or an escape's, so its `;`s and braces are where they
+/// stand (CSS Syntax 3 5.5.4 "consume a block's contents").
+pub const PlainBlock = struct {
+    declarations: PlainDeclarations,
+    /// How many declarations it has, at most: the pieces between its `;`s.
+    most: u32,
+    /// From the first rule in it to its end.
+    rules: []const u8,
+
+    const Use = enum(u8) {
+        none,
+        declaration,
+        /// `&`, `>`, `*`, `~`: of a selector alone.
+        selector,
+        semicolon,
+        open,
+    };
+
+    const uses: [256]Use = blk: {
+        var out: [256]Use = @splat(.none);
+        for (0..256) |c| if (PlainDeclarations.plain_bytes[c]) {
+            out[c] = .declaration;
+        };
+        for ("&>*~") |c| out[c] = .selector;
+        out[';'] = .semicolon;
+        out['{'] = .open;
+        break :blk out;
+    };
+
+    /// `text` is what stands between the rule's braces. Null where there is anything else.
+    pub fn of(text: []const u8) ?PlainBlock {
+        var most: u32 = 0;
+        // Of the piece behind the last `;`: where it begins, and whether it can be a declaration.
+        var piece: usize = 0;
+        var declares = true;
+        for (text, 0..) |c, at| switch (uses[c]) {
+            .declaration => {},
+            .selector => declares = false,
+            .semicolon => {
+                if (!declares) return null;
+                most += 1;
+                piece = at + 1;
+            },
+            // The piece is a rule's selector, and whatever it is read as, it is no declaration: that has no block in it. (`--x: {}` is one; its
+            // name is no plain selector's.)
+            .open => return .{ .declarations = .{ .text = text[0..piece] }, .most = most, .rules = std.mem.trimStart(u8, text[piece..], PlainDeclarations.white_space) },
+            .none => return null,
+        };
+        if (!declares) return null;
+        if (std.mem.trimStart(u8, text[piece..], PlainDeclarations.white_space).len != 0) most += 1;
+        return .{ .declarations = .{ .text = text }, .most = most, .rules = "" };
+    }
+
+    /// The first rule of `rules`, to its `}`; what is behind it is in `rules` then. Null where a declaration comes next: behind a rule it is one of
+    /// another kind (CSSNestedDeclarations). Every byte of the answer is still to be asked whether it is plain.
+    pub fn nextRule(rules: *[]const u8) ?[]const u8 {
+        var depth: usize = 0;
+        for (rules.*, 0..) |c, at| switch (c) {
+            ';' => if (depth == 0) return null,
+            '{' => depth += 1,
+            '}' => {
+                if (depth == 0) return null;
+                depth -= 1;
+                if (depth != 0) continue;
+                const rule = rules.*[0 .. at + 1];
+                rules.* = std.mem.trimStart(u8, rules.*[at + 1 ..], PlainDeclarations.white_space ++ ";");
+                return rule;
+            },
+            else => {},
+        };
+        return null;
+    }
 };
 
 pub fn freeDeclarationList(allocator: Allocator, declarations: []Declaration) void {

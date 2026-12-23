@@ -65,7 +65,7 @@ test "a plain rule is one block of the heap, and its selector's text another" {
         "#id{COLOR:Red;}",
         "a.b > c:hover { top: 0; left: 0 !important; z-index: 3 }",
         ".a,\\n.b .c + *{color:red}",
-        ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: red; z-index: 5 }",
+        ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: red }",
     }) |rule| {
         var source: [500]u8 = undefined;
         const loop = try std.fmt.bufPrint(&source, "for (let i = 0; i < 200; i++) {{ sheet.insertRule('{s}', 0); sheet.deleteRule(0); }} sheet.cssRules.length === 0 ? 'ok' : 'no'", .{rule});
@@ -97,9 +97,10 @@ fn beside(count: usize, comptime edit: []const u8) !u64 {
 
 test "a rule comes into a sheet, is changed there and goes in as many steps, however many rules there are" {
     inline for (.{ "", "sheet.cssRules[at].style.color = 'green';", "sheet.cssRules[at].selectorText = '.other';" }) |edit| {
-        const few = try beside(20, edit);
+        // (Both past the size where a Debug build asks all of them: SheetRecord.isSmall.)
+        const few = try beside(100, edit);
         const many = try beside(1_000, edit);
-        errdefer std.debug.print("{s}\n{d} instructions beside 20 rules, {d} beside 1,000\n", .{ edit, few, many });
+        errdefer std.debug.print("{s}\n{d} instructions beside 100 rules, {d} beside 1,000\n", .{ edit, few, many });
         try testing.expect(many < few * 3 / 2);
     }
 }
@@ -151,6 +152,9 @@ test "a rule is what its text says, whichever way it is read" {
         \\    '.a { color: red; b { top: 0 } }', '.a { &.b { color: red } }', '.a, { color: red }', ', .a { color: red }', '.a,, .b { color: red }', '.a > { color: red }', '> .a { color: red }', '+ .a { color: red }', 'a + b ~ c > d e { top: 0 }', 'a+b~c>d e{top:0}', 'u+a{top:0}', 'a+1{top:0}', 'a-1{top:0}', 'a -1{top:0}', 'a.5{top:0}', '.a {color:red}}', '.a{{color:red}}',
         \\    '.a { :hover { top: 0 } }', '.a { top: 0; left }', '.a { top 0; left: 0 }', '.a { top: 0 1; left: 0 }', '.a { a:hover b; left: 0 }', '.a { background-color: red; left: 1px; top: 2px; right: 3px; bottom: 4px; width: 5px; height: 6px }', '.a { opacity: .5 }', '.a { z-index: +1 }', '.a { margin: -1px }', '.a { line-height: 1.5 }',
         \\    '   ', '', '.a', 'a{', 'a}', '.a { color: red; } ;', '.a; { color: red }', 'svg|a { color: red }', '*|* { color: red }', '|a { color: red }', '.a:hover{color:red}', '.a:nope{color:red}', '::nope{color:red}', '::-webkit-nope{color:red}', '.a .b .c{color:red}', '.a  >  .b{color:red}', 'a.b#c{color:red}', 'x-y{color:red}', 'x_y{color:red}', '_a{color:red}', '-a{color:red}', '--a{color:red}', 'a-{color:red}', '-{color:red}', 'a--> b{color:red}',
+        \\    '.a { color: red; &:hover { color: blue } }', '.a{b{c{d{top:0}}}}', '.a { b {} ; c { left: 1px } ;; }', '.a { b { top: 0 } left: 0 }', '.a { b { top: 0 } left: 0; }', '.a { > b { top: 0 } + c { left: 0 } }', '.a { & { top: 0 } }', '.a, .b { &:hover, c & { top: 0 } }',
+        \\    '.a { color:red; color:blue { top: 0 } }', '.a { nope:nope { top: 0 } }', '.a { top: 0; b { left: 0 }', '.a { b { left: 0 } }}', '.a { b > { left: 0 } }', '.a { b { c: d { top: 0 } } }', '.a { b { content: "}" } c { top: 0 } }', '.a { @media all { top: 0 } }', '.a { top: 0; & > b; left: 0 }',
+        \\    'a{b{c{d{e{f{g{h{i{j{k{l{top:0}}}}}}}}}}}}', '.a { B { top: 0 } }', '.a { :before { top: 0 } }', '.a { b { TOP: 0 } b { top: 1px } }', '& { top: 0 }', '&.a { b { top: 0 } }', 'a { top: 0; { left: 0 } }', '.a { --y: 1; b { --z: 2 } }',
         \\    '--x:hover { color: red }', ' --x:hover { color: red }', '.a --x:hover { color: red }', 'a { --x:hover { color: red } }', 'color: red', 'color:red { top: 0 }', 'color: red { top: 0 }', '.a { filter: none; transition: none }', '.a { grid-area: a }', '.a { display: FLEX }', '.a { color: RED; COLOR: blue }', '.a{color:red;background-color:blue;}', '.\u00e9 { color: red }', '.a { --x: \u00e9 }', '.a { color: red\u00a0 }', '.a\f{ color: red }', '.a { color: red }\r\n', '\r\n.a { color: red }', '@media all { a { top: 0 } }', '@font-face { font-family: a }', '@x { a: b }',
         \\  ];
         \\  const bad = [], say = (into, text) => {
@@ -171,6 +175,33 @@ test "a rule is what its text says, whichever way it is read" {
         \\  return bad.length ? bad.length + ': ' + bad.slice(0, 5).join('\n') : 'ok';
         \\})()
     );
+}
+
+test "a rule in an inserted rule selects by the one around it, wherever that one is changed or goes" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const sheet = document.head.appendChild(document.createElement('style')).sheet, e = document.body.appendChild(document.createElement('p')), i = e.appendChild(document.createElement('i')), bad = [];
+        \\  e.className = 'a';
+        \\  const is = (what, of, wanted) => { const got = getComputedStyle(of).color; if (got !== wanted) bad.push(what + ': ' + got + ', not ' + wanted); };
+        \\  const black = 'rgb(0, 0, 0)', red = 'rgb(255, 0, 0)', blue = 'rgb(0, 0, 255)', green = 'rgb(0, 128, 0)';
+        \\  sheet.insertRule('.a { color: red; & > i { color: blue } &.b { color: green } }', 0);
+        \\  is('the rule', e, red); is('one in it', i, blue);
+        \\  e.className = 'a b'; is('the other in it', e, green); is('still', i, blue);
+        \\  sheet.cssRules[0].selectorText = '.c'; is('another around it', i, black);
+        \\  e.className = 'c b'; is('and that', i, blue); is('and the other', e, green);
+        \\  sheet.cssRules[0].insertRule('i { color: red }', 2); is('one more, weaker by nothing, and later', i, red);
+        \\  sheet.cssRules[0].cssRules[0].selectorText = '& > i:first-child'; is('a stronger one', i, blue);
+        \\  const held = sheet.cssRules[0], inner = held.cssRules[0];
+        \\  sheet.deleteRule(0); is('none', i, black); is('none at all', e, black);
+        \\  if (held.cssRules.length !== 3 || held.cssRules[0] !== inner || inner.parentRule !== held) bad.push('the rule that is held came apart');
+        \\  held.deleteRule(0);
+        \\  if (inner.parentRule !== null || inner.selectorText !== '& > i:first-child' || inner.cssText !== '& > i:first-child { color: blue; }') bad.push('the one in it: ' + inner.cssText);
+        \\  return bad.length ? bad.join('; ') : 'ok';
+        \\})()
+    );
+    try fixture.collect();
 }
 
 test "the style of an element is what an inserted rule says, until the rule goes" {

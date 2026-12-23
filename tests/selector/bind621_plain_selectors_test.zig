@@ -58,9 +58,13 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         try testing.expectEqualStrings(if (nested) row[2] else row[1], read.room.text);
         plain.check(testing.allocator, row[0][0 .. std.mem.indexOfScalar(u8, row[0], '{') orelse row[0].len], nested, &read.list, read.room.text);
     };
-    var nested = try Read.of("> .a, + b", true) orelse return error.NotPlain;
-    defer nested.deinit();
-    try testing.expectEqualStrings("& > .a, & + b", nested.room.text);
+    for ([_][2][]const u8{ .{ "> .a, + b", "& > .a, & + b" }, .{ "&:hover", "&:hover" }, .{ ".a &,b", ".a &, & b" }, .{ "> &", "& > &" }, .{ "&&.a", "&&.a" }, .{ "a&, *&", "a&, &" } }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var nested = try Read.of(row[0], true) orelse return error.NotPlain;
+        defer nested.deinit();
+        try testing.expectEqualStrings(row[1], nested.room.text);
+        plain.check(testing.allocator, row[0], true, &nested.list, nested.room.text);
+    }
 
     for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "aB", "a|b", "*|*", "[a]", "a[b]", ":is(a)", "::before", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\31", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
         errdefer std.debug.print("{s}\n", .{text});
@@ -71,7 +75,7 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
 }
 
 test "whatever the text, a plain selector is what the parser reads" {
-    const pieces = [_][]const u8{ "a", "div", ".a", ".b", "#a", "#b", ":hover", ":active", ":root", ":scope", ":nope", ":first-child", ":", ".", "#", "*", "*", ">", "+", "~", ",", ",", " ", " ", " ", "\n", "\t ", "-a", "-", "--", "1", "x-y", "_", "A", "." };
+    const pieces = [_][]const u8{ "a", "div", ".a", ".b", "#a", "#b", ":hover", ":active", ":root", ":scope", ":nope", ":first-child", ":", ".", "#", "*", "*", "&", "&", ">", "+", "~", ",", ",", " ", " ", " ", "\n", "\t ", "-a", "-", "--", "1", "x-y", "_", "A", "." };
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
     const random = prng.random();
     var taken: usize = 0;
@@ -97,4 +101,83 @@ test "whatever the text, a plain selector is what the parser reads" {
         }
     }
     try testing.expect(taken > 2_000 and refused > 100);
+}
+
+const SharedList = selector.nesting.SharedList;
+
+/// A sealed list of the selectors of `text`.
+fn sealed(text: []const u8, parent: ?*SharedList) !*SharedList {
+    var list = try selector.parseWithOptions(testing.allocator, text, .{});
+    defer list.deinit();
+    return SharedList.create(testing.allocator, &list, parent);
+}
+
+test "a parent's selectors in one block are those that the parts would be, and so are its rules'" {
+    const parent = try sealed("p.q > #r:hover, *", null);
+    defer parent.unref();
+    try testing.expect(parent.behind != 0);
+    const pieces = [_][]const u8{ "&", "&", "a", ".b", "#c", ":hover", "*", " ", " ", " > ", " + ", "~", "," };
+    var prng = std.Random.DefaultPrng.init(testing.random_seed);
+    const random = prng.random();
+    var compared: usize = 0;
+    for (0..5_000) |_| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        for (0..1 + random.uintLessThan(usize, 8)) |_| try text.appendSlice(testing.allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+        errdefer std.debug.print("`{s}`\n", .{text.items});
+        var read = Read.of(text.items, true) catch continue orelse continue;
+        defer read.deinit();
+        const node = try SharedList.create(testing.allocator, &read.list, parent);
+        defer node.unref();
+        try testing.expect(node.behind != 0 and node.isUnchanged());
+        var parts = try selector.nesting.resolve(testing.allocator, &read.list, parent.actualList());
+        defer parts.deinit();
+        try testing.expect(plain.same(node.actualList(), &parts));
+        // It has names of its own, for as long as it is.
+        for (node.actualList().selectors) |*complex| for (complex.compound.simple_selectors) |simple| if (simple == .Class) try testing.expect(simple.Class.class_name.ptr != read.list.selectors[0].compound.simple_selectors.ptr);
+        compared += 1;
+    }
+    try testing.expect(compared > 500);
+    // Each of them held its parent, and let go.
+    try testing.expectEqual(@as(u32, 1), parent.refs);
+    // One with a list in it, or with a word that is no name's, is made of parts.
+    for ([_][]const u8{ ":is(.a)", "[a]", "a::before", ":nth-child(2)", "\\61" }) |text| {
+        const node = try sealed(text, null);
+        defer node.unref();
+        try testing.expect((node.behind == 0) == !std.mem.eql(u8, text, "\\61"));
+    }
+}
+
+/// Whether the process ends when the last hold on `node` goes, in a build that looks at it then alone: asked in a child of this one.
+fn endsAtTheLast(node: *SharedList) !bool {
+    const pid = std.c.fork();
+    if (pid < 0) return error.ForkFailed;
+    if (pid == 0) {
+        // (What the failed check says is of no use here.)
+        const nowhere = std.c.open("/dev/null", .{ .ACCMODE = .WRONLY });
+        _ = std.c.dup2(nowhere, 2);
+        node.letGo(.at_end);
+        std.c._exit(0);
+    }
+    var status: c_int = 0;
+    if (std.c.waitpid(pid, &status, 0) != pid) return error.WaitFailed;
+    const s: u32 = @bitCast(status);
+    return !(std.c.W.IFEXITED(s) and std.c.W.EXITSTATUS(s) == 0);
+}
+
+test "a write into a sealed selector is found when its last holder lets it go, as the shipped build looks" {
+    // The two forms: in one block, and in parts.
+    for ([_][]const u8{ ".a.b > c", ".a:is(.b)" }) |text| {
+        errdefer std.debug.print("{s}\n", .{text});
+        const node = try sealed(text, null);
+        defer node.unref();
+        try testing.expect(!try endsAtTheLast(node));
+        const simple = &node.actualList().selectors[0].compound.simple_selectors[0];
+        const saved = simple.*;
+        simple.* = .{ .Universal = .{} };
+        const found = endsAtTheLast(node);
+        simple.* = saved;
+        try testing.expect(try found);
+        try testing.expect(node.isUnchanged());
+    }
 }

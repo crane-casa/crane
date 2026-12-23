@@ -156,7 +156,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
     }
     inserted = true;
     promotion.apply();
-    if (record) |r| r.changed();
+    if (record) |r| r.ruleChanged(new_rule);
     // An inserted @import is fetched (CSS Cascade "fetch an @import"; all
     // three browsers fetch one insertRule() inserts).
     if (kind == .import) if (record) |r| importInserted(r, new_rule);
@@ -176,7 +176,7 @@ fn insertPlain(record: *SheetRecord, list: *std.ArrayList(*Rule), text: []const 
     // 8.
     try list.insert(record.allocator, index, rule);
     rule.parent_sheet = record;
-    record.changed();
+    record.ruleChanged(rule);
     return true;
 }
 
@@ -272,13 +272,12 @@ pub fn removeRule(object: *runtime.Instance, of: RulesOf, index: u32) !void {
     // anything. OOM preserves the old list, selectors and compiled index.
     var plan = rules_mod.ResolutionPlan{ .allocator = old.allocator };
     defer plan.deinit();
-    // (A style rule with no `&` in it and no rule: nothing of it refers to a parent.)
-    const flat = old.data == .style and old.data.style.resolved == null and old.data.style.children.items.len == 0;
-    if (!flat) try plan.prepare(old, null, null);
+    // (One that no rule is around had none to refer to, and has what it had.)
+    if (old.parent_rule != null) try plan.prepare(old, null, null);
     _ = list.orderedRemove(index);
     objects.ruleRemoved(old);
     plan.apply();
-    if (sheetOf(of)) |r| r.changed();
+    if (sheetOf(of)) |r| r.ruleWent();
     old.unref();
 }
 

@@ -863,7 +863,7 @@ pub fn replaceStyleSelector(rule: *Rule, parsed: selector.CssomSelector) Allocat
     a.free(rule.prelude);
     rule.prelude = parsed.text;
     rule.data.style.selectors = parsed.selectors;
-    if (rule.sheet()) |record| record.changed();
+    if (rule.sheet()) |record| record.ruleChanged(rule);
 }
 
 /// Cascade 6 sections 3.5.2 and 4.1: an @scope rule, its boundaries kept
@@ -1091,16 +1091,24 @@ pub const SourceSink = struct {
 };
 
 /// `build` of the one style rule in `text`, read where it stands (GitHub #1011): its selector is names and marks (selector/plain.zig), its
-/// declarations are plain (css.rules.PlainDeclarations), and both stand in the rule's own block, which no other of the heap's is asked for but
-/// its selector's text. A rule was six blocks, and three more for each part of a selector; what they were read from, tokens and texts of tokens,
+/// declarations are plain, and so are the rules in it (css.rules.PlainBlock); selector and declarations stand in the rule's own block, and no
+/// other of the heap's is asked for but its selector's text. A rule was six blocks, and three more for each part of a selector; what they were read from, tokens and texts of tokens,
 /// some twenty. Null for a rule that is written in any other way, or that CSS drops: css.rules.parseRule says which.
 ///
 /// Blink's StyleRule has its selectors behind it in its block (core/css/style_rule.h, AdditionalBytesForSelectors), and its declarations in one of
 /// their own (CSSPropertyValueSet), which other rules of the same text share.
 pub fn buildPlain(options: BuildOptions, text: []const u8) Allocator.Error!?*Rule {
-    // A UA sheet's own words, a namespace that every selector is in, `&` as @scope takes it: the parser's.
+    // A UA sheet's own words, a namespace that every selector is in: the parser's.
     if (options.parse.user_agent or options.in_function) return null;
     if (options.parse.namespaces) |map| if (map.default != null) return null;
+    return buildPlainAt(options, text, 0);
+}
+
+/// How deep plain rules are read in one another; a page's are two or three. (css.rules.max_nested_blocks is the parser's.)
+const most_plain_rules = 8;
+
+fn buildPlainAt(options: BuildOptions, text: []const u8, depth: usize) Allocator.Error!?*Rule {
+    // `&` as @scope takes it is the parser's too.
     const nested = if (options.nesting) |around| nested: {
         if (around.kind != .style) return null;
         break :nested true;
@@ -1109,36 +1117,63 @@ pub fn buildPlain(options: BuildOptions, text: []const u8) Allocator.Error!?*Rul
     if (written.len == 0 or written[written.len - 1] != '}') return null;
     const counts = selector.plain.Counts.of(written, nested) orelse return null;
     // (No list ends at the `}`, which is none of a selector's.)
-    const body = css.rules.PlainDeclarations.of(written[counts.end + 1 .. written.len - 1]) orelse return null;
+    const block = css.rules.PlainBlock.of(written[counts.end + 1 .. written.len - 1]) orelse return null;
+    if (block.rules.len != 0 and depth == most_plain_rules) return null;
     const a = options.parse.allocator;
-    if (comptime builtin.mode == .debug) checkPlain(a, written, body);
+    if (comptime builtin.mode == .debug) checkPlain(a, written, block);
 
-    const behind: Behind = .of(counts, body.most);
+    const rule = try plainRule(options, written[0..counts.end], counts, block) orelse return null;
+    if (block.rules.len == 0) return rule;
+    errdefer rule.unref();
+    var inside = options;
+    inside.nesting = contextInside(rule, options.nesting);
+    inside.in_style = true;
+    var rest = block.rules;
+    while (rest.len != 0) {
+        const child = (if (css.rules.PlainBlock.nextRule(&rest)) |one| try buildPlainAt(inside, one, depth + 1) else null) orelse {
+            rule.unref();
+            return null;
+        };
+        child.parent_rule = rule;
+        rule.data.style.children.append(a, child) catch |err| {
+            child.unref();
+            return err;
+        };
+    }
+    return rule;
+}
+
+/// The rule of the selector `prelude`, `counts` of it, and of the declarations of `block`, whose rules come into it next.
+fn plainRule(options: BuildOptions, prelude: []const u8, counts: selector.plain.Counts, block: css.rules.PlainBlock) Allocator.Error!?*Rule {
+    const a = options.parse.allocator;
+    const nested = options.nesting != null;
+    const behind: Behind = .of(counts, block.most);
     const bytes = try a.alignedAlloc(u8, .of(Rule), behind.end);
     errdefer a.free(bytes);
-    const prelude = try a.alloc(u8, counts.text);
-    errdefer a.free(prelude);
-    const selectors = selector.plain.write(written[0..counts.end], nested, .{
-        .text = prelude,
+    const text = try a.alloc(u8, counts.text);
+    errdefer a.free(text);
+    const selectors = selector.plain.write(prelude, nested, .{
+        .text = text,
         .complexes = @as([*]selector.ComplexSelector, @ptrCast(@alignCast(bytes.ptr + behind.complexes)))[0..counts.complexes],
         .pairs = @as([*]selector.parser.CombinatorPair, @ptrCast(@alignCast(bytes.ptr + behind.pairs)))[0..counts.pairs],
         .simples = @as([*]selector.SimpleSelector, @ptrCast(@alignCast(bytes.ptr + behind.simples)))[0..counts.simples],
     }) orelse {
-        a.free(prelude);
+        a.free(text);
         a.free(bytes);
         return null;
     };
-    if (comptime builtin.mode == .debug) selector.plain.check(a, written[0..counts.end], nested, &selectors, prelude);
-    const entries = @as([*]css.declarations.Entry, @ptrCast(@alignCast(bytes.ptr + behind.entries)))[0..body.most];
-    var block = try DeclarationBlock.ofPlain(options.parse, body, entries) orelse {
-        a.free(prelude);
+    if (comptime builtin.mode == .debug) selector.plain.check(a, prelude, nested, &selectors, text);
+    const entries = @as([*]css.declarations.Entry, @ptrCast(@alignCast(bytes.ptr + behind.entries)))[0..block.most];
+    var declared = try DeclarationBlock.ofPlain(options.parse, block.declarations, entries) orelse {
+        a.free(text);
         a.free(bytes);
         return null;
     };
-    errdefer block.deinit();
-    const resolved = if (nested) try resolveIfNeeded(a, &selectors, options.nesting, false) else null;
+    errdefer declared.deinit();
+    const has_children = block.rules.len != 0;
+    const resolved = if (nested or has_children) try resolveIfNeeded(a, &selectors, options.nesting, has_children) else null;
     const rule: *Rule = @ptrCast(bytes.ptr);
-    rule.* = .{ .allocator = a, .behind = @intCast(behind.end - @sizeOf(Rule)), .prelude = prelude, .data = .{ .style = .{ .selectors = selectors, .block = block, .resolved = resolved } } };
+    rule.* = .{ .allocator = a, .behind = @intCast(behind.end - @sizeOf(Rule)), .prelude = text, .data = .{ .style = .{ .selectors = selectors, .block = declared, .resolved = resolved } } };
     return rule;
 }
 
@@ -1159,15 +1194,18 @@ const Behind = struct {
     }
 };
 
-/// Debug: `text` is one rule to the token stream too, and `body` its declarations. In memory of its own where that is enough, so that a page's rules
-/// cost the heap the same in every build. (Its selector: selector.plain.check.)
-fn checkPlain(general: Allocator, text: []const u8, body: css.rules.PlainDeclarations) void {
+/// Debug: `text` is one rule to the token stream too, with the declarations and as many rules in it as `block` has. In memory of its own where that
+/// is enough, so that a page's rules cost the heap the same in every build. (Its selector: selector.plain.check.)
+fn checkPlain(general: Allocator, text: []const u8, block: css.rules.PlainBlock) void {
+    var rest = block.rules;
+    var children: usize = 0;
+    while (rest.len != 0) : (children += 1) if (css.rules.PlainBlock.nextRule(&rest) == null) return;
     var room: [16 * 1024]u8 = undefined;
     var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
     const a = room_first.allocator();
     var read = css.rules.parseRule(a, text) catch return;
     defer if (read) |*parsed| parsed.deinitOwned(a);
-    const same = if (read) |*parsed| parsed.kind == .qualified and parsed.children.len == 0 and DeclarationBlock.declaresAll(body, parsed.declarations) else false;
+    const same = if (read) |*parsed| parsed.kind == .qualified and parsed.children.len == children and DeclarationBlock.declaresAll(block.declarations, parsed.declarations) else false;
     if (!same) std.debug.panic("a plain rule is not what its tokens are: {s}", .{text});
 }
 

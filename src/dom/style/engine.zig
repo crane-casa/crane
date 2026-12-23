@@ -7492,7 +7492,7 @@ fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool
     return false;
 }
 
-fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
+pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetDeclaresAnimations(child)) return true;
@@ -7503,7 +7503,8 @@ fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     return false;
 }
 
-fn sheetDeclaresAnimations(record: *SheetRecord) bool {
+/// Every rule asked: `SheetRecord.mayAnimate` keeps the answer.
+pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
     if (record.rules) |rules| {
         for (rules.items) |rule| {
             if (ruleDeclaresAnimations(rule)) return true;
@@ -7515,9 +7516,9 @@ fn sheetDeclaresAnimations(record: *SheetRecord) bool {
 }
 
 fn activeDeclaresAnimations(active: *const Active) bool {
-    for (active.sheets.items) |sheet| if (sheetDeclaresAnimations(sheet.record)) return true;
+    for (active.sheets.items) |sheet| if (sheet.record.mayAnimate()) return true;
     for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| {
-        if (sheetDeclaresAnimations(sheet.record)) return true;
+        if (sheet.record.mayAnimate()) return true;
     };
     return false;
 }
@@ -7557,7 +7558,7 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     // (StyleEngine.contentsFresh, GitHub #436).
     engine.sheets_version +%= 1;
     engine.askForUpdate(document);
-    if (!engine.declaresAnimations() and sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
+    if (!engine.declaresAnimations() and record.mayAnimate()) engine.noteAnimationDeclaration(document);
 }
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
