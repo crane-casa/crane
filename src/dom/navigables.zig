@@ -83,6 +83,8 @@ pub const Request = struct {
     /// "Navigate"'s cspNavigationType: "form-submission" for a form's
     /// planned navigation, "other" for everything else (CSP 4.2.4's type).
     csp_navigation_type: csp.navigation_check.NavigationType = .other,
+    /// What asks for it, for the navigation observer.
+    reason: html_core.navigation.observer.Reason = .script,
 };
 
 /// HTML "POST resource": a request body and its request content-type.
@@ -136,7 +138,7 @@ pub const Implementation = struct {
     navigate_navigable: *const fn (realm: runtime.Context, navigable: u64, source: Source, request: Request) void,
     follow_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void,
     download_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void,
-    traverse_navigable: *const fn (browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by_document: bool) bool,
+    traverse_navigable: *const fn (browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by: TraversedBy) bool,
     /// The .push_replace apply's step-12 job for `browsing_context` (lane
     /// nav2 F1): the rest of the cross-document navigation `navigation_id`
     /// whose finalize the traversable's queue runs - the entry listed, the
@@ -289,15 +291,26 @@ pub fn downloadHyperlink(subject: *runtime.Instance, user_involvement: navigatio
 /// when none did (nothing to fetch, or a document shown again from the
 /// back/forward cache, which is done when this returns).
 ///
-/// `by_document`: a reload that the navigable's active document asked for -
-/// location.reload(), history.go(0), navigation.reload(), or the declarative
-/// refresh to the document's own URL that a reload stands in for
-/// (Document.refreshComesDue) - and not the user: that document is its
-/// request's initiator and referrer (HTMLIFrameElement's navigate).
-pub fn traverseNavigable(browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by_document: bool) bool {
+/// `by`: who asked for it.
+pub fn traverseNavigable(browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by: TraversedBy) bool {
     const impl = implementation.get() orelse return false;
-    return impl.traverse_navigable(browsing_context, entry_id, url, resource, from_entry_id, waiter, by_document);
+    return impl.traverse_navigable(browsing_context, entry_id, url, resource, from_entry_id, waiter, by);
 }
+
+/// Who asked for a traversal or a reload.
+pub const TraversedBy = union(enum) {
+    /// A document: its History, Location or Navigation.
+    document,
+    /// The navigable's active document, which asked for a reload of itself -
+    /// location.reload(), history.go(0), navigation.reload(), or the
+    /// declarative refresh to the document's own URL that a reload stands in
+    /// for (Document.refreshComesDue): that document is its request's
+    /// initiator and referrer (HTMLIFrameElement's navigate). And which of
+    /// them it was.
+    reloading_document: html_core.navigation.observer.Reason,
+    /// The browser's own back, forward or reload.
+    browser_ui,
+};
 
 /// The .push_replace apply's step-12 job: the commit of the cross-document
 /// navigation `navigation_id` of `browsing_context` (an
@@ -645,7 +658,7 @@ pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameI
     // The navigable and every navigable inside it are gone - unloaded, their
     // documents destroyed: the Browser's navigation observer hears it,
     // children first (CDP frameDetached).
-    if (integration.browsing_context) |bc| reportDestroyedTree(bc);
+    if (integration.browsing_context) |bc| reportDestroyed(bc, null);
     // Its realm ends at a task of its own.
     if (integration.state != .discarded) queueRemovedFrameRealmEnd(container, integration);
     integration.onRemovedFromDocument();
@@ -655,8 +668,9 @@ pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameI
 }
 
 /// html_core.navigation.observer `navigable_destroyed` for `bc` and every
-/// navigable inside it, children first.
-fn reportDestroyedTree(bc: *BrowsingContext) void {
+/// navigable inside it, children first; `with`, the navigable whose document
+/// they went with.
+pub fn reportDestroyed(bc: *BrowsingContext, with: ?u64) void {
     const navigables = bc.navigables orelse return;
     if (navigables.observer == null) return;
     // The Browser's allocator, read once: the walk below can end
@@ -669,7 +683,7 @@ fn reportDestroyedTree(bc: *BrowsingContext) void {
     var i = tree.items.len;
     while (i > 0) {
         i -= 1;
-        html_core.navigation.observer.notify(navigables, .{ .navigable_id = tree.items[i].id, .event = .navigable_destroyed });
+        html_core.navigation.observer.notify(navigables, .{ .navigable_id = tree.items[i].id, .event = .{ .navigable_destroyed = .{ .with = with } } });
     }
 }
 
@@ -1191,7 +1205,7 @@ test "without an installed implementation nothing navigates" {
     followHyperlink(&element, .activation);
     downloadHyperlink(&element, .activation);
     // No population starts.
-    try std.testing.expect(!traverseNavigable(@ptrCast(&element), 1, "about:blank", null, 1, .{ .traversable_id = 1, .token = 1 }, false));
+    try std.testing.expect(!traverseNavigable(@ptrCast(&element), 1, "about:blank", null, 1, .{ .traversable_id = 1, .token = 1 }, .document));
     // No commit continues.
     try std.testing.expect(!commitNavigation(@ptrCast(&element), 1, .{ .traversable_id = 1, .token = 1 }));
     try std.testing.expect(findByName(&element, "name") == null);

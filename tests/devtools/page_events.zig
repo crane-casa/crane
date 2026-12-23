@@ -1,0 +1,406 @@
+//! A page session over a site of its own, and the events that it hears, a line
+//! each in the form of the probe that asked Chrome
+//! (wpt-results/lanes/str652/*-evidence/chrome160-*.txt): a loader's, a
+//! frame's and a context's ids are the names L1, F1 and C1 in the order they
+//! come. For tests that compare the two (str652_restore_events_test.zig,
+//! str652_frame_events_test.zig).
+
+const std = @import("std");
+const testing = std.testing;
+const Allocator = std.mem.Allocator;
+const browser_mod = @import("browser");
+const devtools = @import("devtools");
+const cdp = @import("cdp_client.zig");
+const replay = @import("cdpr_replay.zig");
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
+
+// ============================================================================
+// The pages
+// ============================================================================
+
+/// The probe's page: it says when it runs, is shown and is left.
+pub fn markup(comptime name: []const u8, comptime more: []const u8) []const u8 {
+    return "<!doctype html><title>" ++ name ++ "</title><script>console.log('" ++ name ++ " runs');" ++
+        "addEventListener('pageshow', e => console.log('" ++ name ++ " pageshow', e.persisted));" ++
+        "addEventListener('pagehide', e => console.log('" ++ name ++ " pagehide', e.persisted));</script><p>" ++ name ++ "</p>" ++ more;
+}
+
+/// One page of a site.
+pub const Page = struct { []const u8, []const u8, []const u8 };
+
+/// A loopback server of `pages` - path, body and more header lines, each
+/// ended "\r\n" - each request on a thread of its own with
+/// `Connection: close` (cdp450_site.zig's shape).
+pub const Site = struct {
+    allocator: Allocator,
+    pages: []const Page,
+    /// What was asked for, in order: a line each, the path and the cache's
+    /// headers.
+    asked: std.ArrayListUnmanaged(u8) = .empty,
+    lock: std.Io.Mutex = .init,
+    listener: LoopbackListener,
+    thread: ?std.Thread = null,
+    active: std.atomic.Value(u32) = .init(0),
+
+    fn start(allocator: Allocator, pages: []const Page) !*Site {
+        const self = try allocator.create(Site);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .pages = pages, .listener = try LoopbackListener.open(.{}) };
+        errdefer self.listener.close();
+        self.thread = try std.Thread.spawn(.{}, serve, .{self});
+        return self;
+    }
+
+    fn stop(self: *Site) void {
+        self.listener.stop();
+        self.thread.?.join();
+        self.listener.close();
+        while (self.active.load(.acquire) != 0) std.Thread.yield() catch {};
+        self.asked.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    fn serve(self: *Site) void {
+        while (self.listener.accept()) |stream| {
+            _ = self.active.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{}, answerAndClose, .{ self, stream }) catch {
+                _ = self.active.fetchSub(1, .acq_rel);
+                stream.close(std.testing.io);
+                continue;
+            };
+            thread.detach();
+        }
+    }
+
+    fn answerAndClose(self: *Site, stream: std.Io.net.Stream) void {
+        defer _ = self.active.fetchSub(1, .acq_rel);
+        defer stream.close(std.testing.io);
+        self.answer(stream) catch {};
+    }
+
+    fn answer(self: *Site, stream: std.Io.net.Stream) !void {
+        var input: [8192]u8 = undefined;
+        var reader = stream.reader(std.testing.io, &input);
+        while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) try reader.interface.fillMore();
+        const head_len = std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n").? + 4;
+        const head = reader.interface.buffered()[0..head_len];
+        // The form's body, before the answer.
+        const post = std.mem.startsWith(u8, head, "POST ");
+        while (post and reader.interface.buffered().len < head_len + "p=1".len) try reader.interface.fillMore();
+        var parts = std.mem.tokenizeScalar(u8, head[0..std.mem.indexOf(u8, head, "\r\n").?], ' ');
+        _ = parts.next() orelse return;
+        const target = parts.next() orelse return;
+        const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
+        try self.note(target, head);
+        var output: [2048]u8 = undefined;
+        var writer = stream.writer(std.testing.io, &output);
+        const out = &writer.interface;
+        for (self.pages) |page| if (std.mem.eql(u8, page[0], path)) {
+            try out.print("HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", page[1].len, page[2], page[1] });
+            return out.flush();
+        };
+        // No error for a favicon: a failed resource is a Log entry.
+        try out.writeAll(if (std.mem.eql(u8, path, "/favicon.ico")) "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" else "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return out.flush();
+    }
+
+    fn note(self: *Site, target: []const u8, head: []const u8) !void {
+        if (std.mem.eql(u8, target, "/favicon.ico")) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        try self.asked.print(self.allocator, "{s}", .{target});
+        var lines = std.mem.splitSequence(u8, head, "\r\n");
+        while (lines.next()) |line| for ([_][]const u8{ "cache-control: ", "pragma: ", "if-none-match: " }) |name| {
+            if (std.ascii.startsWithIgnoreCase(line, name)) try self.asked.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
+        };
+        try self.asked.append(self.allocator, '\n');
+    }
+
+    /// What was asked for since the last call. OWNED (`allocator`).
+    pub fn takeAsked(self: *Site, allocator: Allocator) ![]u8 {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        defer self.asked.clearRetainingCapacity();
+        return allocator.dupe(u8, self.asked.items);
+    }
+};
+
+// ============================================================================
+// A page session and what it hears
+// ============================================================================
+
+pub const memory_limit = 48 * 1024 * 1024;
+
+/// A Browser with one tab, the remote end on it - with room for the renderer
+/// that a crashed tab is loaded again in - a client, and a session on the tab.
+pub const Fixture = struct {
+    gpa: replay.LeakChecked = .init,
+    arena_state: std.heap.ArenaAllocator = undefined,
+    site: *Site = undefined,
+    profile: *browser_mod.Profile = undefined,
+    host: *browser_mod.BrowserHost = undefined,
+    tab: browser_mod.Browser.TabId = 0,
+    server: *devtools.Server = undefined,
+    client: *cdp.Client = undefined,
+    rec: replay.Recorder = undefined,
+    origin: []const u8 = "",
+    target: []const u8 = "",
+    session: []const u8 = "",
+    /// How much of the log `heard` has told.
+    told: usize = 0,
+    /// A loader's, a frame's and a context's ids as they are first told: L1,
+    /// L2; F1; C1.
+    names: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
+
+    pub fn start(self: *Fixture, config: browser_mod.BrowserConfig, pages: []const Page) !void {
+        const allocator = self.gpa.allocator();
+        self.arena_state = .init(allocator);
+        errdefer self.arena_state.deinit();
+        self.site = try Site.start(allocator, pages);
+        errdefer self.site.stop();
+        self.profile = try browser_mod.Profile.create(allocator, .{});
+        errdefer self.profile.release();
+        var own = config;
+        own.profile = self.profile;
+        self.host = try browser_mod.BrowserHost.start(allocator, own);
+        errdefer self.host.stop();
+        self.tab = try self.host.createTab(.{});
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = self.host, .default_profile = self.profile, .renderer_limit = 2, .context_config = config });
+        errdefer self.server.stop();
+        const arena = self.arena_state.allocator();
+        self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.allocPrint(arena, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);
+        errdefer self.client.close();
+        self.rec = .init(allocator, self.client);
+        self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
+        const targets = try self.rec.result(try self.rec.send("Target.getTargets", "{}", ""));
+        for (targets.object.get("targetInfos").?.array.items) |info| {
+            if (std.mem.eql(u8, info.object.get("type").?.string, "page")) self.target = info.object.get("targetId").?.string;
+        }
+        self.session = try self.attach();
+    }
+
+    pub fn attach(self: *Fixture) ![]const u8 {
+        const arena = self.arena_state.allocator();
+        const attached = try self.rec.result(try self.rec.send("Target.attachToTarget", try std.fmt.allocPrint(arena, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{self.target}), ""));
+        return arena.dupe(u8, attached.object.get("sessionId").?.string);
+    }
+
+    pub fn stop(self: *Fixture) void {
+        self.rec.deinit();
+        self.client.close();
+        self.server.stop();
+        self.host.stop();
+        self.profile.release();
+        self.site.stop();
+        self.arena_state.deinit();
+        testing.expect(self.gpa.deinit() == .ok) catch @panic("leak");
+    }
+
+    /// `method`'s result on the session.
+    pub fn call(self: *Fixture, method: []const u8, params: []const u8) !std.json.Value {
+        return self.rec.result(try self.rec.send(method, params, self.session));
+    }
+
+    /// The domains of the probe's session.
+    pub fn enable(self: *Fixture) !void {
+        for ([_][]const u8{ "Page.enable", "Runtime.enable" }) |method| _ = try self.call(method, "{}");
+        _ = try self.call("Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
+        try self.skip();
+        // The first page's are the first that a test names.
+        self.names.clearRetainingCapacity();
+    }
+
+    pub fn evaluate(self: *Fixture, expression: []const u8) ![]const u8 {
+        const arena = self.arena_state.allocator();
+        const answer = try self.call("Runtime.evaluate", try std.fmt.allocPrint(arena, "{{\"expression\":{f},\"returnByValue\":true}}", .{std.json.fmt(expression, .{})}));
+        if (cdp.at(answer, "exceptionDetails")) |details| {
+            std.debug.print("{s}: {f}\n", .{ expression, std.json.fmt(details, .{}) });
+            return error.ScriptThrew;
+        }
+        return arena.dupe(u8, cdp.stringAt(answer, "result.value") orelse "");
+    }
+
+    /// Run `expression` and wait until the tab has stopped loading.
+    pub fn run(self: *Fixture, expression: []const u8) !void {
+        _ = try self.evaluate(expression);
+        try self.settle();
+    }
+
+    pub fn navigate(self: *Fixture, to: []const u8) !void {
+        const arena = self.arena_state.allocator();
+        const url = if (to[0] == '/') try std.fmt.allocPrint(arena, "{s}{s}", .{ self.origin, to }) else to;
+        _ = try self.call("Page.navigate", try std.fmt.allocPrint(arena, "{{\"url\":\"{s}\"}}", .{url}));
+        try self.settle();
+    }
+
+    /// Read until the tab's traversal, reload or load has gone through: two
+    /// evaluations in a loaded document with nothing on its way, the second
+    /// from a task of the page's own after the first.
+    pub fn settle(self: *Fixture) !void {
+        for (0..2000) |_| {
+            const arena = self.arena_state.allocator();
+            const id = try self.rec.send("Runtime.evaluate", try std.fmt.allocPrint(arena, "{{\"expression\":{f},\"awaitPromise\":true,\"returnByValue\":true}}", .{std.json.fmt(
+                \\new Promise(done => {
+                \\  const loaded = w => w.document.readyState === 'complete' && [...w.document.querySelectorAll('iframe')].every(f => loaded(f.contentWindow));
+                \\  setTimeout(() => setTimeout(() => done(String(loaded(window))), 20), 20);
+                \\})
+            , .{})}), self.session);
+            const answer = self.rec.at(try self.rec.awaitResponse(id));
+            // The document it ran in may have gone meanwhile: again.
+            if (cdp.stringAt(answer, "result.result.value")) |value| if (std.mem.eql(u8, value, "true")) return;
+        }
+        return error.NeverSettled;
+    }
+
+    // ------------------------------------------------------------------------
+
+    /// What came so far is told: its ids have their names, and nothing of it
+    /// is in the next `expectHeard`.
+    pub fn skip(self: *Fixture) !void {
+        _ = try self.heard(.{});
+    }
+
+    pub const Only = struct {
+        /// These events, or every one.
+        methods: []const []const u8 = &.{},
+        /// The session, or the fixture's.
+        session: ?[]const u8 = null,
+    };
+
+    /// The events since the last call, a line each, as the probe writes them.
+    pub fn heard(self: *Fixture, only: Only) ![]const u8 {
+        const arena = self.arena_state.allocator();
+        var out: std.ArrayList(u8) = .empty;
+        defer self.told = self.rec.log.items.len;
+        for (self.rec.log.items[self.told..]) |message| {
+            const method = cdp.stringAt(message.value, "method") orelse continue;
+            if (!std.mem.eql(u8, cdp.stringAt(message.value, "sessionId") orelse "", only.session orelse self.session)) continue;
+            const text = try self.line(method, message.value) orelse continue;
+            if (only.methods.len > 0) for (only.methods) |wanted| {
+                if (std.mem.startsWith(u8, text, wanted)) break;
+            } else continue;
+            if (out.items.len > 0) try out.append(arena, '\n');
+            try out.appendSlice(arena, text);
+        }
+        return out.items;
+    }
+
+    pub fn name(self: *Fixture, kind: u8, id: []const u8) ![]const u8 {
+        const arena = self.arena_state.allocator();
+        const key = try std.fmt.allocPrint(arena, "{c}{s}", .{ kind, id });
+        const slot = try self.names.getOrPut(arena, key);
+        if (!slot.found_existing) {
+            var count: usize = 0;
+            for (self.names.keys()) |other| count += @intFromBool(other[0] == kind);
+            slot.value_ptr.* = try std.fmt.allocPrint(arena, "{c}{d}", .{ kind, count });
+        }
+        return slot.value_ptr.*;
+    }
+
+    pub fn path(self: *Fixture, url: []const u8) []const u8 {
+        return if (std.mem.startsWith(u8, url, self.origin)) url[self.origin.len..] else url;
+    }
+
+    fn line(self: *Fixture, method: []const u8, message: std.json.Value) !?[]const u8 {
+        const arena = self.arena_state.allocator();
+        const short = method[std.mem.indexOfScalar(u8, method, '.').? + 1 ..];
+        const Is = struct {
+            fn one(what: []const u8, of: []const []const u8) bool {
+                for (of) |other| if (std.mem.eql(u8, what, other)) return true;
+                return false;
+            }
+        };
+        const text = struct {
+            fn at(from: std.json.Value, comptime field: []const u8) []const u8 {
+                return cdp.stringAt(from, "params." ++ field) orelse "";
+            }
+        }.at;
+        if (std.mem.eql(u8, short, "lifecycleEvent")) {
+            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle" })) return null;
+            return try std.fmt.allocPrint(arena, "lifecycle {s} {s} {s}", .{ text(message, "name"), try self.name('L', text(message, "loaderId")), try self.name('F', text(message, "frameId")) });
+        }
+        if (std.mem.eql(u8, short, "frameNavigated"))
+            return try std.fmt.allocPrint(arena, "frameNavigated {s} {s} {s} {s}", .{ text(message, "type"), try self.name('F', text(message, "frame.id")), try self.name('L', text(message, "frame.loaderId")), self.path(text(message, "frame.url")) });
+        if (std.mem.eql(u8, short, "frameStartedNavigating"))
+            return try std.fmt.allocPrint(arena, "frameStartedNavigating {s} {s} {s} {s}", .{ text(message, "navigationType"), try self.name('F', text(message, "frameId")), try self.name('L', text(message, "loaderId")), self.path(text(message, "url")) });
+        if (std.mem.eql(u8, short, "frameRequestedNavigation"))
+            return try std.fmt.allocPrint(arena, "frameRequestedNavigation {s} {s} {s}", .{ text(message, "reason"), try self.name('F', text(message, "frameId")), self.path(text(message, "url")) });
+        if (Is.one(short, &.{ "frameStartedLoading", "frameStoppedLoading", "frameAttached", "frameDetached" }))
+            return try std.fmt.allocPrint(arena, "{s} {s}", .{ short, try self.name('F', text(message, "frameId")) });
+        if (std.mem.eql(u8, short, "executionContextCreated"))
+            return try std.fmt.allocPrint(arena, "contextCreated {s} {s}{s}", .{ try self.name('C', text(message, "context.uniqueId")), try self.name('F', text(message, "context.auxData.frameId")), if (cdp.at(message, "params.context.auxData.isDefault").?.bool) "" else " other world" });
+        if (std.mem.eql(u8, short, "executionContextDestroyed"))
+            return try std.fmt.allocPrint(arena, "contextDestroyed {s}", .{try self.name('C', text(message, "executionContextUniqueId"))});
+        if (std.mem.eql(u8, short, "consoleAPICalled")) {
+            var said: std.ArrayList(u8) = .empty;
+            try said.appendSlice(arena, "console");
+            for (cdp.at(message, "params.args").?.array.items) |arg| switch (cdp.at(arg, "value") orelse .null) {
+                .string => |s| try said.print(arena, " {s}", .{s}),
+                .bool => |b| try said.print(arena, " {}", .{b}),
+                else => {},
+            };
+            return said.items;
+        }
+        if (std.mem.eql(u8, short, "navigatedWithinDocument"))
+            return try std.fmt.allocPrint(arena, "navigatedWithinDocument {s} {s}", .{ text(message, "navigationType"), self.path(text(message, "url")) });
+        if (std.mem.eql(u8, short, "scriptParsed")) return try std.fmt.allocPrint(arena, "scriptParsed {s}", .{self.path(text(message, "url"))});
+        if (std.mem.eql(u8, short, "entryAdded")) return try std.fmt.allocPrint(arena, "log entry {s} {s}", .{ text(message, "entry.source"), text(message, "entry.text") });
+        if (std.mem.eql(u8, short, "styleSheetAdded")) return "styleSheetAdded";
+        if (std.mem.eql(u8, short, "backForwardCacheNotUsed")) {
+            var said: std.ArrayList(u8) = .empty;
+            try said.print(arena, "backForwardCacheNotUsed {s} {s}", .{ try self.name('F', text(message, "frameId")), try self.name('L', text(message, "loaderId")) });
+            for (cdp.at(message, "params.notRestoredExplanations").?.array.items) |why| try said.print(arena, " {s} {s}", .{ cdp.stringAt(why, "type").?, cdp.stringAt(why, "reason").? });
+            try said.appendSlice(arena, " tree");
+            try self.tree(&said, cdp.at(message, "params.notRestoredExplanationsTree").?);
+            return said.items;
+        }
+        if (Is.one(short, &.{ "executionContextsCleared", "domContentEventFired", "loadEventFired", "documentUpdated", "documentOpened" })) return try arena.dupe(u8, short);
+        return null;
+    }
+
+    fn tree(self: *Fixture, said: *std.ArrayList(u8), node: std.json.Value) !void {
+        const arena = self.arena_state.allocator();
+        try said.print(arena, " {s}", .{self.path(cdp.stringAt(node, "url").?)});
+        for (cdp.at(node, "explanations").?.array.items) |why| try said.print(arena, " {s}", .{cdp.stringAt(why, "reason").?});
+        for (cdp.at(node, "children").?.array.items) |child| {
+            try said.appendSlice(arena, " [");
+            try self.tree(said, child);
+            try said.appendSlice(arena, " ]");
+        }
+    }
+
+    /// The events since the last call are `chrome`'s, with the "+" lines
+    /// between them.
+    pub fn expectHeard(self: *Fixture, chrome: []const u8, only: Only) !void {
+        const arena = self.arena_state.allocator();
+        var expected: std.ArrayList(u8) = .empty;
+        var lines = std.mem.splitScalar(u8, chrome, '\n');
+        while (lines.next()) |one| {
+            if (expected.items.len > 0) try expected.append(arena, '\n');
+            try expected.appendSlice(arena, if (std.mem.startsWith(u8, one, "+ ")) one[2..] else one);
+        }
+        try testing.expectEqualStrings(expected.items, try self.heard(only));
+    }
+
+    /// Page.getNavigationHistory's entries: the current one with a star, each
+    /// "<path> <title>".
+    pub fn history(self: *Fixture) ![]const u8 {
+        const arena = self.arena_state.allocator();
+        const answer = try self.call("Page.getNavigationHistory", "{}");
+        var out: std.ArrayList(u8) = .empty;
+        for (answer.object.get("entries").?.array.items, 0..) |entry, i| {
+            if (i > 0) try out.appendSlice(arena, ", ");
+            try out.print(arena, "{s}{s} {s}", .{ if (@as(i64, @intCast(i)) == answer.object.get("currentIndex").?.integer) "*" else "", self.path(cdp.stringAt(entry, "url").?), cdp.stringAt(entry, "title").? });
+        }
+        return out.items;
+    }
+
+    pub fn goToEntry(self: *Fixture, from_current: i64) !void {
+        const arena = self.arena_state.allocator();
+        const answer = try self.call("Page.getNavigationHistory", "{}");
+        const index: usize = @intCast(answer.object.get("currentIndex").?.integer + from_current);
+        const id = answer.object.get("entries").?.array.items[index].object.get("id").?.integer;
+        _ = try self.call("Page.navigateToHistoryEntry", try std.fmt.allocPrint(arena, "{{\"entryId\":{d}}}", .{id}));
+        try self.settle();
+    }
+};

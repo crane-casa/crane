@@ -2395,6 +2395,30 @@ inline fn invokeDirect(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) DirectAnswer(R) {
+    return @call(in_line_in_a_release, invokeDirectly, .{ R, identifier, realm, callable, callback_context, hint, op, this_arg, args, behavior, deferred });
+}
+
+/// How `invokeDirect` calls its body: in line in a release, as everything
+/// between a dispatch and V8 is. A Debug build gives each variable of what is in
+/// line a place of its own in the caller's frame, used or not, and an event
+/// handler's caller has this body three times beside the call that a nested
+/// event takes (`callKnownFunction`): 16 levels of `navigate` handlers did not
+/// fit in V8's stack (GitHub #911).
+const in_line_in_a_release: std.builtin.CallModifier = if (builtin.mode == .debug) .never_inline else .always_inline;
+
+fn invokeDirectly(
+    comptime R: type,
+    comptime identifier: []const u8,
+    realm: Context,
+    callable: *ffi.Value,
+    callback_context: ?Context,
+    hint: DirectHint,
+    op: ?[]const u8,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    deferred: *DeferredReport,
+) DirectAnswer(R) {
     if (comptime !directResult(R) or !directArgs(@TypeOf(args))) return null;
     if (comptime @TypeOf(args) == []const JSValue) if (!directValues(args)) return null;
     const this: DirectThis = switch (this_arg) {

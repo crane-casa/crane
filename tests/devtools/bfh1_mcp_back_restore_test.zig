@@ -1,15 +1,11 @@
 //! Lane bfh1 batch 2 (GitHub #534): a page of a tab the host made, kept in
 //! the back/forward cache and shown again by a traversal, as the clients
 //! that drive Crane over CDP wait for it. A restore loads nothing - the kept
-//! document's load ran when it first loaded - so no Page.loadEventFired and
-//! no lifecycle "load" come again; Chrome for Testing 157 sends none either
-//! (wpt-results/lanes/bfh1/evidence/cdp-restore-probe/: four restores, each
-//! frameStartedNavigating, frameStartedLoading, frameStoppedLoading, the
-//! contexts again, pageshow, then frameNavigated type
-//! BackForwardCacheRestore). Crane reports a restore as a commit (lifecycle
-//! init with the restored document's loaderId, executionContextsCleared,
-//! frameNavigated), then the page's pageshow, then frameStoppedLoading;
-//! Chrome's own order is GitHub #567.
+//! document's load ran when it first loaded - so no Page.loadEventFired comes
+//! again. What comes is Chrome's list (str652_restore_events_test.zig;
+//! GitHub #567): frameStartedNavigating, frameStartedLoading,
+//! frameStoppedLoading, the contexts again, pageshow, then frameNavigated
+//! type BackForwardCacheRestore.
 //!
 //! - Puppeteer's goBack/goForward (LifecycleWatcher with waitUntil "load";
 //!   puppeteer aee14430ade2, packages/puppeteer-core/src/cdp/
@@ -168,8 +164,8 @@ test "navigate_page back and forward between pages the back/forward cache keeps:
 
     const session = h.mcp_server.session;
     // Back: a is shown again from the cache. Its answer comes at the
-    // restore's frameStoppedLoading - goBack's wait, then WaitForHelper's
-    // for the navigation it saw start - with neither waiting out its time.
+    // restore's frameNavigated - goBack's wait, then WaitForHelper's for the
+    // navigation it saw start - with neither waiting out its time.
     session.given_up_waits = 0;
     try expectFirstLine(try traverse(&h, "back"), try std.fmt.allocPrint(arena, "Successfully navigated back to {s}.", .{a}));
     try testing.expectEqual(@as(u32, 0), session.given_up_waits);
@@ -287,7 +283,7 @@ fn traverseWithPuppeteersRule(arena: Allocator, rec: *replay.Recorder, frame: *P
     return resolved_with orelse error.NavigationNeverResolved;
 }
 
-test "Puppeteer's goBack and goForward resolve on a restore from the back/forward cache in a tab the host made: at frameStoppedLoading, after the restored document's lifecycle init with a loaderId of its own" {
+test "Puppeteer's goBack and goForward resolve on a restore from the back/forward cache in a tab the host made: at its frameNavigated, which says that the frame was swapped" {
     var gpa: replay.LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -325,9 +321,7 @@ test "Puppeteer's goBack and goForward resolve on a restore from the back/forwar
     }
 
     // Back to a, then forward to b: each shown again from the cache, each
-    // resolved by the restore's frameStoppedLoading - the 'load' it adds
-    // after the lifecycle init that gave the frame the restored document's
-    // own loaderId.
-    try testing.expectEqualStrings("Page.frameStoppedLoading", try traverseWithPuppeteersRule(arena, rec, &frame, -1));
-    try testing.expectEqualStrings("Page.frameStoppedLoading", try traverseWithPuppeteersRule(arena, rec, &frame, 1));
+    // resolved by the restore's frameNavigated.
+    try testing.expectEqualStrings("Page.frameNavigated", try traverseWithPuppeteersRule(arena, rec, &frame, -1));
+    try testing.expectEqualStrings("Page.frameNavigated", try traverseWithPuppeteersRule(arena, rec, &frame, 1));
 }

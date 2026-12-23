@@ -2626,7 +2626,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         // Step 5 of the event handler processing algorithm.
         .return_boolean = true,
     }, did_throw);
-    const callback: engine.CallbackInterface = .{
+    @call(in_line_in_a_release, callOperation, .{ realm, &engine.CallbackInterface{
         .object = .{ .value = object },
         .context = listener.context,
         .realm = found_realm.realm,
@@ -2635,19 +2635,27 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         .script_object = found_realm.script_object,
         .this_rooted = this_rooted,
         .arguments_rooted = arguments_rooted,
-    };
+    }, current_target, event, did_throw });
+}
 
-    // Step 2.11: call a user object's operation with the listener's callback,
-    // "handleEvent", « event », and event's currentTarget attribute value -
-    // a function listener is called with `this` bound to it
-    // (EventTarget-this-of-listener.html). "If this throws an exception
-    // exception: report exception for listener's callback's corresponding
-    // JavaScript object's associated realm's global object."
-    // EventListener's generated invoker: `undefined handleEvent(Event event)`.
+/// How `callListener` calls the function that holds a listener's copy of the
+/// call into script, which is in line in the source down to V8 (GitHub #650):
+/// in line in a release. A Debug build gives every variable of what is in line
+/// a place of its own in the frame, 12 KB for this one, and an event handler's
+/// call, under the same `callListener`, would carry them at each level of
+/// events that a page nests (GitHub #911).
+const in_line_in_a_release: std.builtin.CallModifier = if (builtin.mode == .debug) .never_inline else .always_inline;
+
+/// Inner invoke step 2.11 for a listener that is no event handler: call a user
+/// object's operation with the listener's callback, "handleEvent", « event »,
+/// and event's currentTarget attribute value - a function listener is called
+/// with `this` bound to it (EventTarget-this-of-listener.html). "If this throws
+/// an exception exception: report exception for listener's callback's
+/// corresponding JavaScript object's associated realm's global object."
+/// EventListener's generated invoker: `undefined handleEvent(Event event)`.
+fn callOperation(realm: runtime.Context, callback: *const engine.CallbackInterface, current_target: *runtime.Instance, event: *runtime.Instance, did_throw: ?*bool) void {
     var reporter = DispatchReporter{ .realm = realm, .did_throw = did_throw };
-    const returned = interfaces.EventListener.invoke_handleEvent(realm, &callback, .{ .value = .{ .instance = current_target } }, event, .{
-        .report = .{ .report = DispatchReporter.report, .host = &reporter },
-    }, realm.allocator) catch |err| {
+    const returned = interfaces.EventListener.invoke_handleEvent(realm, callback, .{ .value = .{ .instance = current_target } }, event, reporter.behavior(), realm.allocator) catch |err| {
         log.debug("listener call failed: {}", .{err});
         return;
     };
@@ -2710,6 +2718,11 @@ fn callHandler(active: *const ActiveDispatch, item: *const dom_module.event_disp
 /// listener, everything of steps 2.6 to 2.12 done (`callListener`). `callback`
 /// is BORROWED for the call, which reads it before any script runs and never
 /// after.
+///
+/// The two kinds of handler that are called with something else, or give
+/// something else back, have functions of their own: each holds a copy of the
+/// call into script, and in line here they made the frame of every handler three
+/// times as large (GitHub #911).
 fn processEventHandler(instance: *runtime.Instance, event: *runtime.Instance, callback: *const engine.CallbackFunction, did_throw: ?*bool) void {
     const realm = instance.ctx;
     const event_type_str = interfaces.Event.get_type(event) catch return;
@@ -2718,82 +2731,93 @@ fn processEventHandler(instance: *runtime.Instance, event: *runtime.Instance, ca
     // currentTarget is a global (WindowOrWorkerGlobalScope). Brand checks go
     // through the vtable ancestry, never through a registry keyed on a
     // recyclable address.
-    const special_error_event_handling = std.mem.eql(u8, event_type_str.asSlice(), "error") and
+    if (std.mem.eql(u8, event_type_str.asSlice(), "error") and
         event.stateAs(interfaces.ErrorEvent.State) != null and
         (instance.stateAs(interfaces.Window.State) != null or
-            instance.stateAs(interfaces.WorkerGlobalScope.State) != null);
+            instance.stateAs(interfaces.WorkerGlobalScope.State) != null)) return processErrorHandler(instance, event, callback, did_throw);
+    // Step 4's other callback type.
+    if (std.mem.eql(u8, event_type_str.asSlice(), "beforeunload")) return processBeforeUnloadHandler(instance, event, callback, did_throw);
 
-    // Step 4: invoke callback with the event - or, for special error event
-    // handling, with the event's message, filename, lineno, colno and error
-    // (OnErrorEventHandlerNonNull's five arguments) - with callback this
-    // value set to event's currentTarget.
-    var error_arguments: ErrorEventArguments = undefined;
-    if (special_error_event_handling) error_arguments = ErrorEventArguments.of(event) catch return;
-    defer if (special_error_event_handling) error_arguments.deinit(event.ctx.allocator);
-
+    // Step 4: invoke callback with the event, with callback this value set to
+    // event's currentTarget: EventHandlerNonNull's generated invoker, whose
+    // return type is `any`.
     // "If an exception gets thrown by the callback, it will be rethrown,
     // ending these steps. The exception will propagate to the DOM event
     // dispatch logic, which will then report it" - for the global of the
     // callback's associated realm (DOM inner invoke step 2.11): reported
-    // here, and the completion is then normal undefined, which step 5 ignores.
+    // here (`DispatchReporter`), and the completion is then normal undefined,
+    // which step 5 ignores.
     var reporter = DispatchReporter{ .realm = realm, .did_throw = did_throw };
-    const behavior: engine.ExceptionBehavior = .{
-        .report = .{ .report = DispatchReporter.report, .host = &reporter },
-    };
-    // HTML event handler processing step 4: beforeunload uses DOMString?
-    // even for an ordinary Event. WebIDL invoke converts before cleanup of
-    // either callback scope; a throwing toString is reported by DOM here.
-    const beforeunload = std.mem.eql(u8, event_type_str.asSlice(), "beforeunload");
-    if (beforeunload) {
-        const completion = callbacks.call.OnBeforeUnloadEventHandlerNonNull.invoke(
-            realm,
-            callback,
-            .{ .value = .{ .instance = instance } },
-            .{ .event = event },
-            behavior,
-            event.ctx.allocator,
-        ) catch |err| {
-            log.debug("event handler not invoked: {}", .{err});
-            return;
-        };
-        const held = switch (completion) {
-            .normal => |normal| normal,
-            .throw => |thrown| {
-                if (did_throw) |flag| flag.* = true;
-                thrown.release();
-                return;
-            },
-        };
-        defer held.release(event.ctx.allocator);
-
-        // Step 5: "If event is a BeforeUnloadEvent object and event's type is
-        // beforeunload": return value is already converted to DOMString?.
-        // "If return value is not null, then: set event's canceled flag; if
-        // event's returnValue attribute's value is the empty string, then set
-        // it to return value." (An ordinary Event("beforeunload") never sees
-        // boolean false from a DOMString? callback.)
-        if (event.stateAs(interfaces.BeforeUnloadEvent.State) != null) {
-            const text = held.value orelse return;
-            dom_module.event_construction.forceCanceledFlag(event);
-            const current = interfaces.BeforeUnloadEvent.get_returnValue(event) catch return;
-            if (current.asSlice().len == 0) {
-                interfaces.BeforeUnloadEvent.set_returnValue(event, runtime.DOMString.initInterned(text.asSlice())) catch {};
-            }
-        }
-        return;
-    }
-
-    // The callback's generated invoker: OnErrorEventHandlerNonNull with the
-    // five arguments, EventHandlerNonNull with « event » - both `any`.
-    const this_arg: engine.CallbackThis = .{ .value = .{ .instance = instance } };
     const allocator = event.ctx.allocator;
-    const returned = (if (special_error_event_handling)
-        callbacks.call.OnErrorEventHandlerNonNull.invoke(realm, callback, this_arg, error_arguments.args(), behavior, allocator)
-    else
-        callbacks.call.EventHandlerNonNull.invoke(realm, callback, this_arg, .{ .event = event }, behavior, allocator)) catch |err| {
+    const returned = callbacks.call.EventHandlerNonNull.invoke(realm, callback, .{ .value = .{ .instance = instance } }, .{ .event = event }, reporter.behavior(), allocator) catch |err| {
         log.debug("event handler not invoked: {}", .{err});
         return;
     };
+    // Step 5: an exact false cancels.
+    cancelIfReturned(false, realm, event, returned, did_throw, allocator);
+}
+
+/// `processEventHandler`'s steps 4 and 5 for special error event handling: the
+/// callback is OnErrorEventHandlerNonNull, called with the event's message,
+/// filename, lineno, colno and error, and an exact true cancels.
+noinline fn processErrorHandler(instance: *runtime.Instance, event: *runtime.Instance, callback: *const engine.CallbackFunction, did_throw: ?*bool) void {
+    const realm = instance.ctx;
+    const allocator = event.ctx.allocator;
+    var error_arguments = ErrorEventArguments.of(event) catch return;
+    defer error_arguments.deinit(allocator);
+    var reporter = DispatchReporter{ .realm = realm, .did_throw = did_throw };
+    const returned = callbacks.call.OnErrorEventHandlerNonNull.invoke(realm, callback, .{ .value = .{ .instance = instance } }, error_arguments.args(), reporter.behavior(), allocator) catch |err| {
+        log.debug("event handler not invoked: {}", .{err});
+        return;
+    };
+    cancelIfReturned(true, realm, event, returned, did_throw, allocator);
+}
+
+/// `processEventHandler`'s steps 4 and 5 for a "beforeunload" event: the
+/// callback is OnBeforeUnloadEventHandlerNonNull, whose return type is
+/// DOMString?, even for an ordinary Event. WebIDL invoke converts before cleanup
+/// of either callback scope; a throwing toString is reported by DOM here.
+noinline fn processBeforeUnloadHandler(instance: *runtime.Instance, event: *runtime.Instance, callback: *const engine.CallbackFunction, did_throw: ?*bool) void {
+    const realm = instance.ctx;
+    const allocator = event.ctx.allocator;
+    var reporter = DispatchReporter{ .realm = realm, .did_throw = did_throw };
+    const completion = callbacks.call.OnBeforeUnloadEventHandlerNonNull.invoke(realm, callback, .{ .value = .{ .instance = instance } }, .{ .event = event }, reporter.behavior(), allocator) catch |err| {
+        log.debug("event handler not invoked: {}", .{err});
+        return;
+    };
+    const held = switch (completion) {
+        .normal => |normal| normal,
+        .throw => |thrown| {
+            if (did_throw) |flag| flag.* = true;
+            thrown.release();
+            return;
+        },
+    };
+    defer held.release(allocator);
+
+    // Step 5: "If event is a BeforeUnloadEvent object and event's type is
+    // beforeunload": return value is already converted to DOMString?.
+    // "If return value is not null, then: set event's canceled flag; if
+    // event's returnValue attribute's value is the empty string, then set
+    // it to return value." (An ordinary Event("beforeunload") never sees
+    // boolean false from a DOMString? callback.)
+    if (event.stateAs(interfaces.BeforeUnloadEvent.State) != null) {
+        const text = held.value orelse return;
+        dom_module.event_construction.forceCanceledFlag(event);
+        const current = interfaces.BeforeUnloadEvent.get_returnValue(event) catch return;
+        if (current.asSlice().len == 0) {
+            interfaces.BeforeUnloadEvent.set_returnValue(event, runtime.DOMString.initInterned(text.asSlice())) catch {};
+        }
+    }
+}
+
+/// The event handler processing algorithm step 5 for a return value of type
+/// `any`: "process the return value". Only an exact `canceling` - true for
+/// special error event handling, false for everything else - cancels, through
+/// preventDefault's "set the canceled flag", which respects cancelable and the
+/// passive listener flag, as Blink's and WebKit's handlers do. (The call answers
+/// an exact boolean as one: CallbackFunction.return_boolean.)
+inline fn cancelIfReturned(comptime canceling: bool, realm: runtime.Context, event: *runtime.Instance, returned: anytype, did_throw: ?*bool, allocator: std.mem.Allocator) void {
     const return_value = switch (returned) {
         .normal => |held| held,
         .throw => |thrown| {
@@ -2803,19 +2827,12 @@ fn processEventHandler(instance: *runtime.Instance, event: *runtime.Instance, ca
         },
     };
     defer return_value.release(allocator);
-
-    // Step 5: process the return value.
-    // Otherwise only an exact true (special error handling) or an exact
-    // false (everything else) cancels - through preventDefault's "set the
-    // canceled flag", which respects cancelable and the passive listener
-    // flag, as Blink's and WebKit's handlers do. (The call answers an exact
-    // boolean as one: CallbackFunction.return_boolean.)
     const returned_boolean = switch (return_value.value) {
         .boolean => |boolean| boolean,
         .undefined => return,
         else => if (engine.typeOf(realm, return_value.value) == .boolean) engine.toBoolean(realm, return_value.value) else return,
     };
-    if (returned_boolean == special_error_event_handling) interfaces.Event.call_preventDefault(event) catch {};
+    if (returned_boolean == canceling) interfaces.Event.call_preventDefault(event) catch {};
 }
 
 /// The five arguments `onerror` on a global is invoked with: the ErrorEvent's
@@ -3009,6 +3026,11 @@ const DispatchReporter = struct {
         reportException(self.realm, info);
         // DOM inner invoke 2.13.2: set the legacy output flag, if given.
         if (self.did_throw) |flag| flag.* = true;
+    }
+
+    /// What a call does with an exception: it is told here.
+    inline fn behavior(self: *DispatchReporter) engine.ExceptionBehavior {
+        return .{ .report = .{ .report = report, .host = self } };
     }
 };
 

@@ -30472,6 +30472,39 @@ private:
     const MicrotasksPolicy policy_;
 };
 
+/// A breakpoint by URL that a session has from the start (ffi.zig
+/// InspectorBreakpoint; v8_inspector::V8URLBreakpoint), its text UTF-8.
+struct CraneUrlBreakpoint {
+    const uint8_t* id;
+    size_t id_length;
+    const uint8_t* selector;
+    size_t selector_length;
+    const uint8_t* condition;
+    size_t condition_length;
+    int line;
+    int column;  // -1: none was given.
+    int by;      // V8URLBreakpoint::SelectorType
+};
+
+/// V8's way to its host's session, which V8's session keeps: what V8 makes
+/// itself of a plain Channel, but the connectShared that takes the embedder's
+/// state takes no such one. The CraneInspectorSession is there as long: V8's
+/// goes with it (CraneInspectorSession::End).
+class CraneInspectorChannel final : public v8_inspector::V8Inspector::ManagedChannel {
+public:
+    explicit CraneInspectorChannel(v8_inspector::V8Inspector::Channel* session) : session_(session) {}
+    void sendResponse(int call_id, std::unique_ptr<v8_inspector::StringBuffer> message) override {
+        session_->sendResponse(call_id, std::move(message));
+    }
+    void sendNotification(std::unique_ptr<v8_inspector::StringBuffer> message) override {
+        session_->sendNotification(std::move(message));
+    }
+    void flushProtocolNotifications() override { session_->flushProtocolNotifications(); }
+
+private:
+    v8_inspector::V8Inspector::Channel* const session_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel - CDP's Runtime, Debugger, Profiler and HeapProfiler
@@ -30484,13 +30517,29 @@ public:
 
     /// `state`: V8InspectorSessionImpl's savedState, which its agents restore
     /// themselves from - a new session's (inspector_json.session_state) or one
-    /// that State gave (engine.inspectorConnectWithState, GH #420).
-    CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host, const uint8_t* state, size_t state_length)
+    /// that State gave (engine.inspectorConnectWithState, GH #420). V8 keeps no
+    /// breakpoint by URL in it, and takes them beside it (GitHub #900).
+    CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host, const uint8_t* state, size_t state_length,
+                          const CraneUrlBreakpoint* breakpoints, size_t breakpoint_count)
         : owner_(owner), group_(group), send_(send), host_(host) {
         if (owner->inspector()) {
-            session_ = owner->inspector()->connectShared(group, this, v8_inspector::StringView(state, state_length),
+            v8_inspector::V8EmbedderState kept;
+            // The texts past ASCII, until V8 has copied them.
+            std::vector<std::vector<uint16_t>> wide(3 * breakpoint_count);
+            for (size_t i = 0; i < breakpoint_count; ++i) {
+                const CraneUrlBreakpoint& from = breakpoints[i];
+                v8_inspector::V8URLBreakpoint& to = kept.urlBreakpoints.emplace_back();
+                to.breakpointId = CraneMessageView(from.id, from.id_length, wide[3 * i]);
+                to.selector = CraneMessageView(from.selector, from.selector_length, wide[3 * i + 1]);
+                to.condition = CraneMessageView(from.condition, from.condition_length, wide[3 * i + 2]);
+                to.selectorType = static_cast<v8_inspector::V8URLBreakpoint::SelectorType>(from.by);
+                to.lineNumber = from.line;
+                if (from.column >= 0) to.columnNumber = from.column;
+            }
+            auto* channel = cppgc::MakeGarbageCollected<CraneInspectorChannel>(owner->isolate()->GetCppHeap()->GetAllocationHandle(), this);
+            session_ = owner->inspector()->connectShared(group, channel, v8_inspector::StringView(state, state_length),
                                                          v8_inspector::V8Inspector::kFullyTrusted,
-                                                         v8_inspector::V8Inspector::kNotWaitingForDebugger);
+                                                         v8_inspector::V8Inspector::kNotWaitingForDebugger, std::move(kept));
         }
     }
 
@@ -30897,9 +30946,10 @@ bool v8_Inspector_StackTrace(CraneInspector* inspector, unsigned max_frames, Cra
 /// A host session in `group`, its messages to `send(host, ...)`; null when V8
 /// could not connect one.
 CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int group, CraneInspectorSession::Send send, void* host,
-                                               const uint8_t* state, size_t state_length) {
-    if (!inspector || !send || !state) return nullptr;
-    auto* session = new CraneInspectorSession(inspector, group, send, host, state, state_length);
+                                               const uint8_t* state, size_t state_length,
+                                               const CraneUrlBreakpoint* breakpoints, size_t breakpoint_count) {
+    if (!inspector || !send || !state || (breakpoint_count > 0 && !breakpoints)) return nullptr;
+    auto* session = new CraneInspectorSession(inspector, group, send, host, state, state_length, breakpoints, breakpoint_count);
     if (!session->ok()) {
         delete session;
         return nullptr;

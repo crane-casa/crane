@@ -438,9 +438,9 @@ fn navigationTimeout(ctx: *Context, timeout: u32) error{ToolFailed} {
 }
 
 /// Puppeteer's waitForNavigation (LifecycleWatcher, waitUntil "load"): a
-/// same-document navigation of the main frame, or a new document that has
-/// reached "load" - its load event, or the frame's stopping, which is all a
-/// page the back/forward cache shows again sends (Page.new_document).
+/// same-document navigation of the main frame, a new document that has
+/// reached "load", or a page that the back/forward cache shows again
+/// (Page.new_document).
 fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32) !void {
     const Navigated = struct {
         page: *Page,

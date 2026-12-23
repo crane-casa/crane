@@ -323,15 +323,13 @@ pub const Entry = struct {
     }
 
     /// A copy of the entry in `allocator` as `Saved` keeps it, past its
-    /// document: no document, no activation (both its document's), and no
-    /// not restored reasons (the back/forward cache's, which a saved
-    /// history does not model: 0.2, with the bfcache work, [ruling
-    /// crash420-7]). A state with an attachments sidecar is kept as null:
-    /// its sidecar's file handles end with their Browser's platform state
+    /// document: no document and no activation (both its document's). A
+    /// state with an attachments sidecar is kept as null: its sidecar's file
+    /// handles end with their Browser's platform state
     /// (`SerializedState.Attached`), which a saved history outlives - as
     /// Chrome's PageState keeps wire bytes only, whose blobs never
     /// deserialize again (V8ScriptValueSerializer::AttachBlob, chromium
-    /// a2f044cad5e0). Never pending: `saveTopLevel` saves listed entries.
+    /// a2f044cad5e0). Never pending: `save` saves listed entries.
     fn cloneSaved(self: *const Entry, allocator: Allocator) !Entry {
         var copy: Entry = .{
             .id = self.id,
@@ -360,7 +358,24 @@ pub const Entry = struct {
         if (self.history_policy_container) |*container| copy.history_policy_container = try container.clone(allocator);
         if (self.persisted_user_state) |bytes| copy.persisted_user_state = try allocator.dupe(u8, bytes);
         if (self.navigation_entry) |record| copy.navigation_entry = try record.clone(allocator);
+        if (self.not_restored_reasons) |*reasons| copy.not_restored_reasons = try reasons.clone(allocator);
         return copy;
+    }
+
+    /// `reason` joins the entry's not restored reasons, about the document of
+    /// node `node` of their tree (NotRestoredReasons.recordEviction). An
+    /// entry whose unload built none (out of memory) gets a root with its
+    /// URL.
+    fn addNotRestoredReason(self: *Entry, allocator: Allocator, node: ?u32, reason: NotRestoredReason) !void {
+        if (self.not_restored_reasons == null) {
+            var root: NotRestoredReasons = .{};
+            errdefer root.deinit(allocator);
+            root.url = try allocator.dupe(u8, self.url);
+            root.reasons = &.{};
+            root.children = try allocator.alloc(NotRestoredReasons, 0);
+            self.not_restored_reasons = root;
+        }
+        try self.not_restored_reasons.?.recordEviction(allocator, node, reason);
     }
 
     fn savedState(state: SerializedState, allocator: Allocator) !SerializedState {
@@ -790,8 +805,10 @@ pub const JointHistory = struct {
     change_depth: u32 = 0,
     /// The navigables whose views are held (`holdView`): a traversal is
     /// changing their entries, and their documents keep reading what they
-    /// read before until their target document is made active.
-    held: std.ArrayListUnmanaged(u64) = .empty,
+    /// read before until their target document is made active. (Asked for
+    /// each navigable as the views are written: a list of them cost a page
+    /// the square of its frames for each frame's navigation.)
+    held: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// The "apply the history step" that is running, from its step 8 to its
     /// step 20 (`beginApply`, `endApply`): null when none is.
     apply: ?Apply = null,
@@ -1091,10 +1108,10 @@ pub const JointHistory = struct {
         self.apply = null;
         self.current_step = apply.target;
         var i: usize = 0;
-        while (i < self.held.items.len) {
-            if (apply.current.contains(self.held.items[i])) {
+        while (i < self.held.count()) {
+            if (apply.current.contains(self.held.keys()[i])) {
                 i += 1;
-            } else _ = self.held.swapRemove(i);
+            } else self.held.swapRemoveAt(i);
         }
         apply.deinit(self.allocator);
     }
@@ -2263,22 +2280,10 @@ pub const JointHistory = struct {
     /// EvictFromBackForwardCacheWithFlattenedAndTreeReasons, chromium
     /// 5e51fcf5dd82); Firefox 161 and Safari 27.3 ship none.
     ///
-    /// An entry whose unload built no tree (out of memory) gets a root with
-    /// its URL. Out of memory here, an entry keeps what it had.
+    /// Out of memory, an entry keeps what it had.
     pub fn addNotRestoredReason(self: *JointHistory, document_state: u64, node: ?u32, reason: NotRestoredReason) void {
         for (self.entries.items) |*entry| {
-            if (entry.document_state != document_state) continue;
-            if (entry.not_restored_reasons == null) {
-                var root: NotRestoredReasons = .{};
-                root.url = self.allocator.dupe(u8, entry.url) catch continue;
-                root.reasons = &.{};
-                root.children = self.allocator.alloc(NotRestoredReasons, 0) catch {
-                    root.deinit(self.allocator);
-                    continue;
-                };
-                entry.not_restored_reasons = root;
-            }
-            entry.not_restored_reasons.?.recordEviction(self.allocator, node, reason) catch {};
+            if (entry.document_state == document_state) entry.addNotRestoredReason(self.allocator, node, reason) catch {};
         }
     }
 
@@ -2560,7 +2565,11 @@ pub const JointHistory = struct {
         if (transition) |t| record.transition = t;
         const entry = &self.entries.items[index];
         record.id = entry.id;
-        if (entry.navigation_entry) |*old| old.deinit(self.allocator);
+        // The title that the document has had since it made the entry.
+        if (entry.navigation_entry) |*old| {
+            std.mem.swap([]u8, &old.title, &record.title);
+            old.deinit(self.allocator);
+        }
         entry.navigation_entry = record;
     }
 
@@ -2614,8 +2623,19 @@ pub const JointHistory = struct {
     /// committed; the others keep theirs). While an apply runs that is its
     /// target step (`viewStep`): a new document's parsed title arrives
     /// inside its commit, before step 20 moves the current step there.
+    ///
+    /// The document's entry may be one that waits for its finalize: a
+    /// pushState() and the title it set after are one task. The title is that
+    /// entry's then, which has its record with it when it is listed
+    /// (`introduceStep`), and the entry before keeps its own (Chrome 160,
+    /// wpt-results/lanes/str652/old4-evidence/chrome160-titles.txt).
     pub fn recordTitle(self: *JointHistory, title: []const u8) void {
-        const record = self.stepRecord(self.viewStep()) orelse return;
+        const top = self.top_navigable orelse return;
+        const record = if (self.lastPending(top)) |entry| blk: {
+            if (entry.pending_replaces != 0) break :blk self.stepRecord(self.viewStep()) orelse return;
+            if (entry.navigation_entry == null) entry.navigation_entry = .{};
+            break :blk &entry.navigation_entry.?;
+        } else self.stepRecord(self.viewStep()) orelse return;
         if (std.mem.eql(u8, record.title, title)) return;
         const owned = self.allocator.dupe(u8, title) catch return;
         self.allocator.free(record.title);
@@ -2657,7 +2677,11 @@ pub const JointHistory = struct {
         for (self.entries.items) |*entry| {
             if (entry.pending) continue;
             try entries.ensureUnusedCapacity(allocator, 1);
-            entries.appendAssumeCapacity(try entry.cloneSaved(allocator));
+            var copy = try entry.cloneSaved(allocator);
+            errdefer copy.deinit(allocator);
+            // The back/forward cache kept its page, or it was the one shown.
+            if (entry.navigable == top and entry.document != null) try copy.addNotRestoredReason(allocator, 0, .renderer_crashed);
+            entries.appendAssumeCapacity(copy);
         }
         var nested: std.ArrayListUnmanaged(NestedHistory) = .empty;
         errdefer {
@@ -3055,8 +3079,7 @@ pub const JointHistory = struct {
     /// navigate, pageswap, pagehide and unload handlers. Out of memory, it is
     /// not held.
     pub fn holdView(self: *JointHistory, navigable: u64) void {
-        if (std.mem.indexOfScalar(u64, self.held.items, navigable) != null) return;
-        self.held.append(self.allocator, navigable) catch {};
+        self.held.put(self.allocator, navigable, {}) catch {};
     }
 
     /// "Apply the history step" begins: every navigable's view is held, and
@@ -3071,21 +3094,19 @@ pub const JointHistory = struct {
     /// `navigable`'s target entry's document is active: its view is written
     /// again, from the history as it is now.
     pub fn releaseView(self: *JointHistory, navigable: u64) void {
-        const index = std.mem.indexOfScalar(u64, self.held.items, navigable) orelse return;
-        _ = self.held.swapRemove(index);
-        self.updateViews();
+        if (self.held.swapRemove(navigable)) self.updateViews();
     }
 
     /// Every held view is written again: the traversal that held them ended.
     pub fn releaseAllViews(self: *JointHistory) void {
-        if (self.held.items.len == 0) return;
+        if (self.held.count() == 0) return;
         self.held.clearRetainingCapacity();
         self.updateViews();
     }
 
     /// Whether `navigable`'s view is held.
     pub fn isViewHeld(self: *const JointHistory, navigable: u64) bool {
-        return std.mem.indexOfScalar(u64, self.held.items, navigable) != null;
+        return self.held.contains(navigable);
     }
 
     /// `navigable`'s view, when the views are current and it has one.
@@ -3421,7 +3442,7 @@ pub const JointHistory = struct {
     /// gone, or its document's.
     fn forgetNavigable(self: *JointHistory, navigable: u64) void {
         _ = self.update_only.remove(navigable);
-        if (std.mem.indexOfScalar(u64, self.held.items, navigable)) |index| _ = self.held.swapRemove(index);
+        _ = self.held.swapRemove(navigable);
         if (self.apply) |*apply| _ = apply.current.swapRemove(navigable);
         if (self.views.fetchSwapRemove(navigable)) |kv| {
             var view = kv.value;

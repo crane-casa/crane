@@ -92,7 +92,7 @@ pub fn get_name(instance: *runtime.Instance) anyerror!?runtime.DOMString {
 /// Getter for url: null when the backing struct's URL is null, else it,
 /// serialized (kept serialized).
 pub fn get_url(instance: *runtime.Instance) anyerror!?runtime.USVString {
-    return usvCopy(instance, (try internalOf(instance)).backing.url);
+    return usvCopy(instance, (try internalOf(instance)).backing.told().url);
 }
 
 /// Getter for reasons: "this's reasons array" - null when the backing
@@ -102,7 +102,7 @@ pub fn get_url(instance: *runtime.Instance) anyerror!?runtime.USVString {
 /// read and the same array after.
 pub fn get_reasons(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     const internal = try internalOf(instance);
-    const reasons = internal.backing.reasons orelse return null;
+    const reasons = internal.backing.told().reasons orelse return null;
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (internal.has_reasons_array) {
         if (engine.tracedValue(instance, reasons_slot)) |array| return array.take();
@@ -135,7 +135,7 @@ pub fn get_reasons(instance: *runtime.Instance) anyerror!?runtime.JSValue {
 /// object's realm the first time it is read and the same array after.
 pub fn get_children(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     const internal = try internalOf(instance);
-    const children = internal.backing.children orelse return null;
+    const children = internal.backing.told().children orelse return null;
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (internal.has_children_array) {
         if (engine.tracedValue(instance, children_slot)) |array| return array.take();

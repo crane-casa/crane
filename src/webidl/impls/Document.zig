@@ -3167,7 +3167,7 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
         defer entry_document.ctx.allocator.free(entry_url);
         const end = if (entry_document == instance) entry_url.len else std.mem.indexOfScalar(u8, entry_url, '#') orelse entry_url.len;
         if (internal.default_view) |window| {
-            @import("dom").history_traversal.urlAndHistoryUpdate(window, entry_url[0..end], null, .replace);
+            @import("dom").history_traversal.openedDocumentUrlUpdate(window, entry_url[0..end]);
             // Associated documents read the context's live URL. Drop a
             // prior explicit URL so later pushState updates stay visible.
             if (internal.url.len > 0) internal.allocator.free(internal.url);
@@ -5959,6 +5959,7 @@ fn lifecycleDeclarativeRefresh(document: *runtime.Instance, input: []const u8, m
         .generation = runtime.SlabAllocator.generationOf(document),
         .url = url,
         .delay_ms = std.math.mul(u64, parsed.time, std.time.ms_per_s) catch std.math.maxInt(u64),
+        .of_meta = meta != null,
     };
     internal.declarative_refresh = refresh;
     // A document still loading starts the wait from "completely finish
@@ -6014,12 +6015,12 @@ fn refreshComesDue(data: ?*anyopaque) void {
         // old document's loads when the refresh's reload begins: History
         // reloadWindowForDeclarativeRefresh).
         if (!dom.history_traversal.isInstalled()) _ = interfaces.Window.get_history(window) catch {};
-        dom.history_traversal.reloadForDeclarativeRefresh(window);
+        dom.history_traversal.reloadForDeclarativeRefresh(window, refresh.of_meta);
         return;
     }
     // The document's navigable - a frame's, a popup's or the host page's
     // traversable - navigated as any hyperlink targeting "_self" navigates it.
-    dom.navigables.navigateByTarget(document, .{ .target = "_self", .url = refresh.url, .history_behavior = .replace });
+    dom.navigables.navigateByTarget(document, .{ .target = "_self", .url = refresh.url, .history_behavior = .replace, .reason = if (refresh.of_meta) .meta_refresh else .header_refresh });
 }
 
 /// Whether `document`'s active sandboxing flag set has the sandboxed

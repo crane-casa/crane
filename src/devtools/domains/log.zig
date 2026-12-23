@@ -424,6 +424,17 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
     side.log_storage.committed(side.allocator, milestone.navigable_id, commit.document, commit.kind, commit.restored, browser.config.back_forward_cache_size);
 }
 
+/// The page that the tab shows again has its entries again
+/// (`Storage.committed`), and a session with the domain enabled hears them:
+/// Blink's agent restores (InspectorLogAgent::Restore -> InnerEnable).
+pub fn onNavigation(session: *PageSession, milestone: *const host_bridge.Milestone) void {
+    if (milestone.navigable_id != session.tab or !session.states.Log.enabled) return;
+    switch (milestone.event) {
+        .committed => |committed| if (committed.restored) if (session.side) |side| replay(session, &side.log_storage),
+        else => {},
+    }
+}
+
 /// The tab is gone: its kept entries go with it.
 pub fn tabGone(side: *BrowserSide, tab: u64) void {
     side.log_storage.forgetTab(side.allocator, tab);
