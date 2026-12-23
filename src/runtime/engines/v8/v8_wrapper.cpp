@@ -23745,7 +23745,8 @@ struct CraneCallbackCall {
     /// never an operation): `value` is a promise of the callback's realm,
     /// resolved with an object the call returned or rejected with what it
     /// threw, and null for a result that is no object (promiseOfCompletion);
-    /// status 0 for all three.
+    /// status 0 for all three. 3: nothing there, and `returned` says whether
+    /// the result is exactly true or false (exactBoolean).
     int32_t want_result;
     /// 0 a normal return (`value` as want_result says), 1 thrown
     /// (`value` and `site`, which may be null), 2 ended by the host's abort,
@@ -23776,7 +23777,16 @@ struct CraneCallbackCall {
     int32_t sequence_at;
     int32_t sequence_len;
     Global<Value>* const* sequence;
+    /// Out, for a normal return with want_result 3.
+    int32_t returned;
 };
+
+/// What an event handler's caller looks at of its return value (HTML "the
+/// event handler processing algorithm" step 5): 1 for true, 2 for false, 0 for
+/// any other value.
+static inline int32_t exactBoolean(Local<Value> value) {
+    return value->IsTrue() ? 1 : value->IsFalse() ? 2 : 0;
+}
 
 /// Enter `context` unless `skip` - it is the entered and the current context
 /// already - and leave it at the end of the scope (v8_Callback_Call).
@@ -23957,6 +23967,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
             call->status = 0;
             completion = result.ToLocalChecked();
             if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 3) call->returned = exactBoolean(completion);
         }
     }
     // HTML "clean up after running script", in the callback's realm with the
@@ -24038,6 +24049,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
             call->status = 0;
             completion = result.ToLocalChecked();
             if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 3) call->returned = exactBoolean(completion);
         } else if (try_catch.HasCaught() && try_catch.CanContinue() && call->want_result == 2) {
             call->status = 0;
             completion = try_catch.Exception();
@@ -24101,6 +24113,9 @@ struct CraneKnownCall {
     V8ErrorInfo* site;
     /// Out: 1 when `context` was the entered and the current one already.
     int32_t context_was_entered;
+    /// Out, written for status 0 by v8_Callback_CallKnownHandler alone: what
+    /// the function returned (exactBoolean).
+    int32_t returned;
 };
 
 /// An observer's known call (v8_Callback_CallKnownObserver): `call`, and before
@@ -24147,13 +24162,14 @@ static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
 /// v8_Callback_CallScriptFunction for the call most listeners get: made below
 /// other script, so with no clean up after it and no backup incumbent anyone
 /// could see (protocol_callbacks.callKnownFunction), for a callback that
-/// returns nothing. Its steps are that function's, in its order. The answer is
+/// returns nothing, or an event handler (`handler`, a constant: what it
+/// returned is looked at). Its steps are that function's, in its order. The answer is
 /// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
 /// nothing ran (a handle a collection emptied).
 ///
 /// `observer` is `call`'s, for a call with a sequence argument, and a constant
 /// null for one without, in which nothing is left of it.
-__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer) {
+__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, bool handler) {
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
     HandleScope handle_scope(isolate);
@@ -24181,16 +24197,21 @@ __attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* c
         SuppressHostMicrotasks hold_call_depth(isolate);
         result = function->Call(isolate, context, receiver, argc, argv);
     }
-    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
+        if (handler) call->returned = exactBoolean(result.ToLocalChecked());
+        return 0;
+    }
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
     call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
 
-int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr); }
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr, false); }
 
-int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer); }
+int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown(call, nullptr, true); }
+
+int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer, false); }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable

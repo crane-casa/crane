@@ -417,7 +417,7 @@ pub const Bits = packed struct(u64) {
     /// walk's trace_held_nodes) - not a strong hold. A realm's global and a
     /// lazily made entry keep strong holds (EventTarget's `Kept`).
     traced: bool = false,
-    /// A listener's callback (`kind` listener only).
+    /// A listener's callback, or an event handler's compiled value.
     script: ScriptCallback = .unknown,
 };
 

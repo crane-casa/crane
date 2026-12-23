@@ -4959,6 +4959,8 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
 pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
+/// Whether a value is exactly true, or exactly false.
+pub const ExactBoolean = enum(i32) { other = 0, true = 1, false = 2 };
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
 pub const CallbackCall = extern struct {
     isolate: *Isolate,
@@ -4975,7 +4977,8 @@ pub const CallbackCall = extern struct {
     /// 0: a normal return leaves nothing in `value`; 1: its Global; 2: a
     /// promise of the callback's realm, resolved with an object result or
     /// rejected with what was thrown, and null for a result that is no object
-    /// (status 0 for each).
+    /// (status 0 for each); 3: nothing there, and `returned` says whether it
+    /// is exactly true or false.
     want_result: i32 = 0,
     status: i32 = -1,
     value: ?*Value = null,
@@ -5001,6 +5004,7 @@ pub const CallbackCall = extern struct {
     sequence_at: i32 = -1,
     sequence_len: i32 = 0,
     sequence: ?[*]const *Value = null,
+    returned: ExactBoolean = .other,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
 /// realm entered (unless it is the entered and current one already),
@@ -5027,6 +5031,9 @@ pub const KnownCall = extern struct {
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
+    /// Written for status 0 by `v8_Callback_CallKnownHandler` alone: what the
+    /// function returned.
+    returned: ExactBoolean = .other,
 };
 /// `v8_Callback_CallKnownObserver`'s call: a sequence argument before
 /// `call`'s. `wrap(data, i)` answers the wrapper of its value at `i`, BORROWED
@@ -5043,6 +5050,8 @@ pub const KnownObserverCall = extern struct {
 /// checkpoint, with these arguments and a callback that returns nothing: 0 a
 /// normal return, 1 thrown, 2 ended by the host's abort, -1 nothing ran.
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
+/// The same for an event handler: `returned` says what its caller looks at.
+pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
 pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(

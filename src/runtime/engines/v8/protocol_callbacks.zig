@@ -1468,15 +1468,25 @@ pub fn invokeCallbackFunctionAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.function.value)) |handle| {
-        const hint: DirectHint = .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded };
+        const hint: DirectHint = .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted };
         const direct_args = directTuple(args);
+        // An event handler that script's own dispatch calls, first.
+        if (comptime R == JSValue and onePlatformObject(@TypeOf(args))) if (callback.return_boolean) {
+            const event = @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
+            known: {
+                if (!callback.script_function or !callback.this_rooted or !callback.arguments_rooted) break :known;
+                const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
+                if (callKnownFunction(BooleanResult, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{event}, behavior, deferred)) |answer| return answer;
+            }
+            if (invokeDirect(BooleanResult, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
+        };
         // A callback the caller knows, with nothing to pass and nothing read
         // of what it returns, first.
         if (comptime (R == void or R == JSValue) and mayBeNoArguments(@TypeOf(direct_args))) known: {
             if (!callback.script_function or !callback.this_rooted or (R == JSValue and !callback.return_unread)) break :known;
             if (comptime @TypeOf(direct_args) == []const JSValue) if (direct_args.len != 0) break :known;
             const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
-            const answer = callKnownFunction(realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{}, behavior, deferred) orelse break :known;
+            const answer = callKnownFunction(void, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{}, behavior, deferred) orelse break :known;
             return if (comptime R == void) answer else unreadAnswer(answer);
         }
         // An observer's, which is its `this` and its second argument, after
@@ -1490,7 +1500,7 @@ pub fn invokeCallbackFunctionAs(
             const objects = @field(args, names[0]);
             // Each is wrapped in the realm the call has entered, its own.
             for (objects) |object| if (object.ctx != known.realm) break :known;
-            if (callKnownFunction(realm, handle, known, observer, .{ objects, observer }, behavior, deferred)) |answer| return answer;
+            if (callKnownFunction(void, realm, handle, known, observer, .{ objects, observer }, behavior, deferred)) |answer| return answer;
         }
         if (comptime R != JSValue) {
             if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
@@ -1874,7 +1884,7 @@ pub fn callUserObjectOperationAs(
             if (!callback.script_function or !callback.this_rooted or !callback.arguments_rooted) break :known;
             const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
             const argument = @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
-            if (callKnownFunction(realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
+            if (callKnownFunction(void, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
         }
         if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
@@ -2085,9 +2095,25 @@ fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
 /// (`invokeCallbackFunctionToResult`).
 const PromiseResult = struct {};
 
+/// `invokeDirect`'s `R` for a callback whose return type is `any` and whose
+/// caller looks only whether it returned exactly true or exactly false
+/// (engine.CallbackFunction.return_boolean): an event handler. Any other value
+/// is answered as undefined, and nothing is kept of it.
+const BooleanResult = struct {};
+
 /// What an invocation with result type `R` answers.
 fn DirectOutcome(comptime R: type) type {
-    return if (R == PromiseResult) ?engine.Owned else engine.Returned(R);
+    return if (R == PromiseResult) ?engine.Owned else if (R == BooleanResult) engine.Returned(JSValue) else engine.Returned(R);
+}
+
+/// A normal return, as `BooleanResult`'s caller reads it.
+fn returnedBoolean(returned: ffi.ExactBoolean) engine.Returned(JSValue) {
+    const value: JSValue = switch (returned) {
+        .true => .{ .boolean = true },
+        .false => .{ .boolean = false },
+        .other => JSValue.jsUndefined,
+    };
+    return .{ .normal = .{ .value = value, .js = .{ .value = value } } };
 }
 
 /// `invokeDirect`'s answer: the invocation's, or null - the generic path
@@ -2105,7 +2131,7 @@ fn DirectAnswer(comptime R: type) type {
 /// Whether `invokeDirectIn` has the return type `R`: nothing to convert, or a
 /// promise the call itself makes in the callback's realm.
 fn directResult(comptime R: type) bool {
-    return R == void or R == PromiseResult;
+    return R == void or R == PromiseResult or R == BooleanResult;
 }
 
 /// Whether a typed argument tuple converts with no realm entered: platform
@@ -2466,7 +2492,7 @@ fn invokeDirectIn(
         .data = &recording.clean_up,
         .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
         .clean_up = if (nested) null else &DirectCleanUp.run,
-        .want_result = if (R == PromiseResult) 2 else 0,
+        .want_result = if (R == PromiseResult) 2 else if (R == BooleanResult) 3 else 0,
         .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
         .receiver_is_global = @intFromBool(this.global),
@@ -2501,11 +2527,17 @@ fn invokeDirectIn(
         0 => {
             // The promise, made in the callback's realm by the call, or none.
             if (R == PromiseResult) return @as(DirectOutcome(R), if (call.value) |promise| support.owned(promise) else null);
+            if (R == BooleanResult) return @as(DirectOutcome(R), returnedBoolean(call.returned));
             if (call.value) |value| ffi.v8_Global_Dispose(value);
             return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
         },
         // Never a promise's: what is thrown rejects it, with status 0.
-        1 => return if (R == PromiseResult) error.OperationFailed else try finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        1 => {
+            if (R == PromiseResult) return error.OperationFailed;
+            const thrown: Converted(void) = .{ .thrown = .{ .value = call.value.?, .site = call.site } };
+            const finished = finishTyped(void, thrown, caller_context, callback_realm, behavior, deferred);
+            return if (R == BooleanResult) try unreadAnswer(finished) else try finished;
+        },
         2 => return terminated(),
         else => return error.OperationFailed,
     }
@@ -2598,7 +2630,8 @@ const KnownSequence = struct {
 /// microtask checkpoint, on an object, and with an argument or none, whose
 /// wrappers the caller keeps (`this_rooted`, `arguments_rooted`). A listener
 /// that script's own dispatchEvent() calls is the most frequent one; a custom
-/// element reaction and an observer's delivery are others. Then nothing is
+/// element reaction, an observer's delivery and an event handler are others
+/// (`R`: nothing read of what it returns, or `BooleanResult`). Then nothing is
 /// left of the steps but the questions whose answers script can have changed
 /// since the last call, the read of each wrapper and the call: no clean up
 /// after it (the stack is not empty), no backup incumbent (the function is its
@@ -2614,6 +2647,7 @@ const KnownSequence = struct {
 /// Null - nothing ran, and `invokeDirect` decides - when any of it does not
 /// hold.
 fn callKnownFunction(
+    comptime R: type,
     realm: Context,
     callable: *ffi.Value,
     known: KnownFunction,
@@ -2621,9 +2655,10 @@ fn callKnownFunction(
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
-) DirectAnswer(void) {
+) DirectAnswer(R) {
     const arity = comptime @typeInfo(@TypeOf(args)).@"struct".field_types.len;
     const has_sequence = comptime arity == 2;
+    comptime std.debug.assert(R == void or (R == BooleanResult and !has_sequence));
     const callback_realm = known.realm;
     if (callback_realm.world != engine.main_world) return null;
     const isolate = realm_entry.agentOf(realm) orelse return null;
@@ -2678,7 +2713,7 @@ fn callKnownFunction(
         const answered = ffi.v8_Callback_CallKnownObserver(&observer);
         call = observer.call;
         break :called answered;
-    } else ffi.v8_Callback_CallKnownFunction(&call);
+    } else if (R == BooleanResult) ffi.v8_Callback_CallKnownHandler(&call) else ffi.v8_Callback_CallKnownFunction(&call);
     if (comptime builtin.mode == .debug) if (status >= 0) {
         const counts = &record.read_path_counts;
         counts.callback_known_calls += 1;
@@ -2690,9 +2725,12 @@ fn callKnownFunction(
         if (known.timing_recorded) counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) counts.callback_context_reentries_skipped += 1;
     };
-    if (status == 0) return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
+    if (status == 0) return if (R == BooleanResult) returnedBoolean(call.returned) else .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
     return switch (status) {
-        1 => finishTyped(void, .{ .thrown = .{ .value = call.thrown.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        1 => finished: {
+            const answer = finishTyped(void, .{ .thrown = .{ .value = call.thrown.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred);
+            break :finished if (R == BooleanResult) unreadAnswer(answer) else answer;
+        },
         2 => terminated(),
         else => error.OperationFailed,
     };
