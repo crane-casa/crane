@@ -704,6 +704,9 @@ pub const Table = struct {
     ids: IdSlots(QualifiedName) = .{},
     /// When to drop the tombstones removals leave (infra.tombstones).
     tombstones: infra.tombstones.TombstoneGuard = .{},
+    /// Records made and freed so far, and one more: an answer of `find` is right as long as this stands still (`changesOf`).
+    /// 64 bits, never reset.
+    changes: u64 = 1,
 
     const Map = std.HashMapUnmanaged(*const QualifiedName, void, RecordContext, 80);
 
@@ -757,6 +760,7 @@ pub const Table = struct {
         const id = NameId.ofDynamic(slot, self.ids.generation(slot));
         name.id = @backingInt(id);
         self.records.putAssumeCapacityNoClobber(name, {});
+        self.changes += 1;
         return id;
     }
 
@@ -797,6 +801,7 @@ pub const Table = struct {
         const removed = self.records.remove(name);
         if (debug_checks and !removed) @panic("a released attribute name record was not in its Browser's table");
         self.ids.give(id.slot());
+        self.changes += 1;
         destroy(self.allocator, name);
         self.afterRemove();
     }
@@ -955,9 +960,30 @@ pub fn tableOf(scope: *runtime.BrowserScope) ?*const Table {
     return scope.existingTable(.attribute_names, Table);
 }
 
+/// What a reader that keeps an answer of `find` compares: while it is the same, `find` answers the same. A page's names are
+/// made once and stay, so it seldom moves (lane sel667 round 6, GitHub #689).
+pub inline fn changesOf(scope: *runtime.BrowserScope) u64 {
+    return if (tableOf(scope)) |table| table.changes else 0;
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
+
+test "the count of changes moves with a record made or freed, and with nothing else" {
+    var table: Table = .init(std.testing.allocator);
+    defer table.deinit();
+    const none = table.changes;
+    const id = try table.intern(null, null, "data-one");
+    const one = table.changes;
+    try std.testing.expect(one != none);
+    _ = try table.intern(null, null, "data-one");
+    try std.testing.expectEqual(id, table.find(null, null, "data-one").?);
+    table.release(id);
+    try std.testing.expectEqual(one, table.changes);
+    table.release(id);
+    try std.testing.expect(table.changes != one);
+}
 
 test "the perfect hash finds every static name with ONE compare, and a miss with at most one" {
     var compares: usize = 0;

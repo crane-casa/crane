@@ -779,34 +779,38 @@ pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8
 
 /// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
 /// others: call_getAttribute's.
-pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
+pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?[]const u8 {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
-    const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
     return attributes.valueAt(index).?;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
-pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
+pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!bool {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes) != null;
+    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes()) != null;
 }
 
 /// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that
 /// is there is the generic call's to remove.
-pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!void {
+pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!void {
     if (try direct_hasAttribute(element, qualifiedName)) return error.AskGeneric;
 }
 
 // Matching runs no script and makes no object: it reads the tree, and may keep a parse or an index with the document. A text
 // that is no selector is the generic call's to throw for.
 
-pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
-    return dom.selector_matching.matchesText(element, selectors) catch error.AskGeneric;
+pub fn direct_matches(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!bool {
+    const answer = dom.selector_matching.matchesText(element, selectors);
+    if (answer == .ask) return error.AskGeneric;
+    return answer == .yes;
 }
 
-pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
-    return dom.selector_matching.closestText(element, selectors) catch error.AskGeneric;
+pub fn direct_closest(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    const found = dom.selector_matching.closestText(element, selectors);
+    if (found == .ask) return error.AskGeneric;
+    return found.node();
 }
 
 /// Getter for classList
@@ -1208,7 +1212,7 @@ fn handleAttributeChanges(
 
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document);
+    dom.refcount.attributeChanged(instance, document, id, old_id);
     // Used style resources are reconsidered at the next rendering turn.
     // Names are filtered before values; no style resolution occurs here.
     if (own.background) {
@@ -1248,7 +1252,7 @@ fn handleAttributeChanges(
     // type's own come last of these and can run script (an image fires load
     // or error at once), so nothing read above is used below: the element
     // may be in another document, or in none.
-    attributeChangeSteps(instance, internal, node, key, own, local_name, old_value, new_value, namespace, &audit);
+    attributeChangeSteps(instance, internal, node, key, own, local_name, old_id orelse .empty, old_value, new_value, namespace, &audit);
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
     // one bit of the document when it never had a use tree.
@@ -1308,12 +1312,13 @@ inline fn attributeChangeSteps(
     key: dom.attribute_change_steps.Key,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     namespace: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
 ) void {
-    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_value, value, audit);
+    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_id, old_value, value, audit);
 
     // The steps installed for the attribute, for every element of a
     // namespace: nonce, popover, an SVG href. One that takes the attribute
@@ -1345,6 +1350,7 @@ noinline fn ownAttributeChangeSteps(
     node: *dom.NodeBase,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
@@ -1369,7 +1375,7 @@ noinline fn ownAttributeChangeSteps(
         // under the old one, in under the new one (Blink Element::UpdateId,
         // WebKit Element::updateId). The old ID is the attribute's old value
         // (the list already reads the new one). An unchanged value changes
-        // nothing (and keeps a known order).
+        // nothing: `nameChanged` sees one number twice.
         //
         // From the list write to here - the refcount, resource-loading and
         // style steps, the mutation record, the custom element reaction and
@@ -1379,14 +1385,14 @@ noinline fn ownAttributeChangeSteps(
         // a step added there that asks getElementById must be given the old
         // ID, or it finds nothing where the maps expect the element and
         // degrades them.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_id });
     } else if (own.name) {
         audit.ran(.name, null);
         // domindex1: and its name attribute, which names embed, form,
         // iframe, img and object elements (Blink Element::UpdateName, WebKit
         // Element::updateName) - an img's ID too, while the name is
         // non-empty.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_id });
     } else if (own.slot) {
         audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
@@ -1405,14 +1411,6 @@ noinline fn ownAttributeChangeSteps(
         audit.ran(.style, null);
         styleAttributeChangeSteps(instance, internal, value);
     }
-}
-
-/// Whether an attribute change left its value as it was (both absent, or
-/// equal strings).
-fn sameAttributeValue(old_value: ?[]const u8, value: ?[]const u8) bool {
-    const old = old_value orelse return value == null;
-    const new = value orelse return false;
-    return std.mem.eql(u8, old, new);
 }
 
 /// DOM "change an attribute" - the one at `index` - to `value`.
@@ -2555,6 +2553,19 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
     // The same collection for the same argument while it lives and this
     // element's node document's type is unchanged (collectionFor).
     return dom.live_collections.collectionFor(instance, .{ .qualified_name = qualifiedName.asSlice() });
+}
+
+/// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
+/// while it lives. A new one is call_getElementsByTagName's to make.
+pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
+    return kept;
+}
+
+/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
+    return kept;
 }
 
 /// Operation: closest

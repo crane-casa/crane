@@ -61,6 +61,7 @@ const direct_members = [_][]const u8{
     "if (el.getAttribute('') === null) k++;",
     "if (el.hasAttribute('class')) k++;",
     "if (!el.hasAttribute('none')) k++;",
+    "if (span.textContent === 'one') k++;",
     "if (el.removeAttribute('none') === undefined) k++;",
     "if (span.removeAttribute('') === undefined) k++;",
     "if (el.matches('*')) k++;",

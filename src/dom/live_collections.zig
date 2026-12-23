@@ -12,7 +12,10 @@
 //! lint-impls: hook for HTMLCollection
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
+const tree_ordered_map = @import("tree_ordered_map.zig");
 
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 
@@ -139,8 +142,9 @@ pub const IndexCache = struct {
     /// every indexed read: the root - alive, its collection holds it
     /// (node_holds.MemberHold), and `root_base` is its tree node - still
     /// names the document `begin` read, that document is the same slab slot,
-    /// and its tree version has not moved. One registry read (the document's
-    /// counts) against `begin`'s six; false sends the caller to `begin`.
+    /// and its tree version has not moved. No registry read against `begin`'s
+    /// six: the version is read from the document's own node; false sends the
+    /// caller to `begin`.
     ///
     /// Every mutation and adoption of a node of the document moves the
     /// version, so a true answer says the walk the cache remembers is still
@@ -155,10 +159,28 @@ pub const IndexCache = struct {
     /// deinit tears its tree down), so its version reads null from then
     /// on. Each cached entry is still read through `Link.get`, which sees
     /// a teardown that has finished.
-    pub fn fresh(self: *const IndexCache, root_base: *const NodeBase) bool {
+    pub inline fn fresh(self: *const IndexCache, root_base: *const NodeBase) bool {
+        const is_document = root_base.node_type == NodeBase.DOCUMENT_NODE;
+        const key = if (is_document) root_base.keyAsDocument() else root_base.documentKey();
+        if (self.document_key == 0 or key != self.document_key) return false;
+        // The key is an address: a root that is its own document is the one
+        // `begin` read, and another's may have another document there now.
+        const document = if (is_document) @constCast(root_base) else named: {
+            const link = self.document orelse return false;
+            if (runtime.SlabAllocator.generationOf(link.instance) != link.generation) return false;
+            break :named root_base.documentBase() orelse return self.freshByRegistry();
+        };
+        const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return false;
+        const same = if (self.version) |version| counts.version.tree == version else false;
+        if (builtin.mode == .debug) invariant.assert(same == self.freshByRegistry(), @src());
+        return same;
+    }
+
+    /// `fresh` for a document that has no node of its own, once the keys
+    /// agree.
+    noinline fn freshByRegistry(self: *const IndexCache) bool {
         const version = self.version orelse return false;
         const document = self.document orelse return false;
-        if (self.document_key == 0 or documentKey(root_base) != self.document_key) return false;
         if (runtime.SlabAllocator.generationOf(document.instance) != document.generation) return false;
         return treeVersion(document.instance) == version;
     }
@@ -321,7 +343,7 @@ pub const Implementation = struct {
 };
 
 /// Which named-property collection (dom.tree_ordered_map.NamedKind).
-pub const NamedKind = @import("tree_ordered_map.zig").NamedKind;
+pub const NamedKind = tree_ordered_map.NamedKind;
 
 /// Process-wide, written once at start-up (process_start.zig).
 var implementation: Hook(?Implementation) = .init(null);
@@ -434,9 +456,26 @@ pub const Query = union(enum) {
 /// hold the same object. A native step that reads a list and lets it go
 /// makes its own with `newCollection`.
 pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
-    const tree_ordered_map = @import("tree_ordered_map.zig");
     const document = nodeDocument(root) orelse return newCollection(root, query);
-    const key: tree_ordered_map.ListKey = switch (query) {
+    const key = keyOf(root, query);
+    if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
+    const collection = try newCollection(root, query);
+    tree_ordered_map.rememberList(document, key, collection);
+    return collection;
+}
+
+/// The collection `collectionFor` made before for the node `root` and the class names or the qualified name `text`, as `kind`
+/// says, while it lives: read, and nothing written.
+pub inline fn knownCollection(root: *const NodeBase, kind: tree_ordered_map.ListKind, text: *const @import("call_text.zig").CallText) ?*runtime.Instance {
+    const instance = root.instance();
+    if (root.node_type == NodeBase.DOCUMENT_NODE) return tree_ordered_map.knownList(instance, kind, instance, text);
+    const document = root.documentInstance() orelse return null;
+    if (!root.documentIsLive()) return null;
+    return tree_ordered_map.knownList(document, kind, instance, text);
+}
+
+inline fn keyOf(root: *runtime.Instance, query: Query) tree_ordered_map.ListKey {
+    return switch (query) {
         .class_names => |names| .{ .kind = .class_names, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .name = names },
         .qualified_name => |name| .{ .kind = .qualified_name, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .name = name },
         .namespace_local_name => |q| blk: {
@@ -447,10 +486,6 @@ pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
             break :blk .{ .kind = .namespace_local_name, .root = root, .root_generation = runtime.SlabAllocator.generationOf(root), .has_namespace = namespace != null, .namespace = namespace orelse "", .name = q.local_name };
         },
     };
-    if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
-    const collection = try newCollection(root, query);
-    tree_ordered_map.rememberList(document, key, collection);
-    return collection;
 }
 
 /// A NEW live collection for `query` over `root`, the caller's own: no one
