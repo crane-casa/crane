@@ -81,6 +81,85 @@ pub fn cacheConfig(cache: linux.PERF.COUNT.HW.CACHE, op: linux.PERF.COUNT.HW.CAC
 const format_total_time_enabled: u64 = 1 << 0;
 const format_total_time_running: u64 = 1 << 1;
 
+/// The most kinds of core a counter covers: arm64 systems ship with three.
+/// A machine with more is refused (`error.Unsupported`), never counted in
+/// part.
+pub const max_core_kinds = 4;
+
+/// One kind of core whose counters are a device of their own: the device's
+/// type (perf_event_attr's, and what `forCoreKind` selects it by) and the
+/// CPUs of that kind.
+pub const CoreKind = struct {
+    type: u32,
+    cpus: linux.cpu_set_t,
+
+    fn before(_: void, a: CoreKind, b: CoreKind) bool {
+        return a.type < b.type;
+    }
+};
+
+/// The kinds of core of this machine: a counter device that covers some of
+/// the CPUs has a `cpus` file naming them (`perf` finds them so:
+/// tools/perf/util/pmus.c, pmu.c `is_sysfs_pmu_core`). None where one set of
+/// counters covers every CPU, as on most x86 machines.
+pub const CoreKinds = struct {
+    kinds: [max_core_kinds]CoreKind = undefined,
+    len: usize = 0,
+    /// More kinds than `max_core_kinds`.
+    too_many: bool = false,
+
+    pub fn slice(self: *const CoreKinds) []const CoreKind {
+        return self.kinds[0..self.len];
+    }
+
+    fn addDevice(self: *CoreKinds, name: []const u8) void {
+        var path: [512]u8 = undefined;
+        var text: [4096]u8 = undefined;
+        const cpus = parseCpuList(readDeviceFile(&path, &text, name, "cpus") orelse return) orelse return;
+        if (linux.CPU_COUNT(cpus) == 0) return;
+        const kind = std.fmt.parseInt(u32, readDeviceFile(&path, &text, name, "type") orelse return, 10) catch return;
+        if (self.len == max_core_kinds) {
+            self.too_many = true;
+            return;
+        }
+        self.kinds[self.len] = .{ .type = kind, .cpus = cpus };
+        self.len += 1;
+    }
+};
+
+const devices_dir = "/sys/bus/event_source/devices";
+
+/// The text of a counter device's file, without its line end; null when the
+/// device has no such file.
+fn readDeviceFile(path: []u8, text: []u8, device: []const u8, file: []const u8) ?[]const u8 {
+    const name = std.fmt.bufPrintSentinel(path, devices_dir ++ "/{s}/{s}", .{ device, file }, 0) catch return null;
+    return std.mem.trim(u8, proc.linux.readFile(name, text) orelse return null, " \n");
+}
+
+/// A sysfs CPU list ("0-4,10-14") as a set; null when it is no such list or
+/// names a CPU past the set.
+pub fn parseCpuList(text: []const u8) ?linux.cpu_set_t {
+    var set: linux.cpu_set_t = @splat(0);
+    var ranges = std.mem.tokenizeScalar(u8, text, ',');
+    while (ranges.next()) |range| {
+        const dash = std.mem.indexOfScalar(u8, range, '-');
+        const first = std.fmt.parseInt(usize, range[0 .. dash orelse range.len], 10) catch return null;
+        const last = if (dash) |at| std.fmt.parseInt(usize, range[at + 1 ..], 10) catch return null else first;
+        if (last < first or last >= @bitSizeOf(linux.cpu_set_t)) return null;
+        for (first..last + 1) |cpu| set[cpu / @bitSizeOf(usize)] |= @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
+    }
+    return set;
+}
+
+/// This machine's kinds of core, by device type.
+pub fn coreKinds() CoreKinds {
+    var found: CoreKinds = .{};
+    if (comptime !supported) return found;
+    _ = proc.linux.eachEntry(devices_dir, &found, CoreKinds.addDevice);
+    std.mem.sort(CoreKind, found.kinds[0..found.len], {}, CoreKind.before);
+    return found;
+}
+
 /// The attributes of one counter: a hardware or software event (`Kind`),
 /// user space only but for a context switch, on any CPU, enabled from the
 /// moment it is opened; `inherit` copies it into every
@@ -588,6 +667,86 @@ test "a counted spawn of a program that does not exist fails as std.process.spaw
     }));
     try testing.expect(launch.thread == null);
     try testing.expect(launch.instructions == null);
+}
+
+/// The first CPU of each kind of core this thread may run on, into `out`;
+/// where one set of counters covers every CPU, the first CPU alone.
+fn aCpuOfEachKind(out: *[max_core_kinds]usize) []const usize {
+    var allowed: linux.cpu_set_t = undefined;
+    if (linux.errno(linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &allowed)) != .SUCCESS) return out[0..0];
+    const kinds = coreKinds();
+    var n: usize = 0;
+    if (kinds.len == 0) {
+        out[0] = firstCpu(allowed, @splat(~@as(usize, 0))) orelse return out[0..0];
+        n = 1;
+    } else for (kinds.slice()) |kind| {
+        out[n] = firstCpu(allowed, kind.cpus) orelse continue;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+fn firstCpu(a: linux.cpu_set_t, b: linux.cpu_set_t) ?usize {
+    for (a, b, 0..) |x, y, i| if (x & y != 0) return i * @bitSizeOf(usize) + @ctz(x & y);
+    return null;
+}
+
+/// This thread on `cpu` alone.
+fn runOn(cpu: usize) !void {
+    var set: linux.cpu_set_t = @splat(0);
+    set[cpu / @bitSizeOf(usize)] = @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
+    try linux.sched_setaffinity(0, &set);
+}
+
+test "a spin counts the same on a core of each kind, and one that moves between them counts whole (#833)" {
+    if (!supported) return error.SkipZigTest;
+    const c = try openOrSkip(.instructions, 0, false);
+    defer c.close();
+    var before: linux.cpu_set_t = undefined;
+    if (linux.errno(linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &before)) != .SUCCESS) return error.SkipZigTest;
+    defer linux.sched_setaffinity(0, &before) catch {};
+    var buf: [max_core_kinds]usize = undefined;
+    const cpus = aCpuOfEachKind(&buf);
+    try testing.expect(cpus.len > 0);
+
+    const rounds = 10_000_000;
+    var counts: [max_core_kinds]u64 = undefined;
+    for (cpus, counts[0..cpus.len]) |cpu, *n| {
+        try runOn(cpu);
+        const a = c.read() orelse return error.TestUnexpectedResult;
+        _ = spin(rounds);
+        const b = c.read() orelse return error.TestUnexpectedResult;
+        n.* = b.count - a.count;
+        errdefer std.debug.print("perf_event_linux: CPU {d} counted {d} instructions of {d} rounds\n", .{ cpu, n.*, @as(u64, rounds) });
+        // At least one instruction a round, on either kind.
+        try testing.expect(n.* >= rounds);
+    }
+    var whole: u64 = 0;
+    for (counts[0..cpus.len]) |n| {
+        whole += n;
+        try testing.expect(n * 100 >= counts[0] * 99 and n * 100 <= counts[0] * 101);
+    }
+    // One stretch of work over every kind is the sum of its parts, and its
+    // estimate is the count: a counter that rests while the thread is on
+    // another kind's core was not multiplexed.
+    const a = c.read() orelse return error.TestUnexpectedResult;
+    for (cpus) |cpu| {
+        try runOn(cpu);
+        _ = spin(rounds);
+    }
+    const b = c.read() orelse return error.TestUnexpectedResult;
+    const moved = b.count - a.count;
+    try testing.expect(moved * 100 >= whole * 99 and moved * 100 <= whole * 101);
+    try testing.expect(b.estimate() * 100 <= b.count * 105);
+}
+
+test "a counter device's CPU list, as a set of CPUs" {
+    const two = parseCpuList("0-4,10-14") orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(usize, 0b111110000011111), two[0]);
+    try testing.expectEqual(@as(usize, 1), (parseCpuList("64") orelse return error.TestUnexpectedResult)[64 / @bitSizeOf(usize)]);
+    // An empty list is a device whose CPUs are all off: no CPU at all.
+    try testing.expectEqual(0, linux.CPU_COUNT(parseCpuList("") orelse return error.TestUnexpectedResult));
+    for ([_][]const u8{ "a", "3-1", "0-", "0-4096" }) |text| try testing.expectEqual(@as(?linux.cpu_set_t, null), parseCpuList(text));
 }
 
 /// A thread of this process that waits for `go`, then spins `n` rounds, then
