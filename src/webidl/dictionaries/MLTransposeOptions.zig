@@ -12,4 +12,7 @@ pub const MLTransposeOptions = struct {
     base: MLOperatorOptions,
 
     permutation: ?[]const runtime.JSValue = null,
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{"permutation"};
 };

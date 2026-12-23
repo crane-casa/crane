@@ -46,6 +46,7 @@ const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
+const found_iterator = @import("found_iterator.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
 const list_arrays = @import("list_arrays.zig");
@@ -1216,6 +1217,16 @@ pub fn convertArgAt(
         if (comptime conv.argumentIsDictionary(T)) {
             break :converted try conv.dictionaryArgument(T, mode.interface, allocator, isolate, frame, info, index);
         }
+        // The argument that chose the call's overload by its @@iterator is
+        // iterated by the method that was got then.
+        if (comptime mode.sequence and conv.isSequenceShape(T)) if (found_iterator.take(isolate, info, index)) |method| {
+            defer v8.v8_Value_Dispose(method);
+            const context = frame.currentContext() orelse return conv.ConversionError.TypeError;
+            const sequence = info.get(index);
+            defer v8.v8_Value_Dispose(sequence);
+            const Element = comptime mode.interface orelse if (conv.elementsHaveChecks(T, mode.elementChecks())) conv.ElementOf(mode.elementChecks()) else null;
+            break :converted try conv.sequenceByMethod(T, Element, allocator, isolate, context, sequence, method);
+        };
         const raw = info.get(index);
         const arg = if (null_to_empty) nullToEmptyString(isolate, raw) else raw;
         const context = frame.currentContext() orelse {
@@ -1375,6 +1386,8 @@ fn frameCallback(
 /// code units, an `object`'s type. What the conversion made is freed when one
 /// fails.
 fn finishArgChecks(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, value: *T) !void {
+    // A sequence's elements were asked as each was converted (`convertArgValue`).
+    if (comptime mode.sequence and conv.elementsHaveChecks(T, mode.elementChecks())) return;
     if (comptime mode.restricted) {
         conv.requireFinite(T, value.*) catch |err| {
             freeConvertedArg(T, allocator, value.*);
@@ -1406,6 +1419,7 @@ fn convertArgValue(
     arg: *v8.Value,
 ) conv.ConversionError!T {
     if (comptime mode.interface != null) return conv.fromV8ValueAs(T, mode.interface, allocator, isolate, context, arg);
+    if (comptime mode.sequence and conv.elementsHaveChecks(T, mode.elementChecks())) return conv.fromV8ValueAs(T, conv.ElementOf(mode.elementChecks()), allocator, isolate, context, arg);
     return conv.fromV8ValueInteger(T, mode.integer, allocator, isolate, context, arg);
 }
 
@@ -1963,6 +1977,11 @@ pub const ArgMode = struct {
     /// 3.2.21 in its place in the argument list, never collected as a
     /// variadic (`sequenceArgumentMask`).
     sequence: bool = false,
+
+    /// What each element of a sequence argument is asked.
+    fn elementChecks(comptime mode: ArgMode) conv.ElementChecks {
+        return .{ .restricted = mode.restricted, .byte_string = mode.byte_string, .object = mode.object, .integer = mode.integer };
+    }
 };
 
 fn argModesOf(comptime Interface: type, comptime fn_name: []const u8) ArgModes {
@@ -4746,6 +4765,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn forwardToOverload(
             comptime set: []const webidl.overload_resolution.Overload,
             info: *const v8.FunctionCallbackInfo,
+            found: *found_iterator.Found,
         ) bool {
             const isolate = info.getIsolate();
             var args = OverloadArgs{ .info = info, .isolate = isolate };
@@ -4772,6 +4792,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 return true;
             };
 
+            // A method was found, so the entry chosen has a sequence there.
+            if (args.takeFound()) |method| found.begin(isolate, info, args.index, method);
             if (chosen == 0) return false;
             if (!set[chosen].implemented) {
                 args.release();
@@ -5026,8 +5048,8 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// An overloaded operation is installed as its FIRST
                 /// overload; pick the one the arguments mean.
-                fn forward(info: *const v8.FunctionCallbackInfo) bool {
-                    return forwardToOverload(comptime overloadSetFor(zig_name).?, info);
+                fn forward(info: *const v8.FunctionCallbackInfo, found: *found_iterator.Found) bool {
+                    return forwardToOverload(comptime overloadSetFor(zig_name).?, info, found);
                 }
 
                 /// The operation's own steps: its arguments converted, the
@@ -8670,8 +8692,8 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// The setter of a kept object's attribute - `element.style.left = '4px'` - with the value a String the argument table
-        /// has or takes (string_caches.zig), or a Number, `opacity = 0.5`, whose text runs no script either: converted
-        /// already, with no handle. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs
+        /// has or takes (string_caches.zig), or a Number, `opacity = 0.5`, whose text runs no script either and is mostly not
+        /// made: converted already, with no handle. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs
         /// without what such a value has no use for. It needs no
         /// binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into V8, so nothing can
         /// be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
@@ -8679,6 +8701,14 @@ pub fn V8Interface(comptime Interface: type) type {
         fn keptCssPropertySetter(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
             const isolate = v8.v8_layout.isolateOf(info);
             const index = cssAttributeIndex(info) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
+            if (string_caches.numberArgument(info, 0)) |number| {
+                const algorithm = dom_algorithm.enter(isolate);
+                defer dom_algorithm.leaveToScript(algorithm);
+                if (Interface.setCssPropertyNumber(of, index, number) catch |err| return setterFailed(info, isolate, err)) {
+                    protocol_agents.countReadPath(isolate, "kept_property_writes");
+                    return protocol_agents.countReadPath(isolate, "kept_property_numbers");
+                }
+            }
             const text = string_caches.textArgument(isolate, info, 0) orelse string_caches.primitiveArgument(isolate, info, 0, 0) orelse
                 return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
             const algorithm = dom_algorithm.enter(isolate);
@@ -9527,18 +9557,30 @@ pub const OverloadArgs = struct {
     info: *const v8.FunctionCallbackInfo,
     isolate: *v8.Isolate,
     held: ?*v8.Value = null,
+    /// Which argument `held` is.
+    index: c_int = 0,
+    /// The @@iterator method of `held`, once `hasIteratorMethod` has got it.
+    found: ?*v8.Value = null,
 
     pub fn at(self: *OverloadArgs, i: usize) OverloadArg {
         self.release();
         if (i >= @as(usize, @intCast(self.info.length()))) return .{ .value = null, .isolate = self.isolate };
         const value = self.info.get(@intCast(i));
         self.held = value;
-        return .{ .value = value, .isolate = self.isolate };
+        self.index = @intCast(i);
+        return .{ .value = value, .isolate = self.isolate, .found = &self.found };
+    }
+
+    /// The method found, the caller's from here.
+    fn takeFound(self: *OverloadArgs) ?*v8.Value {
+        defer self.found = null;
+        return self.found;
     }
 
     pub fn release(self: *OverloadArgs) void {
         if (self.held) |value| v8.v8_Value_Dispose(value);
         self.held = null;
+        if (self.takeFound()) |method| v8.v8_Value_Dispose(method);
     }
 };
 
@@ -9548,6 +9590,9 @@ pub const OverloadArgs = struct {
 pub const OverloadArg = struct {
     value: ?*v8.Value,
     isolate: *v8.Isolate,
+    /// Where the @@iterator method goes that `hasIteratorMethod` gets, for
+    /// the conversion that iterates by it (found_iterator.zig).
+    found: ?*?*v8.Value = null,
 
     const Error = error{ TypeError, JavaScriptException };
 
@@ -9605,7 +9650,14 @@ pub const OverloadArg = struct {
         return false;
     }
     pub fn hasIteratorMethod(self: OverloadArg) Error!bool {
-        return self.hasMethod(v8.v8_Symbol_GetIterator);
+        const method = (try self.getMethod(v8.v8_Symbol_GetIterator)) orelse return false;
+        const found = self.found orelse {
+            v8.v8_Value_Dispose(method);
+            return true;
+        };
+        if (found.*) |before| v8.v8_Value_Dispose(before);
+        found.* = method;
+        return true;
     }
     pub fn hasAsyncIteratorMethod(self: OverloadArg) Error!bool {
         if (try self.hasMethod(v8.v8_Symbol_GetAsyncIterator)) return true;
@@ -9628,17 +9680,22 @@ pub const OverloadArg = struct {
     /// property's getter, which can throw; a present but non-callable value is
     /// a TypeError (GetMethod step 3).
     fn hasMethod(self: OverloadArg, getSymbol: *const fn (*v8.Isolate) callconv(.c) ?*v8.Symbol) Error!bool {
-        const v = self.value orelse return false;
-        if (!v8.v8_Value_IsObject(v)) return false;
+        v8.v8_Value_Dispose((try self.getMethod(getSymbol)) orelse return false);
+        return true;
+    }
+
+    /// The method, OWNED, or null when it is undefined.
+    fn getMethod(self: OverloadArg, getSymbol: *const fn (*v8.Isolate) callconv(.c) ?*v8.Symbol) Error!?*v8.Value {
+        const v = self.value orelse return null;
+        if (!v8.v8_Value_IsObject(v)) return null;
         const context = v8.v8_Isolate_GetCurrentContext(self.isolate) orelse return error.JavaScriptException;
         defer v8.v8_Context_Dispose(context);
-        const symbol = getSymbol(self.isolate) orelse return false;
+        const symbol = getSymbol(self.isolate) orelse return null;
         defer v8.v8_Symbol_Dispose(symbol);
         const method = v8.v8_Object_Get(@ptrCast(v), context, @ptrCast(symbol)) orelse return error.JavaScriptException;
+        if (v8.v8_Value_IsFunction(method)) return method;
         defer v8.v8_Value_Dispose(method);
-        if (v8.v8_Value_IsNullOrUndefined(method)) return false;
-        if (!v8.v8_Value_IsFunction(method)) return error.TypeError;
-        return true;
+        return if (v8.v8_Value_IsNullOrUndefined(method)) null else error.TypeError;
     }
 };
 

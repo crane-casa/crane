@@ -846,6 +846,7 @@ pub fn call_query(instance: *runtime.Instance) anyerror!runtime.JSValue {
     var promise = try engine.createPromise(realm);
     var promise_owned = true;
     defer if (promise_owned) engine.releasePromiseCapability(&promise);
+    engine.promiseAnswerComes(&promise);
     const result = try engine.retainValue(realm, promise.promiseValue().?);
     errdefer result.release();
     const query = try internal.allocator.create(Query);
@@ -863,11 +864,13 @@ pub fn call_query(instance: *runtime.Instance) anyerror!runtime.JSValue {
         .generation = runtime.SlabAllocator.generationOf(instance),
         .id = query.id,
     };
-    // Dropped unrun - the loop ended, or the Window it names is gone - the
-    // query stays listed, and goes with this object. A Window's names it, as
-    // the event's task does (`Task.run`), captured here on its own thread.
+    // Dropped unrun - the loop ended - the query stays listed, and goes with
+    // this object. A Window's names it, as the event's task does (`Task.run`),
+    // captured here on its own thread; it is an answer, the snapshot being
+    // taken, and a removed frame's window gets it too (runtime.global_tasks
+    // .queueAnswer; GitHub #156).
     const global = runtime.global_tasks.crossThreadGlobal(instance);
-    _ = sink.post(.{ .run = QueryTask.run, .drop = QueryTask.drop, .data = task, .source = .web_locks, .global = global.global, .global_generation = global.generation });
+    _ = sink.post(.{ .run = QueryTask.run, .drop = QueryTask.drop, .data = task, .source = .web_locks, .global = global.global, .global_generation = global.generation, .settles = true });
     // "6. Return promise."
     return result.take();
 }
@@ -907,14 +910,12 @@ const QueryTask = struct {
         self.allocator.destroy(self);
     }
 
-    /// Run only while the Window's Document is fully active, as `Task.run`.
+    /// Not while the back/forward cache keeps the Window's Document, as `Task.run`.
     fn run(data: ?*anyopaque) void {
         const self: *QueryTask = @ptrCast(@alignCast(data orelse return));
         const manager = self.live() orelse return self.allocator.destroy(self);
         defer self.allocator.destroy(self);
-        engine.runTaskInRealm(manager.ctx, steps, self) catch |err| {
-            log.debug("query answer not run: {s}", .{@errorName(err)});
-        };
+        if (!runtime.global_tasks.answerInRealm(manager.ctx, steps, self)) log.debug("query answer not run: its realm has ended", .{});
     }
 
     fn steps(data: ?*anyopaque) void {

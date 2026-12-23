@@ -171,7 +171,10 @@ const Tree = struct {
     }
 };
 
-test "the collection that takes a detached root's wrapper queues the root and frees nothing" {
+/// How many nodes below a root go at once with its last wrapper; the root is queued with the others (GitHub #758).
+const at_once = dom.plain_teardown.Slice.most_of_a_tree;
+
+test "what does not go at once with a detached root's last wrapper is queued with the root" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.open(&queue);
@@ -183,15 +186,17 @@ test "the collection that takes a detached root's wrapper queues the root and fr
 
     try testing.expectEqual(@as(usize, 1), queue.len());
     // Since refcount step 7 the counts queue it (the wrapper's deref left
-    // its tree with no hold), weighed by its nodes - all 4,001 of them: the
-    // queue's memory bound (high_water) counts nodes, so a tree weighed at
-    // less than its nodes lets the bound admit that many more trees (lane
-    // perf1: a 64-node cap let 1,562 innerHTML-replaced lists of 900 nodes
-    // wait - 1.39M nodes, 4 GB).
-    try testing.expectEqual(@as(usize, 4001), queue.pendingNodes());
+    // its tree with no hold), weighed by its nodes - all of the 4,001 that
+    // did not go there and then, the last ones first: the queue's memory
+    // bound (high_water) counts nodes, so a tree weighed at less than its
+    // nodes lets the bound admit that many more trees (lane perf1: a 64-node
+    // cap let 1,562 innerHTML-replaced lists of 900 nodes wait - 1.39M
+    // nodes, 4 GB).
+    try testing.expectEqual(@as(usize, 4001 - at_once), queue.pendingNodes());
     try testing.expect(tree.root.alive());
     try testing.expect(tree.first_text.alive());
-    try testing.expectEqual(@as(usize, 2000), tree.childCount());
+    try testing.expect(!tree.last_span.alive());
+    try testing.expectEqual(@as(usize, 2000 - at_once / 2), tree.childCount());
 }
 
 test "a queued tree is freed over several slices, leaves first, its root last" {
@@ -211,13 +216,13 @@ test "a queued tree is freed over several slices, leaves first, its root last" {
         if (!queue.isEmpty()) try testing.expect(tree.root.alive());
         try testing.expect(slices < 100);
     }
-    // 4,001 nodes, 512 a slice.
-    try testing.expectEqual(@as(usize, 8), slices);
+    // 4,001 nodes less those that went at once, 512 a slice.
+    try testing.expectEqual(@as(usize, 6), slices);
     try testing.expect(!tree.root.alive());
     try testing.expect(!tree.first_span.alive());
     try testing.expect(!tree.first_text.alive());
     try testing.expect(!tree.last_span.alive());
-    try testing.expectEqual(@as(usize, 4001), queue.freed_total);
+    try testing.expectEqual(@as(usize, 4001 - at_once), queue.freed_total);
 }
 
 test "a queued root wrapped again before its slice is not torn down" {
@@ -226,10 +231,11 @@ test "a queued root wrapped again before its slice is not torn down" {
     var page = try Page.open(&queue);
     defer page.close();
 
-    const tree = try Tree.make(page, 100);
+    const tree = try Tree.make(page, 2000);
     try Tree.drop(page);
     page.collect();
     try testing.expectEqual(@as(usize, 1), queue.len());
+    const left = tree.childCount();
 
     // Something the host holds hands the root to script again: a new wrapper.
     const held = try protocol.createSequenceOfPlatformObjects(page.realm, &.{tree.root.instance});
@@ -237,7 +243,7 @@ test "a queued root wrapped again before its slice is not torn down" {
     try testing.expect(queue.isEmpty());
     try testing.expect(tree.root.alive());
     try testing.expect(tree.first_text.alive());
-    try testing.expectEqual(@as(usize, 100), tree.childCount());
+    try testing.expectEqual(left, tree.childCount());
 
     // Its new wrapper is collected in turn: queued again, and freed.
     held.release();
@@ -254,9 +260,10 @@ test "a root wrapped again in the middle of its teardown keeps a whole, smaller 
     var page = try Page.open(&queue);
     defer page.close();
 
-    const tree = try Tree.make(page, 1000);
+    const tree = try Tree.make(page, 1000 + at_once / 2);
     try Tree.drop(page);
     page.collect();
+    try testing.expectEqual(@as(usize, 1000), tree.childCount());
 
     // One slice: 512 nodes - the last 256 spans and their texts - gone.
     _ = queue.runSlice(DeferredTeardown.slice_budget);

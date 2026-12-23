@@ -398,6 +398,11 @@ pub fn Reads(comptime moved: ?Moved) type {
             return answer;
         }
 
+        /// Whether the heap object `value` is a String (`Internals::GetInstanceType` below `kFirstNonstringType`).
+        pub inline fn isString(value: Tagged) bool {
+            return instanceType(value) < constant("first_nonstring_type");
+        }
+
         /// The characters of argument `index` when it is a flat String of one-byte characters - Latin-1, in the String itself:
         /// what `String::ValueView` answers of one that is flat already. IN V8's HEAP, and the length whatever the object says:
         /// a caller checks it against its room and copies at once, before anything that can collect. Null for every other value,

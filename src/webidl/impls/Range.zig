@@ -25,6 +25,7 @@ const range_boundaries = @import("dom").range_boundaries;
 const boundary_points = @import("dom").boundary_points;
 const dom = @import("dom");
 const NodeBase = dom.NodeBase;
+const OwnFragment = dom.mutation.OwnFragment;
 const NodeMemberHold = dom.node_holds.NodeMemberHold;
 const Link = @import("dom").same_object.Link;
 const document_internals = @import("dom").document_internals;
@@ -879,13 +880,13 @@ fn depthOf(node: *runtime.Instance) usize {
 
 /// A new DocumentFragment "whose node document is range's start node's node
 /// document" - a document is its own node document.
-fn fragmentFor(start_node: *runtime.Instance) !*runtime.Instance {
+fn fragmentFor(start_node: *runtime.Instance) !OwnFragment {
     const node_type = try interfaces.Node.get_nodeType(start_node);
     const document = if (node_type == interfaces.Node.get_DOCUMENT_NODE())
         start_node
     else
         (try interfaces.Node.get_ownerDocument(start_node)) orelse return error.InvalidStateError;
-    return interfaces.Document.call_createDocumentFragment(document);
+    return .of(try interfaces.Document.call_createDocumentFragment(document));
 }
 
 /// "Replace data of node with offset, count, and the empty string."
@@ -897,6 +898,7 @@ fn deleteData(node: *runtime.Instance, offset: u32, count: u32) !void {
 /// substringing data of node with offset and count".
 fn cloneWithSubstring(node: *runtime.Instance, offset: u32, count: u32) !*runtime.Instance {
     const clone = try interfaces.Node.call_cloneNode(node, webidl.Opt(bool).passed(false));
+    errdefer dom.node_creation.releaseIfUnwrapped(clone, runtime.SlabAllocator.generationOf(clone));
     var substring = try interfaces.CharacterData.call_substringData(node, offset, count);
     defer substring.deinit(node.ctx.allocator);
     try interfaces.CharacterData.set_data(clone, substring);
@@ -1140,7 +1142,7 @@ const Nesting = enum { range, first_child, last_child };
 const ContentsLevel = struct {
     bounds: Bounds,
     /// Step 1's fragment: what the level hands back.
-    fragment: *runtime.Instance,
+    fragment: OwnFragment,
     split: Split,
     /// The clone of the partially contained child whose subrange the level
     /// below is processing: that level's fragment is appended to it (steps
@@ -1169,12 +1171,14 @@ const ContentsLevel = struct {
 /// rebuilding the clone ancestors from an explicit parent stack
 /// (CloneParentsBetween); both visit the levels bottom-up, while these are
 /// the spec's own steps.
-fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator, bounds: Bounds, range: ?*InternalState) anyerror!*runtime.Instance {
+fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator, bounds: Bounds, range: ?*InternalState) anyerror!OwnFragment {
     var levels: std.ArrayListUnmanaged(ContentsLevel) = .empty;
     defer {
         for (levels.items) |*level| level.split.deinit(allocator);
         levels.deinit(allocator);
     }
+    // An exception leaves each level's fragment to nobody, with what is in it.
+    errdefer for (levels.items) |*level| level.fragment.drop();
     if (try enterContentsLevel(action, allocator, &levels, bounds, .range, range)) |fragment| return fragment;
 
     while (true) {
@@ -1197,14 +1201,14 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
                     // then throws IndexSizeError, as the steps would.
                     const count = getNodeLength(start_node) -| start_offset;
                     const clone = try cloneWithSubstring(start_node, start_offset, count);
-                    _ = try interfaces.Node.call_appendChild(level.fragment, clone);
+                    _ = try interfaces.Node.call_appendChild(level.fragment.node, clone);
                     if (action == .extract) try deleteData(start_node, start_offset, count);
                     continue;
                 }
                 // Steps 17.1-17.2 / 14.1-14.2: "Let clone be a clone of
                 // firstPartiallyContainedChild. Append clone to fragment."
                 const clone = try interfaces.Node.call_cloneNode(first, webidl.Opt(bool).passed(false));
-                _ = try interfaces.Node.call_appendChild(level.fragment, clone);
+                _ = try interfaces.Node.call_appendChild(level.fragment.node, clone);
                 level.clone = clone;
                 // Steps 17.3-17.4 / 14.3: the subrange from
                 // (originalStartNode, originalStartOffset) to
@@ -1218,7 +1222,7 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
             },
             .contained => {
                 level.step = .done;
-                const fragment = level.fragment;
+                const fragment = level.fragment.node;
                 // Extract step 18: "For each contained child of
                 // containedChildren: append contained child to fragment."
                 // Clone step 15: "let clone be a clone of contained child
@@ -1278,11 +1282,10 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
 /// node of its document that no one would ever release: since a realm's end
 /// frees by counts (step 7b) it kept the whole document alive to the
 /// Browser's end (tests/html/editing4_paragraph_test.zig). A wrapped one is
-/// its wrapper's (dom.node_creation.releaseIfUnwrapped).
-fn appendSubfragment(clone: *runtime.Instance, subfragment: *runtime.Instance) !void {
-    const generation = runtime.SlabAllocator.generationOf(subfragment);
-    _ = try interfaces.Node.call_appendChild(clone, subfragment);
-    @import("dom").node_creation.releaseIfUnwrapped(subfragment, generation);
+/// its wrapper's (dom.mutation.OwnFragment).
+fn appendSubfragment(clone: *runtime.Instance, subfragment: OwnFragment) !void {
+    defer subfragment.drop();
+    _ = try interfaces.Node.call_appendChild(clone, subfragment.node);
 }
 
 /// Steps 1-15 of "extract" (1-11 of "clone the contents") for one level.
@@ -1296,10 +1299,11 @@ fn enterContentsLevel(
     bounds: Bounds,
     comptime nesting: Nesting,
     range: ?*InternalState,
-) anyerror!?*runtime.Instance {
+) anyerror!?OwnFragment {
     // Step 1: "Let fragment be the result of creating a document fragment
     // given range's start node's node document."
     const fragment = try fragmentFor(bounds.start_node);
+    errdefer fragment.drop();
 
     // Step 2: "If range is collapsed, then return fragment."
     if (bounds.collapsed()) return fragment;
@@ -1313,7 +1317,7 @@ fn enterContentsLevel(
         const count = bounds.end_offset - bounds.start_offset;
         // Steps 4.1-4.3: a clone holding the substring, appended to fragment.
         const clone = try cloneWithSubstring(bounds.start_node, bounds.start_offset, count);
-        _ = try interfaces.Node.call_appendChild(fragment, clone);
+        _ = try interfaces.Node.call_appendChild(fragment.node, clone);
         // Extract step 4.4: "Replace data of originalStartNode with
         // originalStartOffset, originalEndOffset - originalStartOffset, and
         // the empty string." Its live-range steps collapse range.
@@ -1356,7 +1360,7 @@ fn enterContentsLevel(
 }
 
 /// Extract `instance`: DOM 5.5 "extract" a live range.
-fn extractThis(instance: *runtime.Instance, internal: *InternalState) anyerror!*runtime.Instance {
+fn extractThis(instance: *runtime.Instance, internal: *InternalState) anyerror!OwnFragment {
     const before = selectedBoundaries(internal);
     defer notifySelection(instance, internal, before);
     defer keepContainers(instance, internal);
@@ -1368,7 +1372,7 @@ fn extractThis(instance: *runtime.Instance, internal: *InternalState) anyerror!*
 /// extracting this."
 pub fn call_extractContents(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return extractThis(instance, internal);
+    return (try extractThis(instance, internal)).node;
 }
 
 /// DOM 5.5: "The cloneContents() method steps are to return the result of
@@ -1376,7 +1380,7 @@ pub fn call_extractContents(instance: *runtime.Instance) anyerror!*runtime.Insta
 pub fn call_cloneContents(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const bounds = Bounds.of(internal) orelse return error.InvalidStateError;
-    return processContents(.clone, instance.ctx.allocator, bounds, null);
+    return (try processContents(.clone, instance.ctx.allocator, bounds, null)).node;
 }
 
 /// DOM 5.5 "insert" a node into a live range; insertNode(node)'s steps.
@@ -1492,8 +1496,9 @@ pub fn call_surroundContents(instance: *runtime.Instance, newParent: *runtime.In
         return error.InvalidNodeTypeError;
     }
 
-    // Step 3: "Let fragment be the result of extracting this."
+    // Step 3: "Let fragment be the result of extracting this." It is these steps' own: whether they end or throw, it goes.
     const fragment = try extractThis(instance, internal);
+    defer fragment.drop();
 
     // Step 4: "If newParent has children, then replace all with null within
     // newParent." One tree mutation record for all of them.
@@ -1506,7 +1511,7 @@ pub fn call_surroundContents(instance: *runtime.Instance, newParent: *runtime.In
     try call_insertNode(instance, newParent);
 
     // Step 6: "Append fragment to newParent."
-    _ = try interfaces.Node.call_appendChild(newParent, fragment);
+    _ = try interfaces.Node.call_appendChild(newParent, fragment.node);
 
     // Step 7: "Select newParent within this."
     try call_selectNode(instance, newParent);

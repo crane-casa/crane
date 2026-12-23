@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
@@ -41,6 +42,7 @@ const element_data = @import("element_data.zig");
 const attribute_names = @import("attribute_names.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
+const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
 const style_hooks = @import("style/hooks.zig");
 const element_style = @import("style/element_style.zig");
@@ -508,6 +510,15 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     send(document, node, reason, null);
 }
 
+/// `changed` for a caller that has the node's document, which is laid out: its
+/// counts say so.
+pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.InvalidationReason) void {
+    const send = style_hooks.layoutChanged() orelse return;
+    const document = document_base.registeredInstance() orelse return;
+    if (builtin.mode == .debug) if (bridge.getNodeBase(node)) |base| if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
+    send(document, node, reason, null);
+}
+
 /// A value the children of `element` inherit or read moved, and `element` has
 /// the pseudo-element boxes `generated` can say (`.inherited`): told where a
 /// layout keeps such a child's style - an element's, a pseudo-element's box's.
@@ -840,21 +851,24 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
 /// plaintext-only state, or a child HTML element of a Document whose design
 /// mode enabled is true" - here, as the engines ask it, the root of an
 /// editable region: an element that matches :read-write (HTML's
-/// isContentEditable, or a text control's own rule) whose flat-tree parent
-/// does not.
+/// isContentEditable, or a text control's own rule) whose parent element does
+/// not. The parent is the node tree's, wherever a slot shows the element: a
+/// child of an editable shadow host is editable by it (HTML 6.8.1), and no
+/// root. Blink (IsRootEditableElement) and WebKit (isRootEditableElement) ask
+/// parentNode(), Gecko (nsBlockFrame's ShouldHaveLineIfEmpty) the editing
+/// host; Chrome 160 and Firefox 162 give such a child no line.
 ///
 /// Without the ancestor walk where the answer is no ([ruling relay1-b]): an
 /// element with no contenteditable attribute is an editing host only as a
 /// child of a Document in design mode; otherwise it is editable only through
 /// its parent element (HTML 6.8.1: the attribute missing is the inherit
-/// state), so where that parent is also its flat-tree parent the two
-/// :read-write answers are one and it is no root. A text control on either
-/// side (input and textarea have a :read-write rule of their own), a parent
-/// that is a Document or a shadow root, and a slotted element (its flat-tree
-/// parent is its slot) take the full test. Debug builds take it anyway where
-/// the shortcut answered, and panic if the two differ. Every element whose
-/// style a layout reads is asked, so the shortcut reads its node and its
-/// parent's, no hook and no string but the two local names (GitHub #847).
+/// state), so the two :read-write answers are one and it is no root. A text
+/// control on either side (input and textarea have a :read-write rule of their
+/// own) and a parent that is a Document or a shadow root take the full test.
+/// Debug builds take it anyway where the shortcut answered, and panic if the
+/// two differ. Every element whose style a layout reads is asked, so the
+/// shortcut reads its node and its parent's, no hook and no string but the two
+/// local names (GitHub #847).
 fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, data: element_data.View) bool {
     if (cannotBeEditingRoot(node, data)) {
         if (builtin.mode == .debug and editingRoot(element)) std.debug.panic("layout_source: an element with no contenteditable attribute is the root of an editable region", .{});
@@ -870,7 +884,6 @@ fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
     if (isTextControl(data)) return false;
     // Null for a parent that is no element.
     const parent = element_data.ofNode(node.parent_node orelse return false) orelse return false;
-    if (slots.stateOf(node)) |state| if (state.assignedSlot() != null) return false;
     return !isTextControl(parent);
 }
 
@@ -881,12 +894,13 @@ fn isTextControl(data: element_data.View) bool {
     return std.mem.eql(u8, local, "input") or std.mem.eql(u8, local, "textarea");
 }
 
-/// The full test: `element` matches :read-write and its flat-tree parent
-/// does not.
+/// The full test: `element` matches :read-write and its parent element - its
+/// host, for a child of a shadow root - does not.
 fn editingRoot(element: *runtime.Instance) bool {
     if (!html_pseudo_classes.matches(element, .read_write)) return false;
-    const parent = a11y.parent(element) orelse return true;
-    return !html_pseudo_classes.matches(parent, .read_write);
+    const above = (bridge.getNodeBase(element) orelse return true).parent_node orelse return true;
+    const parent = (if (retarget.isShadowRoot(above)) retarget.hostOf(above) else above) orelse return true;
+    return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
 }
 
 /// An image's decoded size (HTML "check the usability of the image
@@ -922,9 +936,9 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 }
 
 /// The document's layout input revision (geo-design 3; GitHub #547), in two
-/// parts. `tree`: its DOM tree version, which every mutation moves - and
-/// while the document is laid out each mutation is reported as it happens
-/// (`changed`). `document`: what may change any box and is reported by no
+/// parts. `tree`: its DOM tree version, which every mutation of what is in it
+/// moves (refcount.layoutAsks) - and while the document is laid out each
+/// one is reported as it happens (`changed`). `document`: what may change any box and is reported by no
 /// node - its style engine's generation and sheets version (a style sheet,
 /// a media query, a font), its slot version (an assignment the style
 /// invalidation could not narrow), its style tree version (a mutation the
@@ -937,14 +951,16 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
     const document = resolved.node;
-    out.tree = refcount.treeVersion(document) orelse 0;
+    const version = refcount.treeVersion(document) orelse 0;
+    out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
     const engine = style_hooks.engineOf(document);
     if (engine) |e| {
-        mix = combine(mix, e.styleTreeVersionFrom(out.tree));
+        e.layoutAsks();
+        mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
         // No style engine: no change is narrowed.
-        mix = combine(mix, out.tree);
+        mix = combine(mix, version);
     }
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);

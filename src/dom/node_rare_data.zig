@@ -344,8 +344,8 @@ comptime {
     // directly, aligned.
     std.debug.assert(@typeInfo(Field).@"enum".field_names.len <= @bitSizeOf(Present));
     std.debug.assert(@sizeOf(Block) == 8 and @alignOf(Block) >= @alignOf(Slot));
-    // Neither address has a bit where the holder's word has its marks.
-    std.debug.assert(@alignOf(Block) > Holder.marks and @alignOf(custom_elements.Definition) > Holder.marks);
+    // A definition's address has no bit where the holder's word has its mark.
+    std.debug.assert(@alignOf(custom_elements.Definition) > Holder.is_definition);
 }
 
 /// The block's capacity for `n` present fields: the slots that fill it to a
@@ -371,18 +371,22 @@ pub fn blockBytesFor(n: u32) usize {
 /// writers pass its address, and a write that makes or moves the block updates
 /// it.
 pub const Holder = extern struct {
-    /// The block's address and `has_block`; without that bit the lone hold's
-    /// address, null for none, or the lone definition's and `is_definition`. A
-    /// pointer, null in a new element, and no number: a document makes most of
-    /// its elements as copies of one, and only of a type whose fields say so of
-    /// themselves (prepared_elements.nullsOf).
+    /// The block's address; or with `lone` that of what the one field has, a
+    /// hold's, and with `is_definition` beside it a definition's; null for
+    /// nothing. A pointer, null in a new element, and no number: a document makes
+    /// most of its elements as copies of one, and only of a type whose fields say
+    /// so of themselves (prepared_elements.nullsOf).
     word: ?*align(1) anyopaque = null,
 
-    /// Clear in a hold's address and in a definition's: each is aligned to a
-    /// word at the least.
-    const has_block: usize = 1;
-    const is_definition: usize = 2;
-    const marks: usize = has_block | is_definition;
+    /// The word's sign: set beside an address that is no block's, and clear in a block's,
+    /// as it is in every address of a process. So one question tells a block from the
+    /// others and from nothing, is the word more than 0, where the child count of a parent,
+    /// the `children` of an element and its listeners are each read through it.
+    const lone: usize = 1 << (@bitSizeOf(usize) - 1);
+    /// Beside `lone`, where the address is a definition's. Clear in a hold's: each is
+    /// aligned to a word at the least.
+    const is_definition: usize = 1;
+    const marks: usize = lone | is_definition;
 
     /// Whether the element has nothing rare: no block, and no hold.
     pub inline fn isEmpty(self: Holder) bool {
@@ -395,30 +399,32 @@ pub const Holder = extern struct {
 
     /// The block, or null.
     pub inline fn block(self: Holder) ?*Block {
-        if (self.address() & has_block == 0) return null;
-        return @ptrFromInt(self.address() - has_block);
+        if (@as(isize, @bitCast(self.address())) <= 0) return null;
+        // Read as what `setBlock` wrote: a cast would ask its alignment each time.
+        const Word = extern union { word: ?*align(1) anyopaque, block: ?*Block };
+        return (Word{ .word = self.word }).block;
     }
 
     /// `style_object`'s hold of an element that has nothing else, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
-        return if (self.address() & marks == 0) self.word else null;
+        return if (self.address() & marks == lone) @ptrFromInt(self.address() - lone) else null;
     }
 
     /// The definition of a custom element that has nothing else, or null.
     pub inline fn loneDefinition(self: Holder) ?*custom_elements.Definition {
-        return if (self.address() & marks == is_definition) @ptrFromInt(self.address() - is_definition) else null;
+        return if (self.address() & marks == marks) @ptrFromInt(self.address() - marks) else null;
     }
 
     /// The word of a holder whose element has `definition` and nothing else.
     pub inline fn ofDefinition(definition: *custom_elements.Definition) Holder {
-        return .{ .word = @ptrFromInt(@intFromPtr(definition) | is_definition) };
+        return .{ .word = @ptrFromInt(@intFromPtr(definition) | marks) };
     }
 
     /// The bit of the field whose value the word itself is, and what its slot
     /// in a block would have.
-    const Lone = struct { present: Present = 0, value: Slot = 0 };
+    const Alone = struct { present: Present = 0, value: Slot = 0 };
 
-    inline fn lone(self: Holder) Lone {
+    inline fn alone(self: Holder) Alone {
         if (self.loneDefinition()) |definition| return .{ .present = bit(.custom_element_definition), .value = @intFromPtr(definition) };
         return if (self.loneHold()) |hold| .{ .present = bit(.style_object), .value = @intFromPtr(hold) } else .{};
     }
@@ -426,11 +432,12 @@ pub const Holder = extern struct {
     /// Whether the word can be `field`'s value alone: it has no block, and no
     /// other field's.
     inline fn hasRoomFor(self: Holder, comptime field: Field) bool {
-        return self.block() == null and self.lone().present & ~bit(field) == 0;
+        return self.block() == null and self.alone().present & ~bit(field) == 0;
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
-        self.word = @ptrFromInt(@intFromPtr(b) | has_block);
+        invariant.assert(@intFromPtr(b) & lone == 0, @src());
+        self.word = b;
     }
 
     /// The block's bytes as its allocator was asked for them; 0 for none.
@@ -569,7 +576,7 @@ pub fn getBytes(holder: Holder, comptime field: Field) ?[]const u8 {
 // ============================================================================
 
 /// Whether an element that has nothing but `field` has it in its holder's own
-/// word (`Holder.lone`).
+/// word (`Holder.alone`).
 fn canBeAlone(comptime field: Field) bool {
     return field == .style_object or field == .custom_element_definition;
 }
@@ -579,12 +586,12 @@ fn canBeAlone(comptime field: Field) bool {
 /// the capacity, a new block takes every slot, the holder is updated and the
 /// old block freed. The holder is read here, after the caller built every
 /// value. Nothing allocates when every field already has its bit. What the
-/// holder's word was alone (`Holder.lone`) goes into the block with them.
+/// holder's word was alone (`Holder.alone`) goes into the block with them.
 fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: [fields.len]Slot) error{OutOfMemory}!void {
     comptime var adding: Present = 0;
     inline for (fields) |field| adding |= comptime bit(field);
     const old = holder.block();
-    const alone: Holder.Lone = if (old == null) holder.lone() else .{};
+    const alone: Holder.Alone = if (old == null) holder.alone() else .{};
     const old_present: Present = if (old) |b| b.head.present else alone.present;
     const present = old_present | adding;
     if (old) |b| if (present == old_present or capacityFor(@popCount(present)) == capacityFor(@popCount(old_present))) {
@@ -631,7 +638,7 @@ fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: 
 fn putLone(holder: *Holder, comptime field: Field, value: Slot) void {
     const word: usize = @intCast(value);
     invariant.assert(word & Holder.marks == 0 and holder.hasRoomFor(field), @src());
-    holder.word = if (word == 0) null else @ptrFromInt(if (comptime field == .custom_element_definition) word | Holder.is_definition else word);
+    holder.word = if (word == 0) null else @ptrFromInt(word | if (comptime field == .custom_element_definition) Holder.marks else Holder.lone);
 }
 
 fn freeBlock(ctx: Context, b: *Block) void {
@@ -1057,7 +1064,7 @@ pub fn destroy(ctx: Context, holder: *Holder) void {
 /// it sets. A block is never spent: it was made for some other field. Nor is a
 /// definition, which counts its elements.
 pub inline fn isSpent(holder: Holder) bool {
-    if (holder.address() & Holder.marks != 0) return false;
+    if (holder.block() != null or holder.loneDefinition() != null) return false;
     return (engine.TracedHold{ .handle = holder.loneHold() }).isEmpty();
 }
 

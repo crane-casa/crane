@@ -397,6 +397,10 @@ pub const IsolateTemplates = struct {
     /// `engine.constructElement` runs (protocol_callbacks.zig), on that call's
     /// own stack; null with none.
     element_construction: ?*@import("protocol_callbacks.zig").ElementConstruction = null,
+    /// The @@iterator methods that the calls on the agent's stack got while
+    /// they chose their overloads (found_iterator.zig), the innermost first,
+    /// each on its call's own stack; null with none.
+    found_iterator: ?*@import("found_iterator.zig").Found = null,
     /// The short Strings the agent passes to DOM members and is given back
     /// (string_caches.zig): made at the first.
     strings: ?*@import("string_caches.zig").StringCaches = null,

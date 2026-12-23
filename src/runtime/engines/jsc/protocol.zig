@@ -802,6 +802,7 @@ pub fn createDOMException(_: Context, _: []const u8, _: []const u8) Error!Owned 
 pub fn createPromise(_: Context) Error!engine.PromiseCapability {
     return error.NotSupported;
 }
+pub fn promiseAnswerComes(_: *engine.PromiseCapability) void {}
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }

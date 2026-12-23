@@ -19,4 +19,7 @@ pub const MLReduceOptions = struct {
     pub const member_defaults = .{
         .{ "keepDimensions", .{ .boolean = false } },
     };
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{"axes"};
 };

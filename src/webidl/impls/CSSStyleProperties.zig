@@ -133,3 +133,11 @@ pub fn kept_setCssPropertyAttribute(element: *runtime.Instance, index: usize, va
     if (index >= css_attributes.attributes.len) return error.TypeError;
     return inline_style.setSupportedProperty(element, css_attributes.attributes[index].is, value.asSlice());
 }
+
+/// `kept_setCssPropertyAttribute` of a Number, whose text runs no script and
+/// mostly need not be made: `opacity = 0.5` (GitHub #918). False, and nothing is
+/// done, for one that it must be made of.
+pub fn kept_setCssPropertyNumber(element: *runtime.Instance, index: usize, number: f64) anyerror!bool {
+    if (index >= css_attributes.attributes.len) return error.TypeError;
+    return inline_style.setSupportedNumber(element, css_attributes.attributes[index].is, number);
+}

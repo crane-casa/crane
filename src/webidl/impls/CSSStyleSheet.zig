@@ -61,10 +61,10 @@ pub fn call_constructor(ctx: runtime.Context, options: webidl.Opt(dictionaries.C
     defer document.ctx.allocator.free(location);
     // 3.
     var base: []const u8 = location;
-    var parsed_base: ?[]u8 = null;
+    var parsed_base: ?[]const u8 = null;
     defer if (parsed_base) |b| allocator.free(b);
     if (init.baseURL) |given| {
-        parsed_base = dom.style.objects.parseUrl(document, given.asSlice(), location) orelse return error.NotAllowedError;
+        parsed_base = try dom.encoding_parse.parseAndSerializeAgainst(allocator, document, given.asSlice(), location) orelse return error.NotAllowedError;
         base = parsed_base.?;
     }
     // 12.

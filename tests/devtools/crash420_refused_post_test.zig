@@ -17,7 +17,7 @@ const Browser = browser_mod.Browser;
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
 
 const mb = 1024 * 1024;
-const runaway_page = "data:text/html,<script>function step() { return Promise.resolve().then(step) } step()</script>";
+const runaway_page = "data:text/html,<script>function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step()</script>";
 
 /// A Browser whose page ran out of its heap: it crashed and ended.
 fn crashedHost(allocator: std.mem.Allocator) !*BrowserHost {

@@ -19,6 +19,7 @@
 //! can be seen in progress.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -58,7 +59,8 @@ const prelude =
     \\  return t;
     \\};
     \\globalThis.record = (t, phase) => log.push(`${phase}: cues ${t.track.cues.length}, readyState ${t.readyState}, events ${t.events.join('+') || 'none'}`);
-    \\globalThis.until = async predicate => { for (let i = 0; i < 2000 && !predicate(); i++) await new Promise(r => setTimeout(r, 0)); };
+    \\// Not a number of turns: the server is a thread of its own, which a busy machine lets wait (GitHub #929).
+    \\globalThis.until = async predicate => { while (!predicate()) await new Promise(r => setTimeout(r, 0)); };
     \\
 ;
 
@@ -93,20 +95,22 @@ const Run = struct {
         return page.evaluateScriptToString(source, testing.allocator);
     }
 
-    /// Run `script`, turn the event loop until it sets `done` (the bound is
-    /// a net, never a wait), and compare the log with `expected`.
+    /// Run `script`, turn the event loop until it sets `done`, and compare
+    /// the log with `expected`.
     fn expectLog(self: Run, script: []const u8, expected: []const u8) !void {
         const page = self.browser.current_context orelse return error.NoPage;
         try page.runScript(script);
-        var turns: usize = 0;
-        while (true) : (turns += 1) {
+        const waiting: give_up.Deadline = .start(give_up.host_call_limit_ms);
+        while (true) {
             const done = try self.evaluate("String(done)");
             defer testing.allocator.free(done);
             if (std.mem.eql(u8, done, "true")) break;
-            if (turns == 1200) {
-                std.debug.print("media2 track: never done\n", .{});
-                return error.TestUnexpectedResult;
-            }
+            waiting.check("the script to be done") catch |err| {
+                const so_far = try self.evaluate("log.join('\\n')");
+                defer testing.allocator.free(so_far);
+                std.debug.print("media2 track log so far:\n{s}\n", .{so_far});
+                return err;
+            };
             _ = try self.browser.runEventLoopBlocking(100);
         }
         const got = try self.evaluate("log.join('\\n')");
@@ -287,4 +291,26 @@ fn backToSameUrl() !void {
 
 test "media2: a track's src changed away and back in one task empties its cues and loads the URL again" {
     try onFreshThread(backToSameUrl);
+}
+
+/// What is waited for comes after more turns of the page's timers and of the
+/// loop than any wait here once allowed: a server on a busy machine answers
+/// after as many as there is time for (GitHub #929).
+fn waitsForWhatItAsks() !void {
+    const run = try Run.open();
+    defer run.close();
+    try run.expectLog(
+        \\(async () => {
+        \\  let looks = 0;
+        \\  await until(() => ++looks > 5000);
+        \\  log.push(looks > 5000 ? 'there' : `gave up after ${looks} looks`);
+        \\  done = true;
+        \\})().catch(e => { log.push(String(e)); done = true; });
+    ,
+        \\there
+    );
+}
+
+test "media2: a wait of these tests ends when what it waits for is there, not after a number of turns (GitHub #929)" {
+    try onFreshThread(waitsForWhatItAsks);
 }

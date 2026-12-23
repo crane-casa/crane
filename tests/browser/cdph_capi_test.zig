@@ -338,7 +338,7 @@ test "a C embedder hears its Browser crash when a page's script reaches its memo
     var tab: u64 = 0;
     try testing.expectEqual(capi.Status.ok, capi.crane_tab_create(heard.handle, null, false, &tab));
     // The issue's page: its clean up's checkpoint runs away.
-    const source = "function step() { return Promise.resolve().then(step) } step(); 1";
+    const source = "function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1";
     var result: capi.EvaluateResult = .{};
     if (capi.crane_tab_evaluate(heard.handle, tab, source.ptr, source.len, 0, &result) == .ok) capi.crane_evaluate_result_free(&result);
     var tries: u32 = 0;

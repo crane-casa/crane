@@ -1140,6 +1140,13 @@ pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     return .{ .state = state };
 }
 
+/// engine.promiseAnswerComes on V8: what the realm's detach asks of each of
+/// its capabilities (protocol_agents.weakenHandlesOf).
+pub fn promiseAnswerComes(capability: *engine.PromiseCapability) void {
+    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
+    handle.answer_comes = true;
+}
+
 pub fn resolvePromise(capability: *engine.PromiseCapability, value: JSValue) Error!void {
     // A detached realm's promise the collector took: nothing to settle, and
     // its context must not be entered (v8_engine.v8CreatePromise).
@@ -1980,6 +1987,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
         .{ .name = "kept_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_writes) },
+        .{ .name = "kept_property_numbers", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_numbers) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },

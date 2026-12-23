@@ -4,10 +4,11 @@
 //! editing of a focused text control, sequential focus navigation. Blink's
 //! EventHandler, MouseEventManager and KeyboardEventManager are the shape.
 //!
-//! Crane has no layout. An input source is therefore over an ELEMENT, not at
-//! coordinates: the embedder (the WPT runner's WebDriver remote end, today)
-//! moves a pointer onto an element, and a key goes to the currently focused
-//! area. Events carry clientX/clientY 0.
+//! An input source is over an ELEMENT: the embedder (WebDriver's remote end,
+//! CDP's Input domain, MCP's tools) says which one it moves a pointer onto -
+//! what it was asked for, or what the renderer's hit test puts at a point
+//! (pointer_point.elementAt) - and where the pointer is (`Pointer.place`),
+//! which its events say. A key goes to the currently focused area.
 //!
 //! Stateless: the state of an input device (the element under a pointer, its
 //! buttons, a keyboard's armed Space activation) is a `Pointer` or a
@@ -47,6 +48,7 @@ const fullscreen = @import("fullscreen.zig");
 const access_keys = @import("access_keys.zig");
 const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
+const pointer_point = @import("pointer_point.zig");
 
 const Instance = runtime.Instance;
 const log = std.log.scoped(.user_input);
@@ -231,8 +233,10 @@ fn viewOf(target: *Instance) ?*Instance {
     return windowOf(document);
 }
 
-/// A MouseEvent's init for `target`.
-fn mouseInit(target: *Instance, flags: Flags, modifiers: Modifiers, button: i16, buttons: u16, detail: i32, related: ?*Instance) dictionaries.MouseEventInit {
+/// A MouseEvent's init for `target`, where `pointer` is: null for an event
+/// of no pointer, whose coordinates are 0.
+fn mouseInit(target: *Instance, flags: Flags, modifiers: Modifiers, button: i16, pointer: ?*const Pointer, detail: i32, related: ?*Instance) dictionaries.MouseEventInit {
+    const at: Coordinates = if (pointer) |p| .of(p, target) else .{};
     return .{
         .base = .{
             .base = .{
@@ -246,17 +250,38 @@ fn mouseInit(target: *Instance, flags: Flags, modifiers: Modifiers, button: i16,
             .metaKey = modifiers.meta,
         },
         .button = button,
-        .buttons = buttons,
+        .buttons = if (pointer) |p| p.buttons else 0,
         .relatedTarget = related,
-        .clientX = 0,
-        .clientY = 0,
+        .screenX = at.screen[0],
+        .screenY = at.screen[1],
+        .clientX = at.client[0],
+        .clientY = at.client[1],
+        .movementX = at.movement[0],
+        .movementY = at.movement[1],
     };
 }
 
-/// Fire a MouseEvent named `event_type` at `target`; whether it was not
-/// cancelled.
-pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifiers: Modifiers, button: i16, buttons: u16, detail: i32, related: ?*Instance) bool {
-    const init = mouseInit(target, flagsOf(event_type), modifiers, button, buttons, detail, related);
+/// What an event at a target says of where its pointer is.
+pub const Coordinates = struct {
+    client: [2]i32 = .{ 0, 0 },
+    screen: [2]i32 = .{ 0, 0 },
+    movement: [2]f64 = .{ 0, 0 },
+
+    pub fn of(pointer: *const Pointer, target: *Instance) Coordinates {
+        const point = pointer.point orelse return .{};
+        const document = nodeDocument(target) orelse return .{};
+        return .{
+            .client = point.minus(pointer_point.viewportOrigin(document)).pixel(),
+            .screen = point.plus(pointer_point.screenOrigin(document)).pixel(),
+            .movement = pointer.movement,
+        };
+    }
+};
+
+/// Fire a MouseEvent of `pointer` named `event_type` at `target`; whether it
+/// was not cancelled.
+pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifiers: Modifiers, button: i16, pointer: *const Pointer, detail: i32, related: ?*Instance) bool {
+    const init = mouseInit(target, flagsOf(event_type), modifiers, button, pointer, detail, related);
     const event = interfaces.MouseEvent.call_constructor(target.ctx, runtime.DOMString.initInterned(event_type), webidl.Opt(dictionaries.MouseEventInit).passed(init)) catch |err| {
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
@@ -279,7 +304,7 @@ fn firePointerEvent(target: *Instance, comptime event_type: []const u8, pointer:
 fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, pointer: *const Pointer, modifiers: Modifiers, button: i16, detail: i32, related: ?*Instance) bool {
     const tilt = pointer.tilt();
     const init: dictionaries.PointerEventInit = .{
-        .base = mouseInit(target, flagsOf(event_type), modifiers, button, pointer.buttons, detail, related),
+        .base = mouseInit(target, flagsOf(event_type), modifiers, button, pointer, detail, related),
         .pointerId = pointer.pointer_id,
         .width = pointer.width,
         .height = pointer.height,
@@ -320,7 +345,7 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
 /// click has pointerId -1 and an empty pointerType (Pointer Events).
 pub fn fireSyntheticClick(target: *Instance, modifiers: Modifiers) void {
     const init: dictionaries.PointerEventInit = .{
-        .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, 0, 0, null),
+        .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, null, 0, null),
         .pointerId = -1,
         .pointerType = runtime.DOMString.initInterned(""),
     };
@@ -416,14 +441,25 @@ pub const PointerType = enum {
 };
 
 /// Where a pointer is, as the embedder reports it: an offset in CSS pixels
-/// from the centre of an element (a WebDriver element origin), or from the
-/// viewport's origin (`origin` the document element). Crane has no layout,
-/// so two positions compare only over the same origin (the drag threshold,
-/// html/drag_and_drop.zig).
+/// from the in-view centre of an element (a WebDriver element origin), or from
+/// the origin of its document's viewport (`from_viewport`). Two positions
+/// compare over the same origin alone where there is no renderer to say where
+/// the origins are (the drag threshold, html/drag_and_drop.zig).
 pub const Position = struct {
     origin: Weak,
     x: f64,
     y: f64,
+    from_viewport: bool = false,
+
+    /// The position in the page's viewport, or null when the origin has no box.
+    fn point(self: Position) ?pointer_point.Point {
+        const origin = self.origin.get() orelse return null;
+        const start = if (self.from_viewport)
+            pointer_point.viewportOrigin(nodeDocument(origin) orelse return null)
+        else
+            pointer_point.centreOf(origin) orelse return null;
+        return start.plus(.{ .x = self.x, .y = self.y });
+    }
 };
 
 /// A pointer's state, owned by the embedder: what is under it and which
@@ -500,11 +536,42 @@ pub const Pointer = struct {
     /// button went down (`Position`).
     position: ?Position = null,
     press_position: ?Position = null,
+    /// `position` in the page's viewport, which its events say
+    /// (`Coordinates`): null until the embedder has placed the pointer, and
+    /// with no renderer.
+    point: ?pointer_point.Point = null,
+    /// Where it was before: what its next move goes on from.
+    previous_point: ?pointer_point.Point = null,
+    /// How far the move whose events are fired now was: 0 for every other
+    /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
+    /// except mousemove and pointermove").
+    movement: [2]f64 = .{ 0, 0 },
     /// HTML 6.11.5: the node a primary press that was not canceled went down
     /// on - what a move past the drag threshold may begin to drag - and the
     /// drag-and-drop operation in progress, OWNED (html/drag_and_drop.zig).
     drag_press: ?Weak = null,
     drag: ?*drag_and_drop.DragOperation = null,
+
+    /// The pointer is at `position`: the events after this say so. The
+    /// embedder says it before each of the pointer's moves, presses, releases
+    /// and wheels, with or without a move of its own (Blink takes the last
+    /// position from every event of the pointer).
+    pub fn place(self: *Pointer, position: Position) void {
+        self.position = position;
+        const at = position.point();
+        self.previous_point = self.point orelse at;
+        self.point = at;
+    }
+
+    /// Pointer Lock 2, movementX: "eNow.screenX - ePrevious.screenX". Across
+    /// a frame's edge too, where Chrome starts again at 0: the sum of the
+    /// movements is then where the pointer went, as the specification says.
+    fn takeMovement(self: *Pointer) void {
+        const now = self.point orelse return;
+        const before = (self.previous_point orelse now).pixel();
+        self.previous_point = now;
+        for (&self.movement, now.pixel(), before) |*out, to, from| out.* = @floatFromInt(@as(i64, to) - from);
+    }
 
     /// The orientation the events report: the reported pair, and the other
     /// pair converted from it (Pointer Events 3.1.5); with neither, the
@@ -599,11 +666,12 @@ pub const Pointer = struct {
 // Hit testing without layout
 // ============================================================================
 
-/// The element at the in-view centre point of `element` offset by
-/// (`x`, `y`) CSS pixels - which, with no layout, is `element` itself,
-/// except over an image with an image map: there the point is inside the
-/// image's box, and the first area of the map whose shape contains it is
-/// what the pointer is over (HTML 4.8.14 "image maps" processing model).
+/// The element that a pointer put on `element` is over, at its in-view
+/// centre point offset by (`x`, `y`) CSS pixels: `element` itself, whatever
+/// lies over it, except for a frame, whose page has something at that point,
+/// and for an image with an image map: there the point is inside the image's
+/// box, and the first area of the map whose shape contains it is what the
+/// pointer is over (HTML 4.8.14 "image maps" processing model).
 ///
 /// Stated deviation, for the box's size without layout: the image's
 /// declared size (getBoundingClientRect, which reads the inline style), else
@@ -611,7 +679,8 @@ pub const Pointer = struct {
 pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     // A navigable container's in-view centre is in its content navigable's
     // viewport, so the hit test goes on in that navigable's active document
-    // - where, with no layout, the element at any point is its root element
+    // - where the renderer says what is at the point (GitHub #525), and with
+    // no layout the element at any point is its root element
     // (the user's ruling of 2026-10-27 for the no-layout hit test; WebDriver
     // actions' viewport origin, src/webdriver/input.zig moveTarget). Browsers
     // deliver a click on an iframe inside the frame, which gets the user
@@ -620,6 +689,10 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     // cross-origin frame enters fullscreen; Firefox 160 does not).
     if (form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object")) {
         if (focus.contentDocumentOf(element)) |document| {
+            if (pointer_point.centreOf(element)) |centre| {
+                const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+                if (pointer_point.elementAt(document, at)) |inner| return inner;
+            }
             if (interfaces.Document.get_documentElement(document) catch null) |root| return root;
         }
         return element;
@@ -794,10 +867,22 @@ fn ancestors(node: *Instance, out: []*Instance) usize {
 pub fn pointerMove(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
     const task = beginInputTask(hit);
     defer dom.script_timing.endInputTask(task);
-    pointerMoveSteps(pointer, hit, modifiers);
+    pointerMoveSteps(pointer, hit, modifiers, .moved);
 }
 
-fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
+/// `pointer` is about to be pressed or released over `hit`, and nobody has
+/// moved it there: the boundary events are fired, for the element under it is
+/// another one, but no pointermove and no mousemove (Chrome, for a press that
+/// CDP's Input.dispatchMouseEvent sends to a new point; Blink's
+/// MouseEventManager::SetElementUnderMouse and PointerEventManager::
+/// SendBoundaryEvents run for every event, the move events for a move).
+pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
+    const task = beginInputTask(hit);
+    defer dom.script_timing.endInputTask(task);
+    pointerMoveSteps(pointer, hit, modifiers, .found);
+}
+
+fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
     // A pointer cannot be moved onto an element of a document that is not
     // fully active: nothing of it is shown, so no hit test finds it
     // (`Pointer.currentTarget` says what the engines do). WebDriver refuses
@@ -807,7 +892,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
     if (nodeDocument(hit)) |document| if (!isFullyActive(document)) return;
     // HTML 6.11.5: a drag in progress takes the move, and so does a move
     // that begins one; the pointer's own events are suppressed.
-    if (drag_and_drop.moved(pointer, hit, modifiers)) return;
+    if ((how == .moved or pointer.drag != null) and drag_and_drop.moved(pointer, hit, modifiers)) return;
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
@@ -836,8 +921,8 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
             _ = firePointerEvent(old, "pointerout", pointer, modifiers, -1, 0, target);
             for (old_chain[0 .. old_len - common]) |element| _ = firePointerEvent(element, "pointerleave", pointer, modifiers, -1, 0, target);
             if (!pointer.compatibility_suppressed) {
-                _ = fireMouseEvent(old, "mouseout", modifiers, 0, pointer.buttons, 0, target);
-                for (old_chain[0 .. old_len - common]) |element| _ = fireMouseEvent(element, "mouseleave", modifiers, 0, pointer.buttons, 0, target);
+                _ = fireMouseEvent(old, "mouseout", modifiers, 0, pointer, 0, target);
+                for (old_chain[0 .. old_len - common]) |element| _ = fireMouseEvent(element, "mouseleave", modifiers, 0, pointer, 0, target);
             }
         }
         pointer.hit = Weak.of(target);
@@ -849,17 +934,20 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
             _ = firePointerEvent(new_chain[i], "pointerenter", pointer, modifiers, -1, 0, previous);
         }
         if (!pointer.compatibility_suppressed) {
-            _ = fireMouseEvent(target, "mouseover", modifiers, 0, pointer.buttons, 0, previous);
+            _ = fireMouseEvent(target, "mouseover", modifiers, 0, pointer, 0, previous);
             i = new_len - common;
             while (i > 0) {
                 i -= 1;
-                _ = fireMouseEvent(new_chain[i], "mouseenter", modifiers, 0, pointer.buttons, 0, previous);
+                _ = fireMouseEvent(new_chain[i], "mouseenter", modifiers, 0, pointer, 0, previous);
             }
         }
     }
+    if (how == .found) return;
     const current = pointer.currentTarget() orelse return;
+    pointer.takeMovement();
+    defer pointer.movement = .{ 0, 0 };
     _ = firePointerEvent(current, "pointermove", pointer, modifiers, -1, 0, null);
-    if (!pointer.compatibility_suppressed) _ = fireMouseEvent(current, "mousemove", modifiers, 0, pointer.buttons, 0, null);
+    if (!pointer.compatibility_suppressed) _ = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
 }
 
 /// The first click-focusable inclusive ancestor of `target`, or null.
@@ -944,7 +1032,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (!first) {
         // A chorded button press is a pointermove (Pointer Events 4.1.3).
         _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
-        if (!pointer.compatibility_suppressed) _ = fireMouseEvent(capturedOr(pointer, target), "mousedown", modifiers, @intCast(button), pointer.buttons, detail, null);
+        if (!pointer.compatibility_suppressed) _ = fireMouseEvent(capturedOr(pointer, target), "mousedown", modifiers, @intCast(button), pointer, detail, null);
         return;
     }
     if (!firePointerEventOnly(target, "pointerdown", pointer, modifiers, @intCast(button), 0, null)) {
@@ -958,7 +1046,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // events for a particular pointer (including any compatibility mouse
     // events)").
     const down_target = capturedOr(pointer, pointer.currentTarget() orelse return);
-    if (!fireMouseEvent(down_target, "mousedown", modifiers, @intCast(button), pointer.buttons, detail, null)) return;
+    if (!fireMouseEvent(down_target, "mousedown", modifiers, @intCast(button), pointer, detail, null)) return;
     mousedownDefaults(pointer, down_target, button, modifiers, pointer);
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
@@ -1153,7 +1241,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
     }
     const up_target = if (captured) target else pointer.currentTarget() orelse return;
-    if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer.buttons, detail, null)) {
+    if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
         if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
     }
     // 3.3.12.3 step 3: "If ... userEvent was dispatched while the
@@ -1196,7 +1284,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         // never into a document that has gone (`inFullyActiveDocument`:
         // nothing may be made in a realm with no engine behind it).
         if (click_count == 2 and inFullyActiveDocument(click_target) != null) {
-            _ = fireMouseEvent(click_target, "dblclick", modifiers, 0, pointer.buttons, detail, null);
+            _ = fireMouseEvent(click_target, "dblclick", modifiers, 0, pointer, detail, null);
         }
     } else {
         _ = firePointerEventOnly(click_target, "auxclick", pointer, modifiers, @intCast(button), detail, null);
@@ -1241,7 +1329,7 @@ pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modi
 fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
     if (inFullyActiveDocument(target) == null) return true;
     const init: dictionaries.WheelEventInit = .{
-        .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, pointer.buttons, 0, null),
+        .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, pointer, 0, null),
         .deltaX = delta.x,
         .deltaY = delta.y,
         .deltaZ = delta.z,
@@ -1549,6 +1637,8 @@ fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
     if (start == null or hit != start.?) point.not_a_tap = true;
     const target = pointerEventTarget(point, hit, modifiers, true);
     if (!isReachable(target)) return;
+    point.takeMovement();
+    defer point.movement = .{ 0, 0 };
     _ = firePointerEventOnly(target, "pointermove", point, modifiers, -1, 0, null);
 }
 
@@ -1685,9 +1775,18 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
 /// A Touch for `point`, which started on `start`, in `start`'s realm.
 fn makeTouch(point: *const Pointer, start: *Instance) ?*Instance {
     const tilt = point.tilt();
+    const at: Coordinates = .of(point, start);
+    const client: [2]f64 = .{ @floatFromInt(at.client[0]), @floatFromInt(at.client[1]) };
+    const window = viewOf(start);
     return interfaces.Touch.call_constructor(start.ctx, .{
         .identifier = point.pointer_id,
         .target = start,
+        .clientX = client[0],
+        .clientY = client[1],
+        .screenX = @floatFromInt(at.screen[0]),
+        .screenY = @floatFromInt(at.screen[1]),
+        .pageX = client[0] + if (window) |w| interfaces.Window.get_scrollX(w) catch 0 else 0,
+        .pageY = client[1] + if (window) |w| interfaces.Window.get_scrollY(w) catch 0 else 0,
         .radiusX = @as(f32, @floatCast(point.width / 2)),
         .radiusY = @as(f32, @floatCast(point.height / 2)),
         .force = point.pressure orelse if (point.in_contact) 0.5 else 0,
@@ -1715,13 +1814,17 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     }
     legacyMouseMoveTo(point, target, modifiers);
     if (!isReachable(target)) return;
-    _ = fireMouseEvent(target, "mousemove", modifiers, 0, 0, 0, null);
+    _ = fireMouseEvent(target, "mousemove", modifiers, 0, point, 0, null);
     if (!isReachable(target)) return;
     // HTML 6.4.2: mousedown is activation-triggering.
     if (nodeDocument(target)) |document| user_activation.notifyActivation(document);
-    if (fireMouseEvent(target, "mousedown", modifiers, 0, 1, 1, null)) mousedownDefaults(null, target, 0, modifiers, point);
+    // The touch is up; the mouse it stands for goes down now.
+    point.buttons = 1;
+    const pressed = fireMouseEvent(target, "mousedown", modifiers, 0, point, 1, null);
+    point.buttons = 0;
+    if (pressed) mousedownDefaults(null, target, 0, modifiers, point);
     if (!isReachable(target)) return;
-    if (fireMouseEvent(target, "mouseup", modifiers, 0, 0, 1, null)) {
+    if (fireMouseEvent(target, "mouseup", modifiers, 0, point, 1, null)) {
         if (isReachable(target)) @import("forms/select_picker.zig").mouseUp(target, 0);
     }
     if (!isReachable(target) or isInDisabledFormControl(target)) return;
@@ -1748,16 +1851,16 @@ fn legacyMouseMoveTo(point: *Pointer, target: *Instance, modifiers: Modifiers) v
         old_chain[old_len - 1 - common] == new_chain[new_len - 1 - common]) : (common += 1)
     {}
     if (old_len != 0) {
-        _ = fireMouseEvent(old_chain[0], "mouseout", modifiers, 0, 0, 0, target);
-        for (old_chain[0 .. old_len - common]) |element| _ = fireMouseEvent(element, "mouseleave", modifiers, 0, 0, 0, target);
+        _ = fireMouseEvent(old_chain[0], "mouseout", modifiers, 0, point, 0, target);
+        for (old_chain[0 .. old_len - common]) |element| _ = fireMouseEvent(element, "mouseleave", modifiers, 0, point, 0, target);
     }
     if (!isReachable(target)) return;
     const related = if (old_len != 0) old_chain[0] else null;
-    _ = fireMouseEvent(target, "mouseover", modifiers, 0, 0, 0, related);
+    _ = fireMouseEvent(target, "mouseover", modifiers, 0, point, 0, related);
     var i = new_len - common;
     while (i > 0) {
         i -= 1;
-        _ = fireMouseEvent(new_chain[i], "mouseenter", modifiers, 0, 0, 0, related);
+        _ = fireMouseEvent(new_chain[i], "mouseenter", modifiers, 0, point, 0, related);
     }
 }
 

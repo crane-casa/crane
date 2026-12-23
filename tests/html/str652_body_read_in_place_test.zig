@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const clock = @import("clock");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
@@ -177,22 +178,23 @@ const Fixture = struct {
             .window => "answer = ''; run('const base = ' + JSON.stringify(location.href) + ';' + " ++ quoted ++ ").then((a) => { answer = a; });",
             .worker => "answer = ''; worker.postMessage([location.href, " ++ quoted ++ "]);",
         });
-        for (0..3000) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             const answer = try page.evaluateScriptToString("answer", testing.allocator);
             defer testing.allocator.free(answer);
             if (answer.len != 0) return testing.expectEqualStrings(want, answer);
+            try waiting.check("the script's answer");
             _ = try self.browser.runEventLoopBlocking(10);
         }
-        return error.NoAnswer;
     }
 
     /// Turn the loop until the server has seen `n` connections closed on it.
     fn awaitClosed(self: *Fixture, n: u32) !void {
-        for (0..1000) |_| {
-            if (self.server.closed.load(.acquire) == n) return;
+        const waiting: give_up.Deadline = .default();
+        while (self.server.closed.load(.acquire) != n) {
+            waiting.check("the server to see its connections closed") catch return testing.expectEqual(n, self.server.closed.load(.acquire));
             _ = try self.browser.runEventLoopBlocking(5);
         }
-        try testing.expectEqual(n, self.server.closed.load(.acquire));
     }
 };
 
@@ -360,24 +362,26 @@ test "a read waiting on a body still arriving is answered, with its reader kept 
         \\for (let i = 0; i < 6; i++) { TestUtils.gc(); await new Promise((r) => setTimeout(r, 0)); }
         \\const before = heard.length;
         \\await fetch(base + 'release');
-        \\for (let i = 0; i < 400 && heard.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+        \\while (heard.length === 0) await new Promise((r) => setTimeout(r, 5));
         \\return before + ' ' + heard.join();
     , "0 a chunk");
 }
 
-test "a removed frame's reads end with it, and a closed page's are freed" {
+// The fetch of a body still arriving is cancelled with the frame's document, so its read fails; one whose bytes are in is
+// answered (GitHub #156, docs/deviations.md: HTML drops the tasks that would tell either).
+test "a removed frame's reads are answered, one of a body still arriving with a TypeError, and a closed page's are freed" {
     const fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expect(.window,
         \\const frame = document.querySelector('iframe'), inner = frame.contentWindow, log = [];
         \\const response = await inner.fetch(base + 'held?frame');
-        \\response.text().then(() => log.push('resolved'), () => log.push('rejected'));
+        \\response.text().then(() => log.push('resolved'), (e) => log.push('rejected ' + e.name));
         \\const whole = await inner.fetch('data:text/plain,abc');
-        \\whole.text().then(() => log.push('resolved'), () => log.push('rejected'));
+        \\whole.text().then((text) => log.push('resolved ' + text), () => log.push('rejected'));
         \\frame.remove();
         \\for (let i = 0; i < 6; i++) { TestUtils.gc(); await new Promise((r) => setTimeout(r, 0)); }
         \\// The page's own: still waiting when the page is closed, and one queued.
         \\globalThis.waiting = [(await fetch(base + 'held?page')).text(), new Response('abc').text()];
-        \\return 'told: ' + log.join(', ');
-    , "told: ");
+        \\return 'told: ' + log.sort().join(', ');
+    , "told: rejected TypeError, resolved abc");
 }

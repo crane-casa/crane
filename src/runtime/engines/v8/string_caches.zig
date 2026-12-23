@@ -338,6 +338,21 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
     return readText(isolate, info, index);
 }
 
+/// Argument `index` when it is a Number, for a member that can do without its text. Null for any other value; a String, which
+/// most are, is told by its type.
+pub inline fn numberArgument(info: *const FunctionCallbackInfo, index: c_int) ?f64 {
+    if (layout.smiArgument(info, index)) |integer| return @floatFromInt(integer);
+    const object = layout.heapObjectArgument(info, index) orelse return null;
+    return if (layout.isString(object)) null else heapNumberArgument(info, index);
+}
+
+noinline fn heapNumberArgument(info: *const FunctionCallbackInfo, index: c_int) ?f64 {
+    var read: ffi.ArgumentRead = undefined;
+    var none: [1]u8 = undefined;
+    FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &none, none.len);
+    return if (read.kind == .number) read.number else null;
+}
+
 /// The text of argument `index` that is a Number or a Boolean: ToString of either runs no script, as of a String. Pages write
 /// counts and coordinates as numbers - `textContent = n`, `setAttribute('x', 12.5)` - and states as booleans,
 /// `setAttribute('aria-hidden', true)`. Null for any other value, `textArgument`'s Strings among them. It stands in `place` of

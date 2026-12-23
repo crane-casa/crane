@@ -563,6 +563,7 @@ fn fire(operation: *DragOperation, comptime event_type: []const u8, target: *Ins
     const cancelable = comptime !(std.mem.eql(u8, event_type, "dragleave") or std.mem.eql(u8, event_type, "dragend"));
     const buttons: u16 = if (comptime std.mem.eql(u8, event_type, "drop") or std.mem.eql(u8, event_type, "dragend")) 0 else operation.pointer.buttons;
     const modifiers = operation.modifiers;
+    const at: user_input.Coordinates = .of(operation.pointer, target);
     const init: dictionaries.DragEventInit = .{
         .base = .{
             .base = .{
@@ -579,8 +580,10 @@ fn fire(operation: *DragOperation, comptime event_type: []const u8, target: *Ins
             .button = 0,
             .buttons = buttons,
             .relatedTarget = related,
-            .clientX = 0,
-            .clientY = 0,
+            .screenX = at.screen[0],
+            .screenY = at.screen[1],
+            .clientX = at.client[0],
+            .clientY = at.client[1],
         },
         .dataTransfer = data_transfer,
     };
