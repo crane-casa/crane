@@ -6265,16 +6265,13 @@ noinline fn recordMatched(scratch: *KeyScratch, sharing: Sharing, res: *Resoluti
     var whole = false;
     defer sharing.memo.endRecording(sharing.path, whole);
     try collectMatchedWith(true, scratch, res, element, node, state, null, reads);
-    // Nothing but rules declares for an element of a path kept: what else
-    // could is an attribute the path has, refused where one is read, whether
-    // or not this element's value gives a declaration.
-    if (builtin.mode == .debug) invariant.assert(!res.own_blocks or sharing.memo.refuse, @src());
     whole = true;
 }
 
 /// collectMatched of an element whose path's answers are recorded: the
 /// declarations of the rules that matched on the path alone, and the others
-/// matched again, in the order a full match finds them.
+/// matched again, in the order a full match finds them; then those of its own
+/// style attribute.
 noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!void {
     const answers = sharing.memo.recorded(sharing.path);
     res.query_subject = .{ .node = node, .pseudo = false };
@@ -6302,6 +6299,10 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         noteGenerated(&generated, name);
     }
     res.generated = generated;
+    // An element with a path is in the document's own tree (`pathBelow`).
+    const data = element_data.ofNode(node) orelse return;
+    const document = instance_bridge.getNodeBase(res.document) orelse return;
+    try appendStyleAttribute(res, element, data, state, res.active.quirks, 0, scopeSerial(document));
     if (builtin.mode == .debug) {
         if (res.engine.rare) |rare| rare.shared_matches += 1;
         try checkReplayed(res, element, node, state, reads);
@@ -6353,7 +6354,7 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
         @panic("a shared match took other declarations than the full match");
     }
     if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
-    if (res.own_blocks or res.smil_entry != null or res.smil_computed) @panic("a shared match left out the element's own declarations");
+    if (res.smil_entry != null or res.smil_computed) @panic("a shared match left out the element's own declarations");
     if (full.any_focus != reads.any_focus or full.any_hover != reads.any_hover or full.any_active != reads.any_active or
         full.any_target != reads.any_target or full.@"volatile" != reads.@"volatile") @panic("a shared match read other states than the full match");
     if (full.new_marks != 0) @panic("a shared match left out an invalidation mark the full match leaves");
@@ -6553,11 +6554,12 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         if (res.inspect_collector) |ic| try ic.recordHint(hint);
     };
 
-    // What can declare for the element besides the rules: another element of
-    // its path has the attribute, or its table has, with another value
-    // (match_sharing), so none of them takes this one's answers.
-    if (recording and (!is_html or background != null or font_attributes.any() or dimension_attributes.any() or
-        data.indexOfLocal("style") != null)) res.sharing.?.memo.refuse = true;
+    // What can declare for the element between the rules of two origins:
+    // another element of its path has the attribute, or its table has, with
+    // another value (match_sharing), so none of them takes this one's answers.
+    // A style attribute declares after every rule: each element adds its own
+    // to the answers it takes (`replayMatched`).
+    if (recording and (!is_html or background != null or font_attributes.any() or dimension_attributes.any())) res.sharing.?.memo.refuse = true;
 
     // The author origin (CSS Scoping 3): the sheets of the element's own
     // tree - the document's, or its shadow tree's - in that tree's context.
@@ -6681,19 +6683,11 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         }
     };
 
-    // Element-attached declarations: the style attribute (CSS Style
-    // Attributes, Cascade 5 6.1 "Element-Attached Styles").
-    if (pseudo == null) {
-        if (switch (data.name.namespace) {
-            .html, .svg, .mathml => true,
-            else => false,
-        }) {
-            if (try inlineBlock(element, state, quirks)) |block| {
-                try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } } });
-                res.own_blocks = true;
-            }
-        }
-    }
+    // Nothing but rules has declared for an element whose answers its path
+    // keeps: what else could is an attribute the path has, refused where one is
+    // read, whether or not this element's value gives a declaration.
+    if (builtin.mode == .debug and recording) invariant.assert(!res.own_blocks or res.sharing.?.memo.refuse, @src());
+    if (pseudo == null) try appendStyleAttribute(res, element, data, state, quirks, own_depth, own_scope);
     // SVG Animations 2 2.6: an animation of a CSS property sets the
     // property's override style - element-attached, after the style
     // attribute, normal (Blink StyleResolver::MatchAllRules adds an SVG
@@ -6712,6 +6706,19 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
     if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
+}
+
+/// Element-attached declarations: those of `element`'s style attribute, after
+/// every rule of its tree, whose depth and scope they have (CSS Style
+/// Attributes; Cascade 5 6.1 "Element-Attached Styles").
+fn appendStyleAttribute(res: *Resolution, element: *runtime.Instance, data: element_data.View, state: *ElementStyle, quirks: bool, depth: u16, scope: u64) Error!void {
+    switch (data.name.namespace) {
+        .html, .svg, .mathml => {},
+        else => return,
+    }
+    const block = (try inlineBlock(element, state, quirks)) orelse return;
+    try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = depth, .tree_scope = .{ .serial = scope } } });
+    res.own_blocks = true;
 }
 
 /// ::before, ::after and ::marker of `element` that a rule of its sheets -
