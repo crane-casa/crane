@@ -224,20 +224,24 @@ fn goes() !void {
     try testing.expect(objects.resting() >= round_size - 100);
     try page.run(young_collections);
     try testing.expectEqual(@as(usize, 0), objects.resting());
-    // One safe point after several collections, of which the first alone found some: they wait like any other's.
+    // One safe point after several collections, of which the first alone found some: they wait like any other's. How many of
+    // them end there is a matter of time; the first run of them always does (v8_wrapper.cpp kPlainRun).
     try page.run(comptime round(event) ++ young_collections);
-    try testing.expect(objects.resting() >= 1000);
+    try testing.expect(objects.resting() >= 64);
     try page.run(young_collections);
     try testing.expectEqual(@as(usize, 0), objects.resting());
 
-    // An idle event loop.
+    // An idle event loop. What was made before it leaves none after it either, whenever a collection finds it dead.
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
+    try page.run(round(event));
     const deadline: give_up.Deadline = .default();
     while (objects.resting() != 0) {
         deadline.check("the idle loop to give the storage back") catch return error.NeverGivenBack;
         _ = loop.runOnceBlocking(5);
     }
+    try page.run("TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
 
     // A critical memory-pressure event.
     try twice(page, event);
