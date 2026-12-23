@@ -874,8 +874,11 @@ pub fn releaseValue(value: Owned) void {
 pub fn throwValue(realm: Context, value: JSValue) Error!void {
     const entered = try enter(realm);
     defer entered.leave();
+    // An exception that the browser made and no script has seen has its stack from here (conversions.newDOMExceptionFromContext).
+    const is_new_exception = value == .instance and support.lentWrapper(value.instance) == null and value.instance.implements(@import("interfaces").DOMException.State);
     const relevant = try support.Relevant.of(entered.isolate, value);
     defer relevant.release();
+    if (is_new_exception) @import("interface.zig").captureDOMExceptionStack(@ptrCast(relevant.held.?), entered.isolate, entered.context());
     return value_operations.throwValue(realm, relevant.value) catch |err| protocolError(err);
 }
 
