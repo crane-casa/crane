@@ -283,8 +283,6 @@ const Line = struct {
 /// PlaceBlockInInline). Its margins collapse as any block's (`block.
 /// placeChild`): `top_separated` and `parent_top` are for those at the top.
 pub fn layout(ctx: *block.Context, index: Index, width: f64, available: block.Available, top_separated: bool, parent_top: *box_tree.Strut) Allocator.Error!Lines {
-    const tree = ctx.tree;
-    const container = tree.get(index);
     // The pieces, lines and spans are this formatting context's working
     // lists, in the arena of its depth until it is laid out ([rulings
     // geo2-21, geo2-23]); an inline-block inside it takes the next depth.
@@ -296,24 +294,33 @@ pub fn layout(ctx: *block.Context, index: Index, width: f64, available: block.Av
     // grows is an allocation and a copy each time it doubles.
     try collector.pieces.ensureTotalCapacity(scratch, 32);
     try collector.collect(index);
-    const pieces = collector.pieces.items;
-    if (pieces.len == 0) return .{};
+    if (collector.pieces.items.len == 0) return .{};
+    return inLines(&collector, index, top_separated, parent_top);
+}
 
+/// `index`'s pieces, all collected, in its lines. Not in `layout`, whose frame
+/// is on the stack once for each inline-block in another while they are
+/// collected (box_tree.max_depth).
+noinline fn inLines(collector: *const Collector, index: Index, top_separated: bool, parent_top: *box_tree.Strut) Allocator.Error!Lines {
+    const ctx = collector.ctx;
+    const scratch = collector.allocator;
+    const pieces = collector.pieces.items;
+    const container = ctx.tree.get(index);
     var lines: std.ArrayList(Line) = .empty;
     try lines.ensureTotalCapacity(scratch, 4);
     const strut_height = style_mod.lineHeight(container.style, Font.of(container.style));
     var breaker: Breaker = .{
         .ctx = ctx,
         .allocator = scratch,
-        .available = available,
-        .width = width,
+        .available = collector.available,
+        .width = collector.container_width,
         .line_estimate = strut_height,
         .strut = metricsOf(container.style, Font.of(container.style)),
         .wraps = container.style.text_wrap_mode == .wrap,
         .stack = .{ .at_top = !top_separated },
         .parent_top = parent_top,
     };
-    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, width, 0));
+    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, breaker.width, 0));
     for (lines.items) |*line| try place(ctx, index, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
     if (collector.has_block) breaker.result.flow = breaker.stack.finish();
