@@ -288,3 +288,25 @@ fn backToSameUrl() !void {
 test "media2: a track's src changed away and back in one task empties its cues and loads the URL again" {
     try onFreshThread(backToSameUrl);
 }
+
+/// What is waited for comes after more turns of the page's timers and of the
+/// loop than any wait here once allowed: a server on a busy machine answers
+/// after as many as there is time for (GitHub #929).
+fn waitsForWhatItAsks() !void {
+    const run = try Run.open();
+    defer run.close();
+    try run.expectLog(
+        \\(async () => {
+        \\  let looks = 0;
+        \\  await until(() => ++looks > 5000);
+        \\  log.push(looks > 5000 ? 'there' : `gave up after ${looks} looks`);
+        \\  done = true;
+        \\})().catch(e => { log.push(String(e)); done = true; });
+    ,
+        \\there
+    );
+}
+
+test "media2: a wait of these tests ends when what it waits for is there, not after a number of turns (GitHub #929)" {
+    try onFreshThread(waitsForWhatItAsks);
+}
