@@ -356,7 +356,7 @@ fn toStringOf(isolate: *ffi.Isolate, context: *ffi.Context, value: *ffi.Value, a
 
 fn numberText(room: *[32]u8, number: f64) []const u8 {
     // Most are small integers.
-    if (@abs(number) < 1 << 31 and number == @trunc(number)) return std.fmt.bufPrint(room, "{d}", .{@as(i32, @intFromFloat(number))}) catch unreachable;
+    if (@abs(number) < 1 << 31 and number == @trunc(number)) return std.fmt.bufPrint(room, "{d}", .{@as(i32, @intFromFloat(number))}) catch |err| invariant.unexpected(err, @src());
     return @import("infra").number.numberToString(room, number);
 }
 
