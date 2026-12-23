@@ -97,7 +97,7 @@ src/webidl/impls/HTMLSlotElement.zig	dom.slot-assignment	slots
 src/webidl/impls/HTMLTemplateElement.zig	dom.slot-assignment,parser.*	templates
 src/webidl/impls/HTMLDialogElement.zig	dom.dialog-modal	dialogs
 src/webidl/impls/HTMLFormElement.zig	style.*	forms
-src/webidl/impls/HTMLInputElement.zig	style.*	forms
+src/webidl/impls/HTMLInputElement.zig	style.*,events.check	forms; a checkbox's click
 src/webidl/impls/Attr.zig	dom.*	attributes
 src/webidl/impls/NamedNodeMap.zig	dom.*	attributes
 src/webidl/impls/DOMTokenList.zig	dom.*,style.*	classList
@@ -106,6 +106,10 @@ src/webidl/impls/NodeList.zig	dom.*,query.*	node lists
 src/webidl/impls/DocumentFragment.zig	dom.*,parser.*	fragments
 src/webidl/impls/DOMParser.zig	parser.*	DOMParser
 src/webidl/impls/CustomEvent.zig	events.*	events
+src/webidl/impls/UIEvent.zig	events.*	events: what a click makes
+src/webidl/impls/MouseEvent.zig	events.*	events: what a click makes
+src/webidl/impls/PointerEvent.zig	events.*	events: what a click makes
+src/webidl/impls/PerformanceEventTiming.zig	events.*	Event Timing: what a click records
 src/webidl/impls/MutationObserver.zig	observers.mutation-*	observers
 src/webidl/impls/MutationRecord.zig	observers.mutation-*	observers
 src/webidl/impls/ResizeObserver*.zig	observers.resize-construct	observers
@@ -114,8 +118,9 @@ src/webidl/impls/HTMLIFrameElement.zig	frames.*,storage.local-set-listened,timer
 src/webidl/impls/Message*.zig	timers.*,workers.*	MessageChannel, postMessage
 src/webidl/impls/HTMLImageElement.zig	images.*	images
 src/webidl/impls/Image*.zig	images.*	images
-src/webidl/impls/AbortSignal.zig	fetch.*,streams.*	abort
-src/webidl/impls/AbortController.zig	fetch.*,streams.*	abort
+src/webidl/impls/AbortSignal.zig	signals.*,events.*,fetch.*,streams.*	abort: the signal, an event target like any other
+src/webidl/impls/AbortController.zig	signals.*,fetch.*,streams.*	abort: the controller
+src/webidl/impls/QuotaExceededError.zig	exceptions.*	the DOMException with members of its own
 src/webidl/impls/**	overhead.empty	an interface no workload reaches: the baseline
 src/webidl/**	*	the bindings and their codegen: every call from script, every wrapper made
 src/js_bindings/**	*	the binding registry
@@ -158,10 +163,12 @@ src/cookiestore/**	storage.*	document.cookie, the jar
 src/dom/accessibility*.zig	a11y.*,dom.*	the accessibility tree and AccName: CDP's Accessibility domain, take_snapshot, WebDriver's computed role and label (GitHub #597)
 src/devtools/domains/accessibility.zig	a11y.*	the Accessibility domain, as take_snapshot calls it (GitHub #597)
 src/dom/style/**	style.*,dom.*	the cascade, computed style, invalidation
+src/dom/abort_algorithms.zig	signals.*,events.*,fetch.*,streams.*	signal abort: the reason, the algorithms, the signals that follow
+src/dom/dom_exceptions.zig	exceptions.*	what makes a DOMException for a call that fails
 src/css/**	style.*,dom.*,query.*	parsing and the cascade
 src/selector/**	style.*,dom.*,query.*	selector matching: querySelector, matches, the cascade
 src/quirks/**	style.*,dom.*,query.*	quirks-mode selector and style rules
-src/dom/**	dom.*,query.*-small,style.*,events.*,observers.*,parser.*,frames.*,url.*,timers.*,memory.*	nodes, trees, attributes, events, observers
+src/dom/**	dom.*,query.*-small,style.*,events.*,signals.*,exceptions.*,observers.*,parser.*,frames.*,url.*,timers.*,memory.*	nodes, trees, attributes, events, observers, aborts, failed calls
 src/html/parser/**	parser.*,dom.*,frames.*	the tokenizer and tree builder
 src/html/parser_*.zig	parser.*,dom.*,frames.*	the parser's DOM steps
 src/html/scripted_parser.zig	parser.*,dom.*	document.write
@@ -176,7 +183,7 @@ src/html/shared_worker_manager.zig	workers.*	shared workers
 src/html/web_storage/**	storage.*	localStorage
 src/html/structured_clone/**	blob.*,timers.*,workers.*	postMessage, MessageChannel, structuredClone
 src/html/navigation/**	frames.*	navigables, srcdoc, about:blank
-src/html/forms/**	style.*,dom.*	form controls: style.computed-read-form, focus-loop, inner-text
+src/html/forms/**	style.*,dom.*,events.check	form controls: style.computed-read-form, focus-loop, inner-text, a checkbox's click
 src/html/focus*.zig	style.*	focusability reads style
 src/html/inner_text.zig	style.*	innerText
 src/html/dialog.zig	dom.dialog-modal	showModal, the top layer
