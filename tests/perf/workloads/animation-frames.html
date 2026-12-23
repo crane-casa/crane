@@ -15,4 +15,17 @@ perf.add('timers.animation-frame-moved', {
     this.sink = id;
   },
 });
+// The same beside a thousand others that wait for that frame: a page whose parts each have one of their own.
+perf.add('timers.animation-frame-moved-among', {
+  ops: 20000,
+  run(n) {
+    const later = () => {}, others = [];
+    for (let i = 0; i < 1000; i++) others.push(requestAnimationFrame(later));
+    let id = 0;
+    for (let i = 0; i < n; i++) { cancelAnimationFrame(id); id = requestAnimationFrame(later); }
+    cancelAnimationFrame(id);
+    for (const one of others) cancelAnimationFrame(one);
+    this.sink = id;
+  },
+});
 </script>

@@ -395,6 +395,7 @@ has to end right before the samples.)
 | `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
 | `timers.animation-frame-moved` | `cancelAnimationFrame(id); id = requestAnimationFrame(f)`, 20,000 times with no frame between (GitHub #925) | |
+| `timers.animation-frame-moved-among` | the same beside 1,000 other callbacks that wait for the frame (GitHub #925) | |
 | `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
 | `timers.post-message-frame` | the same to an about:blank frame's window: each task's document checked fully active, its ancestors' too (from crane/bfa-cost-tasks.html) | |

@@ -39,7 +39,7 @@
     {"page": "workloads/streams.html", "kind": "timed", "timeout_s": 600, "workloads": ["streams.reader", "streams.enqueue-read", "streams.pipe-through-decoder", "streams.transform-chain", "streams.blob-stream"]},
     {"page": "workloads/blob.html", "kind": "timed", "timeout_s": 600, "workloads": ["blob.construct", "blob.slice", "blob.text-memory", "blob.structured-clone", "blob.filereader-memory"]},
     {"page": "workloads/images.html", "kind": "timed", "timeout_s": 600, "workloads": ["images.load-png", "images.decode-png", "images.load-jpeg", "images.decode-jpeg"]},
-    {"page": "workloads/animation-frames.html", "kind": "timed", "timeout_s": 600, "workloads": ["timers.animation-frame-moved"]},
+    {"page": "workloads/animation-frames.html", "kind": "timed", "timeout_s": 600, "workloads": ["timers.animation-frame-moved", "timers.animation-frame-moved-among"]},
     {"page": "workloads/timers.html", "kind": "timed", "timeout_s": 600, "workloads": ["timers.set-timeout-batch", "timers.promise-chain", "timers.queue-microtask"]},
     {"page": "workloads/timers-message-channel.html", "kind": "timed", "timeout_s": 600, "workloads": ["timers.message-channel"]},
     {"page": "workloads/workers.html", "kind": "timed", "timeout_s": 600, "workloads": ["workers.start-stop", "workers.start-work-stop", "workers.four-at-once"]},
