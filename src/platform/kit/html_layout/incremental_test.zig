@@ -536,12 +536,14 @@ test "a details element's first summary removed with no box leaves its place to 
         f.tree.at(next).style = test_tree.contents();
         try f.tree.insertBefore(body, next, after);
         f.inserted(body, next);
+        f.restyled(next);
         try f.expectWhole();
         f.tree.remove(next);
         f.removed(body, next);
         f.tree.at(next).style = test_tree.none();
         try f.tree.insertBefore(details, next, 0);
         f.inserted(details, next);
+        f.restyled(next);
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
         f.tree.remove(next);
