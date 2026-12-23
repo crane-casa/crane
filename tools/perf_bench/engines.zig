@@ -75,11 +75,22 @@ pub const Pin = struct {
     /// refuses a switch it does not know: it is launched as it was timed.
     /// Never read from a pin file.
     test_utils_switch: bool = false,
+
+    /// Whether the pin is a counting console's (journal.zig
+    /// `counting_console`): `perf_bench run` launches one, for a lane's own
+    /// counts; nothing that times a pair or publishes takes it.
+    pub fn isCountingConsole(pin: Pin) bool {
+        return journal.isCountingConsole(pin.optimize orelse "");
+    }
 };
 
-pub const PinError = error{ PinMissingKey, PinUnknownEngine, PinBadSha256, PinMissingBuildIdentity, PinWrongBuild, PinMissingWebDriver, PinArgsNotCrane };
+/// How a counting console's crane.modes begins; the release build's modes
+/// follow (tests/wpt_runner/build_mode.zig `describe`).
+pub const counting_modes_prefix = journal.counting_console ++ ", never a release: ";
 
-pub const PinSetError = error{ PinDuplicateEngine, PinsSameCommit, PinsTwoCommits, PinBaseWithoutTip, PinWrongTarget };
+pub const PinError = error{ PinMissingKey, PinUnknownEngine, PinBadSha256, PinMissingBuildIdentity, PinWrongBuild, PinMissingWebDriver, PinArgsNotCrane, PinCountingConsole };
+
+pub const PinSetError = error{ PinDuplicateEngine, PinsSameCommit, PinsTwoCommits, PinBaseWithoutTip, PinWrongTarget, PinCountingBesideRelease };
 
 /// How a pin set is read (`checkPinSet`).
 pub const PinSetOptions = struct {
@@ -729,6 +740,29 @@ test "Crane ReleaseFast's pin: Crane's build identity, in its own mode" {
     try testing.expectError(error.PinWrongBuild, parsePin(a, named_fast));
     try testing.expectError(error.PinWrongBuild, parsePin(a, try std.mem.replaceOwned(u8, a, crane_pin_text, safe_modes, fast_modes)));
     try testing.expectError(error.PinWrongBuild, parsePin(a, try std.mem.replaceOwned(u8, a, crane_pin_text, safe_modes, "optimize=root ReleaseSafe, Crane modules Debug, C libraries ReleaseSafe, sanitize_c full")));
+}
+
+test "a counting console's pin is read as Crane's or its base's, never as a round's control; a set holds counting consoles or releases, not both (#805)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const safe = craneModes(.crane);
+    const counting = counting_modes_prefix ++ comptime craneModes(.crane);
+    const tip_text = try std.mem.replaceOwned(u8, a, crane_pin_text, safe, counting);
+    const tip = try parsePin(a, tip_text);
+    try testing.expect(tip.isCountingConsole());
+    try testing.expect(!(try parsePin(a, crane_pin_text)).isCountingConsole());
+    var base = try parsePin(a, try std.mem.replaceOwned(u8, a, tip_text, "name=crane\n", "name=crane_base\n"));
+    try testing.expect(base.isCountingConsole());
+    base.commit = "9b0f1b1f382";
+    // Named by the modes it has beside the word: another build is refused.
+    try testing.expectError(error.PinWrongBuild, parsePin(a, try std.mem.replaceOwned(u8, a, tip_text, counting, counting_modes_prefix ++ "root Debug")));
+    // An earlier round's console is what a published round compares with.
+    try testing.expectError(error.PinCountingConsole, parsePin(a, try std.mem.replaceOwned(u8, a, tip_text, "name=crane\n", "name=crane_control\n")));
+    try checkPinSet(&.{ base, tip }, .{});
+    var release = base;
+    release.optimize = safe;
+    try testing.expectError(error.PinCountingBesideRelease, checkPinSet(&.{ release, tip }, .{}));
 }
 
 test "Crane ReleaseFast launches as Crane does: the browser's own binary, no listener, no stdin" {

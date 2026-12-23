@@ -528,6 +528,7 @@ fn checkInputs(arena: Allocator, io: Io, args: *const Args) !Inputs {
         error.PinsSameCommit => fail("a Crane base and another Crane pin of the same commit compare nothing", .{}),
         error.PinsTwoCommits => fail("--same-commit, but the Crane base and the tip are two commits: a base-vs-base pair is one commit against itself", .{}),
         error.PinBaseWithoutTip => fail("a crane_base pin needs the crane pin it is the base of", .{}),
+        error.PinCountingBesideRelease => fail("a " ++ journal.counting_console ++ " beside a release build: two kinds of build differ by more than the change; build both sides alike", .{}),
         // The user, 2026-11-06: one fixed CPU target for every Crane build
         // compared (docs/performance.md, "The CPU target").
         error.PinWrongTarget => {

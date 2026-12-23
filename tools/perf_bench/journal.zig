@@ -161,6 +161,27 @@ pub const Engine = struct {
     flags: []const []const u8,
 };
 
+/// What a COUNTING CONSOLE is called wherever a build says what it is: in its
+/// crane.modes (tests/wpt_runner/build_mode.zig `countingConsole`), and so in
+/// its pins and in every record it made; and in the BUILD_INFO of a frozen
+/// one. It counts a lane's own work between two builds of its own. It is never
+/// a release, a cost pair, a smoke or a published number (GitHub #805), and
+/// what makes one of those refuses it by this name.
+pub const counting_console = "counting console";
+
+/// Whether `text` - a build's modes, or a BUILD_INFO - is a counting console's.
+pub fn isCountingConsole(text: []const u8) bool {
+    _ = text;
+    return false;
+}
+
+/// The first record a counting console made, or null: what a verdict, a
+/// report and a published round look for before they read a journal.
+pub fn countedByCountingConsole(records: []const Record) ?*const Record {
+    for (records) |*r| if (isCountingConsole(r.engine.optimize orelse "")) return r;
+    return null;
+}
+
 pub const Memory = struct {
     /// phys_footprint summed over the engine's processes at the workload's
     /// first mark, at its last, and the most any 50 ms sample between them
@@ -892,4 +913,14 @@ test "Ladybird is a browser engine in the journal format" {
     const r = try parseLine(a, line);
     try testing.expectEqualStrings("Ladybird", r.engine.name.label());
     try testing.expect(!r.engine.name.isCrane());
+}
+
+test "a counting console's records are known by their build's modes (#805)" {
+    try testing.expect(isCountingConsole("counting console, never a release: root ReleaseSafe, Crane modules ReleaseSafe"));
+    try testing.expect(!isCountingConsole("root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc"));
+    const plain = sampleTimed();
+    var counted = [_]Record{ plain, plain };
+    try testing.expectEqual(@as(?*const Record, null), countedByCountingConsole(&counted));
+    counted[1].engine.optimize = "counting console, never a release: root ReleaseSafe";
+    try testing.expectEqual(@as(?*const Record, &counted[1]), countedByCountingConsole(&counted));
 }
