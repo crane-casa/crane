@@ -200,7 +200,7 @@ has to end right before the samples.)
 | `dom.text-content-used` | `dom.text-content` in that page | |
 | `dom.setter-loop-used` | `el.id = ...` in that page, of an element in the document | |
 | `dom.set-get-attribute-used` | `setAttribute` then `getAttribute` in that page, of an element in the document | |
-| `dom.append-node` | `append(node)` of one element, and its `remove()` (this and the eight below: `workloads/insertion-forms.html`, GitHub #653) | |
+| `dom.append-node` | `append(node)` of one element, and its `remove()` (this and the eleven below: `workloads/insertion-forms.html`, GitHub #653) | |
 | `dom.before-replace` | `before(node)`, `replaceWith(node)` and `remove()` | |
 | `dom.replace-children` | `replaceChildren` with one node, with another in its place, and with none | |
 | `dom.reorder` | `insertBefore` of a 100-item list's last item before its first, in one call: a keyed list's move | |
@@ -209,7 +209,10 @@ has to end right before the samples.)
 | `dom.template-mount` | a copy of a template's content (that `<li>`) appended, and removed: how template libraries mount | |
 | `dom.class-on-off` | `classList.add` and `remove` of a fourth class | |
 | `dom.attribute-on-off` | `setAttribute` and `removeAttribute` of a `data-` attribute | |
-| `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used` | the nine rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
+| `dom.append-several` | `append` of a string, a node, a string, a node and a number in one call, and `replaceChildren()` (this and the two below: GitHub #856) | |
+| `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
+| `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
+| `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
