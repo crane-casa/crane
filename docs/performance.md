@@ -379,6 +379,10 @@ has to end right before the samples.)
 | `events.add-remove-once` | the same listener added and removed | |
 | `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
 | `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
+| `events.create-init` | an event made by `document.createEvent()` and `initEvent()` (GitHub #947) | |
+| `events.handler-set` | an element's `onclick` set, and set to null | |
+| `events.composed-path` | a dispatch at an element five deep, whose one listener, on the document, asks for `composedPath()` | |
+| `events.check` | `click()` of a checkbox that nobody listens to: a `click`, an `input` and a `change` event | |
 | `signals.controller-heard` | an AbortController made, its signal given one `abort` listener, and aborted with a number (GitHub #927; this row to `exceptions.failed-call`: workloads/aborts.html) | |
 | `signals.controller-unheard` | one whose signal nobody listens to, aborted with no reason: the browser makes the DOMException | |
 | `signals.any` | `AbortSignal.any()` of two signals | |
@@ -402,6 +406,7 @@ has to end right before the samples.)
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
 | `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |
+| `observers.mutation-take` | an observed attribute written and its record taken with `takeRecords()` (GitHub #947) | |
 | `observers.mutation-deliver-in-listener` | 10,000 deliveries as in `observers.mutation-deliver`, in the microtask checkpoint at the end of a message listener, as after every event and timer of a page | |
 | `observers.resize-construct` | `new ResizeObserver(fn)`, `observe` and `disconnect` (observations are the rendering steps', so none is delivered) | |
 | `observers.intersection-construct` | `new IntersectionObserver(fn)`, `observe` and `disconnect`, as above | |
