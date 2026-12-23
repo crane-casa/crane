@@ -359,6 +359,102 @@ pub fn fireSyntheticClick(target: *Instance, modifiers: Modifiers) void {
     _ = dispatch(target, event);
 }
 
+/// What a click says that another, which it makes, says too: a label's, for its labeled
+/// control's (HTML 4.10.4 leaves to the platform what a label does with a click). The
+/// other is the user's where the first is, at its place and with its keys, and of its
+/// pointer and count, as label-forwarded-click-pointer-properties.html asks: a page that
+/// acts on trusted clicks alone, or asks where the click was, is not to lose the one on
+/// the label's text. All three engines do so (Blink's Element::DispatchSimulatedClick with
+/// its underlying event, Gecko's HTMLLabelElement::PostHandleEvent, WebKit's
+/// simulateClick), but for a click with a modifier key, which Gecko does not hand on. A
+/// script's MouseEvent has no pointer and counts nothing, as in Blink.
+///
+/// Taken as the first click's default action begins: no script has run then, and once one
+/// has, a click() of a script's may have no event any more.
+pub const HandedOnClick = struct {
+    trusted: bool,
+    detail: i32,
+    modifiers: Modifiers,
+    buttons: u16,
+    screen: [2]i32,
+    client: [2]i32,
+    pointer_id: i32,
+    /// OWNED.
+    pointer_type: runtime.DOMString,
+    is_primary: bool,
+    allocator: std.mem.Allocator,
+
+    /// Of `click`, a MouseEvent.
+    pub fn of(click: *Instance) HandedOnClick {
+        const MouseEvent = interfaces.MouseEvent;
+        const PointerEvent = interfaces.PointerEvent;
+        const allocator = click.ctx.allocator;
+        const has_pointer = click.stateAs(PointerEvent.State) != null;
+        return .{
+            .trusted = interfaces.Event.get_isTrusted(click) catch false,
+            .detail = if (has_pointer) interfaces.UIEvent.get_detail(click) catch 0 else 0,
+            .modifiers = .{
+                .ctrl = MouseEvent.get_ctrlKey(click) catch false,
+                .shift = MouseEvent.get_shiftKey(click) catch false,
+                .alt = MouseEvent.get_altKey(click) catch false,
+                .meta = MouseEvent.get_metaKey(click) catch false,
+            },
+            .buttons = MouseEvent.get_buttons(click) catch 0,
+            .screen = .{ MouseEvent.get_screenX(click) catch 0, MouseEvent.get_screenY(click) catch 0 },
+            .client = .{ MouseEvent.get_clientX(click) catch 0, MouseEvent.get_clientY(click) catch 0 },
+            // Pointer Events 4, 3.3.12.1: -1 and no type for what no pointer made.
+            .pointer_id = if (has_pointer) PointerEvent.get_pointerId(click) catch -1 else -1,
+            .pointer_type = copied: {
+                if (!has_pointer) break :copied .initEmpty();
+                var text = PointerEvent.get_pointerType(click) catch break :copied .initEmpty();
+                defer text.deinit(allocator);
+                break :copied text.clone(allocator) catch .initEmpty();
+            },
+            .is_primary = has_pointer and (PointerEvent.get_isPrimary(click) catch false),
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *HandedOnClick) void {
+        self.pointer_type.deinit(self.allocator);
+    }
+
+    /// Fire it at `target`, but not at a disabled control, nor at an element whose click
+    /// is under way: click()'s steps 1 to 3 and 5, which the engines' own function for
+    /// this has too.
+    pub fn fireAt(self: *const HandedOnClick, target: *Instance) void {
+        if (form_associated.isDisabledControl(target)) return;
+        const before = dom.node_rare_data.access(target) orelse return;
+        if (before.click_in_progress.*) return;
+        before.click_in_progress.* = true;
+        const held = Weak.of(target);
+        defer if (held.get()) |still| if (dom.node_rare_data.access(still)) |after| {
+            after.click_in_progress.* = false;
+        };
+        var init: dictionaries.PointerEventInit = .{
+            .base = mouseInit(target, flagsOf("click"), self.modifiers, 0, null, self.detail, null),
+            .pointerId = self.pointer_id,
+            .pointerType = self.pointer_type,
+            .isPrimary = self.is_primary,
+        };
+        init.base.buttons = self.buttons;
+        init.base.screenX, init.base.screenY = self.screen;
+        init.base.clientX, init.base.clientY = self.client;
+        const event = interfaces.PointerEvent.call_constructor(target.ctx, runtime.DOMString.initInterned("click"), webidl.Opt(dictionaries.PointerEventInit).passed(init)) catch |err| {
+            log.debug("click not fired: {}", .{err});
+            return;
+        };
+        if (self.trusted) {
+            _ = dispatch(target, event);
+            return;
+        }
+        // A listener can keep the event; otherwise it is done after the dispatch.
+        const generation = runtime.SlabAllocator.generationOf(event);
+        defer event.releaseIfUnwrapped(generation);
+        _ = interfaces.EventTarget.call_dispatchEvent(target, event) catch {};
+    }
+};
+
 // ============================================================================
 // Pointers
 // ============================================================================

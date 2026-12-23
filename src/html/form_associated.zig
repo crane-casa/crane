@@ -359,6 +359,12 @@ pub fn isDisabled(field: *Instance) bool {
     return false;
 }
 
+/// Whether `element` is a form control that is disabled, by its own attribute or by a
+/// disabled fieldset around it (GitHub #931): isDisabled of what may be no control.
+pub fn isDisabledControl(element: *Instance) bool {
+    return (isButton(element) or isInput(element) or isSelect(element) or isTextArea(element) or isFormAssociatedCustom(element)) and isDisabled(element);
+}
+
 inline fn hasDisabledAttribute(element: *Instance) bool {
     const data = @import("dom").element_data.of(element) orelse return false;
     return data.indexOfLocal("disabled") != null;

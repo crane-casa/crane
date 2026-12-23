@@ -599,7 +599,7 @@ pub fn call_click(instance: *runtime.Instance) anyerror!void {
     _ = getInternalState(instance) orelse return;
     // Step 1: "If this element is a form control that is disabled, then
     // return."
-    if (isDisabledFormControl(instance)) return;
+    if (@import("html").form_associated.isDisabledControl(instance)) return;
     const a = accessOf(instance) orelse return;
     // Step 2: "If this element's click in progress flag is set, then return."
     if (a.click_in_progress.*) return;
@@ -627,10 +627,15 @@ fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []c
         break :blk interfaces.Document.get_defaultView(document) catch null;
     };
     // Steps 3-4: bubbles, cancelable, composed; step 7: view.
-    const init_dict: dictionaries.PointerEventInit = .{ .base = .{ .base = .{ .base = .{
-        .base = .{ .bubbles = true, .cancelable = true, .composed = true },
-        .view = view,
-    } } } };
+    const init_dict: dictionaries.PointerEventInit = .{
+        .base = .{ .base = .{ .base = .{
+            .base = .{ .bubbles = true, .cancelable = true, .composed = true },
+            .view = view,
+        } } },
+        // Pointer Events 4, 3.3.12.1: the pointerId of a click that no pointing device
+        // made MUST be -1. Its pointerType is "", the member's default.
+        .pointerId = -1,
+    };
     const event = interfaces.PointerEvent.call_constructor(
         target.ctx,
         runtime.DOMString.initInterned(event_type),
@@ -641,14 +646,6 @@ fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []c
     defer event.releaseIfUnwrapped(generation);
     // Step 5: isTrusted stays false (the not trusted flag). Step 9: dispatch.
     _ = interfaces.EventTarget.call_dispatchEvent(target, event) catch {};
-}
-
-/// Whether `instance` is a form control that is disabled (HTML 4.10.18.5): by
-/// its own attribute, or by a disabled fieldset around it (GitHub #931).
-fn isDisabledFormControl(instance: *runtime.Instance) bool {
-    const forms = @import("html").form_associated;
-    const is_control = forms.isButton(instance) or forms.isInput(instance) or forms.isSelect(instance) or forms.isTextArea(instance) or forms.isFormAssociatedCustom(instance);
-    return is_control and forms.isDisabled(instance);
 }
 
 /// Operation: showPopover

@@ -878,14 +878,6 @@ fn imageShowsArea(area: *Instance, image: *Instance, map: *Instance) bool {
 /// HTML "get the focusable area" for `focus_target`, an element that is not
 /// a focusable area.
 pub fn getFocusableArea(focus_target: *Instance, trigger: Trigger) ?*Instance {
-    // HTML 4.10.4's platform label behavior, used by focusing step 1:
-    // WebKit HTMLLabelElement::focus forwards only when the label itself
-    // is not focusable. All three browsers pass forward-focus-to-associated-
-    // element.html (6/6, wpt.fyi 23b0b89b1a), including a hidden label.
-    if (focus_target.stateAs(interfaces.HTMLLabelElement.State) != null) {
-        const control = (interfaces.HTMLLabelElement.get_control(focus_target) catch null) orelse return null;
-        return if (isFocusableArea(control)) control else getFocusableArea(control, trigger);
-    }
     // "If focus target is the document element of its Document": its viewport.
     if (nodeDocument(focus_target)) |document| {
         if ((interfaces.Document.get_documentElement(document) catch null) == focus_target) return document;
@@ -1065,8 +1057,21 @@ pub fn focusForUserGesture(element: *Instance) void {
     focusMethodSteps(element, document, null);
 }
 
+/// Whom focus() on `element` focuses: for a label that cannot have the focus, its
+/// labeled control. HTML 4.10.4 leaves what a label does to the platform; Blink's and
+/// WebKit's HTMLLabelElement::focus do this, and all three browsers pass
+/// forward-focus-to-associated-element.html (6/6, wpt.fyi 23b0b89b1a), a hidden label
+/// among its cases. It is a rule of focus() and of nothing else: a press, autofocus and
+/// a host that delegates its focus take a label for any element that cannot have it
+/// (GitHub #998; Chrome 160 and Firefox 162).
+fn focusedInPlaceOf(element: *Instance) *Instance {
+    if (element.stateAs(interfaces.HTMLLabelElement.State) == null or isFocusableArea(element)) return element;
+    return (interfaces.HTMLLabelElement.get_control(element) catch null) orelse element;
+}
+
 /// The focus() method steps after step 1.
-fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?bool) void {
+fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool) void {
+    const element = focusedInPlaceOf(this);
     // The browsers' selection side of focus(), BEFORE the focus events: a
     // root editable element about to take the focus gets the caret at its
     // start unless the selection is already in it, so its focus listeners

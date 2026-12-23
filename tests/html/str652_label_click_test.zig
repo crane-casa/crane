@@ -209,6 +209,16 @@ fn byAScript() !void {
         \\input check
         \\change check
     );
+    // Its event is nobody's once the label's listeners have had it, and the collector may
+    // have it before the control's click.
+    try page.run("check.addEventListener('focus', () => collectNow(), { once: true }); lcheck.click()");
+    try expectHeard(page,
+        \\click lcheck 0,0 d0 no type -1 untrusted
+        \\focus check
+        \\click check 0,0 d0 no type -1 untrusted
+        \\input check
+        \\change check
+    );
     try page.run("lcheck.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 5, clientY: 6, ctrlKey: true, detail: 3 }))");
     try page.run("said[0] = 'the event'");
     try expectHeard(page,
