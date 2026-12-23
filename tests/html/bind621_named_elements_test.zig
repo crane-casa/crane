@@ -215,7 +215,8 @@ test "a type that ends the plain way is asked for every object its State can kee
     try expectAllWords(interfaces.MathMLElement);
     try expectAllWords(interfaces.MathMLAnchorElement);
     var plain_types: usize = 0;
-    inline for (@typeInfo(interfaces).@"struct".decl_names) |name| if (comptime std.mem.startsWith(u8, name, "HTML") and std.mem.endsWith(u8, name, "Element")) {
+    // HTMLOrSVGOrMathMLElement is a mixin.
+    inline for (@typeInfo(interfaces).@"struct".decl_names) |name| if (comptime std.mem.startsWith(u8, name, "HTML") and std.mem.endsWith(u8, name, "Element") and @hasDecl(@field(interfaces, name), "vtable")) {
         errdefer std.debug.print("{s}\n", .{name});
         const ends: *const dom.plain_teardown.Plain = @ptrCast(@alignCast(@field(interfaces, name).vtable.plain_teardown orelse continue));
         plain_types += 1;
