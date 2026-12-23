@@ -49,7 +49,7 @@ test "CookieStore - queries read the jar they are given, for the URL's host" {
     try cookie.setPath("/");
     try jar.store(cookie);
 
-    var items = try cookiestore.queryItems(allocator, &jar, "https://example.com/", null);
+    var items = try cookiestore.queryItems(allocator, &jar, "https://example.com/", null, .strict_or_less);
     defer cookiestore.freeItems(allocator, &items);
     try std.testing.expectEqual(@as(usize, 1), items.items.len);
 }
@@ -168,7 +168,7 @@ test "Integration - cookieStore.set() then get() through the jar" {
     });
 
     // Query the cookie, as cookieStore.get() does
-    var items = try cookiestore.queryItems(allocator, &jar, "https://example.com/", "session");
+    var items = try cookiestore.queryItems(allocator, &jar, "https://example.com/", "session", .strict_or_less);
     defer cookiestore.freeItems(allocator, &items);
 
     try std.testing.expectEqual(@as(usize, 1), items.items.len);
