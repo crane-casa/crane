@@ -888,6 +888,8 @@ pub fn nodeDestroyed(instance: *runtime.Instance) void {
         entry.root = null;
     };
     if (isolate == null) log.err("a node wrapper ended with no isolate to sever it in", .{});
+    // The last element may have been made by this one, a document.
+    if (isolate) |i| plain_node_wrap.forgetMade(i);
     ffi.v8_NodeWrapper_End(isolate, @ptrCast(slot));
     if (registry) |r| {
         if (counts_live) r.live -= 1;
