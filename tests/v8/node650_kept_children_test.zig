@@ -254,7 +254,7 @@ test "node650 kept: one script cannot tell from the next goes in a young collect
         try testing.expect(hold.isEmpty());
         try testing.expectEqual(before, page.holds());
         // What it says is the element's, and the next object reads it.
-        try page.expect("div.classList.contains('a') && div.dataset.x === '1' && div.attributes.length === 2");
+        try page.expectFor(kind, "div.@ !== null && div.classList.contains('a') && div.dataset.x === '1' && div.attributes.length === 2");
         try testing.expectEqual(hold.handle, holdOf(element, kind).?.handle);
         try testing.expect(!hold.isEmpty());
         // While a variable has it, it stays.
