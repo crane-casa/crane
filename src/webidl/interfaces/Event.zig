@@ -398,6 +398,7 @@ pub const Event = struct {
     pub const direct_defaultPrevented = EventImpl.direct_defaultPrevented;
     pub const direct_isTrusted = EventImpl.direct_isTrusted;
     pub const direct_timeStamp = EventImpl.direct_timeStamp;
+    pub const direct_composedPath = EventImpl.direct_composedPath;
     pub const direct_stopPropagation = EventImpl.direct_stopPropagation;
     pub const direct_stopImmediatePropagation = EventImpl.direct_stopImmediatePropagation;
     pub const direct_preventDefault = EventImpl.direct_preventDefault;

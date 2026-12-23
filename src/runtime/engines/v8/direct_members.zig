@@ -14,6 +14,7 @@
 //!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after its text
 //!     fn (node: *const NodeBase, list: *dom.TextList) T         an operation with no argument and a list of texts for its result,
 //!                                                               which the member writes; T is nothing
+//!     fn (state: *const State, list: *dom.CallObjects) T        ... or a list of platform objects (`tryAnswerObjects`)
 //!     fn (target: anytype, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) T
 //!                                                               addEventListener, removeEventListener (`answerListener`), whose
 //!                                                               target is a *NodeBase or a dom.WithState(EventTarget.State)
@@ -157,6 +158,7 @@ const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 const context_manager = @import("context_manager.zig");
 const conversions = @import("conversions.zig");
+const support = @import("protocol_support.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
@@ -289,6 +291,7 @@ pub inline fn answer(comptime Interface: type, comptime checked: Receiver, compt
     if (comptime makesElement(@TypeOf(read))) return tryAnswerMade(Interface, checked, read, info) catch rest(info);
     if (comptime makesNode(@TypeOf(read))) return tryAnswerAfter(Interface, checked, read, info) catch rest(info);
     if (comptime makes(@TypeOf(read))) return tryAnswerNew(Interface, checked, read, info) catch rest(info);
+    if (comptime answersObjects(read)) return tryAnswerObjects(Interface, checked, read, info) catch rest(info);
     const left = tryAnswer(Interface, checked, read, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
         // An isolated world's call of the page's own Location and global is the generic callback's.
@@ -840,6 +843,58 @@ fn answerTextsIn(list: *dom.TextList, items: *[dom.TextList.capacity]ffi.ListIte
     for (list.slice(), items[0..list.count]) |text, *item| item.* = webidl_conversions.textItem(text) orelse return error.AskGeneric;
     if (!ffi.v8_FunctionCallbackInfo_SetReturnList(info, items, list.count)) return error.AskGeneric;
 }
+
+/// Whether `read` answers with platform objects, as an Array of them.
+pub fn answersObjects(comptime read: anytype) bool {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    return parameters.len == 2 and parameters[1].? == *dom.CallObjects;
+}
+
+/// Answer the call `info` is with the objects `read` says: a new Array, of the function's realm (WebIDL 3.2.27), of the main world's
+/// wrapper of each. Such a call may give one its wrapper, and may let go of what its receiver kept them in, so it ends as a writer's
+/// does.
+///
+/// An object whose wrapper is not made here (`support.wrapperIn`: one of another realm, or with no memory for it) has the generic
+/// callback answer. The receiver has given nothing away then (dom.CallObjects `taken`), and the wrappers that were made for those
+/// before it are this callback's until it returns: an object that only the receiver kept, and that a collection finds without its
+/// wrapper, would be freed while the receiver names it.
+inline fn tryAnswerObjects(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    // A test gives every list to the generic callback, to compare with what that answers.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const object = try objectReceiver(Interface, checked, isolate, info, true);
+    try answerObjects(read, partOf(@typeInfo(@TypeOf(read)).@"fn".param_types[0].?, object), isolate, info);
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    leaveWriter(isolate, teardown);
+}
+
+noinline fn answerObjects(comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // The room, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
+    @setRuntimeSafety(false);
+    var room: [dom.CallObjects.capacity]*runtime.Instance = undefined;
+    return answerObjectsIn(&room, read, receiver, isolate, info);
+}
+
+fn answerObjectsIn(room: *[dom.CallObjects.capacity]*runtime.Instance, comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    var list: dom.CallObjects = .{ .room = room };
+    try read(receiver, &list);
+    var wrapped: Wrapped = .{ .isolate = isolate, .objects = list.items };
+    if (!ffi.v8_FunctionCallbackInfo_SetReturnObjects(info, @intCast(list.items.len), &Wrapped.at, &wrapped)) return error.AskGeneric;
+    if (list.taken) |taken| taken(list.owner);
+}
+
+/// The wrappers of an answer's objects, for the engine to ask for in turn.
+const Wrapped = struct {
+    isolate: *ffi.Isolate,
+    objects: []const *runtime.Instance,
+
+    fn at(data: ?*anyopaque, index: i32) callconv(.c) ?*ffi.Value {
+        const self: *const Wrapped = @ptrCast(@alignCast(data.?));
+        const instance = self.objects[@intCast(index)];
+        return support.wrapperIn(self.isolate, instance.ctx, instance);
+    }
+};
 
 /// Whether `read` reads the bytes of its argument.
 pub fn takesBytes(comptime read: anytype) bool {

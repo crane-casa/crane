@@ -13481,6 +13481,26 @@ static Local<Array> newList(Isolate* isolate, const ListItem* items, size_t coun
     return Array::New(isolate, values, count);
 }
 
+/// The wrapper of the object at `index` of a list that `data` names, BORROWED until the next thing that allocates; null for one that
+/// has none.
+using WrapObject = Global<Value>* (*)(void* data, int32_t index);
+
+/// An Array of the current realm of `count` platform objects, made of them at once as `newList`'s is. Each wrapper is a handle of the
+/// caller's scope before the next one is asked for, which may collect, and until that scope ends. Empty when one could not be made.
+static MaybeLocal<Array> newObjectList(Isolate* isolate, int32_t count, WrapObject wrap, void* data) {
+    constexpr int32_t kFew = 4;
+    Local<Value> few[kFew];
+    std::vector<Local<Value>> more;
+    if (count > kFew) more.resize(static_cast<size_t>(count));
+    Local<Value>* elements = count > kFew ? more.data() : few;
+    for (int32_t i = 0; i < count; i++) {
+        Global<Value>* wrapper = wrap(data, i);
+        if (!wrapper || wrapper->IsEmpty()) return MaybeLocal<Array>();
+        elements[i] = wrapper->Get(isolate);
+    }
+    return Array::New(isolate, elements, static_cast<size_t>(count));
+}
+
 /// `newList` in `context`'s realm: owned, or null.
 Global<Array>* v8_Array_FromItems(Global<Context>* context, const ListItem* items, size_t count) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -13603,6 +13623,14 @@ bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* in
     HandleScope handle_scope(isolate);
     Local<Array> list = newList(isolate, items, count);
     if (list.IsEmpty()) return false;
+    info->GetReturnValue().Set(list);
+    return true;
+}
+
+/// ffi.v8_FunctionCallbackInfo_SetReturnObjects. No scope of its own: the wrappers stay the call's when no list could be made.
+bool v8_FunctionCallbackInfo_SetReturnObjects(const FunctionCallbackInfo<Value>* info, int32_t count, WrapObject wrap, void* data) {
+    Local<Array> list;
+    if (!newObjectList(info->GetIsolate(), count, wrap, data).ToLocal(&list)) return false;
     info->GetReturnValue().Set(list);
     return true;
 }
@@ -26460,9 +26488,8 @@ __attribute__((always_inline)) static inline bool readKnownAnswer(Local<Context>
 struct CraneKnownObserverCall {
     CraneKnownCall call;
     int32_t sequence_len;
-    /// The wrapper of the sequence's object at `index`, BORROWED until the
-    /// next thing that allocates; null ends the call.
-    Global<Value>* (*wrap)(void* data, int32_t index);
+    /// The wrapper of the sequence's object at an index; null ends the call.
+    WrapObject wrap;
     /// Long Animation Frames 4.1, once nothing can fail before the call; null
     /// when the host records nothing.
     void (*record)(void* data);
@@ -26475,23 +26502,10 @@ struct CraneKnownObserverCall {
 /// wrapper is this scope's local before the next one is made, which may
 /// collect. Empty when one could not be made.
 static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
-    Isolate* isolate = call->call.isolate;
-    EscapableHandleScope scope(isolate);
-    const int32_t count = call->sequence_len;
-    constexpr int32_t few = 4;
-    Local<Value> in_place[few];
-    std::vector<Local<Value>> many;
-    Local<Value>* elements = in_place;
-    if (count > few) {
-        many.resize(static_cast<size_t>(count));
-        elements = many.data();
-    }
-    for (int32_t i = 0; i < count; i++) {
-        Global<Value>* wrapper = call->wrap(call->data, i);
-        if (!wrapper || wrapper->IsEmpty()) return MaybeLocal<Value>();
-        elements[i] = wrapper->Get(isolate);
-    }
-    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+    EscapableHandleScope scope(call->call.isolate);
+    Local<Array> list;
+    if (!newObjectList(call->call.isolate, call->sequence_len, call->wrap, call->data).ToLocal(&list)) return MaybeLocal<Value>();
+    return scope.Escape(list.As<Value>());
 }
 
 /// ffi.KnownValue, field for field.

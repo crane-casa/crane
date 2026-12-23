@@ -4,6 +4,8 @@
 //! A node is given as it is. A text is read when the member asks for it, one at a time, and stands until the next is asked
 //! for: the engine keeps a few texts at fixed places, and two of a call's may want one place. So a member makes of each what
 //! it needs - a Text node, a token's number - before it asks for the next.
+const std = @import("std");
+const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const CallText = @import("call_text.zig").CallText;
 
@@ -44,3 +46,48 @@ pub const CallTexts = struct {
         return self.text_at(self, @intCast(index));
     }
 };
+
+/// The objects that a call answers with, as a new Array of the function's realm (WebIDL 3.2.27): `event.composedPath()`,
+/// `observer.takeRecords()`. BORROWED until the Array is made, which may collect: whoever says which objects keeps each, and
+/// what it holds, until then.
+pub const CallObjects = struct {
+    items: []const *runtime.Instance = &.{},
+    /// Where `items` may be, for a member that has no list of them.
+    room: *[capacity]*runtime.Instance,
+    /// Called with `owner` once the Array is the call's result, for a member whose object gives away what it answers with. Never
+    /// called when none could be made: then nothing was done.
+    taken: ?*const fn (owner: *runtime.Instance) void = null,
+    owner: *runtime.Instance = undefined,
+
+    /// More than most paths have: a longer one is the generic member's.
+    pub const capacity = 16;
+
+    pub fn append(self: *CallObjects, object: *runtime.Instance) error{AskGeneric}!void {
+        return self.insert(self.items.len, object);
+    }
+
+    /// `object` at `index` of the ones in `room`, before those from there on.
+    pub fn insert(self: *CallObjects, index: usize, object: *runtime.Instance) error{AskGeneric}!void {
+        const len = self.items.len;
+        if (len == capacity) return error.AskGeneric;
+        std.mem.copyBackwards(*runtime.Instance, self.room[index + 1 .. len + 1], self.room[index..len]);
+        self.room[index] = object;
+        self.items = self.room[0 .. len + 1];
+    }
+};
+
+test "the objects of an answer are in the order they were put, until there is no room" {
+    var instances: [CallObjects.capacity + 1]runtime.Instance = undefined;
+    var room: [CallObjects.capacity]*runtime.Instance = undefined;
+    var list: CallObjects = .{ .room = &room };
+    try std.testing.expectEqual(@as(usize, 0), list.items.len);
+    try list.append(&instances[1]);
+    try list.append(&instances[2]);
+    try list.insert(0, &instances[0]);
+    try std.testing.expectEqualSlices(*runtime.Instance, &.{ &instances[0], &instances[1], &instances[2] }, list.items);
+    for (instances[3..CallObjects.capacity]) |*instance| try list.append(instance);
+    try std.testing.expectError(error.AskGeneric, list.append(&instances[CallObjects.capacity]));
+    try std.testing.expectError(error.AskGeneric, list.insert(0, &instances[CallObjects.capacity]));
+    try std.testing.expectEqual(CallObjects.capacity, list.items.len);
+    for (list.items, 0..) |item, i| try std.testing.expectEqual(&instances[i], item);
+}
