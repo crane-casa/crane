@@ -6,7 +6,8 @@
 //! - with DOM.enable and CSS.enable the answer is no. The list stays one, and the client is sent,
 //!   byte for byte, what it is sent when each node is made and put in by itself: childNodeInserted,
 //!   childNodeCountUpdated, childNodeRemoved, attributeModified, characterDataModified, and the
-//!   whole tree when it asks for it;
+//!   whole tree when it asks for it. So it is for an element it knows that is in no document, whose
+//!   new children are made in place;
 //! - DOM.setNodeStackTracesEnabled keeps the script that made every node, and DOMSnapshot.enable the
 //!   one that inserted it: with either, each node is made by itself, and has its record.
 //!
@@ -100,6 +101,48 @@ test "a list stays one with DOM.enable and CSS.enable on, and the client is sent
         errdefer std.log.err("no {s}:\n{s}", .{ event, list.messages.items });
         try testing.expect(std.mem.find(u8, list.messages.items, event) != null);
     }
+    try testing.expectEqualStrings(each.messages.items, list.messages.items);
+}
+
+/// What a client that was given `loose`, an element in no document, is told while that is given children; `also` as in `told`.
+fn toldOfLoose(also: []const []const u8, out: *Told) !void {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    try harness.setUp(&h, harness.page, null);
+    _ = try h.call("CSS.enable", "{}");
+    for (also) |method| _ = try h.call(method, "{\"enable\":true}");
+    const loose = try h.call("Runtime.evaluate", "{\"expression\":\"globalThis.loose = document.createElement('div')\"}");
+    const known = try h.call("DOM.requestNode", try std.fmt.allocPrint(h.arena(), "{{\"objectId\":\"{s}\"}}", .{loose.object.get("result").?.object.get("objectId").?.string}));
+    _ = try h.call("DOM.requestChildNodes", try std.fmt.allocPrint(h.arena(), "{{\"nodeId\":{d}}}", .{known.object.get("nodeId").?.integer}));
+    h.drain();
+    const from = h.seen.items.len;
+    {
+        const counting = dom.mutation.cloned_appends.overrideForTest(&out.links);
+        defer counting.restore();
+        try h.run("loose.innerHTML = '<p>one <b>two</b></p> <p>three</p>'; loose.insertAdjacentHTML('beforeend', 'four<i>five</i>'); loose.lastChild.title = 't';");
+    }
+    try h.settle();
+    h.drain();
+    for (h.seen.items[from..]) |parsed| {
+        const method = parsed.value.object.get("method") orelse continue;
+        if (std.mem.startsWith(u8, method.string, "DOM.")) try out.messages.print(testing.allocator, "{f}\n", .{std.json.fmt(parsed.value, .{})});
+    }
+}
+
+test "nodes are made in an element in no document with a client's agents on, which is told of them what it is told when each is put in by itself" {
+    var list: Told = .{};
+    defer list.deinit();
+    try toldOfLoose(&.{}, &list);
+    var each: Told = .{};
+    defer each.deinit();
+    try toldOfLoose(&.{"DOM.setNodeStackTracesEnabled"}, &each);
+    errdefer std.log.err("{s}", .{list.messages.items});
+    // Every node of the markup is linked where it belongs: no fragment, and none is put in by itself.
+    try testing.expectEqual(@as(u64, 0), each.links);
+    try testing.expectEqual(@as(u64, 10), list.links);
+    // The DOM agent tells of changes in the document alone, as Blink's does (InspectorDOMAgent::DidInsertDOMNode asks the
+    // document's own node map); the other agents hear of each child as well.
     try testing.expectEqualStrings(each.messages.items, list.messages.items);
 }
 

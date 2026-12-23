@@ -450,7 +450,7 @@ const Tables = struct {
 var entries: hook.Hook(Tables) = .init(.{});
 
 /// Whether a change of a name can act on a copy (`actsOnCopy`).
-const OnCopy = enum(u8) {
+pub const OnCopy = enum(u8) {
     no,
     yes,
     /// It has installed steps: one for the element's namespace says (`AttributeSteps.acts_on_copy`).
@@ -468,6 +468,15 @@ const own_on_copy: [attribute_names.names.len]OnCopy = blk: {
     }
     break :blk table;
 };
+
+/// `actsOnCopy` of the name alone, one in no namespace: whether a change of it can do anything for an element just made, for
+/// no value and in no document (`.no`), always (`.yes`), or as `actsOnCopy` says of each (`.asks`).
+pub fn nameOnCopy(name: attribute_names.NameId) OnCopy {
+    // A name of a Browser's own table has a step only in a namespace (`Key.ofDynamic`).
+    if (!name.isStatic()) return .no;
+    const index: u32 = @backingInt(name);
+    return if (index < attribute_names.names.len) entries.read().on_copy[index] else .yes;
+}
 
 /// Whether "handle attribute changes" for `entry`, an attribute of an element named `element`,
 /// with a null old value, can do anything for a copy "clone a node" has just made from its source

@@ -197,20 +197,108 @@ pub const instance_fill_bytes: usize = 24;
 /// An Instance slot: the Instance and its stamp.
 pub const instance_slot_bytes: usize = 32;
 
-/// A NODE IS ONE BLOCK (lane parse2, GitHub #680, part C): `[Instance 24 | stamp 8 | State]`, where
-/// any other object is an Instance slot and a State block. One allocation, one free, one place in the
-/// quarantine, and the Instance on the cache line its State starts on.
+/// A NODE IS ONE BLOCK (lane parse2, GitHub #680, part C) of two parts, `[Instance 24 | stamp 8]` and its
+/// State, where any other object is an Instance slot and a State block. One allocation, one free, one place
+/// in the quarantine. Where the parts lie in their span: `NodeParts`.
 ///
 /// A stale pointer to the Instance may still be asked for its generation for as long as the heap
-/// lives (SlabAllocator.generationOf). A span keeps its bucket, so the word at 24 of a node's block is
-/// a node's stamp whoever has the block, and never bytes a page wrote; a free leaves it, and a span
+/// lives (SlabAllocator.generationOf). A span keeps its bucket, so the word at 24 of a node's place is
+/// a node's stamp whoever has the slot, and never bytes a page wrote; a free leaves it, and a span
 /// given back reads zero there, which is dead. (No other object can have its Instance so: the objects
 /// partition's classes serve side blocks too.) A bug-finding heap makes an emptied span inaccessible:
 /// it is asked first there (`Engine.isRetired`).
 ///
-/// The bytes before a node's State in its block. Every block of the node partition has them, a State
-/// made without an Instance too (`alloc`: a test's).
+/// The bytes of a node's block beside its State's. Every block of the node partition has them, a State
+/// made without an Instance too (`alloc`: a test's). A size, and no distance: `nodeStateAt` says where a
+/// State lies.
 pub const node_head_bytes: usize = instance_slot_bytes;
+
+/// Where the two parts of the nodes' blocks lie in a span (GitHub #877): the Instances of all its slots in
+/// front, and the States behind them, each beside the next.
+///
+///     | Instance 0 | Instance 1 | ... | State 0 | State 1 | ... |
+///
+/// WHY. What walks a page - a collection, a selector, a style update - reads States and nothing else, and a
+/// page's nodes lie in the order they were made, mostly the tree's. With each Instance before its own State, two
+/// neighbours' States were 32 bytes farther apart: a walk waited for half as many lines again, and took up to 1.6
+/// times the cycles for the same instructions (`getElementsByTagName()` in a page of 84,000 nodes: 793 to 1,291 M).
+/// tests/runtime/parse2_node_parts_test.zig holds the distance: a class's bytes less the Instance's, and no more.
+///
+/// A slot is known by its Instance's place: 32 bytes from the next one's, whatever the class, so its number is a
+/// shift of the address. Nobody goes from one part to the other by a distance of his own: a node that stands names
+/// both (Instance.state; NodeBase's owner word), and for one that does not there is `nodeStateAt`.
+///
+/// Its two figures are counts of sixteen bytes, which every place here is a multiple of. A State's place is reached by a
+/// step from its Instance's, as a pointer: made from a number, an address is asked again whether it is null and aligned,
+/// which was half of what an element made in a dead one's storage paid for the parts being two.
+///
+/// Blink, WebKit and Gecko allocate a node as one object with nothing in front of it, and have no part that a walk
+/// passes over: this is how a heap that keeps such a part does the same. JavaScriptCore's MarkedBlock and V8's pages
+/// keep what is said of each cell - marks, new, freed - away from the cells for the same reason.
+pub const NodeParts = struct {
+    /// From the first Instance of the span to the first State.
+    first: u32,
+    /// How much farther it is from one State to the next than from one Instance to the next: less than nothing for the
+    /// smallest.
+    more: i32,
+
+    const Sixteen = [classes.natural_alignment]u8;
+    const instance_sixteens: comptime_int = instance_slot_bytes / @sizeOf(Sixteen);
+
+    pub const none: NodeParts = .{ .first = 0, .more = 0 };
+
+    /// Of a span whose blocks have `block_bytes`: a class's, or a run of spans that is one block.
+    pub fn of(block_bytes: usize) NodeParts {
+        const slots = span_bytes / block_bytes;
+        // It has no neighbour.
+        if (slots <= 1) return .{ .first = instance_sixteens, .more = 0 };
+        const state_bytes = block_bytes - instance_slot_bytes;
+        // On a cache line, where the span has that much to spare.
+        const heads = slots * instance_slot_bytes;
+        const on_line = std.mem.alignForward(usize, heads, 64);
+        const states_at = if (on_line + slots * state_bytes <= span_bytes) on_line else heads;
+        return .{ .first = @intCast(states_at / @sizeOf(Sixteen)), .more = @as(i32, @intCast(state_bytes / @sizeOf(Sixteen))) - instance_sixteens };
+    }
+
+    /// Of the block of a State of `size`/`alignment`.
+    pub fn ofState(size: usize, alignment: usize) NodeParts {
+        return .of(classes.blockBytesOf(node_head_bytes + size, alignment) orelse span_bytes);
+    }
+
+    /// Where the State lies of the node whose Instance is at `place`.
+    pub inline fn stateOf(parts: NodeParts, place: *align(classes.natural_alignment) const anyopaque) [*]align(classes.natural_alignment) u8 {
+        return parts.stateOfSlot(place, @intFromPtr(place) % span_bytes / instance_slot_bytes);
+    }
+
+    /// The same, for a caller that knows the number of its slot.
+    pub inline fn stateOfSlot(parts: NodeParts, place: *align(classes.natural_alignment) const anyopaque, slot: usize) [*]align(classes.natural_alignment) u8 {
+        const sixteens: [*]align(classes.natural_alignment) Sixteen = @ptrCast(@constCast(place));
+        return @ptrCast(sixteens + (parts.first +% slot *% @as(usize, @bitCast(@as(isize, parts.more)))));
+    }
+
+    /// From the start of the span to the first State, and from each State to the next, in bytes: what the tests hold.
+    pub fn statesAt(parts: NodeParts) usize {
+        return @as(usize, parts.first) * @sizeOf(Sixteen);
+    }
+
+    pub fn apart(parts: NodeParts) usize {
+        return @as(usize, @intCast(parts.more + instance_sixteens)) * @sizeOf(Sixteen);
+    }
+
+    /// The slot, of `slots`, whose State begins `within` bytes into the span; null where none does.
+    pub fn slotOfState(parts: NodeParts, slots: usize, within: usize) ?usize {
+        if (within < parts.statesAt()) return null;
+        const past = within - parts.statesAt();
+        const slot = past / parts.apart();
+        return if (slot < slots and slot * parts.apart() == past) slot else null;
+    }
+};
+
+/// Where the State lies of a node whose Instance is, or will be, at `place`: a `StateType`, known when Crane is
+/// compiled. A few instructions of arithmetic, and nothing read.
+pub inline fn nodeStateAt(comptime StateType: type, place: *align(classes.natural_alignment) const anyopaque) *align(classes.natural_alignment) [@sizeOf(StateType)]u8 {
+    return @ptrCast((comptime NodeParts.ofState(@sizeOf(StateType), @alignOf(StateType))).stateOf(place));
+}
 
 /// Whether this build's readers of a stamp ask first whether its span is retired
 /// (SlabAllocator.generationOf): Debug, and so the bug-finding runner, whose Crane modules are. In any
@@ -520,6 +608,9 @@ const Bucket = struct {
     /// A general bucket (batch B): the bytes partition's, or one of the
     /// objects partition's past its State buckets.
     general: bool = false,
+    /// One of a class of nodes' blocks: a slot's place is its Instance's
+    /// (`NodeParts`). A node past the classes is a run of its own.
+    node: bool = false,
     /// Its spans in the empty tier now (committed, no block in use).
     empty_count: u32 = 0,
     /// The slots its next blocks come from (State, Instance and satellite
@@ -548,6 +639,19 @@ const Bucket = struct {
     // side only counts up: an allocation what it issued, a free what it freed
     // (lane parse2, GitHub #735) - the difference, the peak and what a claim
     // holds are worked out by who asks.
+
+    /// From one slot's place in its span to the next's.
+    inline fn placeBytes(b: *const Bucket) usize {
+        return if (b.node) instance_slot_bytes else b.block_bytes;
+    }
+
+    /// The slot whose place is `within` bytes into its span; null for any
+    /// other address in it: inside a block, or past the last.
+    fn slotAt(b: *const Bucket, within: usize) ?usize {
+        const apart = b.placeBytes();
+        const slot = within / apart;
+        return if (slot < b.slots and slot * apart == within) slot else null;
+    }
 
     /// Blocks allocated (not quarantined) now.
     inline fn live(b: *const Bucket) usize {
@@ -1160,6 +1264,8 @@ const SpanFrees = struct {
     /// `block_bytes` for a span of nodes' blocks, and 0 for any other: what a
     /// free of a node must find.
     node_bytes: u32 = 0,
+    /// Where their States lie.
+    parts: NodeParts = .none,
     /// The same for a span of the other objects' State blocks.
     state_bytes: u32 = 0,
     div: classes.BlockDiv = .{ .reciprocal = 0 },
@@ -1167,6 +1273,10 @@ const SpanFrees = struct {
     map: *[map_words]u64 = undefined,
     bucket: *Bucket = undefined,
     entry: *SpanEntry = undefined,
+
+    comptime {
+        if (@sizeOf(SpanFrees) != 64) @compileError("what the frees of a span need is a cache line");
+    }
 };
 
 /// The same for a span of Instance slots: every one is a slot of the one
@@ -1799,7 +1909,7 @@ pub const Engine = struct {
         };
         if (index < class_end) {
             const bytes = Classes.bytes(index % Classes.count);
-            return .{ .block_bytes = @intCast(bytes), .fill_bytes = @intCast(bytes), .slots = @intCast(span_bytes / bytes), .kind = .class };
+            return .{ .block_bytes = @intCast(bytes), .fill_bytes = @intCast(bytes), .slots = @intCast(span_bytes / bytes), .kind = .class, .node = pid == .node };
         }
         if (pid == .objects and index == instance_bucket)
             return .{ .block_bytes = instance_slot_bytes, .fill_bytes = instance_fill_bytes, .slots = @intCast(span_bytes / instance_slot_bytes), .kind = .instance };
@@ -2227,11 +2337,11 @@ pub const Engine = struct {
 
     /// A State block of `size`/`alignment` for `target`, ZEROED (its request's
     /// bytes). `site`: the type's site where the caller knows it. A node's is
-    /// inside a node's block, past the place of its Instance.
+    /// the State of a node's block, whose Instance's place nobody uses.
     pub fn alloc(self: *Engine, target: Target, size: usize, alignment: usize, site: ?*const Site, return_address: usize) Error![*]u8 {
         if (alignment > span_bytes) @panic("heap: an alignment past a span");
         switch (target) {
-            .node => |kind| return (try self.allocNode(kind, size, alignment, site, return_address)) + node_head_bytes,
+            .node => |kind| return (try self.allocNode(kind, size, alignment, site, return_address)).state,
             .objects => {
                 const bytes = classes.requestBytes(size, alignment);
                 if (bytes > max_block_bytes) return error.OutOfMemory;
@@ -2244,16 +2354,18 @@ pub const Engine = struct {
     }
 
     /// A node's block for a State of `size`/`alignment` (`node_head_bytes`): its
-    /// start. All of it reads zero but the stamp, which its last occupant's free
-    /// left, or 0: dead either way.
-    fn allocNode(self: *Engine, kind: NodeKind, size: usize, alignment: usize, site: ?*const Site, return_address: usize) Error![*]align(classes.natural_alignment) u8 {
+    /// two parts. All of it reads zero but the stamp, which its last occupant's
+    /// free left, or 0: dead either way.
+    fn allocNode(self: *Engine, kind: NodeKind, size: usize, alignment: usize, site: ?*const Site, return_address: usize) Error!InstanceBlocks {
         if (alignment > classes.natural_alignment) @panic("heap: a node's State past a block's own alignment");
         const whole = node_head_bytes + size;
         const bytes = classes.requestBytes(whole, alignment);
         if (bytes > max_block_bytes) return error.OutOfMemory;
         const bi: u16 = if (classes.classOf(whole, alignment)) |class| nodeBucket(kind, self.randomBucket(site), class) else largeBucket(.node, runOf(bytes));
         if (!self.onNodeThread(0, platform.currentThreadToken())) return error.OutOfMemory;
-        return @alignCast(try self.allocIn(&self.node, bi, whole, site, return_address));
+        const slot = try self.allocIn(&self.node, bi, whole, site, return_address);
+        const place: *align(classes.natural_alignment) [instance_slot_bytes]u8 = @ptrCast(@alignCast(slot));
+        return .{ .slot = place, .state = NodeParts.ofState(size, alignment).stateOf(place) };
     }
 
     /// The random bucket of a node interface, by its State type's site: the
@@ -2287,10 +2399,7 @@ pub const Engine = struct {
         const bytes = classes.requestBytes(size, alignment);
         if (bytes > max_block_bytes) return error.OutOfMemory;
         switch (target) {
-            .node => |kind| {
-                const block = try self.allocNode(kind, size, alignment, site, return_address);
-                return .{ .slot = @ptrCast(block), .state = block + node_head_bytes };
-            },
+            .node => |kind| return self.allocNode(kind, size, alignment, site, return_address),
             .objects => {
                 const bi: u16 = if (classes.classOf(size, alignment)) |class| @intCast(class) else largeBucket(.objects, runOf(bytes));
                 std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
@@ -2312,10 +2421,7 @@ pub const Engine = struct {
     /// made off the window agent's thread; nothing is kept then.
     pub inline fn allocInstanceTyped(self: *Engine, comptime target: Target, comptime size: usize, comptime alignment: usize, site: *const Site) ?InstanceBlocks {
         switch (target) {
-            .node => |kind| {
-                const block = self.allocNodeTyped(kind, size, alignment, site) orelse return null;
-                return .{ .slot = @ptrCast(block), .state = block + node_head_bytes };
-            },
+            .node => |kind| return self.allocNodeTyped(kind, size, alignment, site),
             .objects => {
                 const class = comptime classes.classOf(size, alignment) orelse @compileError("a State past the largest class is a run of spans: allocInstanceWith");
                 std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
@@ -2330,18 +2436,19 @@ pub const Engine = struct {
     }
 
     /// `allocNode` for a State known at compile time. Null as `allocInstanceTyped` gives it.
-    inline fn allocNodeTyped(self: *Engine, comptime kind: NodeKind, comptime size: usize, comptime alignment: usize, site: *const Site) ?[*]align(16) u8 {
+    inline fn allocNodeTyped(self: *Engine, comptime kind: NodeKind, comptime size: usize, comptime alignment: usize, site: *const Site) ?InstanceBlocks {
         const whole = node_head_bytes + size;
         const class = comptime classes.classOf(whole, alignment) orelse @compileError("a node's block past the largest class is a run of spans: allocInstanceWith");
         if (!self.onNodeThread(0, platform.currentThreadToken())) return null;
-        return self.issue(.node, self.nodeBucketOf(kind, class, site), Classes.bytes(class), whole, site);
+        const slot = self.issue(.node, self.nodeBucketOf(kind, class, site), Classes.bytes(class), whole, site) orelse return null;
+        return .{ .slot = @ptrCast(slot), .state = (comptime NodeParts.of(Classes.bytes(class))).stateOf(@ptrCast(slot)) };
     }
 
     /// `alloc` for a type's block, all of it known at compile time but its
     /// site. Null as `allocInstanceTyped` gives it.
     pub inline fn allocTyped(self: *Engine, comptime target: Target, comptime size: usize, comptime alignment: usize, site: *const Site) ?[*]align(16) u8 {
         switch (target) {
-            .node => |kind| return (self.allocNodeTyped(kind, size, alignment, site) orelse return null) + node_head_bytes,
+            .node => |kind| return (self.allocNodeTyped(kind, size, alignment, site) orelse return null).state,
             .objects => {
                 const class = comptime classes.classOf(size, alignment) orelse @compileError("a block past the largest class is a run of spans: alloc");
                 std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
@@ -2367,30 +2474,41 @@ pub const Engine = struct {
             @branchHint(.unlikely);
             return self.issueAny(p, b, size, site, 0) catch null;
         }
-        const block = takeClaimed(b, block_bytes, size);
-        if (check == .zero and !freedZero(pid, size, block)) self.verifyIssued(p, block, size, false);
+        const block = takeClaimed(b, comptime if (pid == .node) instance_slot_bytes else block_bytes, size);
+        if (check == .zero) {
+            // All of its request's bytes read zero as its free left them.
+            const zero = if (pid == .node)
+                nodeReadsZero(size - node_head_bytes, block, (comptime NodeParts.of(block_bytes)).stateOf(@ptrCast(block)))
+            else
+                zeroSized(size, block);
+            if (!zero) self.verifyIssued(p, b, block, size, false);
+        }
         self.noteAlloc(p.id, size, @intFromPtr(block));
         return block;
     }
 
-    /// Whether a freed block of `pid` reads zero as its free left it: all of its request's bytes,
-    /// but a node's stamp.
-    inline fn freedZero(comptime pid: PartitionId, comptime size: usize, block: [*]align(16) const u8) bool {
-        if (pid != .node) return zeroSized(size, block);
-        return zeroSized(instance_fill_bytes, block) and zeroSized(size - node_head_bytes, @alignCast(block + node_head_bytes));
+    /// Whether a freed node's block reads zero as its free left it: its Instance and its State, not its stamp.
+    inline fn nodeReadsZero(comptime state_bytes: usize, slot: [*]align(16) const u8, state: [*]align(16) const u8) bool {
+        return zeroSized(instance_fill_bytes, slot) and zeroSized(state_bytes, state);
     }
 
-    /// `verifyFreed` of a block of `p` about to be issued for `size` bytes: a node's stamp is neither
-    /// read nor written.
-    fn verifyIssued(self: *Engine, p: *const Partition, block: [*]u8, size: usize, fresh: bool) void {
+    /// `verifyFreed` of a block of `p` about to be issued for `size` bytes, of its bucket `b`.
+    fn verifyIssued(self: *Engine, p: *const Partition, b: *const Bucket, block: [*]u8, size: usize, fresh: bool) void {
         if (p.id != .node) return self.verifyFreed(block[0..size], fresh);
-        self.verifyFreed(block[0..instance_fill_bytes], fresh);
-        self.verifyFreed(block[node_head_bytes..size], fresh);
+        const state = NodeParts.of(b.block_bytes).stateOf(@ptrCast(@alignCast(block)));
+        self.verifyNode(block, state[0 .. size - node_head_bytes], fresh);
+    }
+
+    /// The same of a node's two parts: its stamp is neither read nor written.
+    fn verifyNode(self: *Engine, slot: [*]u8, state: []u8, fresh: bool) void {
+        self.verifyFreed(slot[0..instance_fill_bytes], fresh);
+        self.verifyFreed(state, fresh);
     }
 
     /// The lowest slot the bucket has claimed and not issued is issued: its
-    /// state, its count, its request's bytes. Its block.
-    inline fn takeClaimed(b: *Bucket, block_bytes: usize, size: usize) [*]align(16) u8 {
+    /// state, its count, its request's bytes. Its block's place, `apart` bytes
+    /// from the next's (`Bucket.placeBytes`).
+    inline fn takeClaimed(b: *Bucket, apart: usize, size: usize) [*]align(16) u8 {
         comptime std.debug.assert(@backingInt(SlotState.free) == 0 and @backingInt(SlotState.allocated) == 1);
         const claim = &b.claim;
         const bit = claim.left & (0 -% claim.left);
@@ -2405,7 +2523,7 @@ pub const Engine = struct {
         b.issued +%= 1;
         b.requested_total +%= size;
         const slot: usize = @ctz(bit) / 2;
-        return @ptrCast(claim.base + slot *% (block_bytes / @sizeOf(Claim.Sixteen)));
+        return @ptrCast(claim.base + slot *% (apart / @sizeOf(Claim.Sixteen)));
     }
 
     /// `issue` for any size, for a bucket with nothing claimed, and for a heap
@@ -2413,15 +2531,15 @@ pub const Engine = struct {
     fn issueAny(self: *Engine, p: *Partition, b: *Bucket, size: usize, site: ?*const Site, return_address: usize) Error![*]align(16) u8 {
         if (b.claim.left == 0) try self.claimWord(p, b);
         const claim = &b.claim;
-        const block = takeClaimed(b, b.block_bytes, size);
+        const block = takeClaimed(b, b.placeBytes(), size);
         // Production skips the read of a slot never issued, as hardened_malloc's
         // write_after_free_check runs only on a slab that was used before
         // (h_malloc.c allocate_small); a poisoning heap reads every block.
-        if (claim.check != .none) self.verifyIssued(p, block, size, claim.fresh);
+        if (claim.check != .none) self.verifyIssued(p, b, block, size, claim.fresh);
         const e = self.entry(claim.span);
         if (e.sites != 0) {
             const at = @intFromPtr(block) - self.spanAddress(claim.span);
-            self.sitesOf(e)[at / b.block_bytes] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
+            self.sitesOf(e)[at / b.placeBytes()] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
         }
         self.noteAlloc(p.id, size, @intFromPtr(block));
         return block;
@@ -2461,7 +2579,7 @@ pub const Engine = struct {
         b.claim = .{
             .left = take,
             .word = &map[w],
-            .base = @ptrFromInt(self.spanAddress(index) + first * b.block_bytes),
+            .base = @ptrFromInt(self.spanAddress(index) + first * b.placeBytes()),
             .span = index,
             .check = if (self.config.fill == .poison or e.sites != 0) .any else if (fresh) .none else .zero,
             .fresh = fresh,
@@ -2519,7 +2637,7 @@ pub const Engine = struct {
     }
 
     /// Whether `ptr` is a slot its bucket has claimed for its next blocks and
-    /// not issued (a test's question).
+    /// not issued (a test's question): the block, or a node's State.
     pub fn isClaimed(self: *Engine, ptr: *const anyopaque) bool {
         const offset = self.offsetOf(@intFromPtr(ptr)) orelse return false;
         const pid = self.partitionOfOffset(offset) orelse return false;
@@ -2529,9 +2647,16 @@ pub const Engine = struct {
         if (e.state != .active or e.bucket >= self.buckets(pid).len) return false;
         const b = &self.buckets(pid)[e.bucket];
         if (b.claim.left == 0 or b.claim.span != index) return false;
-        const slot = (offset % span_bytes) / b.block_bytes;
+        const slot = slotNamed(pid, b, offset % span_bytes) orelse return false;
         if (&self.slotMap(index)[slot / claim_slots] != b.claim.word) return false;
         return b.claim.left >> @intCast(slot % claim_slots * 2) & 1 != 0;
+    }
+
+    /// The slot of a span of `b` that an address names, `within` bytes into it:
+    /// its block's place, or for a node its State.
+    fn slotNamed(pid: PartitionId, b: *const Bucket, within: usize) ?usize {
+        if (pid == .node) if (NodeParts.of(b.block_bytes).slotOfState(b.slots, within)) |slot| return slot;
+        return b.slotAt(within);
     }
 
     /// The slots of span `index` its bucket has claimed and not issued: counted
@@ -2601,7 +2726,7 @@ pub const Engine = struct {
         b.issued += 1;
         b.requested_total += size;
 
-        const address = self.spanAddress(index) + slot * b.block_bytes;
+        const address = self.spanAddress(index) + slot * b.placeBytes();
         const block: [*]u8 = @ptrFromInt(address);
         // A slot never issued since its span opened (production keeps
         // `issued_hi` across a recommit: `reuseReleased`) was never freed:
@@ -2619,7 +2744,7 @@ pub const Engine = struct {
                 self.verifyZeroSlice(block[0..cap]);
                 if (!fresh and size > general_objects_zero_cap) @memset(block[general_objects_zero_cap..size], 0);
             } else {
-                self.verifyIssued(p, block, size, fresh);
+                self.verifyIssued(p, b, block, size, fresh);
             }
         }
         if (e.sites != 0) self.sitesOf(e)[slot] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
@@ -3930,7 +4055,7 @@ pub const Engine = struct {
         const offset = self.offsetOf(address) orelse return self.violation(.other_heap, address);
         const thread = platform.currentThreadToken();
         switch (self.partitionOfOffset(offset) orelse return self.violation(.invalid_free, address)) {
-            .node => self.freeNode(@ptrCast(ptr - node_head_bytes), size, alignment, thread, self.holds(thread)),
+            .node => self.freeNode(self.nodeOfState(offset) orelse return self.violation(.invalid_free, address), size, alignment, thread, self.holds(thread)),
             .objects => {
                 const want: u16 = if (classes.classOf(size, alignment)) |class| @intCast(class) else largeBucket(.objects, runOf(classes.requestBytes(size, alignment)));
                 std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
@@ -3941,6 +4066,28 @@ pub const Engine = struct {
             // A State block is never in the page's bytes or satellite partition.
             .bytes, .satellite => self.violation(.invalid_free, address),
         }
+    }
+
+    /// The place of the node whose State is at `state`; null where none is (a test's question).
+    pub fn placeOfState(self: *Engine, state: *const anyopaque) ?*[instance_slot_bytes]u8 {
+        const offset = self.offsetOf(@intFromPtr(state)) orelse return null;
+        return if (self.partitionOfOffset(offset) == .node) self.nodeOfState(offset) else null;
+    }
+
+    /// The place of the node whose State begins at `offset` of the node partition; null where none does.
+    fn nodeOfState(self: *Engine, offset: usize) ?*[instance_slot_bytes]u8 {
+        const b = self.nodeBucketAt(offset) orelse return null;
+        const slot = NodeParts.of(b.block_bytes).slotOfState(b.slots, offset % span_bytes) orelse return null;
+        return @ptrFromInt(self.heap.window_base + offset - offset % span_bytes + slot * b.placeBytes());
+    }
+
+    /// The bucket of the span at `offset` of the node partition, once it was opened: a span never changes it. Null for one that
+    /// was not, and for the later spans of a run.
+    fn nodeBucketAt(self: *Engine, offset: usize) ?*const Bucket {
+        if (offset >= self.node.frontier) return null;
+        const e = self.entry(offset / span_bytes);
+        if (e.state == .unopened or e.state == .run_tail or e.bucket >= self.node_buckets.len) return null;
+        return &self.node_buckets[e.bucket];
     }
 
     /// Free a node's block, its Instance's slot `slot`, its stamp set dead by the slab, its State of
@@ -3983,14 +4130,10 @@ pub const Engine = struct {
         return .{ .engine = self, .thread = thread, .held = self.holds(thread) };
     }
 
-    /// Whether a node's block starts at `offset`.
+    /// Whether a node's place is at `offset`.
     fn startsNode(self: *Engine, offset: usize) bool {
-        if (offset >= self.node.frontier) return false;
-        const index = offset / span_bytes;
-        const e = self.entry(index);
-        if (e.state == .unopened or e.state == .run_tail or e.bucket >= self.node_buckets.len) return false;
-        const block_bytes = self.node_buckets[e.bucket].block_bytes;
-        return block_bytes != 0 and (offset - index * span_bytes) % block_bytes == 0;
+        const b = self.nodeBucketAt(offset) orelse return false;
+        return b.slotAt(offset % span_bytes) != null;
     }
 
     /// Free an Instance slot whose stamp the slab has set dead.
@@ -4071,16 +4214,16 @@ pub const Engine = struct {
     // Storage that waits for the next node of its type
     // ------------------------------------------------------------------
 
-    /// A node's block, freed for everyone but the one who keeps it for the next
-    /// node of that type (runtime.DeadStorage): filled as a freed one is, all
-    /// but its stamp (`fillNode`), from here until `wakeNode`. The heap has it
-    /// as issued meanwhile: no quarantine, no span takes it, and its site stays
-    /// what it was, that type's.
-    pub inline fn restNode(self: *Engine, block: []align(16) u8) void {
+    /// A node's block, `slot` and its State, freed for everyone but the one who
+    /// keeps it for the next node of that type (runtime.DeadStorage): filled as a
+    /// freed one is, all but its stamp (`fillNode`), from here until `wakeNode`.
+    /// The heap has it as issued meanwhile: no quarantine, no span takes it, and
+    /// its site stays what it was, that type's.
+    pub inline fn restNode(self: *Engine, slot: *align(16) [instance_slot_bytes]u8, state: []align(16) u8) void {
         switch (self.config.fill) {
-            inline else => |fill| fillNode(block.ptr, block.len, fill.byte()),
+            inline else => |fill| fillNode(slot, state.ptr, state.len, fill.byte()),
         }
-        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block.ptr));
+        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(slot));
     }
 
     /// Whether a freed block of this heap reads zero: what `restZero` is for.
@@ -4088,20 +4231,26 @@ pub const Engine = struct {
         return self.config.fill == .zero;
     }
 
-    /// `restNode` for a block of `bytes`, known when Crane is compiled, in a heap that `freesToZero`: ten stores, with nothing
-    /// asked for each of a collection's hundred thousand dead.
-    pub inline fn restZero(self: *Engine, comptime bytes: usize, block: *align(16) [bytes]u8) void {
-        block[0..instance_fill_bytes].* = @splat(0);
-        block[node_head_bytes..bytes].* = @splat(0);
-        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block));
+    /// `restNode` for a State of `state_bytes`, known when Crane is compiled, in a heap that `freesToZero`: ten stores, with
+    /// nothing asked for each of a collection's hundred thousand dead.
+    pub inline fn restZero(self: *Engine, comptime state_bytes: usize, slot: *align(16) [instance_slot_bytes]u8, state: *align(8) [state_bytes]u8) void {
+        slot[0..instance_fill_bytes].* = @splat(0);
+        state.* = @splat(0);
+        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(slot));
     }
 
-    /// The block is issued to a node again, `bytes` of it in all: it reads as
-    /// `restNode` left it, or someone wrote into a freed block, which is said;
-    /// and it is zero, all but its stamp, which the caller writes.
-    pub inline fn wakeNode(self: *Engine, comptime bytes: usize, block: [*]align(16) u8) void {
-        if (self.config.fill != .zero or !freedZero(.node, bytes, block)) self.verifyIssued(&self.node, block, bytes, false);
-        if (comptime alloc_log_compiled) self.noteAlloc(.node, bytes, @intFromPtr(block));
+    /// The block is issued to a node again: it reads as `restNode` left it, or
+    /// someone wrote into a freed block, which is said; and it is zero, all but
+    /// its stamp, which the caller writes. `reads_zero`: as its heap says
+    /// (`freesToZero`). Its heap is found by its address when there is something
+    /// to say.
+    pub inline fn wakeNode(comptime state_bytes: usize, slot: *align(16) [instance_slot_bytes]u8, state: *align(16) [state_bytes]u8, reads_zero: bool) void {
+        if (builtin.mode == .debug) invariant.assert(reads_zero == of(browser_heap.heapOf(slot)).freesToZero(), @src());
+        if (!reads_zero or !nodeReadsZero(state_bytes, slot, state)) {
+            @branchHint(.unlikely);
+            of(browser_heap.heapOf(slot)).verifyNode(slot, state, false);
+        }
+        if (comptime alloc_log_compiled) of(browser_heap.heapOf(slot)).noteAlloc(.node, node_head_bytes + state_bytes, @intFromPtr(slot));
     }
 
     /// `restNode` for an object that is no node: its Instance slot and its
@@ -4156,15 +4305,13 @@ pub const Engine = struct {
         if (e.bucket == huge_bucket) return self.violation(.wrong_size, address);
         const b = &self.buckets(p.id)[e.bucket];
         // Not the start of one of the span's blocks: an interior pointer.
-        const within = offset - index * span_bytes;
-        if (within % b.block_bytes != 0) return self.violation(.invalid_free, address);
+        const slot = b.slotAt(offset - index * span_bytes) orelse return self.violation(.invalid_free, address);
         // A block's start, freed as another class.
         const matches = if (p.id == .node and !instance and b.kind == .class)
             e.bucket % Classes.count == want
         else
             e.bucket == want;
         if (!matches) return self.violation(if (instance or b.kind == .instance) .invalid_free else .wrong_size, address);
-        const slot = within / b.block_bytes;
         const map = self.slotMap(index);
         if (slotGet(map, slot) != .allocated) return self.violation(.double_free, address);
         self.noteFree(p.id, address);
@@ -4178,7 +4325,8 @@ pub const Engine = struct {
         // on reissue).
         if (self.fills(p)) {
             if (p.id == .node) {
-                fillNode(block, b.fill_bytes, self.config.fillByte());
+                const state = NodeParts.of(b.block_bytes).stateOf(@ptrCast(@alignCast(block)));
+                fillNode(block, state, b.fill_bytes - node_head_bytes, self.config.fillByte());
             } else {
                 const fill_len = if (b.general and p.id == .objects and self.config.fill == .zero)
                     @min(b.fill_bytes, general_objects_zero_cap)
@@ -4235,12 +4383,16 @@ pub const Engine = struct {
         const q = &self.quarantine;
         const g = self.spanFreesOf(block, thread, false) orelse return false;
         if (g.node_bytes != classes.blockBytesOf(size, alignment) orelse return false) return false;
-        const slot = g.div.at(@intFromPtr(block) & (span_bytes - 1)) orelse return false;
+        const within = @intFromPtr(block) & (span_bytes - 1);
+        if (within % instance_slot_bytes != 0) return false;
+        // An address among the States is a slot past the last, which nobody was given: not allocated.
+        const slot = within / instance_slot_bytes;
         const at = Allocated.of(g.map, slot) orelse return false;
         at.hold();
         if (alloc_log_compiled) self.noteFree(.node, @intFromPtr(block));
+        const state = g.parts.stateOfSlot(@ptrCast(@alignCast(block)), slot);
         switch (self.config.fill) {
-            inline else => |fill| fillNode(block, g.node_bytes, fill.byte()),
+            inline else => |fill| fillNode(block, state, g.node_bytes - node_head_bytes, fill.byte()),
         }
         g.bucket.blockFreed();
         g.bucket.requested_freed +%= size;
@@ -4251,11 +4403,11 @@ pub const Engine = struct {
         return true;
     }
 
-    /// Fill a freed node's block of `len` bytes: all of it but the stamp, which the slab set dead and a
-    /// stale reader still asks (`node_head_bytes`).
-    inline fn fillNode(block: [*]u8, len: usize, byte: u8) void {
-        @memset(block[0..instance_fill_bytes], byte);
-        fillHeld(block + node_head_bytes, len - node_head_bytes, byte);
+    /// Fill a freed node's block, its place `slot` and its State's `state_bytes`: all of it but the stamp, which the slab
+    /// set dead and a stale reader still asks (`node_head_bytes`).
+    inline fn fillNode(slot: [*]u8, state: [*]u8, state_bytes: usize, byte: u8) void {
+        @memset(slot[0..instance_fill_bytes], byte);
+        fillHeld(state, state_bytes, byte);
     }
 
     /// `freeHeld` of an Instance slot. The objects lock held.
@@ -4391,6 +4543,7 @@ pub const Engine = struct {
             .key = key,
             .block_bytes = b.block_bytes,
             .node_bytes = if (pid == .node) b.block_bytes else 0,
+            .parts = if (pid == .node) .of(b.block_bytes) else .none,
             .state_bytes = if (pid == .objects) b.block_bytes else 0,
             .div = .of(b.block_bytes),
             .span = index,
@@ -4863,11 +5016,8 @@ pub const Engine = struct {
         if (e.state != .active or e.bucket >= self.buckets(pid).len) return false;
         const b = &self.buckets(pid)[e.bucket];
         if (b.block_bytes == 0) return false;
-        const within = offset - index * span_bytes;
-        // The start of a block, or a node's State in its own.
-        const past = within % b.block_bytes;
-        if (past != 0 and !(pid == .node and past == node_head_bytes)) return false;
-        const state = slotGet(self.slotMap(index), within / b.block_bytes);
+        const slot = slotNamed(pid, b, offset - index * span_bytes) orelse return false;
+        const state = slotGet(self.slotMap(index), slot);
         return state == .quarantined or (state == SlotState.held_young and self.fourthStateIs(index) == .held_young);
     }
 
@@ -4887,8 +5037,9 @@ pub const Engine = struct {
         if (!self.isQuarantined(ptr)) return false;
         const offset = self.offsetOf(@intFromPtr(ptr)).?;
         const index = offset / span_bytes;
-        const b = &self.buckets(self.partitionOfOffset(offset).?)[self.entry(index).bucket];
-        return self.fourthStateIs(index) == .held_young and slotGet(self.slotMap(index), offset % span_bytes / b.block_bytes) == .quarantined;
+        const pid = self.partitionOfOffset(offset).?;
+        const slot = slotNamed(pid, &self.buckets(pid)[self.entry(index).bucket], offset % span_bytes).?;
+        return self.fourthStateIs(index) == .held_young and slotGet(self.slotMap(index), slot) == .quarantined;
     }
 
     inline fn quarantineEntries(self: *Engine) [*]u64 {
@@ -5356,7 +5507,7 @@ pub const Engine = struct {
         const slot = if (b.general and b.kind == .class) blk: {
             const class: usize = if (pid == .bytes) e.bucket else e.bucket - general_objects_base;
             break :blk ((within >> 4) * general_slot_div[class].magic) >> 20;
-        } else within / b.block_bytes;
+        } else within / b.placeBytes();
         invariant.assert(slotGet(self.slotMap(index), slot) == .quarantined, @src());
         e.quarantined -= 1;
         self.releaseSlot(p, b, index, slot, self.now_ms.load(.monotonic));
@@ -5746,9 +5897,9 @@ pub const Engine = struct {
         slot: usize = 0,
         /// The nodes' buckets come after the Instance bucket: the next one.
         node_bucket: usize = 0,
-        /// The walked bucket's blocks, each of which starts with an Instance.
+        /// The walked bucket's slots, whose places are their Instances'.
         partition: PartitionId = .objects,
-        block_bytes: usize = instance_slot_bytes,
+        apart: usize = instance_slot_bytes,
 
         pub fn next(it: *InstanceSlots) ?*[instance_slot_bytes]u8 {
             const e = it.engine;
@@ -5764,7 +5915,7 @@ pub const Engine = struct {
                             while (it.slot < span.slots) {
                                 const slot = it.slot;
                                 it.slot += 1;
-                                if (slotGet(map, slot) == .allocated) return @ptrFromInt(e.spanAddress(index) + slot * it.block_bytes);
+                                if (slotGet(map, slot) == .allocated) return @ptrFromInt(e.spanAddress(index) + slot * it.apart);
                             }
                         }
                         it.at += 1;
@@ -5778,7 +5929,7 @@ pub const Engine = struct {
                 const b = &e.node_buckets[it.node_bucket];
                 it.node_bucket += 1;
                 it.partition = .node;
-                it.block_bytes = b.block_bytes;
+                it.apart = b.placeBytes();
                 it.chunk_id = b.first;
             }
         }
@@ -5847,8 +5998,8 @@ pub const Engine = struct {
         return .{ .engine = self };
     }
 
-    /// Visit every live (`.allocated`) node's block, its Instance first, across
-    /// all `.node` partition spans, skipping `.free` (claimed ones too),
+    /// Visit every live (`.allocated`) node's block across all `.node`
+    /// partition spans, skipping `.free` (claimed ones too),
     /// `.cached` and `.quarantined` slots (allocator-hardening design §4.4).
     /// Returns the number of live node blocks visited.
     pub fn forEachLiveNode(self: *Engine, context: anytype, comptime visit: fn (@TypeOf(context), LiveNode) void) usize {
@@ -5856,10 +6007,14 @@ pub const Engine = struct {
         var it = self.nodeSpans();
         while (it.next()) |ns| {
             const map = self.slotMap(ns.span_index);
+            const parts: NodeParts = .of(ns.block_bytes);
             for (0..ns.slots) |slot| {
                 if (slotGet(map, slot) != .allocated) continue;
+                // A large one is its span's only slot.
+                const place: *align(classes.natural_alignment) anyopaque = @ptrFromInt(ns.address + slot * instance_slot_bytes);
                 visit(context, .{
-                    .ptr = @ptrFromInt(ns.address + slot * ns.block_bytes),
+                    .ptr = @ptrCast(place),
+                    .state = parts.stateOf(place),
                     .block_bytes = ns.block_bytes,
                     .kind = ns.kind,
                 });
@@ -6120,7 +6275,10 @@ pub const NodeSpan = struct {
 /// One live (`.allocated`) block yielded by `Engine.forEachLiveNode`
 /// (design §4.4, N11/H3 preparation).
 pub const LiveNode = struct {
+    /// Its place, its Instance's, and its State (`NodeParts`).
     ptr: [*]u8,
+    state: [*]u8,
+    /// The bytes of both.
     block_bytes: usize,
     kind: ?NodeKind,
 };

@@ -34,15 +34,23 @@ const Model = struct {
     fn insert(self: *Model, at: usize, child: *NodeBase) void {
         const before: ?*NodeBase = if (at == self.children.items.len) null else self.children.items[at];
         child.parent_node = self.parent;
-        self.parent.linkChildBefore(child, before);
+        if (before == null and at % 2 == 1) self.parent.linkLast(child) else self.parent.linkChildBefore(child, before);
         self.children.insertAssumeCapacity(at, child);
     }
 
     fn remove(self: *Model, at: usize) *NodeBase {
         const child = self.children.orderedRemove(at);
-        self.parent.unlinkChild(child);
+        // Of the last ones, those at an odd place go as a dead tree's do, by an unlink of their own.
+        if (at == self.children.items.len and at % 2 == 1) {
+            invariantLast(self.parent.unlinkDead(child), self.children.items[at - 1]);
+            child.previous_or_last = null;
+        } else self.parent.unlinkChild(child);
         child.parent_node = null;
         return child;
+    }
+
+    fn invariantLast(last: ?*NodeBase, wanted: *NodeBase) void {
+        if (last != wanted) @panic("unlinkDead answers the last child there is now");
     }
 
     fn close(self: *Model) void {

@@ -732,12 +732,65 @@ pub const Births = struct {
                 const tag = &copying.scanned_tags[node.tag].?;
                 const birth: dom.node_copy.ScannedBirth = .{ .destination = &self.destination, .name = tag.name, .registry_place = self.registry_place };
                 const base = tag.make(&birth) orelse return self.destination.failure;
-                // An element whose attributes cannot be kept stands without them, as any the parser makes.
-                if (node.attribute_count != 0) dom.element_attributes.setScanned(base.instance(), attributes[node.first_attribute..][0..node.attribute_count], if (attribute_run) |attributes_of| attributes_of.blocks() else null, &self.destination.copies, &self.ids) catch |err|
-                    log.debug("parser attributes not appended: {}", .{err});
+                if (node.attribute_count != 0) self.giveAttributes(base, node, attributes, attribute_run);
                 return base;
             },
         }
+    }
+
+    /// The attributes of `node` go to its element `base`, just made. An element whose attributes cannot be kept stands
+    /// without them, as any the parser makes.
+    inline fn giveAttributes(self: *Births, base: *dom.NodeBase, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) void {
+        const scanned = attributes[node.first_attribute..][0..node.attribute_count];
+        const cache = (if (attribute_run) |run| run.blocks() else null) orelse return self.giveScanned(base, scanned, null);
+        if (cache.byText(node.tag, node.text)) |kept| {
+            // The markup an element of this tag had before, whose whole list is there.
+            self.destination.dataOf(base).attrs = kept.list;
+            if (builtin.mode == .debug) self.checkTaken(base, scanned, kept.asks);
+            if (kept.asks) dom.element_attributes.runNewSteps(base.instance(), &self.destination.copies);
+            return;
+        }
+        self.giveScanned(base, scanned, cache);
+        if (cache.keepsText(node.text)) self.keepText(base, node, cache);
+    }
+
+    /// Debug: the list taken by its text is the one that the scan's attributes make, and where its steps are not asked, none
+    /// has anything to do.
+    fn checkTaken(self: *Births, base: *const dom.NodeBase, scanned: []const fast_fragment.Attribute, asks: bool) void {
+        const tables: dom.element_data.Tables = .of(self.destination.scope);
+        const stored = self.destination.dataOf(base).stored();
+        invariant.assert(stored.len == scanned.len, @src());
+        for (stored, scanned) |entry, attribute| {
+            const name = tables.name(entry.name);
+            invariant.assert(name.namespace_uri == null and name.prefix == null, @src());
+            invariant.assert(std.mem.eql(u8, name.local_name, attribute.name) and std.mem.eql(u8, tables.value(entry.value), attribute.value), @src());
+            const element = self.destination.dataOf(base).name;
+            invariant.assert(asks or !dom.attribute_change_steps.actsOnCopy(&self.destination.copies, element, tables, entry), @src());
+        }
+    }
+
+    inline fn giveScanned(self: *Births, base: *dom.NodeBase, scanned: []const fast_fragment.Attribute, cache: ?*dom.element_attributes.SharingCache) void {
+        dom.element_attributes.setScanned(base.instance(), scanned, cache, &self.destination.copies, &self.ids) catch |err|
+            log.debug("parser attributes not appended: {}", .{err});
+    }
+
+    /// The list just given to `base` is kept by the text it was written in, unless a step always acts for one of its names or
+    /// something else is noted of each element that has it (dom.heading_offsets).
+    noinline fn keepText(self: *Births, base: *dom.NodeBase, node: *const fast_fragment.Node, cache: *dom.element_attributes.SharingCache) void {
+        const data = self.destination.dataOf(base);
+        const list = data.attrs orelse return;
+        const type_steps = if (dom.node_steps.of(base)) |steps| steps.attribute_changed else null;
+        var asks = false;
+        for (data.stored()) |entry| {
+            if (dom.heading_offsets.names(entry.name)) return;
+            if (type_steps) |*steps| asks = asks or steps.takes(.inNoNamespace(entry.name));
+            switch (dom.attribute_change_steps.nameOnCopy(entry.name)) {
+                .no => {},
+                .asks => asks = true,
+                .yes => return,
+            }
+        }
+        cache.keepText(node.tag, node.text, list, asks);
     }
 
     /// `base`, just made, is the root of a detached tree of the document from here on.
@@ -751,11 +804,32 @@ pub const Births = struct {
     /// may be a node script has. The kinds a scan lists have none (dom.mutation
     /// .fast_parser_audited_kinds).
     pub fn linksUnder(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+        return self.withoutSteps(root, dom.mutation.DetachedCopies.of(root, self.destination.copies.document));
+    }
+
+    comptime {
+        // A form in no document that was asked what it holds hears of the list by its last child (dom.refcount copiesLinked):
+        // that is all of it, as long as no node of a scan can be a control, an image or a form (dom.form_watch).
+        @setEvalBranchQuota(100_000);
+        for (dom.mutation.fast_parser_audited_kinds) |name| {
+            if (dom.element_name.ElementName.initStatic("http://www.w3.org/1999/xhtml", name).of_forms)
+                @compileError("dom.mutation.fast_parser_audited_kinds has a " ++ name ++ ", which a form can hold: linksUnderUnheard's list has to tell the forms of each of its children, not of the last");
+        }
+    }
+
+    /// `linksUnder` a node script may have and may watch: null, too, where a mutation observer wants its
+    /// child list. A DOM agent is told of `root`'s new children by the caller (DetachedCopies.tellAgents).
+    pub fn linksUnderUnheard(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+        if (root.is_connected or dom.mutation_observer_algorithms.hasInterestedObservers(root, .child_list, null, null)) return null;
         const DetachedCopies = dom.mutation.DetachedCopies;
-        const traits = DetachedCopies.traitsOf(root);
-        if (traits.child_insertion or traits.children_changed) return null;
-        const links = DetachedCopies.of(root, self.destination.copies.document) orelse return null;
-        return if (links.generic_children_changed) null else links;
+        return self.withoutSteps(root, DetachedCopies.ofNew(root, self.destination.copies.document));
+    }
+
+    /// `links` for new children of `root`, unless a step is for them.
+    fn withoutSteps(_: *const Births, root: *dom.NodeBase, links: ?dom.mutation.DetachedCopies) ?dom.mutation.DetachedCopies {
+        const found = links orelse return null;
+        const traits = dom.mutation.DetachedCopies.traitsOf(root);
+        return if (traits.child_insertion or traits.children_changed or found.generic_children_changed) null else found;
     }
 
     /// `linksUnder` a node made for the list, one of its own or its new fragment: no document and no

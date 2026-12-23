@@ -1194,15 +1194,31 @@ pub const NodeBase = extern struct {
     /// the parent pointer and its holds are the caller's (`setParent`,
     /// refcount.linkChild). Constant time.
     pub fn linkChildBefore(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
+        // A parent with a rare block may keep its child count and cursor. Apart, and called last: what
+        // moves them, in line, had every link and unlink save six registers on x86-64.
+        if (self.rare.block() != null) return self.linkCounted(child, before);
+        self.linkIn(child, before);
+    }
+
+    /// `linkChildBefore(child, null)` in line, for a list's nodes, linked one after another.
+    pub inline fn linkLast(self: *NodeBase, child: *NodeBase) void {
+        if (self.rare.block() != null) return self.linkCounted(child, null);
+        self.linkIn(child, null);
+    }
+
+    noinline fn linkCounted(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
+        self.linkIn(child, before);
+        // Last, over the links as they are then (dom.child_index).
+        child_index.linked(self, child, before);
+    }
+
+    inline fn linkIn(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
         // In every build: a link written under a leaf would overwrite its
         // data's word. DOM refuses the insert long before (4.2.3 "ensure
         // pre-insert validity" step 1), so this is one predictable test.
         if (self.child_facts.leaf) @panic("a child linked under a leaf node (a CharacterData node has no children)");
         invariant.assert(child.previous_or_last == null and child.next_sibling == null, @src());
         self.child_facts.childrenChanged();
-        // Last, over the links as they are then: a parent that keeps its child
-        // count and cursor moves them (dom.child_index).
-        defer if (self.rare.block() != null) child_index.linked(self, child, before);
         if (before) |next| {
             invariant.assert(next.parent_node == self, @src());
             child.next_sibling = next;
@@ -1233,12 +1249,30 @@ pub const NodeBase = extern struct {
     /// Unlink `child` - one of this node's children - from its siblings. The
     /// links only: the parent pointer is the caller's. Constant time.
     pub fn unlinkChild(self: *NodeBase, child: *NodeBase) void {
-        // A leaf has no child to unlink (`linkChildBefore` refuses one).
+        if (self.rare.block() != null) return self.unlinkCounted(child);
+        self.unlinkOut(child, .stands);
+    }
+
+    /// `unlinkChild` of `child`, the last child of this node of a dead tree, which is freed next (dom.plain_teardown), so
+    /// its own links stay as they were. Answers the last child there is now.
+    pub inline fn unlinkDead(self: *NodeBase, child: *NodeBase) ?*NodeBase {
+        invariant.assert(child.next_sibling == null, @src());
+        const previous = child.previousSibling();
+        if (self.rare.block() != null) self.unlinkCounted(child) else self.unlinkOut(child, .last_and_freed);
+        return previous;
+    }
+
+    noinline fn unlinkCounted(self: *NodeBase, child: *NodeBase) void {
+        // First, while the links still say where the child is (`linkCounted`).
+        child_index.unlinking(self, child);
+        self.unlinkOut(child, .stands);
+    }
+
+    inline fn unlinkOut(self: *NodeBase, child: *NodeBase, comptime then: enum { stands, last_and_freed }) void {
+        // A leaf has no child to unlink (`linkIn` refuses one).
         const first = self.firstChild().?;
         self.child_facts.childrenChanged();
-        // First, while the links still say where the child is (`linkChildBefore`).
-        if (self.rare.block() != null) child_index.unlinking(self, child);
-        const next = child.next_sibling;
+        const next: ?*NodeBase = if (then == .stands) child.next_sibling else null;
         if (child == first) {
             self.child_or_leaf.first_child = next;
             // The new first child holds the last child (null if none left).
@@ -1253,6 +1287,7 @@ pub const NodeBase = extern struct {
                 first.previous_or_last = previous;
             }
         }
+        if (then == .last_and_freed) return;
         child.previous_or_last = null;
         child.next_sibling = null;
     }
