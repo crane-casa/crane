@@ -176,9 +176,12 @@ pub const ApplyItem = struct {
     reload_entry: u64 = 0,
     /// `.reload` made by history.go(0) (the reload rules in History).
     go_zero: bool = false,
-    /// `.reload` made by location.reload() of a top-level traversable (the
-    /// reload rules in History: a later one replaces it).
-    location_reload: bool = false,
+    /// `.reload`: the navigation that was on its way as it was asked for has
+    /// ended (`reload`), its page's load has begun, and something that was
+    /// asked for after it has taken its place (`replaceReloads`).
+    ended_navigation: bool = false,
+    populated: bool = false,
+    replaced: bool = false,
     /// Asked for by the user (the browser's own back, forward or reload), not
     /// by a document.
     browser_ui: bool = false,
@@ -282,6 +285,14 @@ pub const ApplyItem = struct {
         if (self.kind == .push_replace and !self.commit_ran) {
             if (self.navigables.byId(self.commit_navigable)) |bc| {
                 if (!bc.orphaned and !bc.is_closed and bc.active_document != null) _ = dom.navigables.commitNavigation(@ptrCast(bc), self.commit_id, null);
+            }
+        }
+        // A reload that ends before its page's load has begun - a beforeunload
+        // handler's prompt was answered "stay", its navigable went - with
+        // nothing in its place: the navigable is not loading any more.
+        if (self.kind == .reload and !self.populated and !self.replaced) {
+            if (self.navigables.byId(self.reload_navigable)) |bc| {
+                if (!bc.orphaned and !bc.is_closed and bc.active_document != null) dom.navigables.reloadEnded(@ptrCast(bc), self.ended_navigation);
             }
         }
         for (self.changes.items) |c| self.allocator.free(c.old_url);
@@ -852,6 +863,7 @@ const JobTask = struct {
         // queued). "Not started" is an end.
         // Its navigation takes over the "traversal" step 8.4 set (its id is
         // the ongoing traversal's); one that commits at once has ended it.
+        if (item.kind == .reload) item.populated = true;
         const by: dom.navigables.TraversedBy = if (item.browser_ui) .browser_ui else if (item.kind == .reload and item.reload_navigable == navigable.id) .{ .reloading_document = item.reload_reason } else .document;
         return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, by);
     }
@@ -941,18 +953,32 @@ pub const ReloadCause = union(enum) {
 /// 1.2-1.4), and nothing after sets the entry's (lane stateser1; Chrome 157,
 /// Firefox 161 and Safari 27 keep the old state, as upstream PR wpt#64000's
 /// cross-document-reload-state-ignored.html asserts).
+///
+/// STATED DEVIATION ([ruling str652-63]; docs/deviations.md; GitHub #942 and
+/// #955): a reload is its navigable's navigation from the moment it is asked
+/// for. It ends the navigation on its way, a form's that is planned, and a
+/// reload asked for before it; and what is asked for after it ends it
+/// (`replaceReloads`). In HTML it is so once its turn in the traversal queue
+/// has come, "apply the history step" step 8.4: until then the navigation on
+/// its way may commit, behind the reload in the queue - `location.href = a;
+/// location.reload()` ended at `a`, once in hundreds of runs, and each time
+/// when another frame's Back held the queue - and one that is asked for
+/// meanwhile is ended by the reload, so that `location.reload(); location.href
+/// = a` never reached `a`. In every browser a reload is a navigation like
+/// another, and the last one asked for wins: Blink's LocalFrame::Reload starts
+/// it by FrameLoader::StartNavigation, Gecko's nsDocShell::ReloadNavigable by
+/// InternalLoad, and WebKit's NavigationScheduler holds one navigation, a
+/// reload or another (Chrome 160, Firefox 162 and Safari 27.3, asked for every
+/// pair: wpt-results/lanes/str652/942-evidence/).
 pub fn reload(navigable: *BrowsingContext, allocator: Allocator, entry_id: u64, cause: ReloadCause) void {
     const top = navigable.getTop();
-    // The reload rule (c) in History: a top-level traversable's
-    // location.reload() replaces the one it made before that has not
-    // finished - queued, or running with its document still loading.
-    const location_reload = cause == .location_reload and navigable == top;
-    if (location_reload) _ = cancelLocationReload(top);
     const self = ApplyItem.make(top, allocator, .reload) orelse return;
+    self.ended_navigation = replaceReloads(navigable, if (cause == .browser_ui) .user else .page).ended_navigation;
+    dom.form_submission.cancelPlannedNavigationsTo(navigable);
+    if (dom.navigables.endNavigationForReload(@ptrCast(navigable))) self.ended_navigation = true;
     self.reload_navigable = navigable.id;
     self.reload_entry = entry_id;
     self.go_zero = cause == .go_zero;
-    self.location_reload = location_reload;
     self.reload_aborts_document = cause == .declarative_refresh;
     self.reload_reason = switch (cause) {
         .reload => .script,
@@ -1233,16 +1259,25 @@ pub fn giveWay(navigable: *BrowsingContext) void {
             const item = queue.items.items[i];
             if (leavesThePage(item)) {
                 _ = queue.items.orderedRemove(i);
-                item.destroy(item);
+                replace(item);
             } else i += 1;
         }
     }
     const item = queue.running orelse return;
-    if (!leavesThePage(item)) return;
+    if (leavesThePage(item)) giveUp(queue, navigable, item);
+}
+
+/// The running traversal or reload `item` leaves `navigable` on the entry it
+/// displays: it ends, unless it changes other navigables too or `navigable`'s
+/// page is there already.
+fn giveUp(queue: *TraversalQueue, navigable: *BrowsingContext, item: *Item) void {
+    const top = navigable.getTop();
     const self: *ApplyItem = @fieldParentPtr("item", item);
     // Its beforeunload handlers run, or a prompt of theirs is open.
     if (item.in_run) {
-        if (navigable == top) self.gave_way = true;
+        if (navigable != top and self.kind != .reload) return;
+        self.gave_way = true;
+        self.replaced = true;
         return;
     }
     if (self.phase != .changes) return;
@@ -1250,6 +1285,7 @@ pub fn giveWay(navigable: *BrowsingContext) void {
     // Its page is there already.
     if (self.mustWait(navigable.id)) return;
     change.given_up = true;
+    self.replaced = true;
     const alone = self.changes.items.len == 1;
     if (top.joint_history) |history| {
         if (alone) history.abandonApply(item.token) else history.keepActiveEntry(navigable.id, change.from_entry) catch {};
@@ -1260,6 +1296,55 @@ pub fn giveWay(navigable: *BrowsingContext) void {
     if (alone) {
         TraversalQueue.completeById(queue.navigables, top.id, item.token);
     } else TraversalQueue.populationEnded(queue.navigables, top.id, item.token, navigable.id);
+}
+
+/// `item`, taken off its queue unrun, is destroyed: something else has taken its
+/// place.
+fn replace(item: *Item) void {
+    const self: *ApplyItem = @fieldParentPtr("item", item);
+    self.replaced = true;
+    item.destroy(item);
+}
+
+/// Who asks for what takes a reload's place: the user, or a page on its own. A
+/// reload that the user has asked for stays ahead of what a page does.
+pub const Asker = enum { user, page };
+
+/// What `replaceReloads` has done: whether there was a reload, and whether one
+/// had ended a navigation that was on its way.
+pub const Replaced = struct { any: bool = false, ended_navigation: bool = false };
+
+/// The reloads of `navigable` whose page's load has not begun end, for something
+/// that is asked for after them takes their place (`reload` states the
+/// deviation): those that wait for their turn are not run, and the one that runs
+/// is given up. One whose page is on its way is the navigable's ongoing
+/// navigation, which the caller replaces.
+pub fn replaceReloads(navigable: *BrowsingContext, asker: Asker) Replaced {
+    var replaced: Replaced = .{};
+    const top = navigable.getTop();
+    const queue = top.traversal_queue orelse return replaced;
+    var i: usize = 0;
+    while (i < queue.items.items.len) {
+        const item = queue.items.items[i];
+        if (givesWayTo(item, navigable.id, asker)) |apply| {
+            replaced = .{ .any = true, .ended_navigation = replaced.ended_navigation or apply.ended_navigation };
+            _ = queue.items.orderedRemove(i);
+            replace(item);
+        } else i += 1;
+    }
+    const item = queue.running orelse return replaced;
+    const apply = givesWayTo(item, navigable.id, asker) orelse return replaced;
+    const ended_navigation = apply.ended_navigation and !apply.populated;
+    giveUp(queue, navigable, item);
+    return .{ .any = true, .ended_navigation = replaced.ended_navigation or ended_navigation };
+}
+
+/// `item`'s apply, when it is a reload of the navigable `navigable` that gives
+/// way to what `asker` asks for.
+fn givesWayTo(item: *Item, navigable: u64, asker: Asker) ?*ApplyItem {
+    if (!isReloadOf(item, navigable)) return null;
+    const apply: *ApplyItem = @fieldParentPtr("item", item);
+    return if (apply.browser_ui and asker == .page) null else apply;
 }
 
 /// Whether `item` is a traversal or a reload.
@@ -1274,33 +1359,21 @@ fn leavesThePage(item: *Item) bool {
 /// with its population left to be superseded by the traversal appended
 /// next. Whether one was.
 pub fn cancelGoZeroReload(top: *BrowsingContext) bool {
-    return cancelReloads(top, isGoZeroReloadOf);
-}
-
-/// The reload rule (c) in History: a location.reload() reload of `top`'s
-/// own navigable that is queued or running is cancelled the same way, for
-/// the reload appended next. Whether one was.
-fn cancelLocationReload(top: *BrowsingContext) bool {
-    return cancelReloads(top, isLocationReloadOf);
-}
-
-/// `top`'s queued or running reloads of its own navigable that `matches`
-/// are cancelled - removed, or finished with their population left to be
-/// superseded by what is appended next.
-fn cancelReloads(top: *BrowsingContext, comptime matches: fn (*Item, u64) bool) bool {
     const queue = top.traversal_queue orelse return false;
     var cancelled = false;
     var i: usize = 0;
     while (i < queue.items.items.len) {
         const item = queue.items.items[i];
-        if (matches(item, top.id)) {
+        if (isGoZeroReloadOf(item, top.id)) {
             _ = queue.items.orderedRemove(i);
-            item.destroy(item);
+            replace(item);
             cancelled = true;
         } else i += 1;
     }
     if (queue.running) |item| {
-        if (matches(item, top.id)) {
+        if (isGoZeroReloadOf(item, top.id)) {
+            const self: *ApplyItem = @fieldParentPtr("item", item);
+            self.replaced = true;
             TraversalQueue.completeById(queue.navigables, top.id, item.token);
             cancelled = true;
         }
@@ -1313,11 +1386,20 @@ fn cancelReloads(top: *BrowsingContext, comptime matches: fn (*Item, u64) bool) 
 /// running there: the reload its document's `location.reload()` or
 /// `navigation.reload()` asked for has not finished.
 pub fn reloadPendingFor(navigable: *BrowsingContext) bool {
+    return pendingReload(navigable) != 0;
+}
+
+/// The token of the reload of `navigable` that was asked for last and has not
+/// finished; 0 with none.
+pub fn pendingReload(navigable: *BrowsingContext) u64 {
     const top = navigable.getTop();
-    const queue = top.traversal_queue orelse return false;
-    for (queue.items.items) |item| if (isReloadOf(item, navigable.id)) return true;
-    if (queue.running) |item| if (isReloadOf(item, navigable.id)) return true;
-    return false;
+    const queue = top.traversal_queue orelse return 0;
+    var last: u64 = 0;
+    for (queue.items.items) |item| if (isReloadOf(item, navigable.id)) {
+        last = @max(last, item.token);
+    };
+    if (last == 0) if (queue.running) |item| if (isReloadOf(item, navigable.id)) return item.token;
+    return last;
 }
 
 /// Whether the cross-document navigation of `navigable`, a child navigable,
@@ -1380,12 +1462,6 @@ fn isReloadOf(item: *Item, navigable: u64) bool {
     if (item.run != &ApplyItem.run) return false;
     const apply: *ApplyItem = @fieldParentPtr("item", item);
     return apply.kind == .reload and apply.reload_navigable == navigable;
-}
-
-fn isLocationReloadOf(item: *Item, navigable: u64) bool {
-    if (item.run != &ApplyItem.run) return false;
-    const apply: *ApplyItem = @fieldParentPtr("item", item);
-    return apply.kind == .reload and apply.location_reload and apply.reload_navigable == navigable;
 }
 
 fn isGoZeroReloadOf(item: *Item, navigable: u64) bool {

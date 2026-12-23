@@ -233,6 +233,9 @@ pub fn installHooks() void {
         .process_frame_attributes = &processFrameAttributes,
         .navigation_url = &navigationUrlOf,
         .resume_held_navigations = &resumeHeldNavigations,
+        .end_navigation_for_reload = &endNavigationForReload,
+        .reload_ended = &reloadEnded,
+        .browser_address_on_its_way = &browserAddressOnItsWay,
     });
     // The states no deinit reached, at their Browser's end.
     States.installSweep();
@@ -1110,6 +1113,9 @@ const Navigation = struct {
     /// was asked for, and stays its navigable's ongoing navigation (`navigate`
     /// step 19's stated deviation, GitHub #954).
     beside: navigate_steps.OngoingNavigation = .none,
+    /// And the reload of the navigable that waited then (its token in the
+    /// traversal queue; 0 with none).
+    after_reload: u64 = 0,
     /// It is its navigable's first navigation
     /// (IFrameIntegration.first_navigation_pending, read when it started):
     /// to about:blank, it may commit synchronously (`commitsSynchronously`).
@@ -1570,6 +1576,43 @@ fn navigationOnItsWay(integration: *IFrameIntegration) navigate_steps.OngoingNav
     };
     const record = navigationById(integration.navigables, id) orelse return .none;
     return if (navigate_steps.isJavascript(record.url)) .none else integration.ongoing_navigation;
+}
+
+/// dom.navigables: a reload of `browsing_context_ptr`'s navigable is asked for.
+fn endNavigationForReload(browsing_context_ptr: *anyopaque) bool {
+    const integration = integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false;
+    const id = switch (navigationOnItsWay(integration)) {
+        .id => |id| id,
+        else => return false,
+    };
+    // Its page is there, and its commit waits for its turn: it is mature.
+    if (navigationById(integration.navigables, id).?.committing) return false;
+    integration.clearOngoingNavigation();
+    return true;
+}
+
+/// dom.navigables: a reload of the navigable ended before its page's load began.
+fn reloadEnded(browsing_context_ptr: *anyopaque, ended_navigation: bool) void {
+    const integration = integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return;
+    const bc = integration.browsing_context orelse return;
+    if (integration.state == .discarded or integration.ongoing_navigation != .none or hasCommittingNavigation(integration)) return;
+    if (html_core.navigation.apply_history_step.reloadPendingFor(bc)) return;
+    // The document that stays still loads: the end of that is told.
+    const document = activeDocumentOf(integration) orelse return;
+    if (!document_lifecycle.isCompletelyLoaded(document)) return;
+    endLoadDelay(integration);
+    if (ended_navigation) if (integration.navigables) |list| observer.notify(list, .{ .navigable_id = bc.id, .event = .stopped_loading });
+}
+
+/// dom.navigables: the navigation on its way is the browser's own.
+fn browserAddressOnItsWay(browsing_context_ptr: *anyopaque) bool {
+    const integration = integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false;
+    const id = switch (navigationOnItsWay(integration)) {
+        .id => |id| id,
+        else => return false,
+    };
+    const record = navigationById(integration.navigables, id).?;
+    return record.browser_initiated and record.traversal_entry == 0;
 }
 
 /// End navigation `id`: aborted, superseded, or its navigable gone.
@@ -2257,6 +2300,15 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // own (above).
     if (options.traversal_entry == 0 and integration.ongoing_navigation == .traversal) return;
 
+    // STATED DEVIATION ([ruling str652-63]; docs/deviations.md; GitHub #955): a
+    // reload that was asked for before this navigation, and has not begun to
+    // load its page, ends (html_core.navigation.apply_history_step.reload says
+    // why); one that has is the ongoing navigation, which step 19 ends. The
+    // user's own reload stays ahead of what a page does on its own.
+    if (options.traversal_entry == 0 and !navigate_steps.isJavascript(url)) {
+        _ = html_core.navigation.apply_history_step.replaceReloads(browsing_context, if (options.user_involvement == .none) .page else .user);
+    }
+
     // Not a spec step ([ruling blank1-1], GH #212): whether this is the
     // navigable's first navigation - none started in it before, and its
     // creator did not settle its initial about:blank
@@ -2308,6 +2360,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         .history_handling = history_handling,
         .delays_from_commit = delays_from_commit,
         .beside = beside,
+        .after_reload = if (navigate_steps.isJavascript(url)) html_core.navigation.apply_history_step.pendingReload(browsing_context) else 0,
         .initial_insertion = options.initial_insertion,
         .traversal_entry = options.traversal_entry,
         .traversal_from = options.traversal_from,
@@ -7496,9 +7549,11 @@ fn containerElement(integration: *IFrameIntegration) ?*runtime.Instance {
 
 /// A javascript: URL has made no document: its navigable stops delaying its
 /// container's load, unless another navigation of it is on its way - the one the
-/// address was asked for beside, or one that its script has begun.
+/// address was asked for beside, or one that its script has begun - or a reload.
 fn endLoadDelayOfScript(integration: *IFrameIntegration) void {
-    if (integration.ongoing_navigation == .none) endLoadDelay(integration);
+    if (integration.ongoing_navigation != .none) return;
+    if (integration.browsing_context) |bc| if (html_core.navigation.apply_history_step.reloadPendingFor(bc)) return;
+    endLoadDelay(integration);
 }
 
 /// `runJavascriptNavigation`'s work, inside the navigable's realm.
@@ -7529,6 +7584,10 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     if (record.beside != .none and integration.ongoing_navigation.eql(record.beside)) {
         replaceOngoingNavigation(integration, .none, .superseded);
         if (integration.state == .discarded or integration.browsing_context == null) return;
+    }
+    // So does a reload that waits since before the address.
+    if (record.after_reload != 0 and html_core.navigation.apply_history_step.pendingReload(integration.browsing_context.?) == record.after_reload) {
+        _ = html_core.navigation.apply_history_step.replaceReloads(integration.browsing_context.?, .page);
     }
     // Not in the spec, stated: a navigation the script itself started
     // (`javascript:location.href='...'`, whose value is a String) keeps
@@ -7829,13 +7888,7 @@ fn stopLoadingDocument(document: *runtime.Instance) void {
         // WebKit FrameLoader::stopAllLoaders retains its frame for this call.
         integration.busy += 1;
         defer finishBusy(integration);
-        if (!document_lifecycle.isUnloading(document)) switch (integration.ongoing_navigation) {
-            .id => {
-                setOngoingNavigation(integration, .none);
-                endLoadDelay(integration);
-            },
-            else => {},
-        };
+        if (!document_lifecycle.isUnloading(document)) stopNavigation(integration);
     }
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     // The planned form navigations aimed at this navigable and at its
@@ -7874,20 +7927,34 @@ fn stopLoadingDocument(document: *runtime.Instance) void {
         // itself. Crane test dw-abort-descendant-navigation-control.html.
         // Setting the ongoing navigation informs the descendant's navigation
         // API about aborting navigation, as Blink's does.
-        if (!document_lifecycle.isUnloading(entry.document)) switch (descendant.ongoing_navigation) {
-            .id => {
-                descendant.busy += 1;
-                defer finishBusy(descendant);
-                setOngoingNavigation(descendant, .none);
-                endLoadDelay(descendant);
-            },
-            else => {},
-        };
+        if (!document_lifecycle.isUnloading(entry.document)) {
+            descendant.busy += 1;
+            defer finishBusy(descendant);
+            stopNavigation(descendant);
+        }
         if (runtime.SlabAllocator.generationOf(document) != generation) return;
         if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) continue;
         html_module.document_abort.DescendantAbort.queue(document, entry.document, context.id);
     }
     document_lifecycle.abort(document);
+}
+
+/// "Stop loading" step 2 for `integration`'s navigable: its ongoing navigation
+/// ends, and so does a reload that was asked for and has not begun to load its
+/// page, which is a navigation too ([ruling str652-63]; html_core.navigation
+/// .apply_history_step.reload). Chrome 160 and Firefox 162 reload nothing after
+/// `location.reload(); stop()`; Safari's stop() leaves whatever its scheduler
+/// holds, a navigation just asked for too.
+fn stopNavigation(integration: *IFrameIntegration) void {
+    const stopped: html_core.navigation.apply_history_step.Replaced = if (integration.browsing_context) |bc| html_core.navigation.apply_history_step.replaceReloads(bc, .user) else .{};
+    switch (integration.ongoing_navigation) {
+        .id => {
+            setOngoingNavigation(integration, .none);
+            endLoadDelay(integration);
+        },
+        .none => if (stopped.any) if (integration.browsing_context) |bc| reloadEnded(@ptrCast(bc), stopped.ended_navigation),
+        .traversal => {},
+    }
 }
 
 /// Document.open step 8's condition, independent of Window.stop.

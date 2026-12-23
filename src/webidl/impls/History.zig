@@ -323,18 +323,15 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     //   another document is pending is ignored (go0_middle, go0_last);
     // - (b) a delta traversal appended while a history.go(0) reload of it is
     //   queued or running cancels the reload (go0_first);
-    // - (c) location.reload() while an earlier location.reload() of it is
-    //   queued or running replaces that one (apply_history_step.reload): the
-    //   two reloads html/browsers/history/the-location-interface/
+    // - (c) a reload of a navigable, a top-level one or a child, ends the
+    //   earlier one of it that has not shown its page, whatever has asked for
+    //   either (apply_history_step.reload states the deviation, GitHub #955):
+    //   the two that html/browsers/history/the-location-interface/
     //   reload_document_write_onload.html makes in a row load the page once
     //   more, not twice, in Chrome 157, Firefox 160 and Safari 27.2 alike
     //   (all three: "lengths differ ... length 4" at wpt.fyi 2358bd4835,
     //   4786307730243584, 4877168468033536, 6479119966273536; a new
-    //   navigation replaces the one in flight). Golden rule 2, the browsers
-    //   agreeing with no newer spec; it supersedes the 2026-10-28 line
-    //   (integrator, lane nav2 C2) that kept location.reload() on the spec's
-    //   queue (the integrator, 2026-11-19 9:50 AM ET, lane blk4).
-    // navigation.reload() and child navigables keep the spec's queue.
+    //   navigation replaces the one in flight).
     if (delta_val == 0) {
         if (bc == top and apply_history_step.pendingCrossDocumentDelta(top, null) != null) return;
         // Step 3: "reload document's node navigable". Reload step 1: not
@@ -424,6 +421,14 @@ fn reloadNavigable(window: *runtime.Instance, bc: *BrowsingContext, cause: apply
 fn reloadNavigableWithNavigationApiState(window: *runtime.Instance, bc: *BrowsingContext, navigation_api_state: ?joint_history.SerializedState, user_involvement: UserInvolvement, cause: apply_history_step.ReloadCause) void {
     const document = interfaces.Window.get_document(window) catch return;
     if (@import("dom").document_lifecycle.isUnloading(document)) return;
+    // An address that the browser's own side gave, and whose page is on its way,
+    // comes before a reload that the page asks for on its own ([rulings
+    // str652-61, str652-63]; docs/deviations.md): the reload would end it
+    // (apply_history_step.reload). Chrome drops what a page asks for then
+    // (content/browser/renderer_host/navigator.cc, Navigator::
+    // ShouldIgnoreIncomingRendererRequest), unless the user has just acted on
+    // the page. Before the navigate event, which has nothing to announce.
+    if (user_involvement == .none and @import("dom").navigables.browserAddressOnItsWay(@ptrCast(bc)) and !@import("html").user_activation.hasTransientActivation(window)) return;
     const history = ensureEntries(bc) catch return;
     const entry = history.currentEntry(bc.id) orelse return;
     // "Reload" step 1: "If userInvolvement is not "browser UI"": "Let
@@ -516,8 +521,8 @@ fn reloadWindow(window: *runtime.Instance, user_involvement: UserInvolvement) vo
 /// for that document's empty URL. For a loaded document all three end the
 /// navigation in flight instead (the same probe; WebKit's
 /// NavigationScheduler::schedule stops the provisional load), which the
-/// reload's population does (HTMLIFrameElement.navigate). Decided where the
-/// browsers decide it, at the call. navigation.reload() is not this path:
+/// reload does as it is asked for (apply_history_step.reload, GitHub #942).
+/// Decided where the browsers decide it, at the call. navigation.reload() is not this path:
 /// Chrome and Safari end the src navigation there too (Firefox does not).
 /// crane/flaky5-initial-about-blank-reload-keeps-navigation.html pins both
 /// cases.
