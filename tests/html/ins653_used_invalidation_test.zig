@@ -75,7 +75,8 @@ test "in a page whose styles were read, a change asks of no name and no value as
     try fixture.expectOk(used);
     var failed = false;
     inline for (unmentioned ++ mentioned ++ new_values, 0..) |source, i| {
-        const most = if (i < unmentioned.len + mentioned.len) 0 else 100;
+        // A hundred new values, and the one that they replace.
+        const most = if (i < unmentioned.len + mentioned.len) 0 else 101;
         // The first change after the sheets were read makes what the numbers are looked up in.
         _ = try textsAsked(&fixture, source);
         const count = try textsAsked(&fixture, source);
