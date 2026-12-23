@@ -87,3 +87,42 @@ test "a result keeps its nodes, an Attr and a tree that is in no document too, a
         \\})()
     );
 }
+
+test "an expression that asks no resolver is evaluated by a direct member" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page);
+    // The interface's first wrapper in a realm is made the long way, by either path.
+    try fixture.expectOk("for (let i = 0; i < 3; i++) document.evaluate('//li', document, null, 9, null); 'ok'");
+    if (bind621_page.counts) {
+        const before = try fixture.counter("direct_member_calls");
+        try fixture.expectOk(
+            \\(() => {
+            \\  for (let i = 0; i < 50; i++) { document.evaluate('li[2]', u, null, 9, null); document.evaluate('li', u); document.evaluate('count(li)', u, undefined, 1, undefined); document.evaluate('string(li)', u, null, 2); }
+            \\  return 'ok';
+            \\})()
+        );
+        try std.testing.expect(try fixture.counter("direct_member_calls") - before >= 200);
+    }
+    // An XPathEvaluator's evaluate() has the generic callback alone: the same answers, and the same exceptions.
+    try fixture.expectOk(
+        \\(() => {
+        \\  const evaluator = new XPathEvaluator(), other = document.implementation.createHTMLDocument('x'), loose = document.createElement('div'), type = document.implementation.createDocumentType('a', '', '');
+        \\  loose.append('t', document.createElement('li'));
+        \\  const told = (f) => { try { const r = f(); return r.resultType + ':' + (r.resultType === 1 ? r.numberValue : r.resultType === 2 ? r.stringValue : r.resultType === 3 ? r.booleanValue : r.resultType > 7 ? r.singleNodeValue && r.singleNodeValue.outerHTML : r.resultType > 5 ? r.snapshotLength : r.iterateNext()?.outerHTML); } catch (e) { return (e instanceof DOMException) + ' ' + e.name; } };
+        \\  const lists = [
+        \\    ['li[2]', u, null, 9, null], ['li[2]', u, null, 9], ['li', u, null], ['li', u], ['count(li)', u], ['string(li)', u, undefined, undefined, undefined], ['li', loose, null, 7], ['.', other, null, 9], ['/', u.firstChild.firstChild, null, 9], ['@class', u.children[1], null, 9],
+        \\    ['li[2]', u, null, '9'], ['li[2]', u, null, 9.9], ['li[2]', u, null, 65536 + 9], ['li[2]', u, null, -65527], ['li[2]', u, null, NaN], ['li[2]', u, null, true], ['li[2]', u, null, { valueOf: () => 9 }], [{ toString: () => 'li[2]' }, u, null, 9], [1, u], [null, u, null, 9],
+        \\    ['li[2]', u, () => 'x', 9], ['li[2]', u, { lookupNamespaceURI: () => 'x' }, 9], ['x:li', u, () => 'http://www.w3.org/1999/xhtml', 9], ['li', u, null, 7, none], ['li', u, null, 9, null, 'more'],
+        \\    [], ['li'], ['li', null], ['li', undefined], ['li', {}], ['li', window], ['li[', u], ['', u], ['x:li', u], ['li', type], ['li', document.createDocumentFragment()], ['li', u, null, 10], ['count(li)', u, null, 9], ['li', u, 7], ['li', u, null, 9, {}], ['li', u, null, Symbol()],
+        \\  ];
+        \\  for (let i = 0; i < 2; i++) for (const args of lists) {
+        \\    const said = told(() => document.evaluate(...args)), wanted = told(() => evaluator.evaluate(...args));
+        \\    if (said !== wanted) return lists.indexOf(args) + ': ' + said + ', not ' + wanted;
+        \\  }
+        \\  // A result is a new object each time, of the document that was asked.
+        \\  const a = document.evaluate('li', u), b = document.evaluate('li', u, null, 0, a);
+        \\  return a !== b && Object.getPrototypeOf(a) === XPathResult.prototype && other.evaluate('.', u, null, 9).singleNodeValue === u ? 'ok' : 'the object';
+        \\})()
+    );
+}

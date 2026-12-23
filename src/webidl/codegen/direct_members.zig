@@ -874,6 +874,21 @@ test "an operation that makes a walker is a direct member: after a node, with an
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .extAttrs = &made, .arguments = &whole }, 1) != null);
 }
 
+test "an operation that evaluates an expression is a direct member: after a text and a node, with what a call may leave out" {
+    const text: types.Argument = .{ .name = "expression", .idlType = .{ .type = "DOMString" } };
+    const node: types.Argument = .{ .name = "contextNode", .idlType = .{ .type = "Node" } };
+    const resolver: types.Argument = .{ .name = "resolver", .idlType = .{ .type = "XPathNSResolver", .nullable = true }, .optional = true };
+    const kind: types.Argument = .{ .name = "type", .idlType = .{ .type = "unsigned short" }, .optional = true };
+    var whole = [_]types.Argument{ text, node, resolver, kind };
+    // (No [NewObject]: the IDL lets it answer with the result that it is given, which nobody does.)
+    const result: types.IDLType = .{ .type = "XPathResult" };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "evaluate", .idlType = result, .arguments = &whole }, 1));
+    var number = [_]types.Argument{ text, .{ .name = "n", .idlType = .{ .type = "unsigned long" } } };
+    var maybe_node = [_]types.Argument{ text, .{ .name = "contextNode", .idlType = .{ .type = "Node", .nullable = true } } };
+    var any_number = [_]types.Argument{ text, node, .{ .name = "more", .idlType = .{ .type = "Node" }, .variadic = true, .optional = true } };
+    for ([_][]types.Argument{ &number, &maybe_node, &any_number, whole[0..0] }) |arguments| try testing.expect(makerRefusal(.{ .name = "evaluate", .idlType = result, .arguments = arguments }, 1) != null);
+}
+
 test "an entry is checked against its definer's own member, and one that names none is no error" {
     const attributes = [_]types.Attribute{
         .{ .name = "nodeType", .idlType = .{ .type = "unsigned short" }, .readonly = true },
