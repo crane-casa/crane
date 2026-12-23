@@ -693,6 +693,7 @@ const Pass = struct {
         if (!style_mod.sameStyle(tree.get(index).style, &value)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
         switch (node_kind) {
             .element => {
+                if (self.skipsContents(index)) return;
                 const children = try self.reader.children(node);
                 var wanted: [3]LayoutNode = .{ .none, .none, .none };
                 for (children[0..@min(children.len, 2)]) |child| switch (self.reader.kind(child)) {
@@ -793,6 +794,7 @@ const Pass = struct {
     /// An element's pseudo-elements, which its style report covers too
     /// (Crane invalidates them with it): which it has, and each one's style.
     fn recheckPseudos(self: *Pass, index: Index) Error!void {
+        if (self.skipsContents(index)) return;
         const tree = self.tree;
         const node = tree.get(index).node;
         const children = try self.reader.children(node);
@@ -825,6 +827,11 @@ const Pass = struct {
             }
             try self.recheck(pseudo);
         }
+    }
+
+    /// Whether box `index` skips its contents, its element's pseudo-elements among them: none of them has a box (CSS Contain 2 4).
+    fn skipsContents(self: *const Pass, index: Index) bool {
+        return self.tree.get(index).style.content_visibility_hidden and !self.tree.lays_out_skipped;
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
