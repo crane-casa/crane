@@ -38,10 +38,10 @@ pub const ImplError = error{
 };
 
 /// HTML option selectedness and dirtiness are independent scalars, kept in
-/// the option itself. `kept` says that they are this option's own: until the
+/// the option itself. An option has them (`keptOf`) from when the
 /// selection model gives it a selectedness that differs from its `selected`
-/// attribute, dirtiness, or the single select's processed selection, the
-/// attribute says whether it is selected. An implicit selection is a real stored bit,
+/// attribute, dirtiness, or the single select's processed selection; until
+/// then the attribute says whether it is selected. An implicit selection is a real stored bit,
 /// so an unread option retains it when removed (row61 Q14/Q21).
 pub const InternalState = struct {
     pub const embedded_in_state = true;
@@ -53,8 +53,9 @@ pub const InternalState = struct {
         .post_connection = &postConnectionSteps,
         .attribute_changed = .of(Stepped, optionAttributeChanged),
     };
+    /// Nothing to end, and nothing to copy, while its attribute says all (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
-    kept: bool = false,
     selectedness: bool = false,
     dirtiness: bool = false,
     /// Selected and processed by a single select. Later, unprocessed members
@@ -66,19 +67,18 @@ const States = runtime.OwnState(State, InternalState);
 
 /// `option`'s own selection state, or null while its `selected` attribute says all there is.
 fn keptOf(option: *const runtime.Instance) ?*InternalState {
-    const state = States.get(option) orelse return null;
-    return if (state.kept) state else null;
+    return States.get(option);
 }
 
 /// Give `option` a selection state of its own.
 fn keep(option: *const runtime.Instance, selected: bool, dirtiness: bool, settled: bool) void {
-    const state = States.get(option) orelse return;
-    state.* = .{ .kept = true, .selectedness = selected, .dirtiness = dirtiness, .settled = settled };
+    const state = States.get(option) orelse States.create(option) catch return;
+    state.* = .{ .selectedness = selected, .dirtiness = dirtiness, .settled = settled };
 }
 
 /// `option` is what its `selected` attribute says from here on.
 fn forget(option: *const runtime.Instance) void {
-    if (keptOf(option)) |state| state.* = .{};
+    States.remove(option);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -127,14 +127,6 @@ fn postConnectionSteps(node: *dom.NodeBase) bool {
     // 3. Update a select's descendant selectedcontent elements given select.
     selected_content.updateAll(select) catch {};
     return true;
-}
-
-/// HTMLOptionElement's own construction steps: the generated chain runs HTMLElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = allocator;
-    _ = StateType;
-    _ = args;
-    (try States.create(instance)).* = .{};
 }
 
 /// HTMLOptionElement's own teardown: the generated chain runs HTMLElement's after it.

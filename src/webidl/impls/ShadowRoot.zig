@@ -428,7 +428,8 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
     const shadow_base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
-    try dom.mutation.replaceAll(@as(?*dom.NodeBase, fragment_base), shadow_base);
+    // "Replace all", at one look where nobody is told of it: a component fills its new shadow root so.
+    dom.mutation.replaceAllDirectly(fragment_base, shadow_base) catch try dom.mutation.replaceAll(@as(?*dom.NodeBase, fragment_base), shadow_base);
 }
 
 // ============================================================================
