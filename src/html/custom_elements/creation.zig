@@ -137,7 +137,7 @@ fn constructElement(options: Creation, registry: ?*runtime.Instance, found: *ce.
         const completion = try construction.run(keeper);
         // One that the construction made itself has the HTML namespace, the registry and the state it has to have, and no prefix and
         // no is value (steps 5.1.4.1-3 and 9-11). What the class can have changed is asked at once (steps 5.1.4.4-8), and by the steps
-        // when it did.
+        // when it did. (An element that is upgraded, which a class gives that makes its own before super(), can have an is value.)
         if (construction.gave_it and options.prefix == null and dom.prepared_elements.isAsConstructed(completion.normal.value, options.document)) return completion.normal.value;
         break :constructed completion;
     };

@@ -117,7 +117,8 @@ test "what a class makes, throws, returns and does to its element is what the st
 test "a definition, its registry, its document and its class's prototype are asked for again for every element" {
     var fixture = try Fixture.start();
     defer fixture.stop();
-    // (Chrome 160 has no active custom element constructor map: it throws a TypeError in "a class of another realm".)
+    // (Chrome 160 has no active custom element constructor map, and throws a TypeError in "a class of another realm"; and it
+    // leaves the is value in "an is value that goes", which DOM create an element step 5.1.4.10 sets to null.)
     try fixture.expectOk(
         \\(() => {
         \\  const html = 'http://www.w3.org/1999/xhtml';
@@ -222,6 +223,16 @@ test "a definition, its registry, its document and its class's prototype are ask
         \\    is('a class that makes its own before super', [seen.join(), taken()].join(' '), 'true NotSupportedError,TypeError');
         \\    e.remove();
         \\    is('and after it', [twice(() => document.createElement(n)).constructor === C, taken()].join(), 'true,');
+        \\  }
+        \\  {
+        \\    // DOM create an element step 5.1.4.10: what a class gives has no is value, even an element that is upgraded and had one.
+        \\    const n = name(), e = document.createElement(n, { is: 'x-other' });
+        \\    let first = true, inner;
+        \\    class C extends HTMLElement { constructor() { if (first) { first = false; inner = document.createElement(n); } super(); } }
+        \\    is('an is value', e.outerHTML, `<${n} is="x-other"></${n}>`);
+        \\    customElements.define(n, C);
+        \\    customElements.upgrade(e);
+        \\    is('an is value that goes', [inner === e, e.outerHTML, taken()].join(), `true,<${n}></${n}>,TypeError`);
         \\  }
         \\  // Another registry for the same name, and the same class in two.
         \\  if (globalThis.CustomElementRegistry && CustomElementRegistry.prototype.initialize) {

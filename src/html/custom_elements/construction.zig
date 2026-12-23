@@ -37,7 +37,9 @@ pub const Construction = struct {
     /// it is the one an element is created in; null for an upgrade and in any other document, where the steps themselves run.
     document: ?*NodeBase = null,
     maker: engine.ElementMaker = .{ .make = &make, .interface = &interfaces.HTMLElement.vtable },
-    /// `run` answered with the element that `make` gave.
+    /// What `make` gave last is an element that it made, and not one that is upgraded.
+    made_it: bool = false,
+    /// `run` answered with an element that `make` made.
     gave_it: bool = false,
 
     /// The class of `definition` is about to run, in `realm`. Fails with nothing begun.
@@ -67,7 +69,7 @@ pub const Construction = struct {
             if (!self.isPlain()) break :returned try Constructor.construct(realm, &constructor, .{}, realm.allocator);
             switch (try engine.constructElement(Constructor.return_options, realm, &constructor, &self.maker, keeper, realm.allocator)) {
                 .made => |element| {
-                    self.gave_it = true;
+                    self.gave_it = self.made_it;
                     break :returned .{ .normal = .{ .value = element, .js = .{ .value = runtime.JSValue.jsUndefined } } };
                 },
                 .returned => |other| break :returned other,
@@ -100,8 +102,12 @@ pub const Construction = struct {
         if (self.state.active_constructors != &self.entry) return null;
         const definition = self.entry.definition orelse return null;
         // Step 13's TypeError is the general way's to throw, which finds the same marker.
-        if (definition.takeConstructionElement() catch return null) |element| return .{ .upgrading = element };
+        if (definition.takeConstructionElement() catch return null) |element| {
+            self.made_it = false;
+            return .{ .upgrading = element };
+        }
         const element = dom.prepared_elements.construct(self.document orelse return null, definition) orelse return null;
+        self.made_it = true;
         return .{ .created = element.instance() };
     }
 };
