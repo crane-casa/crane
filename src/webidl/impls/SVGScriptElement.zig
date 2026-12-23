@@ -125,13 +125,6 @@ fn flagsOf(element: *runtime.Instance) ?*ScriptFlags {
     return &internal.flags;
 }
 
-/// Getter for type: reflects the `type` content attribute.
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    // DOM "get an attribute value" given the element and "type".
-    const data = dom_module.element_data.of(instance) orelse return runtime.DOMString.initEmpty();
-    return runtime.DOMString.initInterned(dom_module.element_data.getAttributeValue(data, "type", null));
-}
-
 /// Setter for type: DOM "set an attribute value" for `type`.
 pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     try dom_module.element_attributes.set(instance, "type", value.asSlice(), .{});

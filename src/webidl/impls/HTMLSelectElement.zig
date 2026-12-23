@@ -13,7 +13,6 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const engine = @import("engine");
 const dom = @import("dom");
 const HTMLSelectElement = interfaces.HTMLSelectElement;
 
@@ -55,12 +54,8 @@ pub const InternalState = struct {
     validation: forms.Validation = .{},
     user_validity: bool = false,
     labels: form_associated.LabelsCache = .{},
-    options: ?*runtime.Instance = null,
-    options_generation: u64 = 0,
-    options_traced: bool = false,
-    selected_options: ?*runtime.Instance = null,
-    selected_options_generation: u64 = 0,
-    selected_options_traced: bool = false,
+    options: dom.same_object_cache.KeptCollection = .{},
+    selected_options: dom.same_object_cache.KeptCollection = .{},
     picker_open: bool = false,
     has_selected_option: bool = false,
     inserted_stamp: ?InsertionStamp = null,
@@ -79,10 +74,8 @@ pub const InternalState = struct {
     pub fn deinit(self: *InternalState) void {
         self.validation.deinit(self.allocator);
         self.labels.orphaned();
-        if (!self.options_traced) if (forms.liveChild(self.options, self.options_generation)) |child| runtime.gc.releaseOwned(child);
-        self.options = null;
-        if (!self.selected_options_traced) if (forms.liveChild(self.selected_options, self.selected_options_generation)) |child| runtime.gc.releaseOwned(child);
-        self.selected_options = null;
+        self.options.orphaned();
+        self.selected_options.orphaned();
         self.typeahead.deinit(self.allocator);
     }
 };
@@ -301,12 +294,8 @@ pub fn deinit(instance: *runtime.Instance) void {
         internal.labels.deinit(instance);
         if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
         internal.validation.deinit(instance.ctx.allocator);
-        if (internal.options_traced) engine.forgetTracedChild(instance, .{ .name = "options" });
-        if (internal.selected_options_traced) engine.forgetTracedChild(instance, .{ .name = "selectedOptions" });
-        // Each one's destructor now; its storage now when no wrapper reaches
-        // it, else at its wrapper's end - a native read's has a weak one.
-        if (!internal.options_traced) if (forms.liveChild(internal.options, internal.options_generation)) |child| runtime.gc.releaseOwned(child);
-        if (!internal.selected_options_traced) if (forms.liveChild(internal.selected_options, internal.selected_options_generation)) |child| runtime.gc.releaseOwned(child);
+        internal.options.end(instance, "options");
+        internal.selected_options.end(instance, "selectedOptions");
         state.own._internal = null;
         States.destroy(instance);
     }
@@ -336,11 +325,6 @@ pub fn call_setter(instance: *runtime.Instance, index: u32, option: ?*runtime.In
 //                  unrecognised one to the INVALID VALUE DEFAULT
 // ---------------------------------------------------------------------------
 
-fn reflectBool(instance: *runtime.Instance, comptime attr: []const u8) anyerror!bool {
-    const data = element_data.of(instance) orelse return error.InvalidState;
-    return element_data.hasAttribute(data, attr);
-}
-
 /// The list of options, owned by the caller.
 fn optionList(instance: *runtime.Instance) anyerror!std.ArrayListUnmanaged(*runtime.Instance) {
     const allocator = instance.ctx.allocator;
@@ -359,18 +343,15 @@ pub fn get_autocomplete(instance: *runtime.Instance) anyerror!runtime.DOMString 
     return @import("html").autofill.idlValue(instance, .expectation);
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
-/// Getter for type
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    // Not a reflection at all: derived from the presence of `multiple`.
-    if (try reflectBool(instance, "multiple")) {
-        return runtime.DOMString.initInterned("select-multiple");
-    }
-    return runtime.DOMString.initInterned("select-one");
+/// type: not a reflection at all, but whether there is a `multiple` attribute. A direct member (codegen direct_members.zig) and
+/// nothing more, as `length` and `selectedIndex` are.
+pub fn direct_type(select: *const dom.NodeBase) []const u8 {
+    return if (element_data.ofElement(select).indexOfLocal("multiple") != null) "select-multiple" else "select-one";
 }
 
 /// Getter for options
@@ -378,53 +359,52 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
 pub fn get_options(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // HTML 4.10.7: a SameObject live HTMLOptionsCollection rooted here.
     const internal = try internalState(instance);
-    // Kept as WebKit keeps a collection (dom.same_object_cache.keepCollection;
-    // lane keptchild1, GitHub #83): an edge once script has the owner, its
-    // own weak wrapper before - an edge from an owner no script wrapped held
-    // the collection strongly, and the collection's hold on its owner kept
-    // the owner's teardown, which ends that hold, from ever coming.
-    if (forms.liveChild(internal.options, internal.options_generation)) |collection| {
-        if (!internal.options_traced) internal.options_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "options" });
-        return collection;
-    }
+    if (try internal.options.get(instance, "options")) |collection| return collection;
     const collection = try interfaces.HTMLOptionsCollection.init(instance.ctx.allocator, instance.ctx);
     errdefer runtime.Instance.deinit(collection);
     try collections.selectOptions(collection, instance, false);
-    internal.options_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "options" });
-    internal.options = collection;
-    internal.options_generation = runtime.SlabAllocator.generationOf(collection);
+    try internal.options.keep(instance, collection, "options");
     return collection;
 }
 
-/// Getter for length
-/// Returns the number of options in the select element's list of options
+/// `options`, while the collection made lives (engines/v8 direct_members.zig answerKept).
+pub inline fn kept_options(state: *const State) ?*runtime.Instance {
+    const internal = state.own._internal orelse return null;
+    return internal.options.live();
+}
+
+/// length: the number of options in the select element's list of options.
 /// Spec: https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-length
-pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-    var options = try optionList(instance);
-    defer options.deinit(instance.ctx.allocator);
-    return @intCast(options.items.len);
+pub fn direct_length(select: *const dom.NodeBase) u32 {
+    var options: forms.options.Options = .of(select);
+    var length: u32 = 0;
+    while (options.next()) |_| length += 1;
+    return length;
 }
 
 /// Getter for selectedOptions
 pub fn get_selectedOptions(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = try internalState(instance);
-    // Kept as `get_options` keeps its collection.
-    if (forms.liveChild(internal.selected_options, internal.selected_options_generation)) |collection| {
-        if (!internal.selected_options_traced) internal.selected_options_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "selectedOptions" });
-        return collection;
-    }
+    if (try internal.selected_options.get(instance, "selectedOptions")) |collection| return collection;
     const collection = try interfaces.HTMLCollection.init(instance.ctx.allocator, instance.ctx);
     errdefer runtime.Instance.deinit(collection);
     try collections.selectOptions(collection, instance, true);
-    internal.selected_options_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "selectedOptions" });
-    internal.selected_options = collection;
-    internal.selected_options_generation = runtime.SlabAllocator.generationOf(collection);
+    try internal.selected_options.keep(instance, collection, "selectedOptions");
     return collection;
 }
 
-/// Getter for selectedIndex
-pub fn get_selectedIndex(instance: *runtime.Instance) anyerror!i32 {
-    return @intCast((try controls.selectedIndex(instance)) orelse return -1);
+/// `selectedOptions`, while the collection made lives (engines/v8 direct_members.zig answerKept).
+pub inline fn kept_selectedOptions(state: *const State) ?*runtime.Instance {
+    const internal = state.own._internal orelse return null;
+    return internal.selected_options.live();
+}
+
+/// selectedIndex: the index of the first selected option in the list of options, or -1.
+pub fn direct_selectedIndex(select: *const dom.NodeBase) i32 {
+    var options: forms.options.Options = .of(select);
+    var index: i32 = 0;
+    while (options.next()) |option| : (index += 1) if (interfaces.HTMLOptionElement.direct_selected(option)) return index;
+    return -1;
 }
 
 /// Getter for value
@@ -432,12 +412,21 @@ pub fn get_selectedIndex(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
     // State, not reflection: the value of the first selected option, and "" when
     // nothing is selected. There is no `value` content attribute on a select.
-    var options = try optionList(instance);
-    defer options.deinit(instance.ctx.allocator);
-
-    const index = (try controls.selectedIndex(instance)) orelse
+    const option = selectedOption(dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidState) orelse
         return runtime.DOMString.initEmpty();
-    return interfaces.HTMLOptionElement.get_value(options.items[index]);
+    return interfaces.HTMLOptionElement.get_value(option.instance());
+}
+
+/// `value`, a direct member (codegen direct_members.zig), where the option's is one.
+pub fn direct_value(select: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return interfaces.HTMLOptionElement.direct_value(selectedOption(select) orelse return "");
+}
+
+/// The first option of the list that is selected.
+fn selectedOption(select: *const dom.NodeBase) ?*const dom.NodeBase {
+    var options: forms.options.Options = .of(select);
+    while (options.next()) |option| if (interfaces.HTMLOptionElement.direct_selected(option)) return option;
+    return null;
 }
 
 /// Getter for willValidate
@@ -492,23 +481,19 @@ pub fn set_selectedIndex(instance: *runtime.Instance, value: i32) anyerror!void 
 /// Spec: https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-value
 pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     // HTML value setter: select the first matching value, marking dirtiness.
-    const allocator = instance.ctx.allocator;
-    var options = try optionList(instance);
-    defer options.deinit(allocator);
-
-    const wanted = value.asSlice();
-
-    var match: ?usize = null;
-    for (options.items, 0..) |option, i| {
-        var option_value = try interfaces.HTMLOptionElement.get_value(option);
-        defer option_value.deinit(allocator);
-        if (std.mem.eql(u8, option_value.asSlice(), wanted)) {
-            match = i;
-            break;
-        }
-    }
-
+    var options: forms.options.Options = .of(dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidState);
+    var index: usize = 0;
+    const match = while (options.next()) |option| : (index += 1) {
+        if (try hasValue(option, value.asSlice())) break index;
+    } else null;
     try controls.setSelectedIndex(instance, match);
+}
+
+fn hasValue(option: *const dom.NodeBase, wanted: []const u8) anyerror!bool {
+    if (interfaces.HTMLOptionElement.direct_value(option)) |value| return std.mem.eql(u8, value, wanted) else |_| {}
+    var value = try interfaces.HTMLOptionElement.get_value(option.instance());
+    defer value.deinit(option.instance().ctx.allocator);
+    return std.mem.eql(u8, value.asSlice(), wanted);
 }
 
 // ---------------------------------------------------------------------------
@@ -519,10 +504,16 @@ pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror
 /// Returns the option element at the specified index
 /// Spec: https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-item
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
-    var options = try optionList(instance);
-    defer options.deinit(instance.ctx.allocator);
-    if (index >= options.items.len) return null;
-    return options.items[index];
+    const option = direct_item(dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidState, index) orelse return null;
+    return option.instance();
+}
+
+/// `item`, and so `select[i]`, a direct member (codegen direct_members.zig).
+pub fn direct_item(select: *const dom.NodeBase, index: u32) ?*const dom.NodeBase {
+    var options: forms.options.Options = .of(select);
+    var at: u32 = 0;
+    while (options.next()) |option| : (at += 1) if (at == index) return option;
+    return null;
 }
 
 /// Operation: namedItem

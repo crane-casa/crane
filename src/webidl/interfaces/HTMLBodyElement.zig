@@ -503,6 +503,8 @@ pub const HTMLBodyElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "text" });
     }
 
+    pub const direct_text = if (@hasDecl(HTMLBodyElementImpl, "direct_text")) HTMLBodyElementImpl.direct_text else if (@hasDecl(HTMLBodyElementImpl, "get_text")) {} else reflection.Direct(runtime.DOMString, .{ .name = "text" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_text(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -518,6 +520,8 @@ pub const HTMLBodyElement = struct {
         if (comptime @hasDecl(HTMLBodyElementImpl, "get_link")) return try HTMLBodyElementImpl.get_link(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "link" });
     }
+
+    pub const direct_link = if (@hasDecl(HTMLBodyElementImpl, "direct_link")) HTMLBodyElementImpl.direct_link else if (@hasDecl(HTMLBodyElementImpl, "get_link")) {} else reflection.Direct(runtime.DOMString, .{ .name = "link" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_link(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -535,6 +539,8 @@ pub const HTMLBodyElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "vlink" });
     }
 
+    pub const direct_vLink = if (@hasDecl(HTMLBodyElementImpl, "direct_vLink")) HTMLBodyElementImpl.direct_vLink else if (@hasDecl(HTMLBodyElementImpl, "get_vLink")) {} else reflection.Direct(runtime.DOMString, .{ .name = "vlink" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_vLink(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -550,6 +556,8 @@ pub const HTMLBodyElement = struct {
         if (comptime @hasDecl(HTMLBodyElementImpl, "get_aLink")) return try HTMLBodyElementImpl.get_aLink(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "alink" });
     }
+
+    pub const direct_aLink = if (@hasDecl(HTMLBodyElementImpl, "direct_aLink")) HTMLBodyElementImpl.direct_aLink else if (@hasDecl(HTMLBodyElementImpl, "get_aLink")) {} else reflection.Direct(runtime.DOMString, .{ .name = "alink" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_aLink(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -567,6 +575,8 @@ pub const HTMLBodyElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "bgcolor" });
     }
 
+    pub const direct_bgColor = if (@hasDecl(HTMLBodyElementImpl, "direct_bgColor")) HTMLBodyElementImpl.direct_bgColor else if (@hasDecl(HTMLBodyElementImpl, "get_bgColor")) {} else reflection.Direct(runtime.DOMString, .{ .name = "bgcolor" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_bgColor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -582,6 +592,8 @@ pub const HTMLBodyElement = struct {
         if (comptime @hasDecl(HTMLBodyElementImpl, "get_background")) return try HTMLBodyElementImpl.get_background(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "background" });
     }
+
+    pub const direct_background = if (@hasDecl(HTMLBodyElementImpl, "direct_background")) HTMLBodyElementImpl.direct_background else if (@hasDecl(HTMLBodyElementImpl, "get_background")) {} else reflection.Direct(runtime.DOMString, .{ .name = "background" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_background(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

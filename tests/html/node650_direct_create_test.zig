@@ -101,30 +101,32 @@ const setup =
     \\globalThis.frame = document.body.appendChild(document.createElement('iframe'));
     \\globalThis.other = frame.contentDocument;
     \\globalThis.create = Document.prototype.createElement;
+    \\globalThis.kind = (e) => Object.prototype.toString.call(e).slice(8, -1);
     \\globalThis.otherCreate = frame.contentWindow.Document.prototype.createElement;
     \\for (const d of [document, xml, xhtml, parsed, other]) { d.createElement('div'); d.createElement('div'); }
     \\'ok'
 ;
 
-/// Calls that ask for more than a name HTML defines in the function's own document, or for none.
+/// Calls that ask for more than a name HTML defines in the function's own document, or for none. Each element is known by
+/// its class string: `nodeName` is answered directly, and would be counted.
 const generic_calls = [_][]const u8{
     // A name to lowercase, one that is no element of HTML's, one that is a custom element's.
-    "if (doc.createElement('DIV').nodeName === 'DIV') k++;",
-    "if (doc.createElement('blink').nodeName === 'BLINK') k++;",
-    "if (doc.createElement('svg').nodeName === 'SVG') k++;",
-    "if (doc.createElement('no-such').nodeName === 'NO-SUCH') k++;",
+    "if (kind(doc.createElement('DIV')) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement('blink')) === 'HTMLUnknownElement') k++;",
+    "if (kind(doc.createElement('svg')) === 'HTMLUnknownElement') k++;",
+    "if (kind(doc.createElement('no-such')) === 'HTMLElement') k++;",
     // An argument to convert, and options, whatever they are.
-    "if (doc.createElement({ toString() { return 'div'; } }).nodeName === 'DIV') k++;",
-    "if (doc.createElement(null).nodeName === 'NULL') k++;",
-    "if (doc.createElement('div', undefined).nodeName === 'DIV') k++;",
-    "if (doc.createElement('div', {}).nodeName === 'DIV') k++;",
-    "if (doc.createElement('div', 'x').nodeName === 'DIV') k++;",
+    "if (kind(doc.createElement({ toString() { return 'div'; } })) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement(null)) === 'HTMLUnknownElement') k++;",
+    "if (kind(doc.createElement('div', undefined)) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement('div', {})) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement('div', 'x')) === 'HTMLDivElement') k++;",
     // A document that is not HTML.
-    "if (xml.createElement('div').nodeName === 'div') k++;",
-    "if (xhtml.createElement('div').nodeName === 'div') k++;",
+    "if (kind(xml.createElement('div')) === 'Element') k++;",
+    "if (kind(xhtml.createElement('div')) === 'HTMLDivElement') k++;",
     // A document of another realm than the function's.
-    "if (create.call(other, 'div').nodeName === 'DIV') k++;",
-    "if (otherCreate.call(doc, 'div').nodeName === 'DIV') k++;",
+    "if (kind(create.call(other, 'div')) === 'HTMLDivElement') k++;",
+    "if (kind(otherCreate.call(doc, 'div')) === 'HTMLDivElement') k++;",
     // What throws.
     "try { doc.createElement(); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { doc.createElement(Symbol()); } catch (e) { if (e instanceof TypeError) k++; }",

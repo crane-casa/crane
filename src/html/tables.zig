@@ -6,58 +6,17 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
-const engine = @import("engine");
 const Filter = dom.live_collections.TableFilter;
 
-/// An owner's SameObject child, with the same traced edge and generation
-/// check as form.elements/select.options. The collection traces its root too.
-pub const Collection = struct {
-    child: ?*runtime.Instance = null,
-    generation: u64 = 0,
-    traced: bool = false,
-
-    pub fn get(self: *Collection, owner: *runtime.Instance, filter: Filter, comptime slot: []const u8) !*runtime.Instance {
-        // Kept as WebKit keeps a collection (dom.same_object_cache.keepCollection;
-        // lane keptchild1, GitHub #83): an edge once script has the owner, its
-        // own weak wrapper before - an edge from an owner no script wrapped
-        // held the collection strongly, and the collection's hold on its owner
-        // kept the owner's teardown, which ends that hold, from ever coming.
-        if (@import("forms/root.zig").liveChild(self.child, self.generation)) |child| {
-            if (!self.traced) self.traced = try dom.same_object_cache.keepCollection(owner, child, .{ .name = slot });
-            return child;
-        }
-        const child = try interfaces.HTMLCollection.init(owner.ctx.allocator, owner.ctx);
-        errdefer runtime.Instance.deinit(child);
-        try dom.live_collections.table(child, owner, filter);
-        self.traced = try dom.same_object_cache.keepCollection(owner, child, .{ .name = slot });
-        self.child = child;
-        self.generation = runtime.SlabAllocator.generationOf(child);
-        return child;
-    }
-
-    pub fn deinit(self: *Collection, owner: *runtime.Instance, comptime slot: []const u8) void {
-        if (self.traced) {
-            engine.forgetTracedChild(owner, .{ .name = slot });
-        } else if (@import("forms/root.zig").liveChild(self.child, self.generation)) |child| {
-            // Its destructor now; its storage now when no wrapper reaches it,
-            // else at its wrapper's end - a native read's has a weak one.
-            runtime.gc.releaseOwned(child);
-        }
-        self.* = .{};
-    }
-
-    /// `deinit` for an owner its Browser's final sweep reached with no
-    /// deinit (an orphan held past every realm's end, GH #411): no owner,
-    /// realm or engine call. A traced collection is its own wrapper's, whose
-    /// end frees it with the agent's; one a native read made goes whole now,
-    /// as `deinit` sends it (runtime.gc.releaseOwned).
-    pub fn orphaned(self: *Collection) void {
-        if (!self.traced) {
-            if (@import("forms/root.zig").liveChild(self.child, self.generation)) |child| runtime.gc.releaseOwned(child);
-        }
-        self.* = .{};
-    }
-};
+/// `owner`'s [SameObject] collection of the rows, sections or cells `filter` names, for its getter: the one `kept` has, or a new one.
+pub fn collection(kept: *dom.same_object_cache.KeptCollection, owner: *runtime.Instance, filter: Filter, comptime attribute: []const u8) !*runtime.Instance {
+    if (try kept.get(owner, attribute)) |child| return child;
+    const child = try interfaces.HTMLCollection.init(owner.ctx.allocator, owner.ctx);
+    errdefer runtime.Instance.deinit(child);
+    try dom.live_collections.table(child, owner, filter);
+    try kept.keep(owner, child, attribute);
+    return child;
+}
 
 pub fn isNamed(node: *runtime.Instance, comptime name: []const u8) bool {
     if (node.stateAs(interfaces.HTMLElement.State) == null) return false;

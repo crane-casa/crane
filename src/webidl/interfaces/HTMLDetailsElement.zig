@@ -383,6 +383,8 @@ pub const HTMLDetailsElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLDetailsElementImpl, "direct_name")) HTMLDetailsElementImpl.direct_name else if (@hasDecl(HTMLDetailsElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -398,6 +400,8 @@ pub const HTMLDetailsElement = struct {
         if (comptime @hasDecl(HTMLDetailsElementImpl, "get_open")) return try HTMLDetailsElementImpl.get_open(instance);
         return try reflection.get(bool, instance, .{ .name = "open" });
     }
+
+    pub const direct_open = if (@hasDecl(HTMLDetailsElementImpl, "direct_open")) HTMLDetailsElementImpl.direct_open else if (@hasDecl(HTMLDetailsElementImpl, "get_open")) {} else reflection.Direct(bool, .{ .name = "open" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_open(instance: *runtime.Instance, value: bool) anyerror!void {

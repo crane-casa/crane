@@ -490,6 +490,8 @@ pub const HTMLAreaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "alt" });
     }
 
+    pub const direct_alt = if (@hasDecl(HTMLAreaElementImpl, "direct_alt")) HTMLAreaElementImpl.direct_alt else if (@hasDecl(HTMLAreaElementImpl, "get_alt")) {} else reflection.Direct(runtime.DOMString, .{ .name = "alt" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_alt(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -505,6 +507,8 @@ pub const HTMLAreaElement = struct {
         if (comptime @hasDecl(HTMLAreaElementImpl, "get_coords")) return try HTMLAreaElementImpl.get_coords(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "coords" });
     }
+
+    pub const direct_coords = if (@hasDecl(HTMLAreaElementImpl, "direct_coords")) HTMLAreaElementImpl.direct_coords else if (@hasDecl(HTMLAreaElementImpl, "get_coords")) {} else reflection.Direct(runtime.DOMString, .{ .name = "coords" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_coords(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -522,6 +526,8 @@ pub const HTMLAreaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "shape" });
     }
 
+    pub const direct_shape = if (@hasDecl(HTMLAreaElementImpl, "direct_shape")) HTMLAreaElementImpl.direct_shape else if (@hasDecl(HTMLAreaElementImpl, "get_shape")) {} else reflection.Direct(runtime.DOMString, .{ .name = "shape" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_shape(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -537,6 +543,8 @@ pub const HTMLAreaElement = struct {
         if (comptime @hasDecl(HTMLAreaElementImpl, "get_download")) return try HTMLAreaElementImpl.get_download(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "download" });
     }
+
+    pub const direct_download = if (@hasDecl(HTMLAreaElementImpl, "direct_download")) HTMLAreaElementImpl.direct_download else if (@hasDecl(HTMLAreaElementImpl, "get_download")) {} else reflection.Direct(runtime.DOMString, .{ .name = "download" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_download(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -554,6 +562,8 @@ pub const HTMLAreaElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "ping" });
     }
 
+    pub const direct_ping = if (@hasDecl(HTMLAreaElementImpl, "direct_ping")) HTMLAreaElementImpl.direct_ping else if (@hasDecl(HTMLAreaElementImpl, "get_ping")) {} else reflection.Direct(runtime.USVString, .{ .name = "ping" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_ping(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -569,6 +579,8 @@ pub const HTMLAreaElement = struct {
         if (comptime @hasDecl(HTMLAreaElementImpl, "get_rel")) return try HTMLAreaElementImpl.get_rel(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rel" });
     }
+
+    pub const direct_rel = if (@hasDecl(HTMLAreaElementImpl, "direct_rel")) HTMLAreaElementImpl.direct_rel else if (@hasDecl(HTMLAreaElementImpl, "get_rel")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rel" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -630,6 +642,8 @@ pub const HTMLAreaElement = struct {
         return try reflection.get(bool, instance, .{ .name = "nohref" });
     }
 
+    pub const direct_noHref = if (@hasDecl(HTMLAreaElementImpl, "direct_noHref")) HTMLAreaElementImpl.direct_noHref else if (@hasDecl(HTMLAreaElementImpl, "get_noHref")) {} else reflection.Direct(bool, .{ .name = "nohref" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_noHref(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -681,10 +695,12 @@ pub const HTMLAreaElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_hreflang = mixins.HyperlinkElementUtils.get_hreflang;
     pub const set_hreflang = mixins.HyperlinkElementUtils.set_hreflang;
+    pub const direct_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_hreflang")) mixins.HyperlinkElementUtils.direct_hreflang else {};
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_type = mixins.HyperlinkElementUtils.get_type;
     pub const set_type = mixins.HyperlinkElementUtils.set_type;
+    pub const direct_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_type")) mixins.HyperlinkElementUtils.direct_type else {};
 
     /// Extended attributes: [CEReactions], [ReflectSetter], [Stringifier]
     pub const get_href = mixins.HTMLHyperlinkElementUtils.get_href;
@@ -693,6 +709,21 @@ pub const HTMLAreaElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_target = mixins.HTMLHyperlinkElementUtils.get_target;
     pub const set_target = mixins.HTMLHyperlinkElementUtils.set_target;
+    pub const direct_target = if (@hasDecl(mixins.HTMLHyperlinkElementUtils, "direct_target")) mixins.HTMLHyperlinkElementUtils.direct_target else {};
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_origin = mixins.HyperlinkElementUtils.direct_origin;
+    pub const direct_protocol = mixins.HyperlinkElementUtils.direct_protocol;
+    pub const direct_username = mixins.HyperlinkElementUtils.direct_username;
+    pub const direct_password = mixins.HyperlinkElementUtils.direct_password;
+    pub const direct_host = mixins.HyperlinkElementUtils.direct_host;
+    pub const direct_hostname = mixins.HyperlinkElementUtils.direct_hostname;
+    pub const direct_port = mixins.HyperlinkElementUtils.direct_port;
+    pub const direct_pathname = mixins.HyperlinkElementUtils.direct_pathname;
+    pub const direct_search = mixins.HyperlinkElementUtils.direct_search;
+    pub const direct_hash = mixins.HyperlinkElementUtils.direct_hash;
+    pub const direct_href = mixins.HTMLHyperlinkElementUtils.direct_href;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).

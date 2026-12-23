@@ -106,43 +106,9 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     try @import("dom").event_construction.initializeEventState(instance);
 }
 
-/// Getter for wasClean
-/// Spec: https://websockets.spec.whatwg.org/#dom-closeevent-wasclean
-///
-/// Returns true if the connection closed cleanly; false otherwise.
-/// A clean close happens when:
-/// - Close frame was received and sent
-/// - The closing handshake completed successfully
-pub fn get_wasClean(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    return state.own.wasClean;
-}
-
-/// Getter for code
-/// Spec: https://websockets.spec.whatwg.org/#dom-closeevent-code
-///
-/// Returns the WebSocket connection close code provided by the server.
-/// This is a numeric value between 1000 and 4999:
-/// - 1000: Normal closure
-/// - 1001: Going away
-/// - 1002: Protocol error
-/// - etc. (see RFC 6455 Section 7.4.1)
-/// Returns 0 if no code was provided.
-pub fn get_code(instance: *runtime.Instance) anyerror!u16 {
-    const state = instance.getState(State);
-    return state.own.code;
-}
-
-/// Getter for reason
-/// Spec: https://websockets.spec.whatwg.org/#dom-closeevent-reason
-///
-/// Returns the WebSocket connection close reason provided by the server.
-/// This is a human-readable string explaining why the connection was closed.
-/// Returns empty string if no reason was provided.
-pub fn get_reason(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const state = instance.getState(State);
-    // IMPORTANT: Clone the value - the interface layer will free the returned slice
-    return try instance.ctx.allocator.dupe(u8, state.own.reason);
+/// reason: what the event was initialized to. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_reason(state: *const State) []const u8 {
+    return state.own.reason;
 }
 
 // =============================================================================

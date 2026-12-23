@@ -211,8 +211,7 @@ pub const URLSearchParams = struct {
     }
 
     pub fn get_size(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_size) @compileError("URLSearchParamsImpl declares no get_size: URLSearchParams.size is not implemented");
-        return try URLSearchParamsImpl.get_size(instance);
+        return if (comptime @hasDecl(URLSearchParamsImpl, "get_size")) try URLSearchParamsImpl.get_size(instance) else try @import("dom").direct_getter.value(u32, instance, direct_size);
     }
 
     pub fn call_delete(instance: *runtime.Instance, name: runtime.USVString, value: webidl.Opt(runtime.USVString)) anyerror!void {
@@ -261,6 +260,12 @@ pub const URLSearchParams = struct {
         return try URLSearchParamsImpl.call_append(instance, name, value);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_size = URLSearchParamsImpl.direct_size;
+    pub const direct_get = URLSearchParamsImpl.direct_get;
+    pub const direct_has = URLSearchParamsImpl.direct_has;
+
     /// Stringifier delegate - toString() implementation
     /// Per WebIDL spec: https://webidl.spec.whatwg.org/#es-stringifier
     pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
@@ -273,7 +278,7 @@ pub const URLSearchParams = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_size = @hasDecl(URLSearchParamsImpl, "get_size"),
+        .get_size = true,
         .call_delete = @hasDecl(URLSearchParamsImpl, "call_delete"),
         .call_get = @hasDecl(URLSearchParamsImpl, "call_get"),
         .call_has = @hasDecl(URLSearchParamsImpl, "call_has"),
@@ -285,10 +290,18 @@ pub const URLSearchParams = struct {
         .call_constructor = @hasDecl(URLSearchParamsImpl, "call_constructor"),
     };
 
-    /// Get entries for pair iterable support (used by V8 for iteration)
-    /// Returns slice of entries with .name and .value fields
+    /// The value pairs to iterate over, each with .name and .value: BORROWED
+    /// until the object changes or is asked again; null for none.
     pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const URLSearchParamsImpl.IterableEntry {
         return URLSearchParamsImpl.getEntriesInternal(instance);
+    }
+
+    /// The one at `index`, or null past the last: what a step of an iterator
+    /// reads. An impl whose list is not at hand declares `getEntryInternal`.
+    pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?URLSearchParamsImpl.IterableEntry {
+        if (comptime @hasDecl(URLSearchParamsImpl, "getEntryInternal")) return URLSearchParamsImpl.getEntryInternal(instance, index);
+        const entries = URLSearchParamsImpl.getEntriesInternal(instance) orelse return null;
+        return if (index < entries.len) entries[index] else null;
     }
 
     /// The impl's snapshot of the value pairs to iterate over, taken once

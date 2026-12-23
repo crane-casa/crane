@@ -150,10 +150,10 @@ var noticed: [moved_constants.len]bool = @splat(false);
 /// The constants a reader can be given wrong and still read memory it owns. A wrong handle offset, or a wrong table,
 /// names memory nobody mapped: the read itself is the fault.
 const moved_constants = [_][]const u8{
-    "argc_index",              "isolate_index",                "return_value_index",           "receiver_index",
-    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset",         "map_instance_type_offset",
-    "node_anchor_slot_offset", "platform_anchor_link_offset",  "platform_anchor_owner_offset", "true_root_index",
-    "context_index",           "string_length_offset",         "string_characters_offset",
+    "argc_index",              "isolate_index",                "return_value_index",   "receiver_index",
+    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset", "map_instance_type_offset",
+    "node_anchor_slot_offset", "platform_anchor_link_offset",  "true_root_index",      "context_index",
+    "string_length_offset",    "string_characters_offset",
 };
 
 /// Called as `movedReads.call(node, {}, 1, text)` and as `movedReads.call(object, {}, 1, text)`, `object` a [SameObject] child
@@ -168,6 +168,8 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         inline for (0..4) |slot| _ = Moved.isolateData(isolate, slot);
         _ = Moved.receiverNodeSlot(isolate, info);
         _ = Moved.receiverPlatformLink(isolate, info);
+        _ = Moved.signedReceiverNodeSlot(isolate, info);
+        _ = Moved.signedReceiverPlatformLink(isolate, info);
         _ = Moved.heapObjectArgument(info, 0);
         _ = Moved.receiverWrapped(isolate, info);
         _ = Moved.receiverAddress(info);
@@ -178,10 +180,6 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         // A result written a word out of place would be somebody else's word: put it back.
         const kept = frame[0..11].*;
         Moved.returnBool(isolate, info, true);
-        if (comptime !std.mem.eql(u8, name, "receiver_index")) {
-            const object = frame[9];
-            _ = Moved.returnLinkedChild(isolate, info, @ptrCast(&@as(*const usize, &object)), isolate);
-        }
         frame[0..11].* = kept;
     }
 }

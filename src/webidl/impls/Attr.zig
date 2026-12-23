@@ -20,6 +20,7 @@ const Attr = interfaces.Attr;
 
 // Import DOM algorithms
 const dom = @import("dom");
+const NodeBase = dom.NodeBase;
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = Attr.State;
@@ -208,6 +209,46 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 // Getters - DOM §4.9
 // =============================================================================
 
+// Direct members (codegen direct_members.zig): BORROWED, for the binding to hand over.
+
+inline fn heldBy(attr: *const NodeBase) error{AskGeneric}!*const InternalState {
+    return getInternal(attr.instance()) orelse error.AskGeneric;
+}
+
+pub fn direct_namespaceURI(attr: *const NodeBase) error{AskGeneric}!?[]const u8 {
+    return (try heldBy(attr)).namespace_uri;
+}
+
+pub fn direct_prefix(attr: *const NodeBase) error{AskGeneric}!?[]const u8 {
+    return (try heldBy(attr)).prefix;
+}
+
+pub fn direct_localName(attr: *const NodeBase) error{AskGeneric}![]const u8 {
+    return (try heldBy(attr)).local_name;
+}
+
+/// The qualified name of an attribute with a prefix is put together, the getter's.
+pub fn direct_name(attr: *const NodeBase) error{AskGeneric}![]const u8 {
+    const internal = try heldBy(attr);
+    if (internal.prefix != null) return error.AskGeneric;
+    return internal.local_name;
+}
+
+pub fn direct_value(attr: *const NodeBase) error{AskGeneric}![]const u8 {
+    return valueOf(try heldBy(attr));
+}
+
+pub fn direct_ownerElement(attr: *const NodeBase) error{AskGeneric}!?*const runtime.Instance {
+    return liveElement(try heldBy(attr));
+}
+
+/// An attribute with an element has its value in that element's list: read there, so that a change made through setAttribute shows.
+fn valueOf(internal: *const InternalState) []const u8 {
+    const element = liveElement(internal) orelse return internal.value;
+    const attributes = dom.element_data.of(element) orelse return internal.value;
+    return attributes.findValue(internal.namespace_uri, internal.local_name) orelse internal.value;
+}
+
 /// Getter for namespaceURI
 /// DOM §4.9 - Returns this's namespace.
 pub fn get_namespaceURI(instance: *runtime.Instance) anyerror!?runtime.DOMString {
@@ -261,15 +302,8 @@ pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// DOM §4.9 - Returns this's value.
 pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // An attribute with an element has its value in that element's list: read
-    // it there, so a change made through setAttribute shows here.
-    if (liveElement(internal)) |element| {
-        const namespace: ?runtime.DOMString = if (internal.namespace_uri) |ns| runtime.DOMString.initInterned(ns) else null;
-        const found = interfaces.Element.call_getAttributeNS(element, namespace, runtime.DOMString.initInterned(internal.local_name)) catch null;
-        if (found) |value| return try runtime.DOMString.initDupe(instance.ctx.allocator, value.asSlice());
-    }
     // Clone to transfer ownership to caller (interface layer will free)
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.value);
+    return try runtime.DOMString.initDupe(instance.ctx.allocator, valueOf(internal));
 }
 
 /// Getter for ownerElement

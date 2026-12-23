@@ -75,18 +75,12 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     try @import("dom").event_construction.initializeEventState(instance);
 }
 
-/// Getter for oldURL
-pub fn get_oldURL(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // The binding frees a returned USVString, so it gets a copy.
-    const url = instance.getState(State).own.oldURL;
-    if (url.len == 0) return "";
-    return instance.ctx.allocator.dupe(u8, url);
+// oldURL and newURL: what the event was initialized to, each a direct member (codegen direct_members.zig) and nothing more.
+
+pub fn direct_oldURL(state: *const State) []const u8 {
+    return state.own.oldURL;
 }
 
-/// Getter for newURL
-pub fn get_newURL(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // The binding frees a returned USVString, so it gets a copy.
-    const url = instance.getState(State).own.newURL;
-    if (url.len == 0) return "";
-    return instance.ctx.allocator.dupe(u8, url);
+pub fn direct_newURL(state: *const State) []const u8 {
+    return state.own.newURL;
 }

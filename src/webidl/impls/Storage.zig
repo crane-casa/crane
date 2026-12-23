@@ -205,6 +205,26 @@ pub fn call_getItem(instance: *runtime.Instance, key: runtime.DOMString) anyerro
     return runtime.DOMString.initInterned(value);
 }
 
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): `length`, `key` and `getItem` read this Browser's own copy of the area
+// and change nothing. `getItem` answers for `storage.name` too, as far as it
+// can: V8 asks a Storage for the name of every member it is read for, `length`
+// and `getItem` themselves (engines/v8 named_members.zig).
+// ----------------------------------------------------------------------------
+
+pub fn direct_length(state: *const State) u32 {
+    return if (state.own._internal) |internal| @intCast(internal.storage.length()) else 0;
+}
+
+pub fn direct_key(state: *const State, index: u32) error{AskGeneric}!?[]const u8 {
+    return (state.own._internal orelse return error.AskGeneric).storage.key(index);
+}
+
+pub fn direct_getItem(state: *const State, key: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    return (state.own._internal orelse return error.AskGeneric).storage.getItem(key.bytes());
+}
+
 /// Operation: setItem
 /// Sets the value of the pair identified by key to value.
 /// Throws QuotaExceededError if the new value couldn't be set.

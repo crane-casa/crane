@@ -183,63 +183,66 @@ pub const WorkerLocation = struct {
 
     /// Extended attributes: [Stringifier]
     pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_href) @compileError("WorkerLocationImpl declares no get_href: WorkerLocation.href is not implemented");
-        return try WorkerLocationImpl.get_href(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_href")) try WorkerLocationImpl.get_href(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_href);
     }
 
     pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_origin) @compileError("WorkerLocationImpl declares no get_origin: WorkerLocation.origin is not implemented");
-        return try WorkerLocationImpl.get_origin(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_origin")) try WorkerLocationImpl.get_origin(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_origin);
     }
 
     pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_protocol) @compileError("WorkerLocationImpl declares no get_protocol: WorkerLocation.protocol is not implemented");
-        return try WorkerLocationImpl.get_protocol(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_protocol")) try WorkerLocationImpl.get_protocol(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_protocol);
     }
 
     pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_host) @compileError("WorkerLocationImpl declares no get_host: WorkerLocation.host is not implemented");
-        return try WorkerLocationImpl.get_host(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_host")) try WorkerLocationImpl.get_host(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_host);
     }
 
     pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hostname) @compileError("WorkerLocationImpl declares no get_hostname: WorkerLocation.hostname is not implemented");
-        return try WorkerLocationImpl.get_hostname(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_hostname")) try WorkerLocationImpl.get_hostname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hostname);
     }
 
     pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_port) @compileError("WorkerLocationImpl declares no get_port: WorkerLocation.port is not implemented");
-        return try WorkerLocationImpl.get_port(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_port")) try WorkerLocationImpl.get_port(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_port);
     }
 
     pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_pathname) @compileError("WorkerLocationImpl declares no get_pathname: WorkerLocation.pathname is not implemented");
-        return try WorkerLocationImpl.get_pathname(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_pathname")) try WorkerLocationImpl.get_pathname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_pathname);
     }
 
     pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_search) @compileError("WorkerLocationImpl declares no get_search: WorkerLocation.search is not implemented");
-        return try WorkerLocationImpl.get_search(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_search")) try WorkerLocationImpl.get_search(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_search);
     }
 
     pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hash) @compileError("WorkerLocationImpl declares no get_hash: WorkerLocation.hash is not implemented");
-        return try WorkerLocationImpl.get_hash(instance);
+        return if (comptime @hasDecl(WorkerLocationImpl, "get_hash")) try WorkerLocationImpl.get_hash(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hash);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_href = WorkerLocationImpl.direct_href;
+    pub const direct_origin = WorkerLocationImpl.direct_origin;
+    pub const direct_protocol = WorkerLocationImpl.direct_protocol;
+    pub const direct_host = WorkerLocationImpl.direct_host;
+    pub const direct_hostname = WorkerLocationImpl.direct_hostname;
+    pub const direct_port = WorkerLocationImpl.direct_port;
+    pub const direct_pathname = WorkerLocationImpl.direct_pathname;
+    pub const direct_search = WorkerLocationImpl.direct_search;
+    pub const direct_hash = WorkerLocationImpl.direct_hash;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_href = @hasDecl(WorkerLocationImpl, "get_href"),
-        .get_origin = @hasDecl(WorkerLocationImpl, "get_origin"),
-        .get_protocol = @hasDecl(WorkerLocationImpl, "get_protocol"),
-        .get_host = @hasDecl(WorkerLocationImpl, "get_host"),
-        .get_hostname = @hasDecl(WorkerLocationImpl, "get_hostname"),
-        .get_port = @hasDecl(WorkerLocationImpl, "get_port"),
-        .get_pathname = @hasDecl(WorkerLocationImpl, "get_pathname"),
-        .get_search = @hasDecl(WorkerLocationImpl, "get_search"),
-        .get_hash = @hasDecl(WorkerLocationImpl, "get_hash"),
+        .get_href = true,
+        .get_origin = true,
+        .get_protocol = true,
+        .get_host = true,
+        .get_hostname = true,
+        .get_port = true,
+        .get_pathname = true,
+        .get_search = true,
+        .get_hash = true,
     };
 };

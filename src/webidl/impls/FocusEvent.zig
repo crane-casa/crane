@@ -74,9 +74,8 @@ fn setRelatedTarget(instance: *runtime.Instance, target: ?*runtime.Instance) voi
     state.setRelatedTarget(instance, target);
 }
 
-/// Getter for relatedTarget: "return this's relatedTarget" - the event's
-/// (UI Events; DOM 2.2), retargeted while it is dispatched.
-pub fn get_relatedTarget(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const state = event_dispatch.of(instance) orelse return null;
-    return state.relatedTarget();
+/// relatedTarget: "return this's relatedTarget" - the event's (UI Events; DOM 2.2), retargeted while it is dispatched. A direct
+/// member (codegen direct_members.zig) and nothing more.
+pub fn direct_relatedTarget(state: *const State) ?*const runtime.Instance {
+    return event_dispatch.relatedTargetOf(&state.base.base);
 }

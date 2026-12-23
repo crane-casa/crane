@@ -107,6 +107,26 @@ pub const window_document_cache_key = "crane:window.document";
 /// V8PrivateProperty::CachedAccessor::kWindowProxy.
 pub const window_proxy_cache_key = "crane:window.proxy";
 
+/// Two more, each one object for the Window's whole life, that pages read in loops - `performance.now()`, `navigator.userAgent`
+/// (lane bind621, GitHub #621): the attribute, and the private property a main-world realm keeps it in, set with the Window's
+/// first document (protocol_realms.keepWindowObjects) - before the page's first script, as V8 decides at a read's first run how
+/// the read is made from then on. A realm that has not set one has its getter called: V8 looks whether the private is there
+/// (lookup.cc LookupIterator::LookupCachedProperty, for a getter that is a function).
+///
+/// Blink's [CachedAccessor] has its Document and its WindowProxy alone, so each of these reads goes through V8's runtime there.
+pub const kept_window_objects = [_]struct { attribute: []const u8, key: []const u8 }{
+    .{ .attribute = "performance", .key = "crane:window.performance" },
+    .{ .attribute = "navigator", .key = "crane:window.navigator" },
+};
+
+/// The private property the value of Window's `attribute` is read from, or null: its getter is called.
+pub fn windowCacheKey(comptime attribute: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, attribute, "document")) return window_document_cache_key;
+    for ([_][]const u8{ "window", "self", "frames" }) |proxy| if (std.mem.eql(u8, attribute, proxy)) return window_proxy_cache_key;
+    for (kept_window_objects) |kept| if (std.mem.eql(u8, attribute, kept.attribute)) return kept.key;
+    return null;
+}
+
 /// What `setCachedWindowAttribute` did.
 pub const CachedWrite = enum {
     /// The realm's global object holds the value.

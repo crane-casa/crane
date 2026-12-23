@@ -244,28 +244,31 @@ pub const File = struct {
     }
 
     pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_name) @compileError("FileImpl declares no get_name: File.name is not implemented");
-        return try FileImpl.get_name(instance);
+        return if (comptime @hasDecl(FileImpl, "get_name")) try FileImpl.get_name(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_name);
     }
 
     pub fn get_lastModified(instance: *runtime.Instance) anyerror!i64 {
-        if (comptime !implemented.get_lastModified) @compileError("FileImpl declares no get_lastModified: File.lastModified is not implemented");
-        return try FileImpl.get_lastModified(instance);
+        return if (comptime @hasDecl(FileImpl, "get_lastModified")) try FileImpl.get_lastModified(instance) else try @import("dom").direct_getter.value(i64, instance, direct_lastModified);
     }
 
     pub fn get_webkitRelativePath(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_webkitRelativePath) @compileError("FileImpl declares no get_webkitRelativePath: File.webkitRelativePath is not implemented");
-        return try FileImpl.get_webkitRelativePath(instance);
+        return if (comptime @hasDecl(FileImpl, "get_webkitRelativePath")) try FileImpl.get_webkitRelativePath(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_webkitRelativePath);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_name = FileImpl.direct_name;
+    pub const direct_lastModified = FileImpl.direct_lastModified;
+    pub const direct_webkitRelativePath = FileImpl.direct_webkitRelativePath;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_name = @hasDecl(FileImpl, "get_name"),
-        .get_lastModified = @hasDecl(FileImpl, "get_lastModified"),
-        .get_webkitRelativePath = @hasDecl(FileImpl, "get_webkitRelativePath"),
+        .get_name = true,
+        .get_lastModified = true,
+        .get_webkitRelativePath = true,
         .call_constructor = @hasDecl(FileImpl, "call_constructor"),
     };
 };

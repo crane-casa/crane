@@ -1867,7 +1867,7 @@ noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.Proper
 }
 
 /// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
-fn allAscii(bytes: []const u8) bool {
+pub fn allAscii(bytes: []const u8) bool {
     const Lanes = @Vector(16, u8);
     var i: usize = 0;
     while (i + 16 <= bytes.len) : (i += 16) {
@@ -1901,24 +1901,24 @@ fn allAscii(bytes: []const u8) bool {
 /// and set both properties again, about 5,000 instructions of a
 /// `controller.signal` read).
 ///
-/// `owner_instance` is the owner's platform object: a child whose wrapper has
-/// a platform anchor remembers it once both edges are in place, so that the
-/// next read by that owner draws and checks nothing (`linkSameObject`).
+/// `owner_instance` is the owner's platform object: the record of the child's
+/// wrapper remembers it once both edges are in place, so that the next read by
+/// that owner draws and checks nothing (`linkSameObject`).
 pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, owner_instance: *const runtime.Instance, prop_name: []const u8, child: *v8.Value) void {
     v8.v8_Object_LinkSameObject(isolate, owner, owner_instance, prop_name.ptr, prop_name.len, child);
 }
 
 /// A [SameObject] attribute's read ties the child it made, `child`, to the
 /// owner it read (`edge`): nothing when the child's wrapper is tied to that
-/// owner already - its platform anchor names it (v8_Value_SameObjectLinkedTo;
-/// PlatformAnchor::same_object_owner_ in v8_wrapper.cpp says why a match can
+/// owner already - its record names it (v8_Value_SameObjectLinkedTo;
+/// CraneWrapperCell::same_object_owner in v8_wrapper.cpp says why a match can
 /// only name the linked owner) - else `recordSameObjectEdge`, through a
 /// handle for `this` made for it alone. Lane lean1, GitHub #621: after GitHub
 /// #620 the edges were drawn once per wrapper pair, but every read still
 /// checked both directions (two GetPrivate lookups), read the realm's id and
 /// hashed the keys, and made `this` a Global - about 1,500 instructions of a
 /// `controller.signal` or `el.classList` read on Linux. A node child (a
-/// MutationRecord's target) has no platform anchor to remember an owner, and
+/// MutationRecord's target) has no record to remember an owner, and
 /// a child several owners share (IDBIndex.objectStore) remembers the last:
 /// those reads run the full check, as before. The Debug read-path counter
 /// `same_object_links` counts each check run.
@@ -2111,7 +2111,7 @@ const Receiver = struct { instance: ?*anyopaque, is_node: bool = false };
 ///
 /// It was one of two calls into v8_wrapper.cpp, 153 instructions of a node
 /// member's own (lane bind621, GitHub #621).
-inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
+pub inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
     switch (v8.v8_layout.receiverWrapped(isolate, info)) {
         .node => |named| if (named) |slot| {
             if (node_wrappers.instanceOfSlot(@ptrCast(slot))) |instance| return .{ .instance = instance, .is_node = true };
@@ -2723,35 +2723,25 @@ pub fn convertReturnValue(
 // Installation
 // ============================================================================
 
-/// Register operation `method_name` on `proto_tmpl` with `callback` (its
-/// operation callback): a FunctionTemplate of length `arity`, no prototype,
-/// `attributes`, and V8's security check for a cross-origin `this` when
-/// `engine_checks_receiver` (V8Interface.engineChecksReceiver).
+/// Register operation `method_name` on `proto_tmpl`: a FunctionTemplate of
+/// `function`, of length `arity`, no prototype, `attributes`.
 ///
-/// CROSS-REALM SUPPORT: no V8 signature. V8's signature checking is too
-/// strict for WebIDL cross-realm semantics: when obj is created via
-/// `new child.DOMParser()` (child realm's FunctionTemplate) and we call
-/// `DOMParser.prototype.method.call(obj, ...)` (parent realm's method), V8's
-/// signature check rejects it because obj's FunctionTemplate differs from the
-/// parent realm's receiver template. Per WebIDL, cross-realm `this` values
-/// work - an object created as a DOMParser in ANY realm is usable with
-/// DOMParser methods from ANY realm (within the same agent/isolate). The
-/// operation callback validates `this` by its instance's state ancestry
-/// (`operationReceiver`), which holds across realms.
+/// `function.receiver` is the template V8 checks `this` against before it
+/// calls, its v8::Signature: a direct member's interface's own (interface.zig
+/// `signs_receivers`), which every realm's objects of the interface are made
+/// from. Null for every other operation, whose callback validates `this` by
+/// its instance's state ancestry (`operationReceiver`).
+/// `function.accepts_any_receiver` is false for V8's security check of a
+/// cross-origin `this` (V8Interface.engineChecksReceiver).
 pub fn registerMethod(
     isolate: *v8.Isolate,
     proto_tmpl: *v8.ObjectTemplate,
-    callback: v8.FunctionCallback,
+    function: *const v8.TemplateFunction,
     method_name: []const u8,
     arity: c_int,
     attributes: c_int,
-    engine_checks_receiver: bool,
 ) void {
-    const method_tmpl = v8.v8_FunctionTemplate_New(
-        isolate,
-        callback,
-        null,
-    ) orelse {
+    const method_tmpl = v8.v8_FunctionTemplate_NewMember(isolate, function) orelse {
         std.debug.panic("Failed to create function template for method", .{});
     };
     // ObjectTemplate::Set below keeps the method template itself.
@@ -2765,10 +2755,6 @@ pub fn registerMethod(
     // the legacy "arguments"/"caller" properties.
     // This ensures Reflect.ownKeys(method) returns ["length", "name"].
     v8.v8_FunctionTemplate_RemovePrototype(method_tmpl);
-
-    // WebIDL's security check for a cross-origin `this`, unless HTML
-    // lists the operation (cross_origin.zig).
-    if (engine_checks_receiver) v8.v8_FunctionTemplate_SetAcceptAnyReceiver(method_tmpl, false);
 
     // Add FunctionTemplate to prototype (not the function itself)
     // ObjectTemplate::Set accepts Templates or primitives
@@ -2928,10 +2914,10 @@ fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, iso
     self.write(info, of, &frame, &value, &value_handed_over);
 }
 
-/// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
+/// The call's return value is `instance`, an object a direct member answered with that has no wrapper yet
 /// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
-/// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
-/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the node before its
+/// in the object's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
+/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the object before its
 /// wrapper names it (dom_algorithm.zig). False, with nothing done, when there is no memory for the wrapper: the generic
 /// callback, run then from its first step, throws what it throws.
 pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance: *runtime.Instance) bool {

@@ -19,6 +19,7 @@ const std = @import("std");
 const log = std.log.scoped(.document_impl);
 const refcount_log = std.log.scoped(.refcount);
 const runtime = @import("runtime");
+const infra = @import("infra");
 const engine = @import("engine");
 const dom_creation = @import("dom").node_creation;
 const interfaces = @import("interfaces");
@@ -1078,57 +1079,42 @@ pub fn get_implementation(instance: *runtime.Instance) anyerror!*runtime.Instanc
     return interfaces.DOMImplementation.initWith(internal.allocator, instance.ctx, .{ .document = instance }) catch return error.OutOfMemory;
 }
 
-/// Getter for URL
-/// DOM §4.6 - Returns document's URL, serialized: dom.document_internals
-/// .documentURL (a navigated window document's URL is its realm's, read
-/// live), copied for the binding to free.
-pub fn get_URL(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const url = @import("dom").document_internals.documentURL(instance) orelse return error.InvalidStateError;
-    return try instance.ctx.allocator.dupe(u8, url);
+// DOM 4.5, what the document is: direct members (codegen direct_members.zig) and nothing more.
+
+/// URL: the document's URL, serialized: dom.document_internals.documentURL (a navigated window document's URL is its realm's,
+/// read live).
+pub fn direct_URL(document: *const NodeBase) []const u8 {
+    return @import("dom").document_internals.documentURL(document.instance()) orelse "";
 }
 
-/// Getter for documentURI
-/// DOM §4.6 - Returns document's URL (alias for URL)
-pub fn get_documentURI(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return get_URL(instance);
+/// documentURI: URL's other name.
+pub fn direct_documentURI(document: *const NodeBase) []const u8 {
+    return direct_URL(document);
 }
 
-/// Getter for compatMode
-/// DOM §4.6 - Returns "BackCompat" if quirks mode, "CSS1Compat" otherwise
-/// For now, always return "CSS1Compat" (standards mode)
-pub fn get_compatMode(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // HTML: "1. If this is in quirks mode, then return "BackCompat".
-    // 2. Return "CSS1Compat"." (Limited-quirks is "CSS1Compat".)
-    return runtime.DOMString.initInterned(if (internal.mode == .quirks) "BackCompat" else "CSS1Compat");
+/// compatMode, HTML: "1. If this is in quirks mode, then return "BackCompat". 2. Return "CSS1Compat"." (Limited-quirks is
+/// "CSS1Compat".)
+pub fn direct_compatMode(document: *const NodeBase) []const u8 {
+    const internal = getInternal(document.instance()) orelse return "";
+    return if (internal.mode == .quirks) "BackCompat" else "CSS1Compat";
 }
 
-/// Getter for characterSet
-/// DOM §4.6 - Returns document's encoding
-pub fn get_characterSet(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // Clone to transfer ownership to caller (interface layer will free)
-    return try internal.encoding.clone(instance.ctx.allocator);
+/// characterSet: the name of the document's encoding.
+pub fn direct_characterSet(document: *const NodeBase) []const u8 {
+    return if (getInternal(document.instance())) |internal| internal.encoding.asSlice() else "";
 }
 
-/// Getter for charset
-/// DOM §4.6 - Historical alias for characterSet
-pub fn get_charset(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return get_characterSet(instance);
+/// charset and inputEncoding: characterSet's historical names.
+pub fn direct_charset(document: *const NodeBase) []const u8 {
+    return direct_characterSet(document);
 }
 
-/// Getter for inputEncoding
-/// DOM §4.6 - Historical alias for characterSet
-pub fn get_inputEncoding(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return get_characterSet(instance);
+pub fn direct_inputEncoding(document: *const NodeBase) []const u8 {
+    return direct_characterSet(document);
 }
 
-/// Getter for contentType
-/// DOM §4.6 - Returns document's content type
-pub fn get_contentType(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // Clone to transfer ownership to caller (interface layer will free)
-    return try internal.content_type.clone(instance.ctx.allocator);
+pub fn direct_contentType(document: *const NodeBase) []const u8 {
+    return if (getInternal(document.instance())) |internal| internal.content_type.asSlice() else "";
 }
 
 /// Getter for doctype
@@ -1294,8 +1280,7 @@ fn serializedOrigin(document: *runtime.Instance, internal: *InternalState, alloc
             return try allocator.dupe(u8, serialized);
         }
     }
-    const url = try get_URL(document);
-    defer document.ctx.allocator.free(url);
+    const url = @import("dom").document_internals.documentURL(document) orelse return error.InvalidStateError;
     const parsed = (interfaces.URL.call_static_parse(document, url, webidl.Opt(runtime.USVString).notPassed()) catch null) orelse
         return null;
     defer runtime.Instance.deinit(parsed);
@@ -1417,13 +1402,10 @@ fn shareOriginInto(target: *InternalState, source_document: *runtime.Instance) e
     if (previous) |old| old.release();
 }
 
-/// Getter for referrer
-/// HTML §7.5.2 - Returns the document's referrer
+/// referrer: the document's referrer. A direct member (codegen direct_members.zig) and nothing more.
 /// Spec: https://html.spec.whatwg.org/multipage/dom.html#dom-document-referrer
-pub fn get_referrer(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // Clone to transfer ownership to caller (interface layer will free)
-    return try instance.ctx.allocator.dupe(u8, internal.referrer);
+pub fn direct_referrer(document: *const NodeBase) []const u8 {
+    return if (getInternal(document.instance())) |internal| internal.referrer else "";
 }
 
 /// HTML document.cookie's getter: "" for a cookie-averse Document, a
@@ -1575,11 +1557,24 @@ pub fn get_lastModified(instance: *runtime.Instance) anyerror!runtime.DOMString 
     ));
 }
 
-/// Getter for readyState
-/// DOM §4.6 - Returns the document's ready state
-pub fn get_readyState(instance: *runtime.Instance) anyerror!enums.DocumentReadyState {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.ready_state;
+/// readyState: the document's current document readiness. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_readyState(document: *const NodeBase) enums.DocumentReadyState {
+    return if (getInternal(document.instance())) |internal| internal.ready_state else ._complete_;
+}
+
+/// `title`, a direct member (codegen direct_members.zig), where the title element has one Text child, whose whitespace is only
+/// around it: the text between. An SVG document's title, and a text that is put together, are the getter's below.
+pub fn direct_title(document: *const NodeBase) error{AskGeneric}![]const u8 {
+    const reader = readerOf(document) orelse return error.AskGeneric;
+    const root: *NodeBase = @constCast(document);
+    var at = @import("dom").descendant_elements.elementAfter(root, root) orelse return "";
+    if (reader.viewOf(at).name.namespace == .svg) return error.AskGeneric;
+    while (!isHtmlElement(reader, at, "title")) at = @import("dom").descendant_elements.elementAfter(at, root) orelse return "";
+    const text = at.firstChild() orelse return "";
+    if (text.node_type != NodeBase.TEXT_NODE or text.next_sibling != null) return error.AskGeneric;
+    const data = @import("dom").character_data.Data.ofLeaf(text).getData();
+    if (data.len > 1 << 16) return error.AskGeneric;
+    return infra.string.strippedAndCollapsed(data) orelse error.AskGeneric;
 }
 
 /// HTML `document.title`'s getter.
@@ -1985,20 +1980,13 @@ pub fn get_designMode(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return try internal.design_mode.clone(instance.ctx.allocator);
 }
 
-/// Getter for hidden
-/// Page Visibility - Returns true if document is hidden
-/// Spec: https://www.w3.org/TR/page-visibility/#dom-document-hidden
-pub fn get_hidden(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.hidden;
+/// hidden and visibilityState (HTML 6.2): direct members (codegen direct_members.zig) and nothing more.
+pub fn direct_hidden(document: *const NodeBase) bool {
+    return if (getInternal(document.instance())) |internal| internal.hidden else true;
 }
 
-/// Getter for visibilityState
-/// Page Visibility - Returns current visibility state
-/// Spec: https://www.w3.org/TR/page-visibility/#dom-document-visibilitystate
-pub fn get_visibilityState(instance: *runtime.Instance) anyerror!enums.DocumentVisibilityState {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.visibility_state;
+pub fn direct_visibilityState(document: *const NodeBase) enums.DocumentVisibilityState {
+    return if (getInternal(document.instance())) |internal| internal.visibility_state else ._hidden_;
 }
 
 /// Getter for fgColor
@@ -4028,6 +4016,29 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return range;
 }
 
+// `createRange()`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct members that make their
+// answer (codegen direct_members.zig): the steps run no script.
+
+pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
+    return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
+}
+
+pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(data.bytes())));
+}
+
+pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(data.bytes())));
+}
+
+pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
+    return madeNode(call_createDocumentFragment(@constCast(document.instance())));
+}
+
+inline fn madeNode(made: anyerror!*runtime.Instance) error{AskGeneric}!*NodeBase {
+    return @import("dom").node_base.ofState((made catch return error.AskGeneric).state);
+}
+
 /// Operation: createAttributeNS
 /// DOM §4.6 - Creates an Attr node in the given namespace
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createattributens
@@ -4060,6 +4071,12 @@ pub fn call_createAttributeNS(instance: *runtime.Instance, namespace: ?runtime.D
 /// HTML §6.6.6 - Whether this document is in the focused document chain.
 /// Spec: https://html.spec.whatwg.org/multipage/interaction.html#dom-document-hasfocus
 pub fn call_hasFocus(instance: *runtime.Instance) anyerror!bool {
+    return direct_hasFocus(nodeOf(instance) orelse return error.InvalidStateError);
+}
+
+/// `hasFocus()`, a direct member (codegen direct_members.zig): the steps read the page and change nothing.
+pub fn direct_hasFocus(document: *const NodeBase) bool {
+    const instance = document.instance();
     // Has-focus steps 1-2 start from the node navigable's active document.
     // A windowless, destroyed or inactive document cannot be on that chain.
     if (!isFullyActive(instance)) return false;
@@ -5811,9 +5828,7 @@ fn lifecycleDeclarativeRefresh(document: *runtime.Instance, input: []const u8, m
     const url: []u8 = if (parsed.url) |url_string|
         parseRelativeToDocument(document, url_string, internal.allocator) orelse return
     else blk: {
-        const own = get_URL(document) catch return;
-        defer document.ctx.allocator.free(own);
-        break :blk internal.allocator.dupe(u8, own) catch return;
+        break :blk internal.allocator.dupe(u8, @import("dom").document_internals.documentURL(document) orelse return) catch return;
     };
     // Step 11.13: "If urlRecord's scheme is "javascript", then return."
     if (html_core.navigation.navigate_steps.isJavascript(url)) {
@@ -5869,7 +5884,7 @@ fn refreshComesDue(data: ?*anyopaque) void {
     if (!isShownByItsWindow(document)) return;
     const window = (get_defaultView(document) catch null) orelse return;
     const internal = getInternal(document) orelse return;
-    const own_url = get_URL(document) catch return;
+    const own_url = document.ctx.allocator.dupe(u8, @import("dom").document_internals.documentURL(document) orelse return) catch return;
     defer document.ctx.allocator.free(own_url);
     const navigate_steps = html_core.navigation.navigate_steps;
     // Deviation, stated: a refresh to the document's own URL - fragments

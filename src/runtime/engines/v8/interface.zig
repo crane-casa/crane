@@ -49,6 +49,7 @@ const direct_members = @import("direct_members.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
 const string_caches = @import("string_caches.zig");
+const iterator_objects = @import("iterator_objects.zig");
 const protocol_agents = @import("protocol_agents.zig");
 /// What the binding does with a fresh result whose wrap failed - for
 /// tests/v8/leak2_fresh_result_wrap_failure_test.zig to pin its guards.
@@ -885,8 +886,7 @@ pub fn setPrimitiveReturn(info: *const v8.FunctionCallbackInfo, comptime T: type
     switch (T) {
         u8, u16, u32, i8, i16, i32 => v8.v8_layout.returnInteger(info, value),
         u64, i64 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatFromInt(value)),
-        f32 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatCast(value)),
-        f64 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, value),
+        f32, f64 => v8.v8_layout.returnNumber(info, value),
         bool => v8.v8_layout.returnBool(v8.v8_layout.isolateOf(info), info, value),
         else => @compileError("setPrimitiveReturn: not a primitive getter result: " ++ @typeName(T)),
     }
@@ -2074,7 +2074,7 @@ pub fn throwMemberErrorFor(isolate: *v8.Isolate, member_context: *v8.Context, er
 /// ExceptionPending throws nothing: the steps ran script that threw, and
 /// script catches its own object; nor does ScriptAborted, whose termination
 /// is in flight (`throwMemberError`).
-fn throwSpecialOperationError(isolate: *v8.Isolate, err: anyerror) void {
+pub fn throwSpecialOperationError(isolate: *v8.Isolate, err: anyerror) void {
     if (err == error.ExceptionPending or err == error.ScriptAborted) return;
     conv.throwWebIDLError(isolate, @errorName(err));
 }
@@ -2623,6 +2623,28 @@ pub fn V8Interface(comptime Interface: type) type {
     // receiver may be a node, a Window or an XMLHttpRequest.
     const node_interface = comptime runtime.lifetime.countedOf(Interface.State) != null;
 
+    // Whether V8 checks the receiver of this interface's direct members
+    // (direct_members.zig) before it calls one: their templates have a
+    // v8::Signature, this interface's own template, so V8 refuses an object
+    // made from neither it nor an heir's with the TypeError of WebIDL 3.7.6
+    // and 3.7.7 ("If O is not a platform object that implements the
+    // interface"), in the function's realm - in a builtin by walking the
+    // object's templates, in an inline cache and in optimized code once, by
+    // the object's map, where it compiles the call. An interface has one
+    // template an isolate, whichever realm or world an object is made in
+    // (isolate_templates.zig, GitHub #650), and every wrapper is made from its
+    // object's.
+    //
+    // Blink's members have the same signature (bindings/core/v8/
+    // idl_member_installer.cc, kCheck), but for the ones that must answer a
+    // wrong receiver themselves - promise-typed, [LegacyLenientThis] - which
+    // no direct member is. JSC's DOMAttributeGetterSetter names the class its
+    // JIT checks, SpiderMonkey's JSJitInfo the prototype and its depth.
+    //
+    // Not a [Global] interface's: `this` can be undefined there. Not
+    // EventTarget's: a global of any kind is one.
+    const signs_receivers = !comptime isGlobalInterface(Interface.Meta) and !std.mem.eql(u8, Interface.Meta.name, "EventTarget");
+
     // WebIDL 2.5.6: the special operations, from codegen's table
     // (specialBinding). The indexed getter is `call_item` for `getter T?
     // item(unsigned long index)`, `call_getItem` for SVGNumberList's, and an
@@ -2996,9 +3018,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 ext_refs.registerCallbackRuntime(keysCallback);
                 ext_refs.registerCallbackRuntime(valuesCallback);
                 ext_refs.registerCallbackRuntime(forEachCallback);
-                // Also register iterator prototype callbacks (used by getOrCreateIteratorPrototype)
-                ext_refs.registerCallbackRuntime(pairIteratorNextCallback);
-                ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
+                ext_refs.registerCallbackRuntime(PairIterators.next);
             }
 
             // Register the setlike members' callbacks (3.7.12).
@@ -3014,20 +3034,6 @@ pub fn V8Interface(comptime Interface: type) type {
             // Register async iterator callbacks if interface is async iterable
             if (@hasDecl(Meta, "async_iterable")) {
                 ext_refs.registerCallbackRuntime(asyncIteratorCallback);
-            }
-
-            // Register pair iterator callbacks
-            if (@hasDecl(Meta, "pair_iterable")) {
-                ext_refs.registerCallbackRuntime(pairIteratorNextCallback);
-                // Also register the unified iterator callback (used for shared iterator prototype)
-                ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
-            }
-
-            // Register value iterator callbacks
-            if (@hasDecl(Meta, "value_iterable")) {
-                ext_refs.registerCallbackRuntime(iteratorNextCallback);
-                // Also register the unified iterator callback (used for shared iterator prototype)
-                ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
             }
 
             // Register indexed property callbacks if interface has call_item with u32 parameter
@@ -3570,10 +3576,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Firefox and Safari report no access. A cross-origin
                     // read still reports (V8's access check sends it down the
                     // cross-origin path), and so does every other member.
-                    const cache_key: ?[]const u8 = comptime if (std.mem.eql(u8, interface_name, "Window") and isWindowCachedAttribute(prop_name))
-                        (if (std.mem.eql(u8, prop_name, "document")) realm_global.window_document_cache_key else realm_global.window_proxy_cache_key)
-                    else
-                        null;
+                    const cache_key: ?[]const u8 = comptime if (std.mem.eql(u8, interface_name, "Window")) realm_global.windowCacheKey(prop_name) else null;
                     // An accessor property of the target's own, visible to
                     // Object.getOwnPropertyDescriptor. Each function runs
                     // WebIDL's security check for a cross-origin `this` unless
@@ -3993,7 +3996,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime std.mem.eql(u8, interface_name, "Location")) v8.v8_ObjectTemplate_SetLocationValueOfAndToPrimitive(instance_tmpl);
 
             registerInheritedUnforgeables(isolate, template, instance_tmpl);
-            registerEagerProperties(isolate, instance_tmpl, proto_tmpl, false);
+            registerEagerProperties(isolate, template, instance_tmpl, proto_tmpl, false);
             // CSSOM 6.6.2: the CSS property attributes, on the prototype.
             if (comptime has_css_property_attributes) registerCssPropertyAttributes(proto_tmpl);
 
@@ -4190,7 +4193,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 if (should_register) {
                     // Pass zig_name as comptime parameter to generate proper callback
-                    // Also pass template for signature-based receiver type checking
+                    // Also pass template, a direct member's v8::Signature
                     // [LegacyUnforgeable] operations: { [[Writable]]: false,
                     // [[Configurable]]: false }, on the instance.
                     const unforgeable = comptime isUnforgeableMember(method_name);
@@ -4230,7 +4233,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (@hasDecl(Meta, "ParentInterface")) {
                 const ParentBinding = V8Interface(Meta.ParentInterface);
                 ParentBinding.registerInheritedUnforgeables(isolate, template, instance_tmpl);
-                ParentBinding.registerEagerProperties(isolate, instance_tmpl, instance_tmpl, true);
+                ParentBinding.registerEagerProperties(isolate, null, instance_tmpl, instance_tmpl, true);
                 ParentBinding.registerOwnUnforgeableMethods(isolate, template, instance_tmpl);
             }
         }
@@ -4243,7 +4246,9 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        fn registerEagerProperties(isolate: *v8.Isolate, instance_tmpl: *v8.ObjectTemplate, proto_tmpl: *v8.ObjectTemplate, comptime only_unforgeable: bool) void {
+        /// `template` is this interface's, for its signed getters; null where
+        /// only the unforgeable ones are made, which have no signature.
+        fn registerEagerProperties(isolate: *v8.Isolate, template: ?*v8.FunctionTemplate, instance_tmpl: *v8.ObjectTemplate, proto_tmpl: *v8.ObjectTemplate, comptime only_unforgeable: bool) void {
             // Register EAGER properties as accessors on prototype (defined upfront)
             // eager_properties is tuple array: .{ "propName", "get_propName", "set_propName" or null }
             // IMPORTANT: Use callbacks from EagerCallbackStore - SAME callbacks registered in registerExternalReferences()
@@ -4292,13 +4297,23 @@ pub fn V8Interface(comptime Interface: type) type {
                 // This makes the getter/setter appear in Object.getOwnPropertyDescriptor.
                 // Each function runs WebIDL's security check for a
                 // cross-origin `this` unless HTML lists it (cross_origin.zig).
-                v8.v8_ObjectTemplate_SetAccessorPropertyChecked(
+                const Getter = PropertyGetterCallback(interface_name, prop[1]);
+                const getter: v8.TemplateFunction = .{
+                    .callback = getter_cb,
+                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .getter),
+                    .receiver = if (comptime Getter.signed) template.? else null,
+                    .fast = comptime if (Getter.fast) |fast| fast.function else null,
+                    .fast_answer = comptime if (Getter.fast) |fast| fast.answer else .boolean,
+                };
+                const setter: ?v8.TemplateFunction = if (setter_cb) |callback| .{
+                    .callback = callback,
+                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .setter),
+                } else null;
+                v8.v8_ObjectTemplate_SetMemberAccessor(
                     if (unforgeable) instance_tmpl else proto_tmpl,
                     prop_name_str,
-                    getter_cb,
-                    setter_cb,
-                    comptime acceptsAnyReceiver(prop_name, .getter),
-                    comptime acceptsAnyReceiver(prop_name, .setter),
+                    &getter,
+                    if (setter) |*with| with else null,
                     // [LegacyUnforgeable]: { [[Configurable]]: false }.
                     if (unforgeable) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None,
                 );
@@ -4373,10 +4388,10 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Document - and `window`, `self` and `frames` - its WindowProxy.
         /// Blink's [CachedAccessor=kWindowDocument] and [CachedAccessor=
         /// kWindowProxy] (core/frame/window.idl), Gecko's [StoreInSlot]
-        /// (dom/webidl/Window.webidl).
+        /// (dom/webidl/Window.webidl). And `performance` and `navigator`
+        /// (realm_global.kept_window_objects).
         fn isWindowCachedAttribute(comptime attribute: []const u8) bool {
-            return comptime std.mem.eql(u8, attribute, "document") or std.mem.eql(u8, attribute, "window") or
-                std.mem.eql(u8, attribute, "self") or std.mem.eql(u8, attribute, "frames");
+            return comptime realm_global.windowCacheKey(attribute) != null;
         }
 
         /// WebIDL 3.7.6 attribute getter and setter step 1: "If O is not a
@@ -4433,8 +4448,13 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane bind621: a member that only reads its node is
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
-                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
-                    if (comptime keeps_child) if (direct_members.answerKept(Interface, node_interface, @field(Interface, "kept_" ++ prop_name), info)) return;
+                    if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
+                    if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
+                    return indirect(info);
+                }
+
+                /// The attribute's steps when no direct member answered.
+                fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
@@ -4443,15 +4463,34 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// everything that keeps an attribute off the lean path keeps it
                 /// off this one.
                 const direct = blk: {
-                    if (!@hasDecl(Interface, direct_members.declarationName(prop_name))) break :blk false;
-                    if (!plain) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!direct_members.declares(Interface, prop_name)) break :blk false;
+                    if (!plain and !of_location and !of_global) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
+
+                /// A Location's attribute: the one step it has of its own is the security check, which a direct member's receiver
+                /// makes where the page asks its own (direct_members.Receiver.own_location).
+                const of_location = plain_but_checked and plumbing.checks_receiver;
+
+                /// A [Global] interface's attribute, Window's `innerWidth`: the one step of its own is the rule of which global `this`
+                /// is, which a direct member's receiver answers where a realm asks its own (direct_members.Receiver.own_global). An
+                /// attribute whose reads are reported (`window_access`) is none.
+                const of_global = stepless and is_global_interface;
 
                 /// The attribute is [SameObject] and its owner keeps the object
                 /// (codegen's `kept_<attribute>`): a read that finds it kept,
                 /// and its wrapper tied to the owner, has nothing more to do.
-                const keeps_child = plain and same_object and @hasDecl(Interface, "kept_" ++ prop_name);
+                const keeps_child = plain and same_object and direct_members.keeps(Interface, prop_name);
+
+                /// Whether this getter's template has the interface's as its
+                /// v8::Signature (`signs_receivers`; registerEagerProperties).
+                /// Not an unforgeable attribute's: it is made anew for each
+                /// heir, and for some realm by realm.
+                pub const signed = signs_receivers and (direct or keeps_child) and !isUnforgeableMember(prop_name);
+                const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) .own_global else if (signed) .signed else .any;
+
+                /// The getter's fast call (direct_members.fastOf), if it has one.
+                pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(prop_name))) else null;
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
@@ -4465,15 +4504,19 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and plain and binding_plumbing.leanGetterResult(LeanPayload);
+                const lean = node_interface and plain and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
 
                 /// An instance attribute with none of the generic callback's
                 /// own steps, of any interface.
-                const plain = kind == .instance and !is_global_interface and !returns_promise and
-                    !plumbing.checks_receiver and !plumbing.answers_window and !plumbing.returns_global_this and
-                    !plumbing.lenient_this and plumbing.window_access == null and acceptsAnyReceiver(prop_name, .getter) and
-                    !returnsByteString(Interface, getter_name) and !frozenArrayAttribute(prop_name) and
-                    !freshResultAttribute(prop_name);
+                const plain = plain_but_checked and !plumbing.checks_receiver and acceptsAnyReceiver(prop_name, .getter);
+
+                /// `plain`, but that its receiver may have a security check.
+                const plain_but_checked = stepless and !is_global_interface;
+
+                /// An instance attribute with none of the generic callback's steps past the receiver's.
+                const stepless = kind == .instance and !returns_promise and
+                    !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and plumbing.window_access == null and
+                    !frozenArrayAttribute(prop_name) and !freshResultAttribute(prop_name);
 
                 /// The getter's result type, its error union unwrapped.
                 const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
@@ -4791,12 +4834,18 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the change.
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
+                        const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
                             if (direct_members.answerListener(member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
-                            if (direct_members.write(Interface, member, if (has_variadic_param) .any_number else .declared, info)) return;
-                        } else if (direct_members.answer(Interface, member, info)) return;
+                            if (direct_members.write(Interface, checked, member, if (has_variadic_param) .any_number else .declared, info)) return;
+                        } else return direct_members.answer(Interface, checked, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
                     }
+                    return indirect(info);
+                }
+
+                /// The operation's steps when no direct member answered.
+                fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     // An operation that answers a held object, called with
                     // nothing to convert (held_objects.zig).
                     if (comptime heldResultOf(Interface, zig_name)) |held| {
@@ -4817,10 +4866,38 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// The operation is a direct member (codegen's direct_members.zig).
                 const direct = blk: {
-                    if (!@hasDecl(Interface, direct_members.declarationName(operation_name))) break :blk false;
-                    if (!plain_but_for_a_list) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!direct_members.declares(Interface, operation_name)) break :blk false;
+                    if (!plain_but_for_a_list and !of_global) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
+                    // the call that passes it is not the member's. (A list of texts it writes is its result, and a maker of elements is
+                    // given the tag its name is.)
+                    if (!direct_members.writesTexts(@field(Interface, direct_members.declarationName(operation_name))) and !direct_members.makesElement(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))) and zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn").len != zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))).@"fn").len)
+                        @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member has a parameter for each argument of its operation");
                     break :blk true;
                 };
+
+                /// The Zig type of the operation's first argument.
+                const FirstArgument = blk: {
+                    const params = zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn");
+                    break :blk if (params.len > 1) params[1].type.? else void;
+                };
+
+                /// Whether this operation's template has the interface's as
+                /// its v8::Signature (`signs_receivers`; registerMethod).
+                /// Not where the interface's objects have a named
+                /// interceptor - all with named properties but a Document
+                /// (`shadows_as_own_properties`): V8's optimizing compiler
+                /// infers no map for one (compiler/access-info.cc
+                /// CanInlinePropertyAccess), so where such an object is asked
+                /// it has a builtin look through the object's templates at
+                /// each call (JSCallReducer::ReduceCallApiFunction,
+                /// CallFunctionTemplate_CheckCompatibleReceiver). That is 71
+                /// instructions of `collection.item(0)`; the member's own
+                /// question is 33.
+                pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
+
+                /// The operation's fast call (direct_members.fastOf), if it has one.
+                pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(operation_name))) else null;
 
                 /// Whether the operation takes the lean member path (lane
                 /// lean1): an instance operation of a node interface, none of
@@ -4839,7 +4916,13 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// `plain`, or it would be with one argument in the place of
                 /// its variadic one: a direct member's count of them.
-                const plain_but_for_a_list = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
+                const plain_but_for_a_list = stepless and !is_global_interface;
+
+                /// A [Global] interface's operation, `matchMedia()`: as its attributes (`PropertyGetterCallback.of_global`).
+                const of_global = stepless and is_global_interface;
+
+                /// None of the generic callback's own steps, but what it asks of a global.
+                const stepless = !std.mem.startsWith(u8, zig_name, "call_static_") and
                     !plumbing.returns_promise and !plumbing.checks_receiver and
                     plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json;
 
@@ -5492,11 +5575,10 @@ pub fn V8Interface(comptime Interface: type) type {
             return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name));
         }
 
-        /// Register a method on the prototype template using generated callback
-        ///
-        /// CROSS-REALM SUPPORT: Does NOT use V8 Signature for receiver type checking.
-        /// V8's signature checking is too strict for WebIDL cross-realm semantics.
-        /// Our MethodCallback validates `this` via internal field inspection instead.
+        /// Register a method on the prototype template using generated callback:
+        /// with `receiver_template`, this interface's, as its v8::Signature when
+        /// it is a direct member (`signs_receivers`); any other validates `this`
+        /// in its callback.
         fn registerMethod(
             comptime zig_name: []const u8,
             comptime method_name: []const u8,
@@ -5506,8 +5588,14 @@ pub fn V8Interface(comptime Interface: type) type {
             arity: c_int,
             attributes: c_int,
         ) void {
-            _ = receiver_template; // Unused - cross-realm support requires no V8 signature
-            binding_plumbing.registerMethod(isolate, proto_tmpl, MethodCallback(zig_name).callback, method_name, arity, attributes, comptime engineChecksReceiver(method_name, zig_name));
+            const Callback = MethodCallback(zig_name);
+            binding_plumbing.registerMethod(isolate, proto_tmpl, &.{
+                .callback = Callback.callback,
+                .accepts_any_receiver = comptime !engineChecksReceiver(method_name, zig_name),
+                .receiver = if (comptime Callback.signed) receiver_template else null,
+                .fast = comptime if (Callback.fast) |fast| fast.function else null,
+                .fast_answer = comptime if (Callback.fast) |fast| fast.answer else .boolean,
+            }, method_name, arity, attributes);
         }
 
         /// Constructor callback for V8
@@ -5768,7 +5856,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 // No indexed getter - just return to let V8 handle lookup
                 return .kNo;
             }
-            const indexed_getter = @field(Interface, indexed_getter_name.?);
             // The getter's own direct member answers for a list and an item
             // whose main-world wrappers stand (direct_members.answerIndexed).
             if (comptime direct_item_of) |Definer| switch (direct_members.answerIndexed(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), index, info)) {
@@ -5776,7 +5863,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 .no_such_index => return .kNo,
                 .ask_generic => {},
             };
+            return indexedPropertyGetterSteps(index, info);
+        }
 
+        /// `indexedPropertyGetter`'s own steps: apart, so that the read that
+        /// needs none of them sets up no frame for them.
+        noinline fn indexedPropertyGetterSteps(index: u32, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
+            const indexed_getter = @field(Interface, indexed_getter_name.?);
             const isolate = info.getIsolate();
             // The current context, taken where a path uses it - wrapping or
             // converting an item, or the realm of an error - and not for an
@@ -7163,7 +7256,6 @@ pub fn V8Interface(comptime Interface: type) type {
         const direct_named_of: ?type = definer: {
             // `style.backgroundColor` is no name its getter knows.
             if (special.crane_css_properties) break :definer null;
-            if (direct_named_whole == .never) break :definer null;
             break :definer direct_members.definerOf(Interface, special.named_getter orelse break :definer null);
         };
         const direct_named_whole = named_members.answers(named_properties_mask, masking_named_interceptor, has_named_setter);
@@ -7221,7 +7313,19 @@ pub fn V8Interface(comptime Interface: type) type {
             return namedDescriptor(info, key.read(property, info) orelse return .kNo);
         }
 
+        /// The interface with the direct member of this interface's named
+        /// setter (named_members.zig `answerWrite`).
+        const direct_named_setter_of: ?type = if (special.crane_css_properties) null else if (special.named_setter) |setter| direct_members.definerOf(Interface, setter) else null;
+
         fn namedPropertySetter(property: ?*v8.Name, value: ?*v8.Value, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+            // The object itself writes it, first.
+            if (comptime direct_named_setter_of) |Definer| {
+                if (named_members.answerWrite(Interface, Definer, @field(Definer, direct_members.declarationOf(special.named_setter.?)), property orelse return .kNo, value orelse return .kNo, info)) return .kYes;
+            }
+            return namedPropertySetterByName(property, value, info);
+        }
+
+        noinline fn namedPropertySetterByName(property: ?*v8.Name, value: ?*v8.Value, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);
@@ -7534,437 +7638,88 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         };
 
-        /// entries() callback - returns iterator yielding [index, value] pairs
+        // ====================================================================
+        // WebIDL 3.7.9 pair iterable declarations (iterator_objects.zig)
+        // ====================================================================
+
+        /// entries(), and %Symbol.iterator% (WebIDL 3.7.9 step 2.1).
         fn entriesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            returnNewIterator(info, .entries);
+            beginPairs(info, .entries);
         }
 
-        /// keys() callback - returns iterator yielding indices
+        /// keys() (step 2.2).
         fn keysCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            returnNewIterator(info, .keys);
+            beginPairs(info, .keys);
         }
 
-        /// values() callback - returns iterator yielding values
+        /// values() (step 2.3).
         fn valuesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            returnNewIterator(info, .values);
+            beginPairs(info, .values);
         }
 
-        /// The body of @@iterator, entries(), keys() and values(): a new default
-        /// iterator object for `this`, returned to script.
-        ///
-        /// Every handle taken here is released here. Inside an API callback the
-        /// current context is the callee's realm, so a Global<Context> left
-        /// behind pinned that realm for the life of the isolate:
-        /// html5lib_write.html iterates its frames' childNodes from the parent
-        /// page, and kept every frame of all 56 variants - 898 realms, 1.17 GB -
-        /// alive to its end, and V8 aborted out of memory whenever a sweep ran
-        /// anything before it.
-        fn returnNewIterator(info: *const v8.FunctionCallbackInfo, kind: IteratorKind) void {
+        /// A new default iterator object for `this`: "If jsValue does not implement definition, then throw a TypeError" (steps
+        /// 2.1.1.3, 2.2 and 2.3).
+        fn beginPairs(info: *const v8.FunctionCallbackInfo, kind: iterator_objects.Kind) void {
             const isolate = info.getIsolate();
-            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                conv.throwError(isolate, "No V8 context");
-                return;
-            };
-            // Owned: v8_Isolate_GetCurrentContext allocates a Global per call.
-            defer v8.v8_Context_Dispose(v8_context);
-
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            // Step 2.1.1.3 (and 2.2, 2.3): "If jsValue does not implement
-            // definition, then throw a TypeError."
-            if (pairIterationTarget(this_obj) == null) {
-                conv.throwTypeErrorFromContext(isolate, v8_context, "Illegal invocation");
-                return;
-            }
-
-            const iterator_obj = createValueIterator(isolate, v8_context, this_obj, kind) orelse {
-                conv.throwError(isolate, "Failed to create iterator");
-                return;
-            };
-            // Copied into the return value (SetReturnValueGlobal); ours goes.
-            defer v8.v8_Object_Dispose(iterator_obj);
-            info.setReturnValue(@ptrCast(iterator_obj));
+            const target = iteratedObject(info, isolate) orelse return conv.throwTypeError(isolate, "Illegal invocation");
+            if (comptime !hasIterableSnapshot()) return PairIterators.begin(info, kind);
+            const pairs = takePairs(isolate, target) catch |err| return throwNotTaken(isolate, err);
+            defer v8.v8_Array_Dispose(pairs);
+            PairIterators.begin(info, pairs, kind);
         }
 
-        /// The platform object a pair iterator's method was called on, when
-        /// it implements this interface (WebIDL 3.7.9 step 2's "If jsValue
-        /// does not implement definition, then throw a TypeError"); null
-        /// otherwise. Instance.getState reads another interface's object as
-        /// this one's state without asking, so nothing below may run first.
-        fn pairIterationTarget(this_obj: *v8.Object) ?*runtime.Instance {
-            if (!v8.v8_Value_IsObject(@ptrCast(this_obj))) return null;
-            const instance = getInstance(runtime.Instance, this_obj) orelse return null;
-            if (!conv.implements(instance, Interface)) return null;
-            return instance;
-        }
-
-        /// forEach() callback for pair iterables - WebIDL 3.7.9 step 2.4:
-        /// invokes callback(value, key, object) with thisArg for each value
-        /// pair, re-reading the pairs after each call; what the callback
-        /// throws propagates.
+        /// forEach() (step 2.4): callback(value, key, object) with thisArg for each value pair, asked for again after each call.
         fn forEachCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             const isolate = info.getIsolate();
-            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                conv.throwError(isolate, "No V8 context");
-                return;
+            const target = iteratedObject(info, isolate) orelse return conv.throwTypeError(isolate, "Illegal invocation");
+            if (comptime !hasIterableSnapshot()) return PairIterators.forEach(info, iteratedObject);
+            const pairs = takePairs(isolate, target) catch |err| return throwNotTaken(isolate, err);
+            defer v8.v8_Array_Dispose(pairs);
+            PairIterators.forEach(info, pairs);
+        }
+
+        /// The object `this` is, when it implements this interface. Instance.getState reads another interface's object as this one's
+        /// state without asking, so nothing may run before.
+        inline fn iteratedObject(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) ?*runtime.Instance {
+            const instance: *runtime.Instance = @ptrCast(@alignCast(binding_plumbing.receiverOf(info, isolate).instance orelse return null));
+            return if (conv.implements(instance, Interface)) instance else null;
+        }
+
+        const PairIterators = if (hasIterableSnapshot())
+            iterator_objects.TakenIteratorObjects(interface_name)
+        else
+            iterator_objects.IteratorObjects(interface_name, .iterator, LivePairs);
+
+        /// A pair iterable's value pairs, read where the impl keeps them: the index is the place.
+        const LivePairs = struct {
+            pub const ends = false;
+
+            pub fn read(isolate: *v8.Isolate, object: *runtime.Instance, at: u64, kind: iterator_objects.Kind, pair: *iterator_objects.Pair) anyerror!?u64 {
+                const entry = Interface.getEntryForIterable(object, @intCast(at)) orelse return null;
+                if (kind != .values) pair.key = try pairText(true, isolate, entry.name);
+                if (kind != .keys) pair.value = try pairValue(isolate, entry.value);
+                return at + 1;
+            }
+        };
+
+        /// A pair's value. FormDataEntryValue's File arm is the File the entry keeps - the object get() and getAll() return - as its
+        /// wrapper: a Global of our own (`v8_Global_Clone`), since the wrapper cache keeps the wrapper's. One whose wrapper its cache
+        /// could not record is OutOfMemory - the iteration's exception - never an entry read as undefined or skipped (lane traceerr1,
+        /// ruling traceerr1-4).
+        fn pairValue(isolate: *v8.Isolate, value: anytype) error{OutOfMemory}!iterator_objects.Part {
+            if (comptime @TypeOf(value) == []const u8) return pairText(false, isolate, value);
+            return switch (value) {
+                .usvstring => |text| .text(isolate, text),
+                inline else => |payload| if (comptime @TypeOf(payload) == *runtime.Instance)
+                    .ofHandle(v8.v8_Global_Clone(try conv.instanceToV8Checked(isolate, payload)) orelse return error.OutOfMemory)
+                else
+                    @compileError(interface_name ++ ": a pair's value of an unknown type"),
             };
-            // Owned: v8_Isolate_GetCurrentContext allocates a Global per call
-            // (and pins its realm until released - see returnNewIterator).
-            defer v8.v8_Context_Dispose(v8_context);
-
-            // Get 'this' object (the Headers/URLSearchParams/etc instance)
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            // Step 2.4.1.3: a receiver that does not implement this
-            // interface is a TypeError.
-            const target = pairIterationTarget(this_obj) orelse {
-                conv.throwTypeErrorFromContext(isolate, v8_context, "Illegal invocation");
-                return;
-            };
-
-            // Get callback argument (required)
-            if (info.length() < 1) {
-                conv.throwTypeError(isolate, "forEach requires a callback argument");
-                return;
-            }
-
-            // Owned: each argument is a Global the wrapper made for this call.
-            const callback_arg = info.get(0);
-            defer v8.v8_Value_Dispose(callback_arg);
-            if (!v8.v8_Value_IsFunction(callback_arg)) {
-                conv.throwTypeError(isolate, "forEach callback must be a function");
-                return;
-            }
-            const callback_fn: *v8.Function = @ptrCast(callback_arg);
-
-            // Get optional thisArg (second argument)
-            const this_arg: *v8.Value = if (info.length() >= 2)
-                info.get(1)
-            else
-                v8.v8_Undefined(isolate) orelse return;
-            defer v8.v8_Value_Dispose(this_arg);
-
-            // An interface whose value pairs are a snapshot: steps 6-8 over
-            // the pairs taken now, as its iterators take them.
-            if (comptime hasIterableSnapshot()) {
-                const pairs = snapshotPairs(isolate, v8_context, target) catch |err| {
-                    if (conv.isValueNotMade(err)) {
-                        throwSpecialOperationError(isolate, err);
-                    } else {
-                        conv.throwTypeErrorFromContext(isolate, v8_context, "Failed to iterate");
-                    }
-                    return;
-                };
-                defer v8.v8_Array_Dispose(pairs);
-                var position: u32 = 0;
-                while (position < v8.v8_Array_Length(pairs)) : (position += 1) {
-                    const pair_val = v8.v8_Array_Get(v8_context, pairs, position) orelse return;
-                    defer v8.v8_Value_Dispose(pair_val);
-                    const pair: *v8.Array = @ptrCast(pair_val);
-                    const key = v8.v8_Array_Get(v8_context, pair, 0) orelse return;
-                    defer v8.v8_Value_Dispose(key);
-                    const value = v8.v8_Array_Get(v8_context, pair, 1) orelse return;
-                    defer v8.v8_Value_Dispose(value);
-                    // Step 8.2: invoke idlCallback with « value, key, idlObject »
-                    // and thisArg; what it throws ends forEach.
-                    const args = [_]*v8.Value{ value, key, @ptrCast(this_obj) };
-                    var threw = false;
-                    const result = v8.v8_Function_CallCatching(v8_context, @ptrCast(callback_fn), this_arg, args.len, &args, &threw);
-                    if (threw) {
-                        if (result) |exception| {
-                            defer v8.v8_Value_Dispose(exception);
-                            v8.v8_Isolate_ThrowException(isolate, exception);
-                        }
-                        return;
-                    }
-                    if (result) |r| v8.v8_Value_Dispose(r);
-                }
-                return;
-            }
-
-            // Get entries using getEntriesForIterable with live iteration
-            // Per WebIDL spec, forEach must iterate live - modifications during iteration
-            // should be visible (deletions skip items, additions are visited)
-            if (comptime @hasDecl(Interface, "getEntriesForIterable")) {
-                // Steps 6-8: for each value pair, re-reading the list after
-                // each call ("It might have changed").
-                var index: usize = 0;
-                while (true) : (index += 1) {
-                    const entries = Interface.getEntriesForIterable(target) orelse break;
-                    if (index >= entries.len) break;
-                    const entry = entries[index];
-
-                    // Released at the end of each round: the call copies them
-                    // into its arguments.
-                    const key_str = pairStringToV8(true, isolate, entry.name) orelse continue;
-                    defer v8.v8_Value_Dispose(key_str);
-                    const val_v8 = (entryValue(isolate, entry) catch |err| {
-                        throwSpecialOperationError(isolate, err);
-                        return;
-                    }) orelse continue;
-                    defer v8.v8_Value_Dispose(val_v8);
-
-                    // Step 8.2: invoke idlCallback with « value, key,
-                    // idlObject » and thisArg. "Invoke a callback function"
-                    // rethrows what the callback throws, which ends forEach.
-                    const args = [_]*v8.Value{ val_v8, @ptrCast(key_str), @ptrCast(this_obj) };
-                    var threw = false;
-                    const result = v8.v8_Function_CallCatching(v8_context, @ptrCast(callback_fn), this_arg, args.len, &args, &threw);
-                    if (threw) {
-                        if (result) |exception| {
-                            // ThrowException takes the value, not our handle.
-                            defer v8.v8_Value_Dispose(exception);
-                            v8.v8_Isolate_ThrowException(isolate, exception);
-                        }
-                        return;
-                    }
-                    if (result) |r| v8.v8_Value_Dispose(r);
-                }
-            }
         }
 
-        /// A pair iterable entry's value converted to an ECMAScript value
-        /// (WebIDL 3.7.10.2 "get the next iteration result"), OWNED, or null
-        /// when it cannot be. FormDataEntryValue's File arm is the File the
-        /// entry keeps - the object get() and getAll() return - as its
-        /// wrapper: a Global of our own (`v8_Global_Clone`), since the wrapper
-        /// cache keeps the wrapper's. It was null, so a File entry iterated
-        /// as `undefined` and forEach skipped it
-        /// (xhr/formdata/set-blob.any.js, foreach.any.js; Codex row 44 D7).
-        ///
-        /// A File whose wrapper its cache could not record is OutOfMemory -
-        /// the iteration's exception - never an entry read as undefined or
-        /// skipped (lane traceerr1, ruling traceerr1-4).
-        fn entryValue(isolate: *v8.Isolate, entry: anytype) error{OutOfMemory}!?*v8.Value {
-            const ValueType = @TypeOf(entry.value);
-            if (@typeInfo(ValueType) == .@"union") {
-                return switch (entry.value) {
-                    .usvstring => |s| conv.newStringFromWtf8(isolate, s) orelse return null,
-                    inline else => |payload| if (comptime @TypeOf(payload) == *runtime.Instance)
-                        v8.v8_Global_Clone(try conv.instanceToV8Checked(isolate, payload))
-                    else
-                        null,
-                };
-            }
-            return pairStringToV8(false, isolate, entry.value);
-        }
-
-        fn pairStringToV8(comptime key: bool, isolate: *v8.Isolate, bytes: []const u8) ?*v8.Value {
-            if (comptime @hasDecl(Meta, "iterable")) {
-                const type_name = if (key) Meta.iterable.key_type else Meta.iterable.value_type;
-                if (comptime @TypeOf(type_name) != @TypeOf(null) and std.mem.eql(u8, type_name, "runtime.ByteString")) {
-                    return conv.byteStringToV8([]const u8, isolate, bytes) catch null;
-                }
-            }
-            return conv.newStringFromWtf8(isolate, bytes);
-        }
-
-        const IteratorKind = enum { entries, keys, values };
-
-        /// The isolate's template for this interface's iterator prototype
-        /// (borrowed), kept in the isolate's template storage beside the
-        /// interface templates - made for an isolate that has none yet, as the
-        /// template registry's is - for the isolate's life. A template holds
-        /// no context. It was kept in a per-interface static for an isolate
-        /// without storage, and the storage itself was thrown away whenever
-        /// ANY agent ended (template_registry's process-wide generation): the
-        /// realm's next iterator then had a new prototype.
-        fn iteratorPrototypeTemplate(isolate: *v8.Isolate) ?*v8.FunctionTemplate {
-            const isolate_templates = @import("isolate_templates.zig");
-            // Not an interface name (it has a space), so it cannot collide with one.
-            const key = interface_name ++ " Iterator";
-            const storage = isolate_templates.storageFor(isolate) orelse return null;
-            if (storage.get(key)) |template| return template;
-            const template = v8.v8_FunctionTemplate_New(isolate, null, null) orelse return null;
-            storage.put(key, template) catch {
-                v8.v8_FunctionTemplate_Dispose(template);
-                return null;
-            };
-            return template;
-        }
-
-        /// This realm's iterator prototype object for this interface - WebIDL
-        /// §3.7.10 "%<Interface> Iterator Prototype%" (§3.7.8 for the iterator
-        /// objects): one object per interface per realm, whose [[Prototype]] is
-        /// the realm's %Iterator.prototype% - its @@iterator with it - and
-        /// whose own are next() and @@toStringTag. OWNED by the caller.
-        ///
-        /// Made from `iteratorPrototypeTemplate`: V8 caches a template's
-        /// instantiation per native context, so GetFunction(context).prototype
-        /// is the same object for every iterator of the realm and lives exactly
-        /// as long as the realm - nothing of ours holds it. Blink makes its
-        /// iterator prototypes from per-isolate templates the same way. The
-        /// cache this replaces was one static per interface, compared by the
-        /// address of a Global<Context> made fresh on every call: it never hit,
-        /// so every iteration built a new prototype and overwrote the last one
-        /// without releasing it - each a Global that pinned its realm.
-        fn getOrCreateIteratorPrototype(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Object {
-            const template = iteratorPrototypeTemplate(isolate) orelse return null;
-            const func = v8.v8_FunctionTemplate_GetFunction(template, context) orelse return null;
-            defer v8.v8_Function_Dispose(func);
-
-            const prototype_key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return null;
-            defer v8.v8_String_Dispose(prototype_key);
-            const prototype_val = v8.v8_Object_Get(@ptrCast(func), context, @ptrCast(prototype_key)) orelse return null;
-            if (!v8.v8_Value_IsObject(prototype_val)) {
-                v8.v8_Value_Dispose(prototype_val);
-                return null;
-            }
-            const prototype: *v8.Object = @ptrCast(prototype_val);
-
-            // First use in this realm: the object still has the "constructor"
-            // V8 gives every template's prototype, which an iterator prototype
-            // does not have. Set it up once, and drop that marker.
-            const constructor_key = v8.v8_String_NewFromUtf8(isolate, "constructor", 11) orelse {
-                v8.v8_Object_Dispose(prototype);
-                return null;
-            };
-            defer v8.v8_String_Dispose(constructor_key);
-            if (v8.v8_Object_HasOwnProperty(prototype, context, @ptrCast(constructor_key))) {
-                _ = v8.v8_Object_Delete(prototype, context, @ptrCast(constructor_key));
-                setUpIteratorPrototype(isolate, context, prototype);
-            }
-            return prototype;
-        }
-
-        /// Give this realm's iterator prototype its [[Prototype]] and members.
-        fn setUpIteratorPrototype(isolate: *v8.Isolate, context: *v8.Context, prototype: *v8.Object) void {
-            // WebIDL 3.7.9.2: its [[Prototype]] is %Iterator.prototype%, whose
-            // @@iterator makes the iterators iterable.
-            if (v8.v8_Context_IteratorPrototype(isolate, context)) |builtin_iter_proto| {
-                defer v8.v8_Value_Dispose(builtin_iter_proto);
-                _ = v8.v8_Object_SetPrototype(prototype, context, builtin_iter_proto);
-            }
-
-            // Set Symbol.toStringTag to "<Interface> Iterator" per WebIDL spec §3.7.7
-            // The descriptor should be { writable: false, enumerable: false, configurable: true }
-            if (v8.v8_Symbol_GetToStringTag(isolate)) |symbol| {
-                defer v8.v8_Symbol_Dispose(symbol);
-                const iterator_tag = interface_name ++ " Iterator";
-                if (v8.v8_String_NewFromUtf8(isolate, iterator_tag.ptr, @intCast(iterator_tag.len))) |tag| {
-                    defer v8.v8_String_Dispose(tag);
-                    _ = v8.v8_Object_DefineProperty(
-                        prototype,
-                        context,
-                        @ptrCast(symbol),
-                        @ptrCast(tag),
-                        false, // writable
-                        false, // enumerable
-                        true, // configurable
-                    );
-                }
-            }
-
-            // WebIDL 3.7.9.2: `next`, writable, enumerable, configurable. Its
-            // callback checks _entries vs _target to determine behavior (a
-            // setlike interface's iterators are its set iterators, a maplike
-            // interface's its map iterators).
-            defineIterationMethod(context, prototype, "next", if (has_setlike) setlikeIteratorNextCallback else if (has_maplike) maplikeIteratorNextCallback else unifiedIteratorNextCallback, 0);
-        }
-
-        /// Unified next() callback that handles both pair and indexed iterators
-        /// Checks for _entries (pair) vs _target (indexed) to determine behavior
-        fn unifiedIteratorNextCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-            // Owned: v8_Isolate_GetCurrentContext allocates a Global per call.
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-
-            // Check if this is null/undefined (happens with .call(null) or .call(undefined))
-            // Per WebIDL, calling iterator.next() with invalid this throws TypeError
-            if (v8.v8_Value_IsNullOrUndefined(@ptrCast(this_obj))) {
-                conv.throwTypeErrorFromContext(isolate, context, "Illegal invocation");
-                return;
-            }
-
-            // Check if this is a pair iterator (has _isPairIterator flag) or indexed iterator
-            if (iteratorSlot(isolate, context, this_obj, "_isPairIterator")) |flag| {
-                defer v8.v8_Value_Dispose(flag);
-                if (v8.v8_Value_IsBoolean(@ptrCast(flag)) and v8.v8_Value_BooleanValue(@ptrCast(flag), isolate)) {
-                    // This is a pair iterator - use live iteration
-                    pairIteratorNextCallback(info);
-                    return;
-                }
-            }
-
-            // This is an indexed iterator
-            iteratorNextCallback(info);
-        }
-
-        /// A new default iterator object for `target` (WebIDL §3.7.8), OWNED
-        /// by the caller. Its slots (_index, _kind, _iterType, _target and, for
-        /// a pair iterator, _isPairIterator) are copied in; every handle made
-        /// for them is released here.
-        fn createValueIterator(
-            isolate: *v8.Isolate,
-            context: *v8.Context,
-            target: *v8.Object,
-            kind: IteratorKind,
-        ) ?*v8.Object {
-            // Determine if this is a pair iterable (has forEach but no length)
-            const has_length = if (iteratorSlot(isolate, context, target, "length")) |length_val| blk: {
-                defer v8.v8_Value_Dispose(length_val);
-                break :blk !v8.v8_Value_IsUndefined(@ptrCast(length_val));
-            } else false;
-            const is_pair_iterator = !has_length;
-
-            // This realm's shared iterator prototype for this interface
-            const iter_proto = getOrCreateIteratorPrototype(isolate, context) orelse return null;
-            defer v8.v8_Object_Dispose(iter_proto);
-
-            // Create iterator instance object
-            const iterator_obj = v8.v8_Object_New(isolate) orelse return null;
-
-            // Set the iterator's prototype to our interface-specific iterator prototype
-            _ = v8.v8_Object_SetPrototype(iterator_obj, context, @ptrCast(iter_proto));
-
-            // Store current index
-            const zero = v8.v8_Number_New(isolate, 0);
-            defer v8.v8_Value_Dispose(@ptrCast(zero));
-            setIteratorSlot(isolate, context, iterator_obj, "_index", @ptrCast(zero));
-
-            // Store iterator kind
-            const kind_val = v8.v8_Number_New(isolate, @floatFromInt(@backingInt(kind)));
-            defer v8.v8_Value_Dispose(@ptrCast(kind_val));
-            setIteratorSlot(isolate, context, iterator_obj, "_kind", @ptrCast(kind_val));
-
-            // Store interface type marker for brand checking in next()
-            // This ensures next() can only be called with iterators of the same interface type
-            if (v8.v8_String_NewFromUtf8(isolate, interface_name.ptr, @intCast(interface_name.len))) |type_val| {
-                defer v8.v8_String_Dispose(type_val);
-                setIteratorSlot(isolate, context, iterator_obj, "_iterType", @ptrCast(type_val));
-            }
-
-            // Store reference to target for LIVE iteration (not snapshot): per
-            // WebIDL, iteration reflects concurrent modifications. A pair
-            // iterable (Headers, URLSearchParams, FormData) is marked as such.
-            setIteratorSlot(isolate, context, iterator_obj, "_target", @ptrCast(target));
-            if (is_pair_iterator) {
-                if (v8.v8_Boolean_New(isolate, true)) |flag| {
-                    defer v8.v8_Value_Dispose(flag);
-                    setIteratorSlot(isolate, context, iterator_obj, "_isPairIterator", flag);
-                }
-                // The value pairs to iterate over, taken now for an interface
-                // whose impl makes them when asked (`iterable_snapshot`).
-                if (comptime hasIterableSnapshot()) {
-                    const instance = pairIterationTarget(target) orelse {
-                        v8.v8_Object_Dispose(iterator_obj);
-                        return null;
-                    };
-                    // Its error fails the iterator's creation (the caller
-                    // throws), as before.
-                    const pairs = snapshotPairs(isolate, context, instance) catch {
-                        v8.v8_Object_Dispose(iterator_obj);
-                        return null;
-                    };
-                    defer v8.v8_Array_Dispose(pairs);
-                    setIteratorSlot(isolate, context, iterator_obj, "_pairs", @ptrCast(pairs));
-                }
-            }
-
-            return iterator_obj;
+        fn pairText(comptime key: bool, isolate: *v8.Isolate, bytes: []const u8) error{OutOfMemory}!iterator_objects.Part {
+            const type_name: []const u8 = comptime if (key) Meta.iterable.key_type else Meta.iterable.value_type;
+            return if (comptime std.mem.eql(u8, type_name, "runtime.ByteString")) .byteString(bytes) else .text(isolate, bytes);
         }
 
         /// Whether this interface's impl takes its value pairs as a snapshot
@@ -7981,364 +7736,39 @@ pub fn V8Interface(comptime Interface: type) type {
             return @TypeOf(Interface.iterable_snapshot) != @TypeOf(null);
         }
 
-        /// `instance`'s value pairs (WebIDL "value pairs to iterate over"),
-        /// as the impl's snapshot makes them, converted to a JS Array of
-        /// [key, value] Arrays - each value a sequence of platform objects,
-        /// an Array of their wrappers. OWNED, or null with nothing thrown
-        /// when the snapshot or a conversion fails.
-        ///
-        /// A value whose wrapper its cache could not record is OutOfMemory -
-        /// the iteration's exception, never a value read as undefined (lane
-        /// traceerr1, ruling traceerr1-4); any other failure is
-        /// `SnapshotFailed`, which forEach answers with its TypeError, as
-        /// before.
-        fn snapshotPairs(isolate: *v8.Isolate, context: *v8.Context, instance: *runtime.Instance) anyerror!*v8.Array {
-            // The snapshot's own failure, and a key that could not be made,
-            // fail as before (forEach's TypeError); only a value whose wrapper
-            // could not be recorded is OutOfMemory (ruling traceerr1-4).
+        /// `instance`'s value pairs (WebIDL "value pairs to iterate over"), as the impl's snapshot makes them: an Array of keys each
+        /// followed by its value, a sequence of platform objects, an Array of their wrappers. OWNED. A wrapper its cache could not record
+        /// is OutOfMemory (lane traceerr1, ruling traceerr1-4); any other failure is SnapshotFailed.
+        fn takePairs(isolate: *v8.Isolate, instance: *runtime.Instance) error{ OutOfMemory, SnapshotFailed }!*v8.Array {
+            const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return error.SnapshotFailed;
+            defer v8.v8_Context_Dispose(context);
             var snapshot = Interface.iterable_snapshot(instance) catch return error.SnapshotFailed;
             defer snapshot.deinit();
             const entries = snapshot.entries.items;
-            const pairs = v8.v8_Array_New(isolate, @intCast(entries.len));
+            const pairs = v8.v8_Array_New(isolate, @intCast(entries.len * 2));
+            errdefer v8.v8_Array_Dispose(pairs);
             for (entries, 0..) |entry, i| {
-                const key = pairStringToV8(true, isolate, entry.name) orelse {
-                    v8.v8_Array_Dispose(pairs);
-                    return error.SnapshotFailed;
-                };
+                const key = conv.newStringFromWtf8(isolate, entry.name) orelse return error.SnapshotFailed;
                 defer v8.v8_Value_Dispose(key);
                 const values = v8.v8_Array_New(isolate, @intCast(entry.value.len));
                 defer v8.v8_Array_Dispose(values);
-                for (entry.value, 0..) |value_instance, j| {
-                    // Our own Global of the wrapper (the wrapper cache keeps
-                    // its own); Set copies it into the Array.
-                    const borrowed = conv.instanceToV8Checked(isolate, value_instance) catch |err| {
-                        v8.v8_Array_Dispose(pairs);
-                        return err;
-                    };
-                    const wrapper = v8.v8_Global_Clone(borrowed) orelse {
-                        v8.v8_Array_Dispose(pairs);
-                        return error.SnapshotFailed;
-                    };
+                for (entry.value, 0..) |value, j| {
+                    // Our own Global of the wrapper (the wrapper cache keeps its own); Set copies it into the Array.
+                    const wrapper = v8.v8_Global_Clone(try conv.instanceToV8Checked(isolate, value)) orelse return error.SnapshotFailed;
                     defer v8.v8_Value_Dispose(wrapper);
                     _ = v8.v8_Array_Set(values, context, @intCast(j), wrapper);
                 }
-                const pair = v8.v8_Array_New(isolate, 2);
-                defer v8.v8_Array_Dispose(pair);
-                _ = v8.v8_Array_Set(pair, context, 0, key);
-                _ = v8.v8_Array_Set(pair, context, 1, @ptrCast(values));
-                _ = v8.v8_Array_Set(pairs, context, @intCast(i), @ptrCast(pair));
+                _ = v8.v8_Array_Set(pairs, context, @intCast(i * 2), key);
+                _ = v8.v8_Array_Set(pairs, context, @intCast(i * 2 + 1), @ptrCast(values));
             }
             return pairs;
         }
 
-        /// WebIDL 3.7.10.2 "get the next iteration result" for an iterator
-        /// over a snapshot of value pairs (`_pairs`, taken when it was made):
-        /// the pair at `index`, as `kind` asks - its key, its value, or a new
-        /// [key, value] Array - or done past the last one.
-        fn snapshotIteratorNext(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context, iterator_obj: *v8.Object, index: u32, kind: IteratorKind) void {
-            const pairs_val = iteratorSlot(isolate, context, iterator_obj, "_pairs") orelse return;
-            defer v8.v8_Value_Dispose(pairs_val);
-            if (!v8.v8_Value_IsArray(pairs_val)) return returnIterDone(info, isolate, context);
-            const pairs: *v8.Array = @ptrCast(pairs_val);
-            if (index >= v8.v8_Array_Length(pairs)) return returnIterDone(info, isolate, context);
-            const pair_val = v8.v8_Array_Get(context, pairs, index) orelse return;
-            defer v8.v8_Value_Dispose(pair_val);
-            if (!v8.v8_Value_IsArray(pair_val)) return returnIterDone(info, isolate, context);
-            const pair: *v8.Array = @ptrCast(pair_val);
-            const key = v8.v8_Array_Get(context, pair, 0) orelse return;
-            defer v8.v8_Value_Dispose(key);
-            const value = v8.v8_Array_Get(context, pair, 1) orelse return;
-            defer v8.v8_Value_Dispose(value);
-            switch (kind) {
-                .keys => returnIterResult(info, isolate, context, key, false),
-                .values => returnIterResult(info, isolate, context, value, false),
-                .entries => {
-                    const result = v8.v8_Array_New(isolate, 2);
-                    defer v8.v8_Array_Dispose(result);
-                    _ = v8.v8_Array_Set(result, context, 0, key);
-                    _ = v8.v8_Array_Set(result, context, 1, value);
-                    returnIterResult(info, isolate, context, @ptrCast(result), false);
-                },
+        fn throwNotTaken(isolate: *v8.Isolate, err: error{ OutOfMemory, SnapshotFailed }) void {
+            switch (err) {
+                error.OutOfMemory => throwSpecialOperationError(isolate, err),
+                error.SnapshotFailed => conv.throwTypeError(isolate, "Failed to iterate"),
             }
-            const new_index = v8.v8_Number_New(isolate, @floatFromInt(index + 1));
-            defer v8.v8_Value_Dispose(@ptrCast(new_index));
-            setIteratorSlot(isolate, context, iterator_obj, "_index", @ptrCast(new_index));
-        }
-
-        /// `iterator[slot_name]`, OWNED, or null.
-        fn iteratorSlot(isolate: *v8.Isolate, context: *v8.Context, iterator: *v8.Object, comptime slot_name: []const u8) ?*v8.Value {
-            const key = v8.v8_String_NewFromUtf8(isolate, slot_name.ptr, @intCast(slot_name.len)) orelse return null;
-            defer v8.v8_String_Dispose(key);
-            return v8.v8_Object_Get(iterator, context, @ptrCast(key));
-        }
-
-        /// `iterator[slot_name] = value`; `value` is borrowed (Set copies it).
-        fn setIteratorSlot(isolate: *v8.Isolate, context: *v8.Context, iterator: *v8.Object, comptime slot_name: []const u8, value: *v8.Value) void {
-            const key = v8.v8_String_NewFromUtf8(isolate, slot_name.ptr, @intCast(slot_name.len)) orelse return;
-            defer v8.v8_String_Dispose(key);
-            _ = v8.v8_Object_Set(iterator, context, @ptrCast(key), value);
-        }
-
-        /// next() callback for pair iterator objects (uses LIVE entries from target)
-        /// Per WebIDL spec, iteration should reflect concurrent modifications
-        fn pairIteratorNextCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                conv.throwError(isolate, "No V8 context");
-                return;
-            };
-            // Owned: v8_Isolate_GetCurrentContext allocates a Global per call.
-            defer v8.v8_Context_Dispose(v8_context);
-
-            // Get the iterator object (this)
-            const iterator_obj = info.getThis();
-            defer v8.v8_Object_Dispose(iterator_obj);
-
-            // Check if this is null/undefined (happens with .call(null) or .call(undefined))
-            // Per WebIDL, calling iterator.next() with invalid this throws TypeError
-            if (v8.v8_Value_IsNullOrUndefined(@ptrCast(iterator_obj))) {
-                conv.throwTypeErrorFromContext(isolate, v8_context, "Illegal invocation");
-                return;
-            }
-
-            // Check that the iterator's type matches this interface (brand check)
-            // This prevents calling URLSearchParams iterator's next() with a Headers iterator
-            if (!hasIteratorBrand(isolate, v8_context, iterator_obj)) {
-                throwIllegalIteratorInvocation(isolate, iterator_obj);
-                return;
-            }
-
-            // Get stored state (index, kind, and target)
-            const index_val = iteratorSlot(isolate, v8_context, iterator_obj, "_index") orelse return;
-            defer v8.v8_Value_Dispose(index_val);
-            const kind_val = iteratorSlot(isolate, v8_context, iterator_obj, "_kind") orelse return;
-            defer v8.v8_Value_Dispose(kind_val);
-            const target_val = iteratorSlot(isolate, v8_context, iterator_obj, "_target") orelse return;
-            defer v8.v8_Value_Dispose(target_val);
-
-            const index: u32 = @intFromFloat(v8.v8_Value_NumberValue(@ptrCast(index_val), v8_context));
-            const kind: IteratorKind = @fromBackingInt(@intCast(@as(u2, @intFromFloat(v8.v8_Value_NumberValue(@ptrCast(kind_val), v8_context)))));
-
-            // An interface whose value pairs are a snapshot taken when the
-            // iterator was made (`iterable_snapshot`): the pair at index.
-            if (comptime hasIterableSnapshot()) {
-                snapshotIteratorNext(info, isolate, v8_context, iterator_obj, index, kind);
-                return;
-            }
-
-            // Get live entries from the target object
-            // This ensures concurrent modifications (like delete during iteration) are reflected
-            const target_obj: *v8.Object = @ptrCast(target_val);
-
-            // Get live entries from the Zig instance. The entry type is what
-            // getEntriesForIterable returns: the generated interfaces declare
-            // no IterableEntry of their own (it is their impl's), and requiring
-            // one made every pair iterator report done at once - `for (const
-            // [k, v] of new URLSearchParams("a=1"))` ran zero times.
-            if (comptime @hasDecl(Interface, "getEntriesForIterable")) {
-                const Entries = @typeInfo(@typeInfo(@TypeOf(Interface.getEntriesForIterable)).@"fn".return_type.?).optional.child;
-                const entries: ?Entries = entry_blk: {
-                    const instance_ptr = platform_anchor.instanceOf(target_obj);
-                    if (instance_ptr) |ptr| {
-                        // Safety check: detect use-after-free
-                        const ptr_as_int = @intFromPtr(ptr);
-                        const poison_pattern_aa: usize = 0xaaaaaaaaaaaaaaaa;
-                        const poison_pattern_dead: usize = 0xdeaddeaddeaddead;
-                        if (ptr_as_int == poison_pattern_aa or ptr_as_int == poison_pattern_dead or
-                            (ptr_as_int & 0xFFFF000000000000) == 0xaaaa000000000000)
-                        {
-                            break :entry_blk null;
-                        }
-                        const instance: *runtime.Instance = @ptrCast(@alignCast(ptr));
-                        break :entry_blk Interface.getEntriesForIterable(instance);
-                    }
-                    break :entry_blk null;
-                };
-
-                const live = entries orelse {
-                    // No entries available - done
-                    returnIterDone(info, isolate, v8_context);
-                    return;
-                };
-                if (index >= live.len) {
-                    // Iterator exhausted
-                    returnIterDone(info, isolate, v8_context);
-                    return;
-                }
-
-                // Get entry at current index from live entries
-                const entry = live[index];
-
-                // Convert Zig strings to V8 strings
-                const undef = v8.v8_Undefined(isolate) orelse return;
-                defer v8.v8_Value_Dispose(undef);
-                const key_v8 = pairStringToV8(true, isolate, entry.name);
-                defer if (key_v8) |k| v8.v8_Value_Dispose(k);
-                const val_v8 = entryValue(isolate, entry) catch |err| {
-                    throwSpecialOperationError(isolate, err);
-                    return;
-                };
-                defer if (val_v8) |v| v8.v8_Value_Dispose(v);
-
-                // Return value based on kind
-                switch (kind) {
-                    .keys => returnIterResult(info, isolate, v8_context, key_v8 orelse undef, false),
-                    .values => returnIterResult(info, isolate, v8_context, val_v8 orelse undef, false),
-                    .entries => {
-                        // Create [key, value] pair array
-                        const pair = v8.v8_Array_New(isolate, 2);
-                        defer v8.v8_Array_Dispose(pair);
-                        _ = v8.v8_Array_Set(pair, v8_context, 0, key_v8 orelse undef);
-                        _ = v8.v8_Array_Set(pair, v8_context, 1, val_v8 orelse undef);
-                        returnIterResult(info, isolate, v8_context, @ptrCast(pair), false);
-                    },
-                }
-
-                // Increment index
-                const new_index = v8.v8_Number_New(isolate, @floatFromInt(index + 1));
-                defer v8.v8_Value_Dispose(@ptrCast(new_index));
-                setIteratorSlot(isolate, v8_context, iterator_obj, "_index", @ptrCast(new_index));
-                return;
-            }
-
-            // Fallback: interface doesn't have getEntriesForIterable - return done immediately
-            // This shouldn't happen for properly implemented pair iterables
-            returnIterDone(info, isolate, v8_context);
-        }
-
-        /// next() callback for iterator objects
-        fn iteratorNextCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                conv.throwError(isolate, "No V8 context");
-                return;
-            };
-            // Owned: v8_Isolate_GetCurrentContext allocates a Global per call.
-            defer v8.v8_Context_Dispose(v8_context);
-
-            // Get the iterator object (this)
-            const iterator_obj = info.getThis();
-            defer v8.v8_Object_Dispose(iterator_obj);
-
-            // Validate that this is an actual iterator object, not the prototype
-            // Per WebIDL spec: next() must throw TypeError when called on ineligible receiver
-            const target = iteratorSlot(isolate, v8_context, iterator_obj, "_target");
-            defer if (target) |t| v8.v8_Value_Dispose(t);
-            const index_val = iteratorSlot(isolate, v8_context, iterator_obj, "_index");
-            defer if (index_val) |i| v8.v8_Value_Dispose(i);
-            const kind_val = iteratorSlot(isolate, v8_context, iterator_obj, "_kind");
-            defer if (kind_val) |k| v8.v8_Value_Dispose(k);
-
-            // Check if any of the iterator state properties are missing or undefined
-            // This indicates the receiver is not a valid iterator (e.g., it's the prototype)
-            const has_valid_target = if (target) |t| !v8.v8_Value_IsUndefined(@ptrCast(t)) else false;
-            const has_valid_index = if (index_val) |i| !v8.v8_Value_IsUndefined(@ptrCast(i)) else false;
-            const has_valid_kind = if (kind_val) |k| !v8.v8_Value_IsUndefined(@ptrCast(k)) else false;
-
-            if (!has_valid_target or !has_valid_index or !has_valid_kind) {
-                // Throw TypeError: next() called on ineligible receiver
-                throwIllegalIteratorInvocation(isolate, iterator_obj);
-                return;
-            }
-
-            // Check that the iterator's type matches this interface (brand check)
-            // This prevents calling URLSearchParams iterator's next() with a Headers iterator
-            if (!hasIteratorBrand(isolate, v8_context, iterator_obj)) {
-                throwIllegalIteratorInvocation(isolate, iterator_obj);
-                return;
-            }
-
-            const target_obj: *v8.Object = @ptrCast(target.?);
-            const index: u32 = @intFromFloat(v8.v8_Value_NumberValue(@ptrCast(index_val.?), v8_context));
-            const kind: IteratorKind = @fromBackingInt(@intCast(@as(u2, @intFromFloat(v8.v8_Value_NumberValue(@ptrCast(kind_val.?), v8_context)))));
-
-            // Get length from target
-            const length: u32 = if (iteratorSlot(isolate, v8_context, target_obj, "length")) |length_val| blk: {
-                defer v8.v8_Value_Dispose(length_val);
-                break :blk @intFromFloat(v8.v8_Value_NumberValue(@ptrCast(length_val), v8_context));
-            } else 0;
-
-            if (index >= length) {
-                // Iterator exhausted
-                returnIterDone(info, isolate, v8_context);
-                return;
-            }
-
-            const undef = v8.v8_Undefined(isolate) orelse return;
-            defer v8.v8_Value_Dispose(undef);
-
-            // Get value at index using indexed access
-            const index_num = v8.v8_Number_New(isolate, @floatFromInt(index));
-            defer v8.v8_Value_Dispose(@ptrCast(index_num));
-            const item_val = v8.v8_Object_Get(target_obj, v8_context, @ptrCast(index_num));
-            defer if (item_val) |item| v8.v8_Value_Dispose(item);
-
-            switch (kind) {
-                .keys => returnIterResult(info, isolate, v8_context, @ptrCast(index_num), false),
-                .values => returnIterResult(info, isolate, v8_context, item_val orelse undef, false),
-                .entries => {
-                    // Create [index, value] array
-                    const arr = v8.v8_Array_New(isolate, 2);
-                    defer v8.v8_Array_Dispose(arr);
-                    _ = v8.v8_Array_Set(arr, v8_context, 0, @ptrCast(index_num));
-                    _ = v8.v8_Array_Set(arr, v8_context, 1, item_val orelse undef);
-                    returnIterResult(info, isolate, v8_context, @ptrCast(arr), false);
-                },
-            }
-
-            // Increment index
-            const new_index = v8.v8_Number_New(isolate, @floatFromInt(index + 1));
-            defer v8.v8_Value_Dispose(@ptrCast(new_index));
-            setIteratorSlot(isolate, v8_context, iterator_obj, "_index", @ptrCast(new_index));
-        }
-
-        /// Whether `iterator` is one of this interface's iterators: its
-        /// `_iterType` slot names this interface.
-        fn hasIteratorBrand(isolate: *v8.Isolate, context: *v8.Context, iterator: *v8.Object) bool {
-            const type_val = iteratorSlot(isolate, context, iterator, "_iterType") orelse return false;
-            defer v8.v8_Value_Dispose(type_val);
-            if (v8.v8_Value_IsUndefined(@ptrCast(type_val))) return false;
-            // Get the stored type string and compare with interface_name
-            const type_str = v8.v8_Value_ToString(@ptrCast(type_val), context) orelse return false;
-            defer v8.v8_String_Dispose(type_str);
-            var buf: [256]u8 = undefined;
-            const len = v8.v8_String_WriteUtf8(type_str, &buf, @intCast(buf.len));
-            if (len <= 1) return false; // len includes null terminator
-            // Subtract 1 to exclude the null terminator from the slice
-            const stored_type = buf[0..@intCast(len - 1)];
-            return std.mem.eql(u8, stored_type, interface_name);
-        }
-
-        /// TypeError "Illegal invocation" for a next() on something that is not
-        /// one of this interface's iterators - in the realm of the receiver's
-        /// prototype when it has one (a cross-realm call).
-        fn throwIllegalIteratorInvocation(isolate: *v8.Isolate, receiver: *v8.Object) void {
-            if (v8.v8_Object_GetPrototypeCreationContext(receiver)) |creation_ctx| {
-                defer v8.v8_Context_Dispose(creation_ctx);
-                conv.throwTypeErrorFromContext(isolate, creation_ctx, "Illegal invocation");
-            } else {
-                conv.throwTypeError(isolate, "Illegal invocation");
-            }
-        }
-
-        /// Return `{ value, done }` (ECMA-262 CreateIterResultObject) to
-        /// script. `value` is borrowed; every handle made here is released.
-        fn returnIterResult(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, done: bool) void {
-            const result = v8.v8_Object_New(isolate) orelse return;
-            defer v8.v8_Object_Dispose(result);
-            const done_val = v8.v8_Boolean_New(isolate, done) orelse return;
-            defer v8.v8_Value_Dispose(done_val);
-            setIteratorSlot(isolate, context, result, "value", value);
-            setIteratorSlot(isolate, context, result, "done", done_val);
-            // Copied into the return value (SetReturnValueGlobal); ours goes.
-            info.setReturnValue(@ptrCast(result));
-        }
-
-        /// Return `{ value: undefined, done: true }`.
-        fn returnIterDone(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context) void {
-            const undef = v8.v8_Undefined(isolate) orelse return;
-            defer v8.v8_Value_Dispose(undef);
-            returnIterResult(info, isolate, context, undef, true);
         }
 
         // ====================================================================
@@ -8509,6 +7939,19 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
+        /// A stored setlike or maplike entry's key or value, of IDL type `idl`, for a step of an iterator.
+        fn collectionPart(comptime idl: []const u8, isolate: *v8.Isolate, value: anytype) anyerror!iterator_objects.Part {
+            switch (comptime collectionTypeKind(idl)) {
+                .dom_string, .usv_string => return .text(isolate, value),
+                .byte_string => return .byteString(value),
+                else => {
+                    const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return error.OperationFailed;
+                    defer v8.v8_Context_Dispose(context);
+                    return .ofHandle(collectionValueToV8(idl, isolate, context, value) orelse return error.ExceptionPending);
+                },
+            }
+        }
+
         /// Convert a stored setlike/maplike entry key or value of IDL type `idl`
         /// to an OWNED ECMAScript value (caller disposes).
         fn collectionValueToV8(
@@ -8563,26 +8006,24 @@ pub fn V8Interface(comptime Interface: type) type {
         // impl keeps in a webidl.setlike.SetEntries or PlatformObjects (the
         // generated `setlikeEntries` hands them over). None is an operation an
         // impl implements (codegen's setlike.zig). An iterator is an object of
-        // this realm's "<Interface> Iterator" prototype holding, in private
-        // properties, the set's wrapper, its kind and the sequence of the
-        // entry it yielded last (SetEntries.after): live, as a JavaScript
-        // Set iterator is, with nothing in the set pointing back at it.
-        // WebIDL makes it with CreateIteratorFromClosure and
-        // %SetIteratorPrototype%, whose next() V8 runs only for its own Set
-        // iterators; Blink's iterator objects have an interface iterator
-        // prototype of their own, as these do.
+        // the interface's own (iterator_objects.zig), at the sequence of the
+        // entry it yielded last (SetEntries.after): live, as a JavaScript Set
+        // iterator is, with nothing in the set pointing back at it.
 
         const SetlikeEntries = if (has_setlike)
             @typeInfo(@typeInfo(@typeInfo(@TypeOf(Interface.setlikeEntries)).@"fn".return_type.?).optional.child).pointer.child
         else
             void;
 
-        const setlike_key_prefix = "crane:setlike:" ++ interface_name ++ ":";
-        const setlike_target_key = setlike_key_prefix ++ "target";
-        const setlike_kind_key = setlike_key_prefix ++ "kind";
-        const setlike_cursor_key = setlike_key_prefix ++ "cursor";
+        const SetIterators = iterator_objects.IteratorObjects(interface_name, .set_iterator, struct {
+            pub const ends = true;
 
-        const SetIteratorKind = enum(u8) { value = 0, key_value = 1 };
+            pub fn read(isolate: *v8.Isolate, object: *runtime.Instance, at: u64, _: iterator_objects.Kind, pair: *iterator_objects.Pair) anyerror!?u64 {
+                const entry = (Interface.setlikeEntries(object) orelse return null).after(at) orelse return null;
+                pair.value = try collectionPart(Meta.setlike.value_type, isolate, entry.value);
+                return entry.sequence;
+            }
+        });
 
         /// Whether the interface declares member `name` itself (an add,
         /// delete or clear operation overriding the binding's, 3.7.12.8-10).
@@ -8708,156 +8149,29 @@ pub fn V8Interface(comptime Interface: type) type {
             info.setReturnValue(result);
         }
 
-        /// 3.7.12.6 forEach: "If IsCallable(callbackFn) is false, throw a
-        /// TypeError"; for each value of the set - live, as its iterators
-        /// are - Call(callbackFn, thisArg, « value, value, O »); what the
-        /// callback throws propagates.
+        /// 3.7.12.6 forEach: Call(callbackFn, thisArg, « value, value, O »)
+        /// for each value of the set - live, as its iterators are.
         fn setlikeForEachCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             const isolate = info.getIsolate();
-            const context = setlikeContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            if (setlikeEntriesOf(isolate, context, this_obj) == null) return;
-            // Owned: each argument is a Global made for this call.
-            const callback = (if (info.length() >= 1) info.get(0) else v8.v8_Undefined(isolate)) orelse return;
-            defer v8.v8_Value_Dispose(callback);
-            if (!v8.v8_Value_IsFunction(callback)) {
-                conv.throwTypeErrorFromContext(isolate, context, "forEach: the callback is not callable");
-                return;
-            }
-            const this_arg = (if (info.length() >= 2) info.get(1) else v8.v8_Undefined(isolate)) orelse return;
-            defer v8.v8_Value_Dispose(this_arg);
-            var cursor: u64 = 0;
-            while (true) {
-                // Re-read after every call: the callback can change the set,
-                // or end the object's state.
-                const entries = setlikeEntriesOf(isolate, context, this_obj) orelse return;
-                const entry = entries.after(cursor) orelse break;
-                cursor = entry.sequence;
-                const value = collectionValueToV8(Meta.setlike.value_type, isolate, context, entry.value) orelse return;
-                defer v8.v8_Value_Dispose(value);
-                const args = [_]*v8.Value{ value, value, @ptrCast(this_obj) };
-                var threw = false;
-                const result = v8.v8_Function_CallCatching(context, @ptrCast(callback), this_arg, args.len, &args, &threw);
-                if (threw) {
-                    if (result) |exception| {
-                        // ThrowException takes the value, not our handle.
-                        defer v8.v8_Value_Dispose(exception);
-                        v8.v8_Isolate_ThrowException(isolate, exception);
-                    }
-                    return;
-                }
-                if (result) |r| v8.v8_Value_Dispose(r);
-            }
-            conv.setReturnUndefined(info);
+            if (iteratedObject(info, isolate) == null) return conv.throwTypeError(isolate, "Illegal invocation");
+            SetIterators.forEach(info, iteratedObject);
         }
 
         /// 3.7.12.5 values (also keys and %Symbol.iterator%): a set iterator
         /// of kind "value".
         fn setlikeValuesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            setlikeNewIterator(info, .value);
+            setlikeNewIterator(info, .values);
         }
 
         /// 3.7.12.3 entries: a set iterator of kind "key+value".
         fn setlikeEntriesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            setlikeNewIterator(info, .key_value);
+            setlikeNewIterator(info, .entries);
         }
 
-        /// "Create a set iterator" from O's set entries and `kind`.
-        fn setlikeNewIterator(info: *const v8.FunctionCallbackInfo, kind: SetIteratorKind) void {
+        fn setlikeNewIterator(info: *const v8.FunctionCallbackInfo, kind: iterator_objects.Kind) void {
             const isolate = info.getIsolate();
-            const context = setlikeContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            if (setlikeEntriesOf(isolate, context, this_obj) == null) return;
-            const prototype = getOrCreateIteratorPrototype(isolate, context) orelse return;
-            defer v8.v8_Object_Dispose(prototype);
-            const iterator = v8.v8_Object_New(isolate) orelse return;
-            defer v8.v8_Object_Dispose(iterator);
-            _ = v8.v8_Object_SetPrototype(iterator, context, @ptrCast(prototype));
-            // The edges: the iterator keeps the set's wrapper alive (and so
-            // its instance) until it is done.
-            v8.v8_Object_SetPrivateRef(iterator, setlike_target_key.ptr, setlike_target_key.len, @ptrCast(this_obj));
-            const kind_v8 = v8.v8_Number_New(isolate, @floatFromInt(@backingInt(kind)));
-            defer v8.v8_Value_Dispose(@ptrCast(kind_v8));
-            v8.v8_Object_SetPrivateRef(iterator, setlike_kind_key.ptr, setlike_kind_key.len, @ptrCast(kind_v8));
-            setlikeSetCursor(isolate, iterator, 0);
-            info.setReturnValue(@ptrCast(iterator));
-        }
-
-        fn setlikeSetCursor(isolate: *v8.Isolate, iterator: *v8.Object, sequence: u64) void {
-            const cursor = v8.v8_Number_New(isolate, @floatFromInt(sequence));
-            defer v8.v8_Value_Dispose(@ptrCast(cursor));
-            v8.v8_Object_SetPrivateRef(iterator, setlike_cursor_key.ptr, setlike_cursor_key.len, @ptrCast(cursor));
-        }
-
-        /// The number in private property `key` of `iterator`, or null when
-        /// it has none (not one of this interface's set iterators).
-        fn setlikeNumberSlot(context: *v8.Context, iterator: *v8.Object, comptime key: []const u8) ?f64 {
-            const value = v8.v8_Object_GetPrivateRef(iterator, key.ptr, key.len) orelse return null;
-            defer v8.v8_Value_Dispose(value);
-            if (!v8.v8_Value_IsNumber(value)) return null;
-            return v8.v8_Value_NumberValue(value, context);
-        }
-
-        /// A set iterator's next(): the entry after the one it yielded last,
-        /// as « value » or « value, value » (CreateArrayFromList), or done -
-        /// for good: a finished iterator lets the set go.
-        fn setlikeIteratorNextCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            const context = setlikeContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            const kind_number = if (v8.v8_Value_IsObject(@ptrCast(this_obj))) setlikeNumberSlot(context, this_obj, setlike_kind_key) else null;
-            const kind: SetIteratorKind = if (kind_number) |n| @fromBackingInt(@intCast(@as(u8, @intFromFloat(n)))) else {
-                conv.throwTypeErrorFromContext(isolate, context, "Illegal invocation");
-                return;
-            };
-            const target = v8.v8_Object_GetPrivateRef(this_obj, setlike_target_key.ptr, setlike_target_key.len) orelse
-                return setlikeReturnIterResult(info, isolate, context, null, true);
-            defer v8.v8_Value_Dispose(target);
-            const target_obj: *v8.Object = @ptrCast(target);
-            const entries = setlikeEntriesOf(isolate, context, target_obj) orelse return;
-            const cursor: u64 = @intFromFloat(setlikeNumberSlot(context, this_obj, setlike_cursor_key) orelse 0);
-            const entry = entries.after(cursor) orelse {
-                v8.v8_Object_DeletePrivateRef(this_obj, setlike_target_key.ptr, setlike_target_key.len);
-                return setlikeReturnIterResult(info, isolate, context, null, true);
-            };
-            setlikeSetCursor(isolate, this_obj, entry.sequence);
-            const value = collectionValueToV8(Meta.setlike.value_type, isolate, context, entry.value) orelse return;
-            defer v8.v8_Value_Dispose(value);
-            switch (kind) {
-                .value => setlikeReturnIterResult(info, isolate, context, value, false),
-                .key_value => {
-                    const pair = v8.v8_Array_NewInContext(context, 2) orelse return;
-                    defer v8.v8_Array_Dispose(pair);
-                    // v8_Array_Set defines (CreateDataProperty).
-                    _ = v8.v8_Array_Set(pair, context, 0, value);
-                    _ = v8.v8_Array_Set(pair, context, 1, value);
-                    setlikeReturnIterResult(info, isolate, context, @ptrCast(pair), false);
-                },
-            }
-        }
-
-        /// CreateIteratorResultObject(value, done) - its properties defined,
-        /// never assigned - as the return value; `value` borrowed (undefined
-        /// when null); every handle made here is released.
-        fn setlikeReturnIterResult(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context, value: ?*v8.Value, done: bool) void {
-            const result = v8.v8_Object_NewInContext(context) orelse return;
-            defer v8.v8_Object_Dispose(result);
-            const undefined_v8 = v8.v8_Undefined(isolate) orelse return;
-            defer v8.v8_Value_Dispose(undefined_v8);
-            const done_v8 = v8.v8_Boolean_New(isolate, done) orelse return;
-            defer v8.v8_Value_Dispose(done_v8);
-            inline for (.{ .{ "value", value orelse undefined_v8 }, .{ "done", done_v8 } }) |property| {
-                const key = v8.v8_String_NewFromUtf8(isolate, property[0].ptr, property[0].len) orelse return;
-                defer v8.v8_String_Dispose(key);
-                _ = v8.v8_Object_CreateDataProperty(result, context, key, property[1]);
-            }
-            info.setReturnValue(@ptrCast(result));
+            if (iteratedObject(info, isolate) == null) return conv.throwTypeError(isolate, "Illegal invocation");
+            SetIterators.begin(info, kind);
         }
 
         /// 3.7.12: the members on this realm's interface prototype object.
@@ -8897,7 +8211,7 @@ pub fn V8Interface(comptime Interface: type) type {
             const ext_refs = @import("external_references.zig");
             inline for (.{
                 setlikeSizeCallback,   setlikeHasCallback,     setlikeForEachCallback,
-                setlikeValuesCallback, setlikeEntriesCallback, setlikeIteratorNextCallback,
+                setlikeValuesCallback, setlikeEntriesCallback, SetIterators.next,
             }) |callback| ext_refs.registerCallbackRuntime(callback);
             if (comptime !(Meta.setlike.readonly or declaresOperation("add"))) ext_refs.registerCallbackRuntime(setlikeAddCallback);
             if (comptime !(Meta.setlike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(setlikeDeleteCallback);
@@ -8915,23 +8229,23 @@ pub fn V8Interface(comptime Interface: type) type {
         // entries, which the impl keeps (webidl.maplike.MapEntries,
         // PlatformObjects, or View; the generated `maplikeEntries` hands them
         // over). None is an operation an impl implements (codegen's maplike.zig).
-        // An iterator is an object of this realm's "<Interface> Iterator"
-        // prototype holding, in private properties, the map's wrapper, its
-        // kind and the sequence of the entry it yielded last: live, as a
-        // JavaScript Map iterator is, with nothing in the map pointing back at
-        // it (the setlike iterators' model, above).
+        // An iterator is as a setlike interface's, above.
 
         const MaplikeEntries = if (has_maplike)
             @typeInfo(@typeInfo(@typeInfo(@TypeOf(Interface.maplikeEntries)).@"fn".return_type.?).optional.child).pointer.child
         else
             void;
 
-        const maplike_key_prefix = "crane:maplike:" ++ interface_name ++ ":";
-        const maplike_target_key = maplike_key_prefix ++ "target";
-        const maplike_kind_key = maplike_key_prefix ++ "kind";
-        const maplike_cursor_key = maplike_key_prefix ++ "cursor";
+        const MapIterators = iterator_objects.IteratorObjects(interface_name, .map_iterator, struct {
+            pub const ends = true;
 
-        const MapIteratorKind = enum(u8) { key = 0, value = 1, key_value = 2 };
+            pub fn read(isolate: *v8.Isolate, object: *runtime.Instance, at: u64, kind: iterator_objects.Kind, pair: *iterator_objects.Pair) anyerror!?u64 {
+                const entry = (Interface.maplikeEntries(object) orelse return null).after(at) orelse return null;
+                if (kind != .values) pair.key = try collectionPart(Meta.maplike.key_type, isolate, entry.key);
+                if (kind != .keys) pair.value = try collectionPart(Meta.maplike.value_type, isolate, entry.value);
+                return entry.sequence;
+            }
+        });
 
         /// "Let O be the this value, implementation-checked against A", and
         /// O's map entries; null with a TypeError thrown for any other `this`.
@@ -9059,146 +8373,34 @@ pub fn V8Interface(comptime Interface: type) type {
             conv.setReturnUndefined(info);
         }
 
-        /// 3.7.11.3 forEach: "If IsCallable(callbackFn) is false, throw a
-        /// TypeError"; for each entry of the map - live, as its iterators
-        /// are - Call(callbackFn, thisArg, « value, key, O »); what the
-        /// callback throws propagates.
+        /// 3.7.11.3 forEach: Call(callbackFn, thisArg, « value, key, O ») for
+        /// each entry of the map - live, as its iterators are.
         fn maplikeForEachCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             const isolate = info.getIsolate();
-            const context = setlikeContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            if (maplikeEntriesOf(isolate, context, this_obj) == null) return;
-            const callback = maplikeArgument(isolate, info, 0) orelse return;
-            defer v8.v8_Value_Dispose(callback);
-            if (!v8.v8_Value_IsFunction(callback)) {
-                conv.throwTypeErrorFromContext(isolate, context, "forEach: the callback is not callable");
-                return;
-            }
-            const this_arg = maplikeArgument(isolate, info, 1) orelse return;
-            defer v8.v8_Value_Dispose(this_arg);
-            var cursor: u64 = 0;
-            while (true) {
-                // Re-read after every call: the callback can change the map,
-                // or end the object's state.
-                const entries = maplikeEntriesOf(isolate, context, this_obj) orelse return;
-                const entry = entries.after(cursor) orelse break;
-                cursor = entry.sequence;
-                const value = collectionValueToV8(Meta.maplike.value_type, isolate, context, entry.value) orelse return;
-                defer v8.v8_Value_Dispose(value);
-                const key = collectionValueToV8(Meta.maplike.key_type, isolate, context, entry.key) orelse return;
-                defer v8.v8_Value_Dispose(key);
-                const args = [_]*v8.Value{ value, key, @ptrCast(this_obj) };
-                var threw = false;
-                const result = v8.v8_Function_CallCatching(context, @ptrCast(callback), this_arg, args.len, &args, &threw);
-                if (threw) {
-                    if (result) |exception| {
-                        // ThrowException takes the value, not our handle.
-                        defer v8.v8_Value_Dispose(exception);
-                        v8.v8_Isolate_ThrowException(isolate, exception);
-                    }
-                    return;
-                }
-                if (result) |r| v8.v8_Value_Dispose(r);
-            }
-            conv.setReturnUndefined(info);
+            if (iteratedObject(info, isolate) == null) return conv.throwTypeError(isolate, "Illegal invocation");
+            MapIterators.forEach(info, iteratedObject);
         }
 
         /// 3.7.11.2 entries (also %Symbol.iterator%): a map iterator of kind
         /// "key+value".
         fn maplikeEntriesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            maplikeNewIterator(info, .key_value);
+            maplikeNewIterator(info, .entries);
         }
 
         /// 3.7.11.4 keys: a map iterator of kind "key".
         fn maplikeKeysCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            maplikeNewIterator(info, .key);
+            maplikeNewIterator(info, .keys);
         }
 
         /// 3.7.11.5 values: a map iterator of kind "value".
         fn maplikeValuesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            maplikeNewIterator(info, .value);
+            maplikeNewIterator(info, .values);
         }
 
-        /// "Create a map iterator" from O's map entries and `kind`.
-        fn maplikeNewIterator(info: *const v8.FunctionCallbackInfo, kind: MapIteratorKind) void {
+        fn maplikeNewIterator(info: *const v8.FunctionCallbackInfo, kind: iterator_objects.Kind) void {
             const isolate = info.getIsolate();
-            const context = setlikeContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            if (maplikeEntriesOf(isolate, context, this_obj) == null) return;
-            const prototype = getOrCreateIteratorPrototype(isolate, context) orelse return;
-            defer v8.v8_Object_Dispose(prototype);
-            const iterator = v8.v8_Object_New(isolate) orelse return;
-            defer v8.v8_Object_Dispose(iterator);
-            _ = v8.v8_Object_SetPrototype(iterator, context, @ptrCast(prototype));
-            // The edges: the iterator keeps the map's wrapper alive (and so
-            // its instance) until it is done.
-            v8.v8_Object_SetPrivateRef(iterator, maplike_target_key.ptr, maplike_target_key.len, @ptrCast(this_obj));
-            const kind_v8 = v8.v8_Number_New(isolate, @floatFromInt(@backingInt(kind)));
-            defer v8.v8_Value_Dispose(@ptrCast(kind_v8));
-            v8.v8_Object_SetPrivateRef(iterator, maplike_kind_key.ptr, maplike_kind_key.len, @ptrCast(kind_v8));
-            maplikeSetCursor(isolate, iterator, 0);
-            info.setReturnValue(@ptrCast(iterator));
-        }
-
-        fn maplikeSetCursor(isolate: *v8.Isolate, iterator: *v8.Object, sequence: u64) void {
-            const cursor = v8.v8_Number_New(isolate, @floatFromInt(sequence));
-            defer v8.v8_Value_Dispose(@ptrCast(cursor));
-            v8.v8_Object_SetPrivateRef(iterator, maplike_cursor_key.ptr, maplike_cursor_key.len, @ptrCast(cursor));
-        }
-
-        /// A map iterator's next(): the entry after the one it yielded last,
-        /// as key, value or « key, value » (CreateArrayFromList), or done -
-        /// for good: a finished iterator lets the map go.
-        fn maplikeIteratorNextCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            const context = setlikeContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(context);
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            const kind_number = if (v8.v8_Value_IsObject(@ptrCast(this_obj))) setlikeNumberSlot(context, this_obj, maplike_kind_key) else null;
-            const kind: MapIteratorKind = if (kind_number) |n| @fromBackingInt(@intCast(@as(u8, @intFromFloat(n)))) else {
-                conv.throwTypeErrorFromContext(isolate, context, "Illegal invocation");
-                return;
-            };
-            const target = v8.v8_Object_GetPrivateRef(this_obj, maplike_target_key.ptr, maplike_target_key.len) orelse
-                return setlikeReturnIterResult(info, isolate, context, null, true);
-            defer v8.v8_Value_Dispose(target);
-            const target_obj: *v8.Object = @ptrCast(target);
-            const entries = maplikeEntriesOf(isolate, context, target_obj) orelse return;
-            const cursor: u64 = @intFromFloat(setlikeNumberSlot(context, this_obj, maplike_cursor_key) orelse 0);
-            const entry = entries.after(cursor) orelse {
-                v8.v8_Object_DeletePrivateRef(this_obj, maplike_target_key.ptr, maplike_target_key.len);
-                return setlikeReturnIterResult(info, isolate, context, null, true);
-            };
-            maplikeSetCursor(isolate, this_obj, entry.sequence);
-            switch (kind) {
-                .key => {
-                    const key = collectionValueToV8(Meta.maplike.key_type, isolate, context, entry.key) orelse return;
-                    defer v8.v8_Value_Dispose(key);
-                    setlikeReturnIterResult(info, isolate, context, key, false);
-                },
-                .value => {
-                    const value = collectionValueToV8(Meta.maplike.value_type, isolate, context, entry.value) orelse return;
-                    defer v8.v8_Value_Dispose(value);
-                    setlikeReturnIterResult(info, isolate, context, value, false);
-                },
-                .key_value => {
-                    const key = collectionValueToV8(Meta.maplike.key_type, isolate, context, entry.key) orelse return;
-                    defer v8.v8_Value_Dispose(key);
-                    const value = collectionValueToV8(Meta.maplike.value_type, isolate, context, entry.value) orelse return;
-                    defer v8.v8_Value_Dispose(value);
-                    const pair = v8.v8_Array_NewInContext(context, 2) orelse return;
-                    defer v8.v8_Array_Dispose(pair);
-                    // v8_Array_Set defines (CreateDataProperty).
-                    _ = v8.v8_Array_Set(pair, context, 0, key);
-                    _ = v8.v8_Array_Set(pair, context, 1, value);
-                    setlikeReturnIterResult(info, isolate, context, @ptrCast(pair), false);
-                },
-            }
+            if (iteratedObject(info, isolate) == null) return conv.throwTypeError(isolate, "Illegal invocation");
+            MapIterators.begin(info, kind);
         }
 
         /// 3.7.11: the members on this realm's interface prototype object.
@@ -9234,9 +8436,9 @@ pub fn V8Interface(comptime Interface: type) type {
         fn registerMaplikeExternalReferences() void {
             const ext_refs = @import("external_references.zig");
             inline for (.{
-                maplikeSizeCallback,    maplikeGetCallback,          maplikeHasCallback,
-                maplikeForEachCallback, maplikeEntriesCallback,      maplikeKeysCallback,
-                maplikeValuesCallback,  maplikeIteratorNextCallback,
+                maplikeSizeCallback,    maplikeGetCallback,     maplikeHasCallback,
+                maplikeForEachCallback, maplikeEntriesCallback, maplikeKeysCallback,
+                maplikeValuesCallback,  MapIterators.next,
             }) |callback| ext_refs.registerCallbackRuntime(callback);
             if (comptime !(Meta.maplike.readonly or declaresOperation("set"))) ext_refs.registerCallbackRuntime(maplikeSetCallback);
             if (comptime !(Meta.maplike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(maplikeDeleteCallback);
@@ -9566,7 +8768,11 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane ins653: a write that nothing is told of, by the
                     // direct member (direct_members.zig); any other from its
                     // first step.
-                    if (comptime direct) if (direct_members.write(Interface, @field(Interface, direct_members.declarationName(setter_name_param)), .declared, info)) return;
+                    if (comptime direct) if (direct_members.write(Interface, .any, @field(Interface, direct_members.declarationName(setter_name_param)), .declared, info)) return;
+                    return generic(info);
+                }
+
+                fn generic(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     binding_plumbing.attributeSetter(info, &plumbing);
                 }
 

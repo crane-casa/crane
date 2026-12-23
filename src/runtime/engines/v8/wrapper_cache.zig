@@ -14,7 +14,7 @@
 //!
 //! ## Architecture (lane wrap1 b3; tmp/plans/object-wrap-design.md 3.4)
 //!
-//! - **The record** of a wrapper is a `Cell`, 32 bytes of the cache's own
+//! - **The record** of a wrapper is a `Cell`, 40 bytes of the cache's own
 //!   pool. The main world's is named by the object itself
 //!   (runtime.Instance.engineWord; lane bind621, GitHub #663): one load finds
 //!   it, whatever realm asks, as Blink reads ScriptWrappable::wrapper_ - an
@@ -68,7 +68,7 @@ const address_map = @import("infra").address_map;
 
 const log = std.log.scoped(.wrapper_cache);
 
-/// The cache's record of one wrapper: 32 bytes of the cache's own pool
+/// The cache's record of one wrapper: 40 bytes of the cache's own pool
 /// (`Chunk`), which its instance names and - for a wrapper with a platform anchor
 /// - the anchor names too (v8_wrapper.cpp CraneWrapperCell mirrors the
 /// layout). It replaces what the cache kept per wrapper until lane wrap1 b3:
@@ -138,6 +138,11 @@ pub const Cell = extern struct {
     fresh: u32 = 0,
 
     bits: Bits = .{},
+
+    /// The owner whose [SameObject] child this wrapper is, once both edges between their wrappers are in place; null for
+    /// none. v8_wrapper.cpp writes it (v8_Object_LinkSameObject; CraneWrapperCell::same_object_owner says why it can name no
+    /// other owner than the linked one), and it is compared, never read through.
+    same_object_owner: ?*const runtime.Instance = null,
 
     pub const Stamp = packed struct(u64) {
         /// runtime.SlabAllocator stamps 56 bits (its `generation_bits`; the
@@ -287,7 +292,7 @@ pub const Cell = extern struct {
 
 comptime {
     // v8_wrapper.cpp's CraneWrapperCell, field for field, and its marked bit.
-    std.debug.assert(@sizeOf(Cell) == 32);
+    std.debug.assert(@sizeOf(Cell) == 40 and @offsetOf(Cell, "same_object_owner") == 32);
     std.debug.assert(@offsetOf(Cell, "wrapper") == 0 and @offsetOf(Cell, "instance") == 8);
     std.debug.assert(@offsetOf(Cell, "stamp") == 16 and @offsetOf(Cell, "fresh") == 24 and @offsetOf(Cell, "bits") == 28);
     // v8_wrapper.cpp kWrapperCellGenerationMask: the generation is the word's
@@ -407,6 +412,7 @@ fn letGo(entry: *Cell, link: Link) void {
         entry.bits.weak_handle = false;
         entry.bits.boxed = true;
         entry.wrapper = null;
+        entry.same_object_owner = null;
         return;
     }
     const box: *v8.Object = @ptrCast(@alignCast(entry.wrapper orelse return));
@@ -1011,6 +1017,15 @@ pub fn keepByWalk(instance: *runtime.Instance) bool {
 fn entryOf(instance: *runtime.Instance) ?*Cell {
     const cache = cacheOf(instance) orelse return null;
     return cache.recordOf(instance);
+}
+
+/// The record of `instance`'s wrapper in the isolated world, and in the realm,
+/// that `beside` - a record of a world realm's cache - is of; null for an
+/// instance that has none there. Read only: nothing is made.
+pub fn recordBeside(beside: *const Cell, instance: *const runtime.Instance) ?*Cell {
+    const cache = beside.cache();
+    if (comptime @import("builtin").mode == .debug) invariant.assert(cache.world, @src());
+    return cache.world_records.get(@constCast(instance));
 }
 
 /// The main world's record of `instance`'s wrapper, or null: the word its
@@ -1895,6 +1910,10 @@ pub const WrapperCache = struct {
     /// which outlives every realm of the agent); null while it is not.
     document_cache_stale: ?*u32 = null,
 
+    /// A Window realm's constant objects are on its global object
+    /// (protocol_realms.keepWindowObjects).
+    window_objects_kept: bool = false,
+
     /// Whether this cache is on its agent's live caches (`peers`).
     registered: bool = false,
 
@@ -2588,7 +2607,7 @@ pub const WrapperCache = struct {
     /// unmarked is a dead wrapper's. Its reference is written empty - raw: V8
     /// frees the unmarked TracedNode itself in this pause
     /// (TracedHandles::ResetDeadNodes; a Reset would free it twice) - and it
-    /// leaves its instance for the finalizer queue. A record is 32 bytes and a
+    /// leaves its instance for the finalizer queue. A record is 40 bytes and a
     /// chunk's records are adjacent.
     ///
     /// A weak-handle record's wrapper is not judged here - its Global's

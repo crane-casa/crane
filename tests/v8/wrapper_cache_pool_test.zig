@@ -1,6 +1,6 @@
 //! The wrapper cache's pool of records, alone (lane wrap1 b3's pool; moved here by lane wrap2).
 //!
-//! The cache issues its 32-byte records from 1 KB chunks of its own (wrapper_cache.zig `Chunk`): a record finds
+//! The cache issues its 40-byte records from 1 KB chunks of its own (wrapper_cache.zig `Chunk`): a record finds
 //! its cache by masking its address, a chunk nothing uses goes back to the allocator, and one chunk with room
 //! stays so that a wrapper made and dropped at a chunk's edge does not allocate each time. These two tests were
 //! written inside wrapper_cache.zig, where no test is ever collected (build.zig, "V8 engine tests": only
@@ -39,13 +39,13 @@ test "a wrapper cache with no record begins and ends" {
     try testing.expectEqual(@as(usize, 0), cache.chunk_count);
 }
 
-test "the pool issues 32-byte records that find their cache, takes them back, and gives its spare chunks to the allocator" {
+test "the pool issues 40-byte records that find their cache, takes them back, and gives its spare chunks to the allocator" {
     test_process.start();
     var fixture: Fixture = .{};
     var cache = try WrapperCache.init(testing.allocator, fixture.context());
     defer cache.deinit();
 
-    try testing.expectEqual(@as(usize, 32), @sizeOf(v8.wrapper_cache_mod.Cell));
+    try testing.expectEqual(@as(usize, 40), @sizeOf(v8.wrapper_cache_mod.Cell));
     const per_chunk = WrapperCache.records_per_chunk;
     try testing.expect(per_chunk >= 16);
 

@@ -454,6 +454,20 @@ noinline fn readPropertyText(isolate: *Isolate, name: *const ffi.Name) ?*CallTex
     return text;
 }
 
+/// The text of the value a named interceptor's write is given (named_members.zig `answerWrite`), as `textArgument` gives a
+/// call's second argument's and in the same table. BORROWED for the call. Null for a value that is no String of at most
+/// `longest` ASCII letters, flat: the generic steps'.
+pub inline fn writtenText(isolate: *Isolate, value: *const ffi.Value) ?*CallText {
+    const object = layout.writtenObject(value) orelse return null;
+    const caches = existing(isolate) orelse return null;
+    const arguments = &caches.arguments;
+    const key: u32 = @truncate(object);
+    const slot = Arguments.slotOf(key);
+    const text = if (arguments.keys.keys[slot] == key) arguments.texts[slot] else arguments.flatText(object, slot, .{ .argument = 1 }) orelse return null;
+    if (comptime layout.compared) compareName(@ptrCast(value), text.bytes());
+    return text;
+}
+
 fn compareName(name: *const ffi.Name, text: []const u8) void {
     var buffer: [longest_long]u8 = undefined;
     var length: c_int = 0;

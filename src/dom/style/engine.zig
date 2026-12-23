@@ -119,6 +119,7 @@ pub const Error = Allocator.Error;
 
 /// A document's MediaQueryLists (CSSOM View 4.2).
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
+const media_texts = @import("media_texts.zig");
 
 /// A registered sheet owner: an element that may have a sheet.
 const Owner = struct {
@@ -306,6 +307,8 @@ pub const StyleEngine = struct {
         /// each list, which takes itself out in its own teardown. The engine
         /// never keeps a list alive.
         media_query_lists: MediaQueryLists = .empty,
+        /// The last texts matchMedia() was asked for, parsed.
+        media_texts: media_texts.MediaTexts = .{},
         /// Shadow roots whose adoptedStyleSheets were set (a shadow tree with
         /// no style element is a scope only through them): raw back links
         /// with their generation, never holds.
@@ -545,6 +548,7 @@ pub const StyleEngine = struct {
                 allocator.destroy(registry);
             }
             if (self.registered) |snapshot| snapshot.release();
+            self.media_texts.deinit();
             self.view_transitions.deinit(allocator);
             if (self.view_transition_sheet) |contents| contents.destroy();
             self.adopting_roots.deinit(allocator);
@@ -962,6 +966,12 @@ pub const StyleEngine = struct {
     fn enterResolution(self: *StyleEngine) void {
         if (builtin.mode == .debug and self.resolving) @panic("dom.style.computedStyle re-entered while it resolves the same document");
         self.resolving = true;
+    }
+
+    /// What matchMedia() makes of `text`, with a count of the caller's (media_texts.Parsed.release).
+    pub fn parsedMediaText(self: *StyleEngine, allocator: Allocator, text: []const u8) error{OutOfMemory}!*media_texts.Parsed {
+        const rare = try self.ensureRare();
+        return rare.media_texts.parsed(allocator, text);
     }
 
     /// A MediaQueryList whose document this is was made (matchMedia).

@@ -120,13 +120,13 @@ const Page = struct {
     /// A script that calls one binding - an attribute getter of an Event the
     /// page keeps - and returns: binding exits into script.
     fn callBinding(self: Page) !void {
-        try self.run("void (globalThis.kept ??= new Event('kept')).timeStamp;");
+        try self.run("(globalThis.kept ??= new Event('kept')).cancelBubble = false;");
     }
 
     /// `n` binding exits into script, in one script.
     fn exits(self: Page, n: usize) !void {
         var buffer: [96]u8 = undefined;
-        try self.run(try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) void kept.timeStamp;", .{n}));
+        try self.run(try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) kept.cancelBubble = false;", .{n}));
     }
 
     fn queued(self: Page) usize {
@@ -524,9 +524,9 @@ test "inside a callback the fresh finalizers run in slices too" {
         \\  for (let i = 0; i < 40; i++) new Event('x');
         \\  collect();
         \\  const before = queued();
-        \\  void kept.timeStamp;
+        \\  kept.cancelBubble = false;
         \\  const one = queued();
-        \\  for (let i = 0; i < 400; i++) void kept.timeStamp;
+        \\  for (let i = 0; i < 400; i++) kept.cancelBubble = false;
         \\  globalThis.counts = [before, one, queued()].join();
         \\};
     );
@@ -560,7 +560,7 @@ test "inside a callback, a look's cost does not grow with the records that wait"
     const page = self.page;
     defer Builtins.page = null;
     try Builtins.define(page);
-    try page.run("globalThis.look = function () { void kept.timeStamp; };");
+    try page.run("globalThis.look = function () { kept.cancelBubble = false; };");
     try self.hold(100_000);
     self.armHeld();
     self.collect();
@@ -757,7 +757,7 @@ test "what a full collection predicted dead settles only after that collection's
         \\  trees.push([root, paragraphs]);
         \\}
     );
-    try page.run("void kept.timeStamp;");
+    try page.run("kept.cancelBubble = false;");
     try page.run("trees = null;");
     const before = queue.books;
 
@@ -774,7 +774,7 @@ test "what a full collection predicted dead settles only after that collection's
     // One record a slice, and no further slice in script: the node
     // wrappers' releases run, 49 holders' finalizers still wait.
     ffi.v8_test_SetFinalizerSlicing(page.isolate(), &.{ .max_records = 1, .gap_ns = 600 * ns_per_s, .skip_exits = 0 });
-    try page.run("void kept.timeStamp;");
+    try page.run("kept.cancelBubble = false;");
     const mid = queue.books;
     if (mid.mispredicted != held.mispredicted or mid.put_back_bytes != held.put_back_bytes)
         std.debug.print("settled with holders' finalizers waiting: {d} mispredicted, {d} B put back\n", .{ mid.mispredicted - held.mispredicted, mid.put_back_bytes - held.put_back_bytes });
@@ -788,7 +788,7 @@ test "what a full collection predicted dead settles only after that collection's
         defer page.leave(entered);
         while (ffi.v8_Platform_PumpMessageLoop(page.isolate())) {}
     }
-    try page.run("void kept.timeStamp;");
+    try page.run("kept.cancelBubble = false;");
     queue.drainAll();
     const after = queue.books;
     try testing.expectEqual(held.mispredicted, after.mispredicted);

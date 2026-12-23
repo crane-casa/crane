@@ -9,6 +9,9 @@
 //! A number is one of the agent's stamps, which are given once each (agent_hosts.stampsOf), so no other object and no later one
 //! at the same address ever has it. A realm with no agent keeps nothing.
 //!
+//! A text knows one object's answer. A page that asks each of its rows for the same name - `row.children.title` - finds the last
+//! row's there, so an object keeps the other half: the number of the name it was asked for last, and the place.
+//!
 //! A long list asked for name after name - every field of a form - would be walked once for each. It has a table of its names'
 //! numbers instead (dom.attribute_values), made when it has been walked `few` times in one state.
 //!
@@ -38,16 +41,31 @@ pub const NameAnswers = struct {
     stamp: u64 = none,
     /// The names of a long list by their numbers.
     table: ?*Table = null,
+    /// The name asked for last, as the number its value has (dom.attribute_values), and the place it was found at, whose two
+    /// lower bytes say all of it (`keepLast`): `again`. No number: none.
+    last: ValueId = .empty,
+    last_place: i16 = 0,
     /// How many names were looked for in this state, counted to `few`.
     walks: u8 = 0,
 
     /// No text has it: a text's first is 0.
     pub const none: u64 = std.math.maxInt(u64);
 
+    /// A value's number is a place in a table, given out one after another: one multiplication spreads it, where a general hash of
+    /// four bytes takes twenty instructions of the fifty a look-up is.
+    const NumberContext = struct {
+        pub fn hash(_: NumberContext, value: ValueId) u64 {
+            return @as(u64, @backingInt(value)) *% 0x9E3779B97F4A7C15;
+        }
+        pub fn eql(_: NumberContext, a: ValueId, b: ValueId) bool {
+            return a == b;
+        }
+    };
+
     pub const Table = struct {
         /// The number the object had when the table was made: it is the list's for as long as the object keeps it.
         stamp: u64 = none,
-        places: std.AutoHashMapUnmanaged(ValueId, Place) = .empty,
+        places: std.HashMapUnmanaged(ValueId, Place, NumberContext, std.hash_map.default_max_load_percentage) = .empty,
 
         /// `value` names the element at `place`: the first of them counts, or, when `unique` says so, that there are several.
         pub fn add(self: *Table, allocator: std.mem.Allocator, value: ValueId, place: Place, unique: bool) error{OutOfMemory}!void {
@@ -79,17 +97,39 @@ pub const NameAnswers = struct {
         return @truncate(name.found.place);
     }
 
+    /// Where the object found the name whose value has the number `value` now, when it is the one it was asked for last and its
+    /// answers stand; null for any other. The number is the value's own for as long as an element of the object has it, and one
+    /// that no element had when the object answered none has now.
+    pub inline fn again(self: *const NameAnswers, value: ValueId) ?Place {
+        if (value != self.last or value == .empty) return null;
+        return @bitCast(@as(i32, self.last_place));
+    }
+
+    /// `name` is at `place`, of an object whose answers stand.
+    pub inline fn tell(self: *const NameAnswers, name: *CallText, place: Place) void {
+        name.found_stamp = self.stamp;
+        name.found = .{ .place = place };
+    }
+
     /// What was answered may be wrong from here on.
     pub inline fn end(self: *NameAnswers) void {
         self.stamp = none;
+        self.last = .empty;
     }
 
-    /// `name` was found at `place`.
-    pub fn keep(self: *NameAnswers, stamps: ?*u64, name: *CallText, place: Place) void {
+    /// `name`, whose value has the number `value` - none for an object that looks for a name by its text - was found at `place`.
+    pub fn keep(self: *NameAnswers, stamps: ?*u64, name: *CallText, value: ValueId, place: Place) void {
         self.begin(stamps);
         if (self.stamp == none) return;
-        name.found_stamp = self.stamp;
-        name.found = .{ .place = place };
+        self.tell(name, place);
+        self.keepLast(value, place);
+    }
+
+    /// The two answers that are no place are the last two numbers there are, -1 and -2 in two bytes as in four.
+    fn keepLast(self: *NameAnswers, value: ValueId, place: Place) void {
+        const whole: i32 = @bitCast(place);
+        self.last_place = @truncate(whole);
+        self.last = if (self.last_place == whole) value else .empty;
     }
 
     /// The object has a number, the next of its agent's `stamps`.
@@ -137,27 +177,56 @@ test "an answer stands for the object's number alone, and a text knows one objec
     // Before anything was asked: a text's number is no object's.
     try testing.expect(!first.has(&email.text));
 
-    first.keep(&stamps, &email.text, 3);
+    first.keep(&stamps, &email.text, .empty, 3);
     try testing.expect(first.has(&email.text));
     try testing.expectEqual(@as(Place, 3), NameAnswers.placeOf(&email.text));
     try testing.expect(!first.has(&phone.text) and !second.has(&email.text));
-    first.keep(&stamps, &phone.text, nobody);
+    first.keep(&stamps, &phone.text, .empty, nobody);
     try testing.expect(first.has(&email.text) and first.has(&phone.text));
 
     // With no agent nothing is kept.
     var alone: NameAnswers = .{};
-    alone.keep(null, &phone.text, 7);
+    alone.keep(null, &phone.text, .empty, 7);
     try testing.expect(!alone.has(&phone.text) and first.has(&phone.text));
 
     // Another object asked for the same text takes its place.
-    second.keep(&stamps, &email.text, 1);
+    second.keep(&stamps, &email.text, .empty, 1);
     try testing.expect(second.has(&email.text) and !first.has(&email.text) and first.has(&phone.text));
 
     // The object changed: all of its answers are gone, and none comes back when it answers again.
     first.end();
     try testing.expect(!first.has(&phone.text));
-    first.keep(&stamps, &email.text, 0);
+    first.keep(&stamps, &email.text, .empty, 0);
     try testing.expect(first.has(&email.text) and !first.has(&phone.text) and !second.has(&email.text));
+}
+
+test "an object says again where the name it was asked for last is, as long as its answers stand" {
+    const testing = std.testing;
+    var stamps: u64 = 0;
+    var title: CallText.Kept(32) = .of("title");
+    var answers: NameAnswers = .{};
+    const a: ValueId = @fromBackingInt(8);
+    const b: ValueId = @fromBackingInt(16);
+    try testing.expect(answers.again(.empty) == null and answers.again(a) == null);
+    for ([_]Place{ 0, 1, 300, std.math.maxInt(i16), several, nobody }) |place| {
+        answers.keep(&stamps, &title.text, a, place);
+        try testing.expectEqual(@as(?Place, place), answers.again(a));
+        try testing.expect(answers.again(b) == null and answers.again(.empty) == null);
+    }
+    // One further on than two bytes say is looked for again, and so is one that has no number.
+    for ([_]Place{ std.math.maxInt(i16) + 1, 65535, 70000, several - 65536 }) |place| {
+        answers.keep(&stamps, &title.text, a, place);
+        try testing.expect(answers.again(a) == null and answers.has(&title.text));
+    }
+    answers.keep(&stamps, &title.text, a, 4);
+    answers.keep(&stamps, &title.text, .empty, 5);
+    try testing.expect(answers.again(a) == null and answers.again(.empty) == null);
+    // Another state of the object has given none.
+    answers.keep(&stamps, &title.text, b, 6);
+    answers.end();
+    try testing.expect(answers.again(b) == null);
+    answers.begin(&stamps);
+    try testing.expect(answers.again(b) == null);
 }
 
 test "a long list has its table after a few names, for one state" {

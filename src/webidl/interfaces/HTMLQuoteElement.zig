@@ -379,6 +379,8 @@ pub const HTMLQuoteElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "cite", .url = true });
     }
 
+    pub const direct_cite = if (@hasDecl(HTMLQuoteElementImpl, "direct_cite")) HTMLQuoteElementImpl.direct_cite else if (@hasDecl(HTMLQuoteElementImpl, "get_cite")) {} else reflection.Direct(runtime.USVString, .{ .name = "cite", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_cite(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

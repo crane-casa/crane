@@ -229,6 +229,13 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
     direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #621: the direct members that asked what kind of object their
+    /// receiver is, because V8 had not checked it before it called
+    /// (direct_members.zig Receiver.any).
+    receiver_type_checks: DebugCount = debug_zero,
+    /// GitHub #621: of the direct members' calls, the ones V8's optimized code
+    /// made with no callback (direct_members.fastOf).
+    fast_member_calls: DebugCount = debug_zero,
     /// GitHub #650: how often a member that makes an element asked what its
     /// frame's words come to (direct_members.zig tryAnswerMade): the node and
     /// the table of the receiver, the tag of the name.
@@ -266,6 +273,9 @@ pub const ReadPathCounts = struct {
     /// (binding_plumbing.receiverOf, conversions.quickArgument).
     receiver_api_reads: DebugCount = debug_zero,
     argument_api_reads: DebugCount = debug_zero,
+    /// GitHub #621: the iterator objects whose fields a step asked the C++ API
+    /// for (iterator_objects.zig).
+    iterator_api_reads: DebugCount = debug_zero,
     /// GitHub #621: callback arguments read where the call's frame keeps them
     /// (interface.zig frameCallback), and the callbacks kept as a script
     /// function of their own realm, with no walk of the stack for the

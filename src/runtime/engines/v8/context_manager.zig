@@ -696,6 +696,14 @@ pub fn incumbentRealm(isolate: *v8.Isolate) ?runtime.Context {
     return getInMap(context);
 }
 
+/// The realm of `isolate`'s entered or microtask context (protocol_realms.entryRealm), read as the current one is.
+pub fn enteredRealm(isolate: *v8.Isolate) ?runtime.Context {
+    if (v8.v8_Isolate_EnteredRealmEntry(isolate)) |entry| return hosted(isolate, entry);
+    const context = v8.v8_Isolate_GetEnteredOrMicrotaskContext(isolate) orelse return null;
+    defer v8.v8_Context_Dispose(context);
+    return getInMap(context);
+}
+
 /// The realm `value` was made in when it is a function whose code is a
 /// script's (engine.isScriptFunction): the function's [[Realm]]. Null for any
 /// other value, and for a function whose realm has ended or was never

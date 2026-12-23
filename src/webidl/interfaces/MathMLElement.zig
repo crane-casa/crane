@@ -1203,6 +1203,7 @@ pub const MathMLElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_autofocus = mixins.HTMLOrSVGOrMathMLElement.get_autofocus;
     pub const set_autofocus = mixins.HTMLOrSVGOrMathMLElement.set_autofocus;
+    pub const direct_autofocus = if (@hasDecl(mixins.HTMLOrSVGOrMathMLElement, "direct_autofocus")) mixins.HTMLOrSVGOrMathMLElement.direct_autofocus else {};
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
     pub const get_tabIndex = mixins.HTMLOrSVGOrMathMLElement.get_tabIndex;
@@ -1211,6 +1212,10 @@ pub const MathMLElement = struct {
     pub const call_focus = mixins.HTMLOrSVGOrMathMLElement.call_focus;
 
     pub const call_blur = mixins.HTMLOrSVGOrMathMLElement.call_blur;
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_tabIndex = mixins.HTMLOrSVGOrMathMLElement.direct_tabIndex;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).

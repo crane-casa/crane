@@ -90,14 +90,12 @@ pub const HyperlinkElementUtils = struct {
     }
 
     pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_origin) @compileError("HyperlinkElementUtilsImpl declares no get_origin: HyperlinkElementUtils.origin is not implemented");
-        return try HyperlinkElementUtilsImpl.get_origin(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_origin")) try HyperlinkElementUtilsImpl.get_origin(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_origin);
     }
 
     /// Extended attributes: [CEReactions]
     pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_protocol) @compileError("HyperlinkElementUtilsImpl declares no get_protocol: HyperlinkElementUtils.protocol is not implemented");
-        return try HyperlinkElementUtilsImpl.get_protocol(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_protocol")) try HyperlinkElementUtilsImpl.get_protocol(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_protocol);
     }
 
     /// Extended attributes: [CEReactions]
@@ -112,8 +110,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_username(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_username) @compileError("HyperlinkElementUtilsImpl declares no get_username: HyperlinkElementUtils.username is not implemented");
-        return try HyperlinkElementUtilsImpl.get_username(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_username")) try HyperlinkElementUtilsImpl.get_username(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_username);
     }
 
     /// Extended attributes: [CEReactions]
@@ -128,8 +125,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_password(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_password) @compileError("HyperlinkElementUtilsImpl declares no get_password: HyperlinkElementUtils.password is not implemented");
-        return try HyperlinkElementUtilsImpl.get_password(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_password")) try HyperlinkElementUtilsImpl.get_password(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_password);
     }
 
     /// Extended attributes: [CEReactions]
@@ -144,8 +140,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_host) @compileError("HyperlinkElementUtilsImpl declares no get_host: HyperlinkElementUtils.host is not implemented");
-        return try HyperlinkElementUtilsImpl.get_host(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_host")) try HyperlinkElementUtilsImpl.get_host(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_host);
     }
 
     /// Extended attributes: [CEReactions]
@@ -160,8 +155,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hostname) @compileError("HyperlinkElementUtilsImpl declares no get_hostname: HyperlinkElementUtils.hostname is not implemented");
-        return try HyperlinkElementUtilsImpl.get_hostname(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_hostname")) try HyperlinkElementUtilsImpl.get_hostname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hostname);
     }
 
     /// Extended attributes: [CEReactions]
@@ -176,8 +170,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_port) @compileError("HyperlinkElementUtilsImpl declares no get_port: HyperlinkElementUtils.port is not implemented");
-        return try HyperlinkElementUtilsImpl.get_port(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_port")) try HyperlinkElementUtilsImpl.get_port(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_port);
     }
 
     /// Extended attributes: [CEReactions]
@@ -192,8 +185,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_pathname) @compileError("HyperlinkElementUtilsImpl declares no get_pathname: HyperlinkElementUtils.pathname is not implemented");
-        return try HyperlinkElementUtilsImpl.get_pathname(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_pathname")) try HyperlinkElementUtilsImpl.get_pathname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_pathname);
     }
 
     /// Extended attributes: [CEReactions]
@@ -208,8 +200,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_search) @compileError("HyperlinkElementUtilsImpl declares no get_search: HyperlinkElementUtils.search is not implemented");
-        return try HyperlinkElementUtilsImpl.get_search(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_search")) try HyperlinkElementUtilsImpl.get_search(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_search);
     }
 
     /// Extended attributes: [CEReactions]
@@ -224,8 +215,7 @@ pub const HyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hash) @compileError("HyperlinkElementUtilsImpl declares no get_hash: HyperlinkElementUtils.hash is not implemented");
-        return try HyperlinkElementUtilsImpl.get_hash(instance);
+        return if (comptime @hasDecl(HyperlinkElementUtilsImpl, "get_hash")) try HyperlinkElementUtilsImpl.get_hash(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hash);
     }
 
     /// Extended attributes: [CEReactions]
@@ -246,6 +236,8 @@ pub const HyperlinkElementUtils = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "hreflang" });
     }
 
+    pub const direct_hreflang = if (@hasDecl(HyperlinkElementUtilsImpl, "direct_hreflang")) HyperlinkElementUtilsImpl.direct_hreflang else if (@hasDecl(HyperlinkElementUtilsImpl, "get_hreflang")) {} else reflection.Direct(runtime.DOMString, .{ .name = "hreflang" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_hreflang(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -262,6 +254,8 @@ pub const HyperlinkElementUtils = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(HyperlinkElementUtilsImpl, "direct_type")) HyperlinkElementUtilsImpl.direct_type else if (@hasDecl(HyperlinkElementUtilsImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -271,6 +265,19 @@ pub const HyperlinkElementUtils = struct {
         if (comptime @hasDecl(HyperlinkElementUtilsImpl, "set_type")) return try HyperlinkElementUtilsImpl.set_type(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "type" }, value);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_origin = HyperlinkElementUtilsImpl.direct_origin;
+    pub const direct_protocol = HyperlinkElementUtilsImpl.direct_protocol;
+    pub const direct_username = HyperlinkElementUtilsImpl.direct_username;
+    pub const direct_password = HyperlinkElementUtilsImpl.direct_password;
+    pub const direct_host = HyperlinkElementUtilsImpl.direct_host;
+    pub const direct_hostname = HyperlinkElementUtilsImpl.direct_hostname;
+    pub const direct_port = HyperlinkElementUtilsImpl.direct_port;
+    pub const direct_pathname = HyperlinkElementUtilsImpl.direct_pathname;
+    pub const direct_search = HyperlinkElementUtilsImpl.direct_search;
+    pub const direct_hash = HyperlinkElementUtilsImpl.direct_hash;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -300,24 +307,24 @@ pub const HyperlinkElementUtils = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_origin = @hasDecl(HyperlinkElementUtilsImpl, "get_origin"),
-        .get_protocol = @hasDecl(HyperlinkElementUtilsImpl, "get_protocol"),
+        .get_origin = true,
+        .get_protocol = true,
         .set_protocol = @hasDecl(HyperlinkElementUtilsImpl, "set_protocol"),
-        .get_username = @hasDecl(HyperlinkElementUtilsImpl, "get_username"),
+        .get_username = true,
         .set_username = @hasDecl(HyperlinkElementUtilsImpl, "set_username"),
-        .get_password = @hasDecl(HyperlinkElementUtilsImpl, "get_password"),
+        .get_password = true,
         .set_password = @hasDecl(HyperlinkElementUtilsImpl, "set_password"),
-        .get_host = @hasDecl(HyperlinkElementUtilsImpl, "get_host"),
+        .get_host = true,
         .set_host = @hasDecl(HyperlinkElementUtilsImpl, "set_host"),
-        .get_hostname = @hasDecl(HyperlinkElementUtilsImpl, "get_hostname"),
+        .get_hostname = true,
         .set_hostname = @hasDecl(HyperlinkElementUtilsImpl, "set_hostname"),
-        .get_port = @hasDecl(HyperlinkElementUtilsImpl, "get_port"),
+        .get_port = true,
         .set_port = @hasDecl(HyperlinkElementUtilsImpl, "set_port"),
-        .get_pathname = @hasDecl(HyperlinkElementUtilsImpl, "get_pathname"),
+        .get_pathname = true,
         .set_pathname = @hasDecl(HyperlinkElementUtilsImpl, "set_pathname"),
-        .get_search = @hasDecl(HyperlinkElementUtilsImpl, "get_search"),
+        .get_search = true,
         .set_search = @hasDecl(HyperlinkElementUtilsImpl, "set_search"),
-        .get_hash = @hasDecl(HyperlinkElementUtilsImpl, "get_hash"),
+        .get_hash = true,
         .set_hash = @hasDecl(HyperlinkElementUtilsImpl, "set_hash"),
         .get_hreflang = true,
         .set_hreflang = true,

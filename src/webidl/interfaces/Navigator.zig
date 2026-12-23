@@ -1032,8 +1032,7 @@ pub const Navigator = struct {
     }
 
     pub fn get_maxTouchPoints(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_maxTouchPoints) @compileError("NavigatorImpl declares no get_maxTouchPoints: Navigator.maxTouchPoints is not implemented");
-        return try NavigatorImpl.get_maxTouchPoints(instance);
+        return if (comptime @hasDecl(NavigatorImpl, "get_maxTouchPoints")) try NavigatorImpl.get_maxTouchPoints(instance) else try @import("dom").direct_getter.value(i32, instance, direct_maxTouchPoints);
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
@@ -1523,6 +1522,22 @@ pub const Navigator = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_maxTouchPoints = NavigatorImpl.direct_maxTouchPoints;
+    pub const direct_appCodeName = mixins.NavigatorID.direct_appCodeName;
+    pub const direct_appName = mixins.NavigatorID.direct_appName;
+    pub const direct_appVersion = mixins.NavigatorID.direct_appVersion;
+    pub const direct_platform = mixins.NavigatorID.direct_platform;
+    pub const direct_product = mixins.NavigatorID.direct_product;
+    pub const direct_productSub = mixins.NavigatorID.direct_productSub;
+    pub const direct_userAgent = mixins.NavigatorID.direct_userAgent;
+    pub const direct_vendor = mixins.NavigatorID.direct_vendor;
+    pub const direct_vendorSub = mixins.NavigatorID.direct_vendorSub;
+    pub const direct_oscpu = mixins.NavigatorID.direct_oscpu;
+    pub const direct_onLine = mixins.NavigatorOnLine.direct_onLine;
+    pub const direct_cookieEnabled = mixins.NavigatorCookies.direct_cookieEnabled;
+
     /// WebIDL sequence arguments: the slice parameters that are one sequence
     /// argument, converted in their place, never a variadic (bit i = argument i).
     pub const sequence_arguments = .{
@@ -1590,7 +1605,7 @@ pub const Navigator = struct {
         .get_preferences = false, // NavigatorImpl.get_preferences is a NotImplemented stub
         .get_mediaSession = false, // NavigatorImpl.get_mediaSession is a NotImplemented stub
         .get_permissions = @hasDecl(NavigatorImpl, "get_permissions"),
-        .get_maxTouchPoints = @hasDecl(NavigatorImpl, "get_maxTouchPoints"),
+        .get_maxTouchPoints = true,
         .get_presentation = false, // NavigatorImpl.get_presentation is a NotImplemented stub
         .get_wakeLock = false, // NavigatorImpl.get_wakeLock is a NotImplemented stub
         .get_serial = false, // NavigatorImpl.get_serial is a NotImplemented stub
