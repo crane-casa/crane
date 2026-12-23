@@ -41,7 +41,7 @@ fn run(comptime size: []const u8, comptime expected: Selected, comptime use_sour
         .last => "fx1OverflowLast",
     };
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("matches")) {
+    while (waiting.on(predicate)) {
         const current = try browser.evaluateScript(predicate);
         const matches = engine.toBoolean(browser.getRealm() orelse return error.NoRealm, current.borrow());
         current.release();

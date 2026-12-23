@@ -98,7 +98,7 @@ fn openPage(host: *BrowserHost) !void {
     try host.call(&job, Job.run);
     if (job.failure) |err| return err;
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("location.href === '")) {
+    while (waiting.on(page_url)) {
         if (try truthy(host, "location.href === '" ++ page_url ++ "'")) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }

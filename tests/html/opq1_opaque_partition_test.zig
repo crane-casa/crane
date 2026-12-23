@@ -89,7 +89,7 @@ const Harness = struct {
         const count_before = self.browser.traversableIds(&before);
         try self.run(try self.hostTab(), "window.open('/opaque.html" ++ query ++ "'); true");
         const waiting: give_up.Deadline = .default();
-        while (waiting.on("document.readyState === 'complete' && location.search === '")) {
+        while (waiting.on("the tab that shows the page")) {
             var now: [16]u64 = undefined;
             const count = self.browser.traversableIds(&now);
             for (now[0..@min(count, now.len)]) |id| {

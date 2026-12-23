@@ -98,7 +98,7 @@ fn round() !void {
     defer testing.allocator.free(script);
     try page.runScript(script);
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("state")) {
+    while (waiting.on("the page's state")) {
         _ = try browser.runEventLoopBlocking(10);
         const state = try page.evaluateScriptToString("state", testing.allocator);
         defer testing.allocator.free(state);

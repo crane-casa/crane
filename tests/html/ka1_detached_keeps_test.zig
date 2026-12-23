@@ -593,7 +593,7 @@ test "ka1 GUARD: AbortSignal.timeout() in a page the back/forward cache keeps st
     try fixture.goTo(bc, "history.back()", "/signal.html");
     try testing.expectEqual(realm, bfRealm(bc).?);
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("std.mem.eql(u8, fired, \"true\")")) {
+    while (waiting.on("the abort to fire")) {
         const fired = try bfEval(realm, "String(aborted > 0)");
         defer testing.allocator.free(fired);
         if (std.mem.eql(u8, fired, "true")) break;

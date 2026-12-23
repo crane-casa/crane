@@ -110,7 +110,7 @@ test "a form's named elements and past names are weak links: a garbage tree's el
 /// Turn the page's event loop until `done` (a script expression) is true.
 fn runUntil(page: h.Page, comptime done: []const u8) !void {
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("if (!(")) {
+    while (waiting.on(done)) {
         page.run("if (!(" ++ done ++ ")) throw new Error('not yet');") catch {
             _ = try page.browser.runEventLoopBlocking(10);
             continue;

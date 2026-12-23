@@ -80,7 +80,7 @@ fn round() !void {
     const realm = browser.getRealm() orelse return error.NoRealm;
     const registry = html.WorkerRegistry.existingOf(realm) orelse return error.NoWorkerRegistry;
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("churn(); true")) {
+    while (waiting.on("the workers to end")) {
         if (registry.count() == 0) break;
         const churned = try browser.evaluateScript("churn(); true");
         churned.release();
@@ -138,7 +138,7 @@ fn popupRound() !void {
     const realm = browser.getRealm() orelse return error.NoRealm;
     const registry = html.WorkerRegistry.existingOf(realm) orelse return error.NoWorkerRegistry;
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("churn(); true")) {
+    while (waiting.on("the workers to end")) {
         if (registry.count() == 0) break;
         const churned = try browser.evaluateScript("churn(); true");
         churned.release();
