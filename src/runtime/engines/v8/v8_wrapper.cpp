@@ -5565,6 +5565,12 @@ struct IsolateData {
     /// registry holds releases a collection recorded, or anchors a scavenge
     /// dropped wait for their free.
     bool node_wrappers_collected = false;
+#if CRANE_CHECK_HANDLE_FLAGS
+    /// Whether a full collection found a node's wrapper dead since an agent's
+    /// end last asked (checkNothingToFinalize): the flag above is every
+    /// collection's.
+    bool node_release_recorded = false;
+#endif
     /// THE AGENT'S FINALIZER QUEUE: the records of collected wrappers, queued
     /// by V8's first pass (`WeakCallbackWrapper`), oldest first, each
     /// waiting for the agent's safe point to run its Zig finalizer
@@ -7878,6 +7884,9 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     // The releases recorded above are owed to the agent's next safe point:
     // one flag and one byte, nothing of Zig's runs in the pause.
     if (released) noteNodeWrappersCollected(record);
+#if CRANE_CHECK_HANDLE_FLAGS
+    if (released) record->node_release_recorded = true;
+#endif
     // Marking is over: the walk's per-collection sets end.
     if (record->node_wrappers && record->node_wrappers_marked) record->node_wrappers_marked(record->node_wrappers);
     // The wrapper caches' weak processing (lane wrap1 b3): every live
@@ -20336,11 +20345,18 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
 /// here.
 static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
 #if CRANE_CHECK_HANDLE_FLAGS
+    const uint64_t dropped = record->node_wrappers_dropped;
+    record->node_release_recorded = false;
     {
         CollectingScope collecting(isolate);
         collectRequested(isolate);
     }
-    if (record->weak_records != 0 || finalizersWait(record)) {
+    // Every collection owes the node wrappers' drain from its beginning, whether
+    // it finds one dead or none (noteCollectionBegins): the wrappers it dropped
+    // say which - of a node a short collection counts, a full one records its
+    // release - and the finalizers it queued, with a weak record or without.
+    const bool queued = !record->queued_finalizers.empty() || !record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty();
+    if (record->weak_records != 0 || queued || record->node_release_recorded || record->node_wrappers_dropped != dropped) {
         fprintf(stderr, "v8_wrapper: isolate %p had no weak record, and its last collection found something to finalize (%zu record(s))\n",
                 static_cast<void*>(isolate), record->weak_records);
         abort();

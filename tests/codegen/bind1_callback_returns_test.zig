@@ -69,8 +69,8 @@ test "the list is exactly the generated callbacks whose return type is neither u
             return error.TestUnexpectedResult;
         };
         callbacks += 1;
-        // Every generated callback now emits a typed `pub fn invoke(`.
-        try testing.expect(std.mem.indexOf(u8, source, "pub fn invoke(") != null);
+        // Every generated callback now emits a typed `pub inline fn invoke(`.
+        try testing.expect(std.mem.indexOf(u8, source, "pub inline fn invoke(") != null);
         const converts = !std.mem.eql(u8, return_type, "undefined") and !std.mem.eql(u8, return_type, "any");
         if (listed(name)) |entry| {
             seen += 1;
@@ -136,8 +136,8 @@ test "the callback-interface list is exactly every callback interface operation 
             const brace = std.mem.indexOf(u8, ret_start, " {") orelse continue;
             const ret_type = ret_start[0..brace];
             const converts = !std.mem.eql(u8, ret_type, "void") and !std.mem.eql(u8, ret_type, "runtime.JSValue");
-            // Every callback interface operation now emits a typed `pub fn invoke_<op>(`.
-            const invoke_decl = try std.fmt.allocPrint(testing.allocator, "pub fn invoke_{s}(", .{op_name});
+            // Every callback interface operation now emits a typed `pub inline fn invoke_<op>(`.
+            const invoke_decl = try std.fmt.allocPrint(testing.allocator, "pub inline fn invoke_{s}(", .{op_name});
             defer testing.allocator.free(invoke_decl);
             try testing.expect(std.mem.indexOf(u8, source, invoke_decl) != null);
             if (listedIfaceOp(name, op_name)) |entry| {
