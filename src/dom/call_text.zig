@@ -208,6 +208,14 @@ pub const Omitted = enum { omitted };
 /// with them, and a text it answers with may stand in them.
 pub const CallBytes = struct { bytes: []const u8 };
 
+/// The one argument of a direct member that reads a String's characters and not its text: each is below U+0100 and one byte here; a
+/// String with another character is the generic callback's. BORROWED, as `CallBytes` is. Its result is of a type of its own, which writes
+/// itself where the binding has room for it:
+///
+///     pub fn most(self) usize                           no more characters than these
+///     pub fn write(self, room: []u8) ?[]const u8        the characters it wrote, or null for the generic callback's to answer
+pub const CallCharacters = struct { characters: []const u8 };
+
 /// The result of a direct member that answers with a new Uint8Array of a copy of these bytes.
 pub const NewBytes = struct { bytes: []const u8 };
 

@@ -175,12 +175,22 @@ pub fn call_atob(instance: *runtime.Instance, data: runtime.DOMString) anyerror!
     return html_core.base64_utility.atobBytes(instance.ctx.allocator, data.asSlice());
 }
 
+/// The binding's `atob()` of a String of characters below U+0100 (codegen direct_members.zig): another has one that base64 has not.
+pub fn direct_atob(_: *const runtime.Instance, data: dom.CallCharacters) error{AskGeneric}!html_core.base64_utility.Decoded {
+    return .{ .characters = data.characters };
+}
+
 /// Operation: btoa
 ///
 /// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#dom-btoa
 pub fn call_btoa(instance: *runtime.Instance, data: runtime.DOMString) anyerror!runtime.DOMString {
     // Freed by the binding.
     return runtime.DOMString.initOwned(try html_core.base64_utility.btoa(instance.ctx.allocator, data.asSlice()));
+}
+
+/// The binding's `btoa()` of a String of characters below U+0100: of another it throws.
+pub fn direct_btoa(_: *const runtime.Instance, data: dom.CallCharacters) error{AskGeneric}!html_core.base64_utility.Encoded {
+    return .{ .characters = data.characters };
 }
 
 /// Operation: createImageBitmap(image, options) - HTML 8.11.2.

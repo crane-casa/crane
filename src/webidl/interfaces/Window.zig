@@ -2774,6 +2774,8 @@ pub const Window = struct {
     pub const direct_event = WindowImpl.direct_event;
     pub const direct_matchMedia = WindowImpl.direct_matchMedia;
     pub const direct_getSelection = WindowImpl.direct_getSelection;
+    pub const direct_btoa = mixins.WindowOrWorkerGlobalScope.direct_btoa;
+    pub const direct_atob = mixins.WindowOrWorkerGlobalScope.direct_atob;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

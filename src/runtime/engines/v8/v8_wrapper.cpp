@@ -13449,6 +13449,19 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentBytes(const FunctionCallbackInfo<
     return bytes.size() == 0 ? room : bytes.data();
 }
 
+/// The characters of argument `index`, a String V8 has in one byte for each: where they are, until V8 allocates next. Null for any other
+/// value. (dom.CallCharacters.) A String of parts is one whole after this, as after any reading of it.
+const uint8_t* v8_FunctionCallbackInfo_ArgumentCharacters(const FunctionCallbackInfo<Value>* info, int index, size_t* length) {
+    if (index >= info->Length()) return nullptr;
+    HandleScope handle_scope(info->GetIsolate());
+    Local<Value> value = (*info)[index];
+    if (!value->IsString()) return nullptr;
+    String::ValueView view(info->GetIsolate(), value.As<String>());
+    if (!view.is_one_byte()) return nullptr;
+    *length = view.length();
+    return view.data8();
+}
+
 /// A new Uint8Array of a copy of `bytes` as the call's result, of the function's realm. False, and nothing set, without the memory for it.
 bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
     Isolate* isolate = info->GetIsolate();

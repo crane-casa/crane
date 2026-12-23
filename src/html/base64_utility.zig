@@ -55,3 +55,32 @@ pub fn btoa(allocator: std.mem.Allocator, data: []const u8) Error![]u8 {
     const encoded = try infra.base64.forgivingBase64Encode(allocator, bytes);
     return @constCast(encoded);
 }
+
+/// What btoa() answers for `characters`, each below U+0100 and one byte: written where the binding makes a String of it, the result of a
+/// direct member that reads characters (dom.CallCharacters).
+pub const Encoded = struct {
+    characters: []const u8,
+
+    pub fn most(self: Encoded) usize {
+        return infra.base64.encodedLength(self.characters.len);
+    }
+
+    pub fn write(self: Encoded, room: []u8) ?[]const u8 {
+        const encoded = room[0..self.most()];
+        infra.base64.encodeInto(encoded, self.characters);
+        return encoded;
+    }
+};
+
+/// The same of atob(): null for characters that are not base64, for which it throws.
+pub const Decoded = struct {
+    characters: []const u8,
+
+    pub fn most(self: Decoded) usize {
+        return infra.base64.mostDecoded(self.characters.len);
+    }
+
+    pub fn write(self: Decoded, room: []u8) ?[]const u8 {
+        return infra.base64.decodeInto(room, self.characters) catch null;
+    }
+};

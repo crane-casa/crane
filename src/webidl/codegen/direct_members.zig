@@ -15,6 +15,8 @@
 //!     fn (node: *const NodeBase, options: dom.Omitted) T           an operation with one optional argument, called without it
 //!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after a string
 //!     fn (state: *const State, input: dom.CallBytes, options: dom.Omitted) T   one whose first argument is a buffer or a view of one
+//!     fn (object: *const runtime.Instance, data: dom.CallCharacters) T         one that reads its `DOMString`'s characters, not its text:
+//!                                                                  T writes itself where the binding has room (dom.CallCharacters)
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
@@ -261,7 +263,7 @@ pub const entries = [_]Entry{
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
     of("History", &.{"length"}) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
-    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++
+    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++

@@ -211,8 +211,9 @@ fn Ascii(comptime read: anytype) type {
 
 /// `read`, the direct member of an attribute or an operation whose result is a ByteString if `bytes`: a String of its bytes (WebIDL 3.2.11),
 /// which a text is where they are ASCII.
-pub fn ofResult(comptime read: anytype, comptime bytes: bool) if (bytes) @TypeOf(Bytes(read).ask) else @TypeOf(read) {
-    return if (bytes) Bytes(read).ask else read;
+/// (A result that writes itself is written in characters, as a ByteString's are.)
+pub fn ofResult(comptime read: anytype, comptime bytes: bool) if (bytes and !takesCharacters(read)) @TypeOf(Bytes(read).ask) else @TypeOf(read) {
+    return if (bytes and !takesCharacters(read)) Bytes(read).ask else read;
 }
 
 fn Bytes(comptime read: anytype) type {
@@ -571,6 +572,11 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
         return .nothing;
     }
+    if (comptime takesCharacters(read)) {
+        try answerCharacters(read, receiver, isolate, info);
+        if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .nothing;
+    }
     const result: Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
         @call(page_call, read, .{ receiver, try nodeArgument(isolate, info, 0) })
     else
@@ -743,6 +749,37 @@ fn answerBytesIn(room: *[ffi.argument_bytes_room]u8, comptime read: anytype, rec
     if (length > 1 << 28) return error.AskGeneric;
     const text: []const u8 = try read(receiver, .{ .bytes = bytes[0..length] }, .omitted);
     binding_plumbing.returnText(isolate, info, text);
+}
+
+/// Whether `read` reads the characters of its argument (dom.CallCharacters).
+pub fn takesCharacters(comptime read: anytype) bool {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    return parameters.len == 2 and parameters[1].? == dom.CallCharacters;
+}
+
+/// What `read` makes of the characters of the call's argument, as its result: written in the call's frame or, where it is longer than
+/// that, in a block of `object`'s realm.
+pub noinline fn answerCharacters(comptime read: anytype, object: *const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
+    @setRuntimeSafety(false);
+    var room: [longest_joined]u8 = undefined;
+    return answerCharactersIn(&room, read, object, isolate, info);
+}
+
+fn answerCharactersIn(room: *[longest_joined]u8, comptime read: anytype, object: *const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const characters = layout.oneByteArgument(info, 0) orelse of_any: {
+        var length: usize = 0;
+        const start = ffi.v8_FunctionCallbackInfo_ArgumentCharacters(info, 0, &length) orelse return error.AskGeneric;
+        break :of_any start[0..length];
+    };
+    const result = try read(object, .{ .characters = characters });
+    const most = result.most();
+    // What V8 has no String for is the generic callback's to say.
+    if (most > 1 << 28) return error.AskGeneric;
+    const allocator = object.ctx.allocator;
+    const buffer: []u8 = if (most <= room.len) room else allocator.alloc(u8, most) catch return error.AskGeneric;
+    defer if (most > room.len) allocator.free(buffer);
+    binding_plumbing.returnCharacters(isolate, info, result.write(buffer) orelse return error.AskGeneric);
 }
 
 /// What `read` says of `receiver` with the call's arguments, for a member whose arguments, if it has any, are no objects: a

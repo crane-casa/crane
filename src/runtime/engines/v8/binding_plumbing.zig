@@ -1819,6 +1819,12 @@ pub inline fn returnText(isolate: *v8.Isolate, info: *const v8.FunctionCallbackI
     if (!string_caches.returnKept(isolate, info, bytes)) returnOtherText(info, bytes);
 }
 
+/// `characters`, one byte each, as the call's result: a text where they are ASCII.
+pub fn returnCharacters(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, characters: []const u8) void {
+    if (allAscii(characters)) return returnText(isolate, info, characters);
+    v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnString(info, characters.ptr, @intCast(characters.len), true);
+}
+
 /// The empty text, a longer one, or one the agent keeps no String of: a String is made, and kept for the next call that answers
 /// with the text (`string_caches.keepResult`).
 noinline fn returnOtherText(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {

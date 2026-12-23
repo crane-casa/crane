@@ -66,6 +66,10 @@ pub fn Member(comptime Interface: type, comptime checked: direct_members.Receive
                 try direct_members.answerBytes(read, receiver, isolate, info);
                 return protocol_agents.countReadPath(isolate, "direct_member_calls");
             }
+            if (comptime direct_members.takesCharacters(read)) {
+                try direct_members.answerCharacters(read, receiver, isolate, info);
+                return protocol_agents.countReadPath(isolate, "direct_member_calls");
+            }
             const result: direct_members.Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
                 read(receiver, try nodeArgument(isolate, info))
             else

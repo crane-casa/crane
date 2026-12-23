@@ -260,6 +260,7 @@ pub const call_lists = @import("call_lists.zig");
 pub const CallNodes = call_lists.CallNodes;
 pub const CallTexts = call_lists.CallTexts;
 pub const Omitted = @import("call_text.zig").Omitted;
+pub const CallCharacters = @import("call_text.zig").CallCharacters;
 pub const CallBytes = @import("call_text.zig").CallBytes;
 pub const NewBytes = @import("call_text.zig").NewBytes;
 pub const WithState = @import("call_text.zig").WithState;
