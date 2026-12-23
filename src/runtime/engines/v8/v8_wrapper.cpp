@@ -7607,6 +7607,13 @@ extern "C" void v8_Isolate_SetFinalizersOwed(Isolate* isolate, uint8_t* word, ui
     if (!record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty()) oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask);
 }
 
+/// Whether finalizers of `isolate`'s agent wait for a later slice of its safe
+/// point than the one under way.
+extern "C" bool v8_Isolate_FinalizersWait(Isolate* isolate) {
+    const IsolateData* record = isolateData(isolate);
+    return record && (!record->queued_finalizers.empty() || !record->unjudged_finalizers.empty());
+}
+
 /// Finalizers on `isolate`'s queue that their owners have not cancelled: a
 /// collection's first pass has run and the agent's safe point has not
 /// (tests). 0 for an isolate with no record.

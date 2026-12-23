@@ -424,7 +424,9 @@ pub const Registry = struct {
             .in_callback = at == .callback,
             .of = found,
             .goes_on = found <= self.left_by_step,
-            .leaves_some = from != 0,
+            // An event that was sent to a dead node is the last to have it, and ends after this where the slice of
+            // finalizers had no time for it (gc.DeferredTeardown.takeLastHold).
+            .leaves_some = from != 0 or (queue != null and ffi.v8_Isolate_FinalizersWait(self.isolate)),
         });
         self.released.shrinkRetainingCapacity(found - let_go);
         self.left_by_step = self.released.items.len;
