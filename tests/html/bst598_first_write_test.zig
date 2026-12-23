@@ -11,6 +11,7 @@ const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const engine = @import("engine");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
 const loop_settle = @import("loop_settle.zig");
 
@@ -46,6 +47,16 @@ const Page = struct {
         defer testing.allocator.free(text);
         errdefer std.debug.print("{s}\n", .{source});
         try testing.expectEqualStrings(expected, text);
+    }
+
+    /// Whether nobody has read the style attribute of the element `source` evaluates to since CSSOM changed it: its
+    /// text is not made.
+    fn waits(self: Page, source: []const u8) !bool {
+        const held = try self.browser.evaluateScript(source);
+        defer held.release();
+        const element = engine.convertToPlatformObject(self.browser.getRealm() orelse return error.NoRealm, held.borrow()) orelse return error.NoElement;
+        const view = dom.element_data.of(element) orelse return error.NoElement;
+        return view.data.storedAt(view.indexOfLocal("style") orelse return error.NoStyleAttribute).?.value == .unwritten;
     }
 
     /// The engine's counter `name` (engine.diagnosticCounters).
@@ -258,6 +269,43 @@ test "bst598 first write: a style sheet that names the attribute sees each write
         // One written before it is in the document.
         .{ "const n = document.createElement('p'); n.style.color = 'blue'; main.append(n); weight(n)", "rgb(0, 0, 255) 700 italic" },
     }) |row| try page.expectText(row[0], row[1]);
+}
+
+test "bst598 first write: a style that is resolved, a layout, and every read that asks for names alone leave the text to its first reader" {
+    const page = try Page.open(testing.allocator, markup);
+    defer page.close();
+    try page.run(
+        \\document.head.appendChild(document.createElement('style')).textContent = '.on { margin: 1px } #x { padding: 1px } p[title] { text-indent: 1px } .on::before { content: attr(data-a) }';
+        \\// Elements whose other attributes give declarations too, or are read by a rule.
+        \\globalThis.kinds = [['p'], ['td', 'width', '5'], ['body', 'text', 'red'], ['font', 'size', '5'], ['img', 'width', '5'], ['hr', 'size', '5'], ['input', 'value', 'v'], ['a', 'href', '#'], ['rect', 'fill', 'red']].map(([name, attribute, value]) => {
+        \\  const e = name === 'rect' ? document.createElementNS('http://www.w3.org/2000/svg', name) : document.createElement(name);
+        \\  (name === 'rect' ? drawing : main).append(e);
+        \\  if (attribute) e.setAttribute(attribute, value);
+        \\  e.setAttribute('class', 'on'); e.setAttribute('title', 't'); e.dataset.a = '1';
+        \\  return e;
+        \\});
+    );
+    // Resolved once with no style attribute, so that each read below resolves again for the write before it.
+    try page.run("for (const e of kinds) getComputedStyle(e).color;");
+    for ([_][]const u8{
+        "e.style.color = 'blue'; getComputedStyle(e).color;",
+        "e.style.left = '1px'; void e.getBoundingClientRect().left; void main.innerText;",
+        "e.style.left = '2px'; e.id = 'x'; e.className = 'on more'; getComputedStyle(e).paddingLeft; getComputedStyle(e, '::before').content; e.removeAttribute('id');",
+        "e.style.top = '2px'; e.matches('.on[title]'); document.querySelectorAll('.on, [title=t], [*|title]').length;",
+        "e.style.top = '3px'; e.getAttributeNames(); Object.keys(e.dataset); e.hasAttribute('style'); e.hasAttributes(); e.getAttribute('class');",
+    }) |steps| for (0..9) |kind| {
+        errdefer std.debug.print("{s}\nof kinds[{d}]\n", .{ steps, kind });
+        const source = try std.fmt.allocPrint(testing.allocator, "{{ const e = kinds[{d}]; {s} }}", .{ kind, steps });
+        defer testing.allocator.free(source);
+        try page.run(source);
+        var name: [16]u8 = undefined;
+        try testing.expect(try page.waits(try std.fmt.bufPrint(&name, "kinds[{d}]", .{kind})));
+    };
+    for (0..9) |kind| {
+        var name: [64]u8 = undefined;
+        try page.expectText(try std.fmt.bufPrint(&name, "kinds[{d}].getAttribute('style')", .{kind}), "color: blue; left: 2px; top: 3px;");
+        try testing.expect(!try page.waits(try std.fmt.bufPrint(&name, "kinds[{d}]", .{kind})));
+    }
 }
 
 fn aWriteNobodyReadsAllocatesNothing() !void {
