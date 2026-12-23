@@ -36,6 +36,10 @@ pub const InternalState = struct {
         .removing = &dom.smil.document_animations.removingSteps,
     };
 
+    /// A block of its own, made the first time it is needed; nothing to end
+    /// until then (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+
     timeline: ?smil.Timeline = null,
     current_scale: f32 = 1,
 

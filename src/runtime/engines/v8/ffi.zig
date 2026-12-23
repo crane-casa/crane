@@ -195,7 +195,8 @@ pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8
 /// that realm's own global (currentGlobal) - apart, as a Window member's context is its realm's own and another call's is
 /// often a function's; and one member's that made an element of a tag's name, all its frame says: its receiver, its context
 /// and the name, with the node the receiver is the wrapper of, that node's realm's open table and the tag
-/// (direct_members.Made). Objects by their compressed addresses, 0 for none. The isolate's; emptied as each collection begins,
+/// (direct_members.Made); and beside those what the last namespace and name came to (`Named`). Objects by their compressed addresses, 0
+/// for none; an argument, which may be a small integer, `no_object` for none. The isolate's; emptied as each collection begins,
 /// a young one too, and when a context of the isolate is given its realm, is detached from its global or takes over
 /// another's. Null for an isolate createAgent did not make.
 pub const LastCall = extern struct {
@@ -205,11 +206,24 @@ pub const LastCall = extern struct {
     global_entry: ?*anyopaque = null,
     global_context: u32 = 0,
     made: Made = .{},
+    named: Named = .{},
+
+    /// What no argument's word is: a heap object's address has more bits than this one, and a small integer's word has not this one.
+    pub const no_object: u32 = 1;
+
+    /// The two Strings a member that makes an element of a namespace and a name was given last, and the place of that name
+    /// (dom.CallText.ElementPlace).
+    pub const Named = extern struct {
+        space: u32 = no_object,
+        name: u32 = no_object,
+        place: u32 = 0,
+        unused: u32 = 0,
+    };
 
     pub const Made = extern struct {
         receiver: u32 = 0,
         context: u32 = 0,
-        name: u32 = 0,
+        name: u32 = no_object,
         tag: u32 = 0,
         /// BORROWED, both: `receiver` is 0 from before either goes (node_wrappers.nodeDestroyed, plain_node_wrap.Table.leave).
         node: ?*const anyopaque = null,
@@ -218,7 +232,7 @@ pub const LastCall = extern struct {
 
     comptime {
         // v8_wrapper.cpp says the same of its side.
-        if (@sizeOf(LastCall) != 64 or @offsetOf(LastCall, "made") != 32) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
+        if (@sizeOf(LastCall) != 80 or @offsetOf(LastCall, "made") != 32 or @offsetOf(LastCall, "named") != 64) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
     }
 };
 pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;

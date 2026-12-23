@@ -25,7 +25,10 @@ pub const ImplError = error{
 };
 
 /// Internal state for implementation-specific data. None.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// SVG 2 4.4.1: className reflects class through a [SameObject] animated string.
 pub fn get_className(instance: *runtime.Instance) anyerror!*runtime.Instance {

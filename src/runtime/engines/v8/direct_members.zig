@@ -57,6 +57,7 @@
 //! true)`; lane ins653, GitHub #758) is direct too, by its type:
 //!
 //!     fn (node: *const NodeBase, tag: dom.CallText.HtmlTag) AskGeneric!*NodeBase
+//!     fn (node: *const NodeBase, name: dom.CallText.ElementPlace) AskGeneric!*NodeBase   of a namespace and a name
 //!     fn (node: *const NodeBase, subtree: bool) AskGeneric!*NodeBase                             with an optional `boolean`
 //!     fn (document: *const NodeBase, node: *const NodeBase, subtree: bool) AskGeneric!*NodeBase  ... after a required `Node`
 //!
@@ -377,10 +378,10 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     teardown.returnToScript();
 }
 
-/// Whether a direct member makes the node it answers: it is given a tag.
+/// Whether a direct member makes the node it answers: it is given a tag, or the place of a name in its namespace.
 pub fn makesElement(comptime Read: type) bool {
     const function = @typeInfo(Read).@"fn";
-    return function.param_types.len == 2 and function.param_types[1].? == dom.CallText.HtmlTag;
+    return function.param_types.len == 2 and (function.param_types[1].? == dom.CallText.HtmlTag or function.param_types[1].? == dom.CallText.ElementPlace);
 }
 
 /// Whether a direct member makes the node it answers after another: one that `makes`, given a boolean last, whether what is
@@ -437,8 +438,13 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
 /// instructions.
 inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     comptime std.debug.assert(std.mem.eql(u8, Interface.Meta.name, "Document"));
+    const Name = @typeInfo(@TypeOf(make)).@"fn".param_types[1].?;
     const isolate = layout.isolateOf(info);
-    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const given = layout.argumentCount(info);
+    if (comptime Name == dom.CallText.HtmlTag) {
+        if (given != 1) return error.AskGeneric;
+        // The options that are not there are often passed: `createElementNS(space, name, is ? { is } : undefined)`.
+    } else if (given != 2 and (given != 3 or layout.nullishArgument(isolate, info, 2) != .undefined)) return error.AskGeneric;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
     const teardown = storage.deferred_teardown orelse return error.AskGeneric;
     const last = storage.last_call orelse firstCall(isolate, storage) orelse return error.AskGeneric;
@@ -446,13 +452,17 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
     if (made.receiver != layout.receiverAddress(info) or made.context != layout.contextAddress(info)) {
         if (!learnMaker(Interface, checked, isolate, info, made)) return error.AskGeneric;
     } else if (comptime checks) auditMaker(Interface, checked, isolate, info, made);
-    if (made.name != layout.argumentAddress(info, 0)) {
-        if (!learnTag(isolate, info, made)) return error.AskGeneric;
-    } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
+    if (comptime Name == dom.CallText.HtmlTag) {
+        if (made.name != layout.argumentAddress(info, 0)) {
+            if (!learnTag(isolate, info, made)) return error.AskGeneric;
+        } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
+    } else if (last.named.name != layout.argumentAddress(info, 1) or last.named.space != layout.argumentAddress(info, 0)) {
+        if (!learnPlace(isolate, info, last)) return error.AskGeneric;
+    } else if (comptime checks) invariant.assert(last.named.place == @backingInt(placeOfArguments(isolate, info).?), @src());
     const receiver = makerOf(made);
     // [ruling lean1-5], as `nodeOfSlot` asks it.
     if (!receiver.ownerIsAddress()) return error.AskGeneric;
-    const node = try make(receiver, @fromBackingInt(@as(u8, @truncate(made.tag))));
+    const node = try if (comptime Name == dom.CallText.HtmlTag) make(receiver, @fromBackingInt(@as(u8, @truncate(made.tag)))) else make(receiver, @fromBackingInt(@as(u16, @truncate(last.named.place))));
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(tableOf(made), isolate, node, node.instanceOfNew(), .in_a_callback) != null) {
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
@@ -502,18 +512,40 @@ noinline fn learnMaker(comptime Interface: type, comptime checked: Receiver, iso
 noinline fn learnTag(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *Made) bool {
     protocol_agents.countReadPath(isolate, "maker_lookups");
     const receiver = made.*;
-    made.name = 0;
+    made.name = ffi.LastCall.no_object;
     const text = string_caches.textArgument(isolate, info, 0) orelse return false;
     const tag = dom.prepared_elements.tagOf(text) orelse return false;
-    if (made.receiver == 0) {
-        made.node = receiver.node;
-        made.table = receiver.table;
-        made.context = layout.contextAddress(info);
-        made.receiver = layout.receiverAddress(info);
-    }
+    sayAgain(info, made, receiver);
     made.tag = @backingInt(tag);
     made.name = layout.argumentAddress(info, 0);
     return true;
+}
+
+/// What `made` said of the call's receiver and context before a String of it was read, `before`, if that made it forget.
+inline fn sayAgain(info: *const ffi.FunctionCallbackInfo, made: *Made, before: Made) void {
+    if (made.receiver != 0) return;
+    made.node = before.node;
+    made.table = before.table;
+    made.context = layout.contextAddress(info);
+    made.receiver = layout.receiverAddress(info);
+}
+
+/// `last` says from here which name the namespace and the name the call `info` passes are, as `learnTag`; false for one that is none.
+noinline fn learnPlace(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, last: *ffi.LastCall) bool {
+    protocol_agents.countReadPath(isolate, "maker_lookups");
+    const before = last.made;
+    last.named = .{};
+    const place = placeOfArguments(isolate, info) orelse return false;
+    sayAgain(info, &last.made, before);
+    last.named = .{ .space = layout.argumentAddress(info, 0), .name = layout.argumentAddress(info, 1), .place = @backingInt(place) };
+    return true;
+}
+
+fn placeOfArguments(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) ?dom.prepared_elements.Place {
+    const space = string_caches.textArgument(isolate, info, 0) orelse return null;
+    // Two texts that are read, and not found, would stand in one place: the namespace's is copied by what it is.
+    const namespace = dom.prepared_elements.namespaceOf(space) orelse return null;
+    return dom.prepared_elements.placeOf(namespace, string_caches.textArgument(isolate, info, 1) orelse return null);
 }
 
 /// Debug builds: what `made` says of the call `info` is what asking says.

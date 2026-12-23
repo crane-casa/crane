@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Animation frames: work moved to the next one</title>
+<!-- What a page writes to do its work once in the next frame however often something changes before it: the request made before is cancelled
+     and made again (lane bind621, GitHub #925). No frame comes within a sample. -->
+<script src="../harness.js"></script>
+<script>
+perf.add('timers.animation-frame-moved', {
+  ops: 20000,
+  run(n) {
+    const later = () => {};
+    let id = 0;
+    for (let i = 0; i < n; i++) { cancelAnimationFrame(id); id = requestAnimationFrame(later); }
+    cancelAnimationFrame(id);
+    this.sink = id;
+  },
+});
+</script>

@@ -5652,6 +5652,8 @@ struct IsolateData {
     /// context_manager's last answers of a call's realm and of its receiver's, and direct_members' of a call that made an
     /// element (ffi.LastCall): emptied (`forgetLastCall`) as each collection begins and when a context gets or loses a global.
     struct LastCall {
+        /// No object's compressed address, whose lowest bit alone is set for none, and no small integer's word, whose is not: 0 is one's.
+        static constexpr uint32_t no_object = 1;
         uint32_t context = 0;
         uint32_t global = 0;
         void* entry = nullptr;
@@ -5660,11 +5662,17 @@ struct IsolateData {
         struct Made {
             uint32_t receiver = 0;
             uint32_t context = 0;
-            uint32_t name = 0;
+            uint32_t name = no_object;
             uint32_t tag = 0;
             const void* node = nullptr;
             void* table = nullptr;
         } made;
+        struct Named {
+            uint32_t space = no_object;
+            uint32_t name = no_object;
+            uint32_t place = 0;
+            uint32_t unused = 0;
+        } named;
     } last_call;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
@@ -5673,7 +5681,7 @@ struct IsolateData {
     /// whose Dispose comes before this record's end. A deque: an element stays
     /// where it was made. Two words for each of some twenty-five members.
     std::deque<CFunction> fast_calls;
-    static_assert(sizeof(LastCall) == 64 && offsetof(LastCall, made) == 32, "ffi.zig LastCall says the same");
+    static_assert(sizeof(LastCall) == 80 && offsetof(LastCall, made) == 32 && offsetof(LastCall, named) == 64, "ffi.zig LastCall says the same");
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the

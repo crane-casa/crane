@@ -11,7 +11,12 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const runtime = @import("runtime");
+const interfaces = @import("interfaces");
 const core = @import("html_core");
+const dom = @import("dom");
+const html = @import("html");
+const h = @import("refcount_holders_helpers.zig");
 const bind621_page = @import("bind621_page.zig");
 const Fixture = bind621_page.Fixture;
 const counts = bind621_page.counts;
@@ -164,4 +169,96 @@ test "an element that is dropped goes with all it had, and the next one is new" 
         // What was theirs is nobody's: each made now, some of them where one of those was, has nothing.
         try fixture.expectOk("const e = Array.from({ length: 300 }, () => doc.createElementNS(SVG, 'path')), first = facts(e[0]); e.every((one) => facts(one) === first && one.onclick === null && one.style.length === 0 && one.className.baseVal === '' && one.transform.baseVal.length === 0) && e[0].attributes.length === 0 ? 'ok' : 'one had something'");
     }
+}
+
+/// The interface of the elements of `name`, in SVG or in MathML.
+fn InterfaceOf(comptime namespace: dom.CallText.Tabled, comptime name: []const u8) type {
+    return switch (namespace) {
+        .html => @compileError("tests/html/node650_prepared_elements_test.zig's"),
+        .svg => @field(interfaces, @tagName(html.svg_element_interface.forLocalName(name))),
+        .mathml => if (std.mem.eql(u8, name, "a")) interfaces.MathMLAnchorElement else interfaces.MathMLElement,
+    };
+}
+
+test "the names of SVG's and MathML's that a document prepares elements of are those whose elements keep nothing of their own" {
+    @setEvalBranchQuota(1_000_000);
+    var steps: usize = 0;
+    inline for (.{ .{ dom.CallText.Tabled.svg, &tables.svg_tag_names }, .{ dom.CallText.Tabled.mathml, &tables.mathml_tag_names } }) |table| {
+        inline for (table[1]) |name| {
+            const prepared = comptime dom.prepared_elements.prepares(InterfaceOf(table[0], name));
+            // An image, a script, a style and a use have a load or a sheet; an animation has its place in a timeline.
+            const own = for ([_][]const u8{ "image", "script", "style", "use", "feImage", "animate", "animateMotion", "animateTransform", "set" }) |one| {
+                if (table[0] == .svg and std.mem.eql(u8, name, one)) break true;
+            } else false;
+            errdefer std.debug.print("{s}\n", .{name});
+            try testing.expectEqual(!own, prepared);
+            steps += @intFromBool(own);
+        }
+    }
+    try testing.expectEqual(9, steps);
+}
+
+/// What an element counts in.
+const Figures = struct {
+    nodes: usize,
+    bytes: usize,
+    referencing: u32,
+    holds: u32,
+    roots: u32,
+
+    fn of(document: *runtime.Instance) Figures {
+        const scope = runtime.BrowserScope.ofInstance(document);
+        const document_counts = dom.refcount.documentCounts(document).?;
+        return .{
+            .nodes = dom.instance_bridge.entryCount(scope),
+            .bytes = scope.dom_memory.held(),
+            .referencing = document_counts.referencing_nodes,
+            .holds = document_counts.foreign_holds,
+            .roots = document_counts.foreign_roots,
+        };
+    }
+};
+
+/// Each of the names' elements twice: the second is, byte for byte but for the word that names its Instance, and in every figure, the first,
+/// which "create an element" made.
+fn copiesAreTheSteps(document: *runtime.Instance) !void {
+    const node = dom.instance_bridge.getNodeBase(document).?;
+    const owner = dom.node_base.offset_in_state + @offsetOf(dom.NodeBase, "owner");
+    @setEvalBranchQuota(1_000_000);
+    inline for (.{ .{ dom.CallText.Tabled.svg, &tables.svg_tag_names }, .{ dom.CallText.Tabled.mathml, &tables.mathml_tag_names } }) |table| {
+        inline for (table[1]) |name| {
+            errdefer std.debug.print("{s}\n", .{name});
+            const place = dom.prepared_elements.placeIn(table[0], name).?;
+            const start = Figures.of(document);
+            const by_steps = try html.custom_element_creation.createKnownForeign(document, table[0], name, place);
+            defer dom.node_creation.destroyUninserted(by_steps);
+            const before = Figures.of(document);
+            const made = dom.prepared_elements.make(node, @backingInt(place));
+            try testing.expectEqual(comptime dom.prepared_elements.prepares(InterfaceOf(table[0], name)), made != null);
+            const copy = (made orelse continue).instance();
+            const after = Figures.of(document);
+            inline for (@typeInfo(Figures).@"struct".field_names) |figure| try testing.expectEqual(@field(before, figure) - @field(start, figure), @field(after, figure) - @field(before, figure));
+            try testing.expect(copy != by_steps and copy.vtable == by_steps.vtable and copy.ctx == by_steps.ctx);
+            const a = @as([*]const u8, @ptrCast(copy.state))[0..copy.vtable.state_size];
+            const b = @as([*]const u8, @ptrCast(by_steps.state))[0..by_steps.vtable.state_size];
+            for (a, b, 0..) |x, y, at| if (x != y and (at < owner or at >= owner + @sizeOf(usize))) {
+                std.debug.print("byte {d} of {d} is {x} and not {x}\n", .{ at, a.len, x, y });
+                return error.StatesDiffer;
+            };
+            dom.node_creation.destroyUninserted(copy);
+            try testing.expectEqual(before, Figures.of(document));
+        }
+    }
+}
+
+fn copiesInEveryKindOfDocument() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    for ([_][]const u8{ "document", "globalThis.inert = document.implementation.createHTMLDocument('')", "globalThis.xml = new DOMParser().parseFromString('<r/>', 'application/xml')" }) |which| {
+        try copiesAreTheSteps((try page.node(which)).instance());
+    }
+}
+
+test "an element made of the document's last one is, byte for byte, the one that the steps make, and counts the same" {
+    try h.onFreshThread(copiesInEveryKindOfDocument);
 }

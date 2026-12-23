@@ -6499,6 +6499,36 @@ pub fn call_requestStorageAccess(instance: *runtime.Instance) anyerror!runtime.J
     return error.NotImplemented;
 }
 
+/// `document.createElementNS(namespace, name)`, answered from the call's own words (engines/v8 direct_members.zig), as
+/// `direct_createElement`: another element of a name of HTML's, SVG's or MathML's that this document prepared one of. A name of HTML's is
+/// prepared in an HTML document alone, where `createElement` makes the same element of it.
+pub inline fn direct_createElementNS(document: *const NodeBase, place: @import("dom").CallText.ElementPlace) error{AskGeneric}!*NodeBase {
+    return @import("dom").prepared_elements.make(document, @backingInt(place)) orelse error.AskGeneric;
+}
+
+/// `createElementNS` of a name that is HTML's, SVG's or MathML's exactly as written, with no options; null for any other, whose steps have more
+/// to ask, and for one of HTML's in a document that is not HTML.
+fn createKnownElementNS(instance: *runtime.Instance, namespace: []const u8, local_name: []const u8) !?*runtime.Instance {
+    const prepared_elements = @import("dom").prepared_elements;
+    const creation = @import("html").custom_element_creation;
+    switch (@import("dom").element_name.namespaceOf(namespace)) {
+        .html => {
+            const internal = getInternal(instance) orelse return null;
+            if (internal.doc_type != .html) return null;
+            const place = prepared_elements.placeIn(.html, local_name) orelse return null;
+            if (nodeOf(instance)) |document| if (prepared_elements.make(document, @backingInt(place))) |element| return element.instance();
+            return try creation.createKnownHtml(instance, creation.knownHtmlTag(local_name) orelse return null, local_name);
+        },
+        inline .svg, .mathml => |which| {
+            const tabled = @field(@import("dom").CallText.Tabled, @tagName(which));
+            const place = prepared_elements.placeIn(tabled, local_name) orelse return null;
+            if (nodeOf(instance)) |document| if (prepared_elements.make(document, @backingInt(place))) |element| return element.instance();
+            return try creation.createKnownForeign(instance, tabled, local_name, place);
+        },
+        else => return null,
+    }
+}
+
 /// Operation: createElementNS
 /// DOM §4.6 - Creates an element in the given namespace
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createelementns
@@ -6514,6 +6544,10 @@ pub fn call_createElementNS(instance: *runtime.Instance, namespace: ?runtime.DOM
     if (instance.ctx.engineGone()) return error.InvalidStateError;
     const realm = instance.ctx;
     const allocator = realm.allocator;
+
+    // The names the three namespaces define, as they are: made as the document's last one of the name was, or by the steps those names leave
+    // (createElement does the same).
+    if (!options.was_passed) if (namespace) |given| if (try createKnownElementNS(instance, given.asSlice(), qualifiedName.asSlice())) |element| return element;
 
     // DOM 4.5 "internal createElementNS steps" step 1: "Let (namespace,
     // prefix, localName) be the result of validating and extracting namespace
