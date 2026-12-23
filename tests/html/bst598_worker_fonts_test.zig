@@ -63,7 +63,7 @@ const page =
     \\const dedicated = new Worker('fonts.js'); dedicated.onmessage = (e) => said.dedicated = e.data; dedicated.onerror = (e) => said.dedicated = 'error ' + e.message;
     \\const shared = new SharedWorker('fonts.js'); shared.port.onmessage = (e) => said.shared = e.data; shared.onerror = (e) => said.shared = 'error ' + e.message;
     \\navigator.serviceWorker.onmessage = (e) => said.service = e.data;
-    \\navigator.serviceWorker.register('fonts.js').then((r) => (r.installing || r.waiting || r.active).postMessage('run'), (e) => said.service = 'no ' + e);
+    \\navigator.serviceWorker.register('/dir/fonts.js').then((r) => (r.installing || r.waiting || r.active).postMessage('run'), (e) => said.service = 'no ' + e);
     \\</script>
 ;
 
