@@ -1727,6 +1727,19 @@ pub fn cachedLiveCollections(document: *runtime.Instance) usize {
     return caches.lists.count();
 }
 
+/// The places of the table of `document`'s getElementsBy* lists (tests).
+pub fn listPlaces(document: *runtime.Instance) tombstones.SlotCounts {
+    const maps = documentMaps(document) orelse return .{};
+    const caches = maps.query_caches orelse return .{};
+    return tombstones.slotCounts(&caches.lists);
+}
+
+/// The places of the table of `document`'s named collections (tests).
+pub fn collectionPlaces(document: *runtime.Instance) tombstones.SlotCounts {
+    const maps = documentMaps(document) orelse return .{};
+    return tombstones.slotCounts(&maps.collections);
+}
+
 /// `document`'s parsed-selector cache, made on first use; null when it has
 /// none to give (the caller parses for the one call).
 pub fn selectorCache(document: *runtime.Instance) ?*SelectorQueryCache {
