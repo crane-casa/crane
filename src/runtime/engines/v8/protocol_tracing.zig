@@ -46,6 +46,7 @@ const protocol_realms = @import("protocol_realms.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
+const template_registry = @import("template_registry.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 
 const Instance = engine.Instance;
@@ -110,17 +111,45 @@ fn drawInField(owner: *Instance, field: u8, child: *Instance) engine.Error!bool 
     const owner_cache = soleCacheOf(isolate, owner) orelse return false;
     const child_cache = soleCacheOf(isolate, child) orelse return false;
     const wrapper = owner_cache.get(owner) orelse return false;
-    if (child_cache.get(child)) |made| return ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made));
-    // Making the child's wrapper may collect the owner's: held meanwhile.
-    const held = ffi.v8_Global_Clone(@ptrCast(wrapper)) orelse return false;
-    defer ffi.v8_Global_Dispose(held);
-    const made = support.relevantWrapper(isolate, child) catch |err| {
-        try onlyMemory(err);
-        return false;
+    const made = child_cache.get(child) orelse try makeWrapper(isolate, child, wrapper) orelse return false;
+    return ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made));
+}
+
+/// `instance`'s wrapper, for a link the caller draws at once: BORROWED from its
+/// realm's cache as `makeWrapper`'s, or a handle of the caller's own (`owned`)
+/// where only the way that asks more finds it.
+pub const LinkedWrapper = struct {
+    wrapper: *ffi.Value,
+    owned: bool,
+
+    pub fn deinit(self: LinkedWrapper) void {
+        if (self.owned) ffi.v8_Global_Dispose(self.wrapper);
+    }
+};
+
+pub fn wrapperForLink(isolate: *ffi.Isolate, instance: *Instance) engine.Error!LinkedWrapper {
+    if (soleCacheOf(isolate, instance)) |cache| {
+        if (cache.get(instance) orelse try makeWrapper(isolate, instance, null)) |wrapper| return .{ .wrapper = @ptrCast(wrapper), .owned = false };
+    }
+    const wrapper: LinkedWrapper = .{ .wrapper = try support.relevantWrapper(isolate, instance), .owned = true };
+    if (ffi.v8_Value_IsObject(wrapper.wrapper)) return wrapper;
+    wrapper.deinit();
+    return error.OperationFailed;
+}
+
+/// `instance`'s wrapper, in its own realm, for one that has none there
+/// (`soleCacheOf`): BORROWED from the realm's cache, which holds it weakly, so
+/// good until the engine next allocates. Making it may collect `other`, a
+/// wrapper its caller has the same way: kept meanwhile. Null when there is
+/// nothing to make it from - an interface with no template.
+fn makeWrapper(isolate: *ffi.Isolate, instance: *Instance, other: ?*ffi.Object) engine.Error!?*ffi.Object {
+    var keep: ffi.WrapperKeep = .{};
+    if (other) |wrapper| keep.enter(isolate, wrapper);
+    defer if (other != null) keep.leave();
+    const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx.?));
+    return template_registry.wrapInstanceAsV8Object(instance, template_registry.getInstanceInterfaceName(instance), isolate, context) catch |err| {
+        return if (err == error.OutOfMemory) error.OutOfMemory else null;
     };
-    defer ffi.v8_Global_Dispose(made);
-    if (!ffi.v8_Value_IsObject(made)) return false;
-    return ffi.v8_Object_SetTracedField(isolate, @ptrCast(held), field, made);
 }
 
 /// engine.traceEachOther: both edges in one call into V8 when each object has
@@ -139,22 +168,10 @@ fn drawInFields(a: *Instance, a_field: u8, b: *Instance, b_field: u8) engine.Err
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
     const a_cache = soleCacheOf(isolate, a) orelse return false;
     const b_cache = soleCacheOf(isolate, b) orelse return false;
-    if (a_cache.get(a)) |a_wrapper| if (b_cache.get(b)) |b_wrapper| {
-        return ffi.v8_Object_TraceEachOther(isolate, a_wrapper, a_field, b_wrapper, b_field);
-    };
-    // Making one's wrapper may collect the other's: each is held meanwhile.
-    const a_held = support.relevantWrapper(isolate, a) catch |err| {
-        try onlyMemory(err);
-        return false;
-    };
-    defer ffi.v8_Global_Dispose(a_held);
-    const b_held = support.relevantWrapper(isolate, b) catch |err| {
-        try onlyMemory(err);
-        return false;
-    };
-    defer ffi.v8_Global_Dispose(b_held);
-    if (!ffi.v8_Value_IsObject(a_held) or !ffi.v8_Value_IsObject(b_held)) return false;
-    return ffi.v8_Object_TraceEachOther(isolate, @ptrCast(a_held), a_field, @ptrCast(b_held), b_field);
+    const b_found = b_cache.get(b);
+    const a_wrapper = a_cache.get(a) orelse try makeWrapper(isolate, a, b_found) orelse return false;
+    const b_wrapper = b_found orelse try makeWrapper(isolate, b, a_wrapper) orelse return false;
+    return ffi.v8_Object_TraceEachOther(isolate, a_wrapper, a_field, b_wrapper, b_field);
 }
 
 /// What an owner's edges hang from.

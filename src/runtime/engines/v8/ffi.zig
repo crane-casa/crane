@@ -1193,6 +1193,9 @@ pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one the adapter did not make.
 pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+/// The global handles V8 counts for `isolate` in a place of its own (GitHub
+/// #802): v8_wrapper.cpp countHandlesApart. For tests.
+pub extern fn v8_Debug_GlobalHandleCounter(isolate: *Isolate) c_int;
 /// B1b's engaged counts (lane str652): the reaction functions `isolate` made,
 /// the reactions that re-armed a pooled one, the pooled holders let go.
 pub extern fn v8_Debug_ReactionFunctionsMade(isolate: ?*Isolate) u64;
@@ -1225,12 +1228,24 @@ pub const DictionaryName = extern struct {
 /// index-like name) or the isolate keeps templates for 64 lists already -
 /// the caller's generic path then makes it.
 pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
-/// `resolver`'s promise resolved with a new dictionary object of `context`,
-/// its realm: `v8_Object_NewDictionary` and `v8_PromiseResolver_Resolve` with
-/// no handle between them. `.not_taken`, with nothing done, where the first
-/// would answer null.
-pub extern fn v8_PromiseResolver_ResolveWithDictionary(resolver: *PromiseResolver, context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ResolvedWithDictionary;
-pub const ResolvedWithDictionary = enum(u8) { resolved = 0, failed = 1, not_taken = 2 };
+/// A dictionary's names, made once from the binding's constant for them
+/// (engine.DictionaryShape; v8_wrapper.cpp CraneDictionaryShape).
+pub const DictionaryShape = @import("engine").DictionaryShape;
+/// A new promise of `context` in a cell of `isolate`'s hold slab
+/// (engine.HeldPromise), which is returned, and in `promise`, a Global the
+/// caller owns. Null when V8 could not make it (it is terminating).
+pub extern fn v8_HeldPromise_New(isolate: *Isolate, context: *Context, promise: *?*Value) ?*anyopaque;
+/// The promise in `hold` resolved with a new object of `context`, its realm:
+/// `shape`'s members with `values`. The hold is over as this begins, whatever
+/// it answers; false when V8 is terminating. A hold the collector emptied has
+/// nothing to resolve.
+pub extern fn v8_HeldPromise_ResolveWithDictionary(isolate: *Isolate, hold: *anyopaque, context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
+/// `hold`'s promise as a Global the caller owns, and the hold over; null when
+/// the collector had emptied it.
+pub extern fn v8_HeldPromise_Take(isolate: *Isolate, hold: *anyopaque) ?*PromiseResolver;
+/// A new promise of `context` resolved with such an object, a Global the
+/// caller owns; null when V8 is terminating.
+pub extern fn v8_Promise_ResolvedWithDictionary(isolate: *Isolate, context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
@@ -1470,6 +1485,11 @@ pub extern fn v8_String_Empty(isolate: *Isolate) ?*String;
 
 // Value operations
 pub extern fn v8_Value_IsUndefined(value: *Value) bool;
+/// What an `any` is to the rest of Crane (runtime.JSValue's kinds); v8_wrapper.cpp
+/// answers with these numbers.
+pub const AnyKind = enum(c_int) { by_handle = 0, undefined = 1, null = 2, false = 3, true = 4, number = 5, string = 6 };
+/// `value`'s kind, asked in one call; `number` is it, for a number.
+pub extern fn v8_Value_AnyKind(isolate: *Isolate, value: *Value, number: *f64) AnyKind;
 pub extern fn v8_Value_IsNull(value: *Value) bool;
 pub extern fn v8_Value_IsNullOrUndefined(value: *Value) bool;
 pub extern fn v8_Value_IsBoolean(value: *Value) bool;
@@ -2628,14 +2648,21 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 /// receives the reaction's holder - the [[data]] of its one function, both
 /// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
 /// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
-/// realm alive). The steps run in `context`'s realm.
+/// realm alive). The steps run in `context`'s realm. `kept` (BORROWED), an
+/// object the steps run on: the holder keeps it until the steps have run.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
+    kept: ?*Value,
     callback: ZigReactionCallback,
     data: ?*anyopaque,
     holder_out: *?*Value,
 ) bool;
+
+/// PerformPromiseThen(`promise`, F, undefined, a new capability), F a native
+/// function that returns undefined: the capability's promise, a new Global the
+/// caller owns. Null when `promise` is no promise.
+pub extern fn v8_Promise_ThenUndefined(context: *Context, promise: *Value) ?*Value;
 
 /// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
 /// function - another realm's promise settling after the reaction's realm
@@ -2652,6 +2679,7 @@ pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 pub extern fn v8_Promise_ReactAgain(
     context: *Context,
     promise: *Value,
+    kept: ?*Value,
     holder: *Value,
     callback: ZigReactionCallback,
     data: ?*anyopaque,
@@ -4705,9 +4733,6 @@ pub extern fn v8_Proxy_IsRevoked(proxy: *Object) bool;
 /// (WebDriver BiDi "serialize as a remote value" step 6's order); 0 for none.
 pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 
-/// A strong edge, invisible to script, from `holder` to `value` (a private
-/// property keyed `key`): `value` lives as long as `holder`. Neither handle is
-/// taken over.
 /// `owner`'s internal field `field` - a place its interface's template gives
 /// for a traced edge (engine.TracedSlot.field) - holds `child`'s object from
 /// here, or nothing (undefined) for null. No context, no allocation, and the
@@ -4719,6 +4744,26 @@ pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field:
 pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
+/// A wrapper kept on the caller's frame while the caller makes another, which
+/// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
+/// local). Entered and left like a scope: what is entered inside is left first.
+pub const WrapperKeep = struct {
+    storage: [48]u8 align(8) = undefined,
+
+    pub fn enter(self: *WrapperKeep, isolate: *Isolate, wrapper: *Object) void {
+        v8_WrapperKeep_Enter(isolate, &self.storage, wrapper);
+    }
+
+    pub fn leave(self: *WrapperKeep) void {
+        v8_WrapperKeep_Leave(&self.storage);
+    }
+
+    extern fn v8_WrapperKeep_Enter(isolate: *Isolate, storage: *anyopaque, wrapper: *Object) void;
+    extern fn v8_WrapperKeep_Leave(storage: *anyopaque) void;
+};
+/// A strong edge, invisible to script, from `holder` to `value` (a private
+/// property keyed `key`): `value` lives as long as `holder`. Neither handle is
+/// taken over.
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
 /// Tie a [SameObject] child to its owner, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to
@@ -5128,6 +5173,10 @@ pub extern fn v8_Global_TagRealm(global: *Value, realm_key: usize) void;
 /// `holder`, its retained store (an array in private `key`), and made weak.
 /// Returns how many.
 pub extern fn v8_Object_WeakenTaggedHandles(holder: *Value, realm_key: usize, key: [*]const u8, key_len: c_int) c_int;
+/// The same for `count` handles the caller knows to be the realm's, which carry
+/// no tag: each is made weak, its value kept by an edge from `holder`. They stay
+/// their owner's to dispose.
+pub extern fn v8_Object_KeepWeakly(holder: *Value, handles: [*]const *Value, count: c_int, key: [*]const u8, key_len: c_int) void;
 /// Zig's reference to a realm global's GlobalAnchor (v8_wrapper.cpp): a
 /// cppgc::WeakPersistent, which cppgc clears in the collection that finds the
 /// anchor - and the global object holding it - dead. Disposed at the realm's

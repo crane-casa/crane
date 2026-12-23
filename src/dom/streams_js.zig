@@ -23,19 +23,24 @@
 //! Streams objects reach each other through Zig pointers, and a streams
 //! object lives exactly as long as its wrapper: the wrappers are weak, as any
 //! platform object's, and the collector frees an instance with its wrapper.
-//! So every pointer that must stay valid is one of two things
+//! So every pointer that must stay valid is one of three things
 //! (tmp/plans/streams-lifetime-design.md; Blink's core/streams classes
 //! Trace() the same members):
 //! - a traced edge (engine.traceChild): between the objects of one stream - a
-//!   stream and its controller, its reader, a BYOB request - and from a
-//!   controller to what its algorithms close over; peers die together;
-//! - a `Hold` (below): pending work - a reaction, a pipe, a tee, an iterator,
-//!   a network source - keeps what it will touch until it ends, given back
-//!   in exactly one of its ends. A new stream is held by its setup, then by
-//!   its start step until that has run (a microtask at the soonest), so
-//!   whoever made it has it by then. Script's own readable stream gives that
-//!   hold back when it is closed, errored or cancelled first: the binding has
-//!   it by then.
+//!   stream and its controller, its reader, a BYOB request - from a controller
+//!   to what its algorithms close over, and between the objects an algorithm
+//!   of the specification's own runs on - a pipe's two ends, a tee's source and
+//!   its branches; peers die together;
+//! - a link of the promise that steps wait for (`Realm.reactKeeping`): it keeps
+//!   the object they run on for as long as it can settle, and nothing roots it;
+//! - a `Hold` (below): work on its way - a queued microtask's steps, a chunk
+//!   that a pipe or a tee has taken, a network source - keeps what it will
+//!   touch until it ends, given back in exactly one of its ends. A stream that
+//!   no constructor's call keeps is held by its setup; every stream is then
+//!   held by its start step until that has run (a microtask at the soonest),
+//!   so whoever made it has it by then. Script's own readable stream gives
+//!   that hold back when it is closed, errored or cancelled first: the binding
+//!   has it by then.
 //! The JavaScript values a controller runs (an underlying source's
 //! callbacks and `this`, a size function) are traced from it too
 //! (`AlgorithmValues`): a strong handle on a closure that reaches the
@@ -76,7 +81,7 @@ pub fn fromEngineError(err: engine.Error) Error {
 
 /// An engine result as a Value of `realm`: the Owned's value, now the Value's
 /// holder's to dispose.
-fn adopt(realm: runtime.Context, owned: engine.Owned) Value {
+pub fn adopt(realm: runtime.Context, owned: engine.Owned) Value {
     return .{ .value = owned.take(), .realm = realm };
 }
 
@@ -257,11 +262,26 @@ pub const Realm = struct {
     /// promise unsettled. Whatever `ctx` owns or holds - its memory, a `Hold`
     /// on the streams object it points at - is let go at the end of each
     /// handler and by `on_dropped`. On an error none of them runs: `ctx`
-    /// stays the caller's. A `ctx` that is a streams object itself goes
-    /// through `reactHolding`, which holds it.
+    /// stays the caller's. Steps on a streams object itself go through
+    /// `reactKeeping`, which keeps it.
     pub fn react(
         self: Realm,
         promise: Value,
+        comptime Ctx: type,
+        ctx: *Ctx,
+        comptime on_fulfilled: fn (*Ctx, Value) void,
+        comptime on_rejected: fn (*Ctx, Value) void,
+        comptime on_dropped: fn (*Ctx) void,
+    ) Error!void {
+        return self.reactOn(promise, null, Ctx, ctx, on_fulfilled, on_rejected, on_dropped);
+    }
+
+    /// `react` with steps that run on `object`, when one is given, which the
+    /// promise keeps until they have (`reactKeeping`).
+    pub fn reactOn(
+        self: Realm,
+        promise: Value,
+        object: ?*runtime.Instance,
         comptime Ctx: type,
         ctx: *Ctx,
         comptime on_fulfilled: fn (*Ctx, Value) void,
@@ -295,52 +315,40 @@ pub const Realm = struct {
                 on_dropped(@ptrCast(@alignCast(data.?)));
             }
         };
-        engine.reactToPromise(self.ctx, promise.value, &Steps.steps, ctx) catch |err| return fromEngineError(err);
+        (if (object) |kept| engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, ctx, kept) else engine.reactToPromise(self.ctx, promise.value, &Steps.steps, ctx)) catch |err| return fromEngineError(err);
     }
 
     /// `react` with steps on `object` - a controller, a stream - that the
-    /// reaction HOLDS until it ends: the steps run with it alive however
-    /// little else reaches it, and a reaction that never runs (its promise
-    /// collected unsettled, its realm ended) gives it back. A step is skipped
+    /// reaction keeps until it ends: the steps run with it alive however little
+    /// else reaches it. The promise is usually script's (a source's start() or
+    /// pull(), a sink's write()): until script settles it nothing else may
+    /// reach the stream, and the step must still find it. The promise keeps it,
+    /// and nothing roots it (engine.reactToPromiseFor): a stream script dropped
+    /// goes with a promise that nobody can settle any more. A step is skipped
     /// for an object its own realm's end freed meanwhile.
-    ///
-    /// The promise is usually script's (a source's start() or pull(), a
-    /// sink's write()): until script settles it nothing else may reach the
-    /// stream, and the step must still find it.
-    ///
-    /// `keeper`, when given, is where `object` keeps the hold while it lasts,
-    /// so that it can give it back early (`ReactionHold.giveEarly`) once the
-    /// steps can do nothing observable - a readable controller's pull and
-    /// start once its algorithms are cleared: a TransformStream's readable
-    /// side pulls on a promise that stays pending after the stream closes.
-    pub fn reactHolding(
+    pub fn reactKeeping(
         self: Realm,
         promise: Value,
         object: *runtime.Instance,
-        keeper: ?*?*ReactionHold,
         comptime on_fulfilled: fn (*runtime.Instance, Value) void,
         comptime on_rejected: fn (*runtime.Instance, Value) void,
     ) Error!void {
         const Steps = struct {
-            fn fulfilled(held: *HeldSteps, value: Value) void {
-                defer held.finish();
-                if (held.reaction_hold.begin()) |instance| on_fulfilled(instance, value);
+            fn fulfilled(data: ?*anyopaque, value: runtime.JSValue) void {
+                on_fulfilled(@ptrCast(@alignCast(data.?)), .{ .value = value, .realm = engine.currentRealm() orelse return });
             }
 
-            fn rejected(held: *HeldSteps, reason: Value) void {
-                defer held.finish();
-                if (held.reaction_hold.begin()) |instance| on_rejected(instance, reason);
+            fn rejected(data: ?*anyopaque, reason: runtime.JSValue) void {
+                on_rejected(@ptrCast(@alignCast(data.?)), .{ .value = reason, .realm = engine.currentRealm() orelse return });
             }
+
+            const steps: engine.PromiseReactionSteps = .{ .fulfilled = fulfilled, .rejected = rejected };
         };
-        const held = try HeldSteps.take(self.ctx.allocator, object, keeper);
-        self.react(promise, HeldSteps, held, Steps.fulfilled, Steps.rejected, HeldSteps.finish) catch |err| {
-            held.finish();
-            return err;
-        };
+        engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, object, object) catch |err| return fromEngineError(err);
     }
 
     /// "Let startPromise be a promise resolved with startResult", and "upon
-    /// fulfillment of", "upon rejection of" it: `reactHolding`'s steps on
+    /// fulfillment of", "upon rejection of" it: `reactToPromised`'s steps on
     /// `object`.
     ///
     /// An object is adopted by that new promise: two turns more than its own
@@ -381,7 +389,7 @@ pub const Realm = struct {
     }
 
     /// "Upon fulfillment of", "upon rejection of" the promise an algorithm
-    /// returned (BORROWED): `reactHolding`'s steps on `object`, one turn after
+    /// returned (BORROWED): `reactKeeping`'s steps on `object`, one turn after
     /// it settles.
     ///
     /// Of a promise resolved with undefined all that anyone can tell is the
@@ -391,11 +399,13 @@ pub const Realm = struct {
     /// with no promise, no function and no derived promise made (lane str652:
     /// they were about a third of what a stream costs).
     ///
-    /// `object` is held until the microtask has run, as a reaction holds it:
-    /// a stream script dropped at once must still get its pull(), whenever the
-    /// collector runs. `keeper` gives the hold back early. While steps wait on
-    /// an internal promise nothing holds it (runtime.InternalPromise): there is
-    /// no hold to give back.
+    /// `object` is held until the microtask has run: a stream script dropped at
+    /// once must still get its pull(), whenever the collector runs. `keeper`,
+    /// when given, is where `object` keeps the hold meanwhile, so that it can
+    /// give it back early (`ReactionHold.giveEarly`) once the steps can do
+    /// nothing observable: a readable controller's pull and start once its
+    /// algorithms are cleared. While steps wait on an internal promise nothing
+    /// holds it (runtime.InternalPromise).
     pub fn reactToPromised(
         self: Realm,
         promised: Promised,
@@ -405,7 +415,7 @@ pub const Realm = struct {
         comptime on_rejected: fn (*runtime.Instance, Value) void,
     ) Error!void {
         switch (promised) {
-            .promise => |promise| return self.reactHolding(promise, object, keeper, on_fulfilled, on_rejected),
+            .promise => |promise| return self.reactKeeping(promise, object, on_fulfilled, on_rejected),
             .internal => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
             .resolved => {},
         }
@@ -517,8 +527,8 @@ fn WaitingSteps(comptime on_fulfilled: fn (*runtime.Instance, Value) void, compt
     };
 }
 
-/// The data of steps queued on an object they hold (`Realm.reactHolding`,
-/// `Realm.reactToPromised`): freed by `finish`, at their one end.
+/// The data of a microtask's steps on an object they hold
+/// (`Realm.reactToPromised`): freed by `finish`, at their one end.
 const HeldSteps = struct {
     reaction_hold: ReactionHold,
     allocator: std.mem.Allocator,
@@ -542,10 +552,11 @@ const HeldSteps = struct {
     }
 };
 
-/// A reaction's hold (`Realm.reactHolding`) that its object may give back
-/// before the reaction ends. Given exactly once: by the reaction's end, or
-/// earlier by its object - after which the object may be collected, and the
-/// reaction's steps, which check the hold's liveness, skip it.
+/// A queued microtask's hold on the object of its steps
+/// (`Realm.reactToPromised`), which the object may give back before they run.
+/// Given exactly once: by the steps' end, or earlier by the object - after
+/// which it may be collected, and the steps, which check the hold's liveness,
+/// skip it.
 pub const ReactionHold = struct {
     hold: Hold,
     given: bool = false,
@@ -612,6 +623,15 @@ pub const slot = struct {
     /// TransformStream (both its sides), a tee's source stream (both
     /// branches), a Blob (its stream()).
     pub const source: engine.TracedSlot = .{ .name = "streams:source", .field = 1 };
+    /// A pipe's reader and writer, each the other's (Blink's PipeToEngine
+    /// traces both): with their streams' edges, whatever can still move one end
+    /// of the pipe keeps the other.
+    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader" };
+    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter" };
+    /// The Request or Response whose body the reader of a read of all of it is
+    /// for (webidl/impls/fetch_body.zig `FullRead`): what the read's last steps
+    /// ask, kept by what can still give the stream a chunk.
+    pub const body_owner: engine.TracedSlot = .{ .name = "streams:bodyOwner" };
     /// The TransformStream of a TextDecoderStream, TextEncoderStream,
     /// CompressionStream or DecompressionStream (their [[transform]]).
     pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream", .field = 0 };
@@ -742,8 +762,7 @@ pub fn forgetTraced(owner: *runtime.Instance, at: engine.TracedSlot) void {
 }
 
 /// A value a streams object keeps in its own memory - a chunk in a
-/// controller's [[queue]], a function its algorithms call
-/// (`AlgorithmValues`) - traced from that object, never held strongly:
+/// controller's [[queue]] - traced from that object, never held strongly:
 /// the object's InternalState declares `traceHeldNodes`
 /// (runtime.lifetime.heldNodesOf), which calls `trace` for each, from its
 /// wrapper's anchor. Blink: QueueWithSizes::ValueSizePair holds a
@@ -801,107 +820,199 @@ pub const TracedValue = struct {
     }
 };
 
-/// The JavaScript values an underlying source's, an underlying sink's or a
-/// transformer's algorithms run with: the functions script gave (`Member`'s
-/// names) and the object they came from, their callback this value.
+/// An object of script's that a stream's algorithms use: a function an
+/// underlying source's, an underlying sink's or a transformer's dictionary had,
+/// the object that dictionary was read from, a strategy's size function. One
+/// handle of the engine's: its realm is its controller's.
 ///
-/// OWNED until a controller takes the algorithms over (`keepTraced`, in its
-/// setup), and then traced from it, by its `traceHeldNodes`: a function whose
-/// closure keeps the controller - `start(c) { this.c = c }` is the usual shape
-/// - goes with it, where a strong handle kept the closure, and through it the
-/// stream, for the realm's life. Blink's controllers trace the same members
-/// (core/streams: a StreamAlgorithm's Trace; the V8 callback function objects
-/// of underlying_source_wrapper.cc are Members).
+/// LENT by the constructor's call or OWNED until a controller takes it over
+/// (`keepTraced`, in its setup), and then traced from it, by its
+/// `traceHeldNodes`: a function whose closure keeps the controller - `start(c)
+/// { this.c = c }` is the usual shape - goes with it, where a strong handle
+/// kept the closure, and through it the stream, for the realm's life. Blink's
+/// controllers trace the same members (core/streams: a StreamAlgorithm's Trace;
+/// the V8 callback function objects of underlying_source_wrapper.cc are
+/// Members).
+pub const Given = union(enum) {
+    absent,
+    /// Its caller's, an argument of the constructor's call: that lasts longer
+    /// than the setup.
+    lent: Handle,
+    owned: Handle,
+    traced: engine.TracedHold,
+
+    const Handle = runtime.JSValue.EngineHandle;
+
+    /// `value`, an object the caller keeps until a controller has taken it over.
+    pub fn lend(value: runtime.JSValue) Given {
+        return .{ .lent = value.handle };
+    }
+
+    /// Callback function member `member` of a dictionary engine.convertFromJS
+    /// made, taken out of it; absent when the dictionary had none.
+    pub fn take(member: *?runtime.BorrowedCallbackFunction) Given {
+        const callback = member.* orelse return .absent;
+        member.* = null;
+        return .{ .owned = callback.function.handle };
+    }
+
+    /// The object, BORROWED; null when absent. Enough for a call: the engine
+    /// reads the function and its this before any script runs, so the function
+    /// may end its own algorithms.
+    pub fn get(self: Given, realm: Realm) ?Value {
+        return switch (self) {
+            .absent => null,
+            .lent, .owned => |handle| .{ .value = .{ .handle = handle }, .realm = realm.ctx },
+            .traced => |hold| .{ .value = hold.value(), .realm = realm.ctx },
+        };
+    }
+
+    /// Traced from `controller` from here on. One that could not be kept stays
+    /// as it is: the setup fails, and `drop` ends it.
+    pub fn keepTraced(self: *Given, controller: *runtime.Instance) error{OutOfMemory}!void {
+        switch (self.*) {
+            .absent, .traced => {},
+            .lent, .owned => |handle| {
+                const kept = engine.keepValueTraced(controller.ctx, .{ .handle = handle }) catch return error.OutOfMemory;
+                self.drop();
+                self.* = .{ .traced = kept.traced };
+            },
+        }
+    }
+
+    /// From the controller's `traceHeldNodes`, in the collection's atomic
+    /// pause.
+    pub fn trace(self: Given, tracer: *engine.Tracer) void {
+        if (self == .traced) engine.traceHeld(tracer, self.traced);
+    }
+
+    pub fn drop(self: *Given) void {
+        const given = self.*;
+        self.* = .absent;
+        switch (given) {
+            .absent, .lent => {},
+            .owned => |handle| engine.releaseValue(.{ .value = .{ .handle = handle } }),
+            .traced => |hold| hold.release(),
+        }
+    }
+};
+
+/// What an underlying source's, an underlying sink's or a transformer's
+/// algorithms run with: the functions script gave (`Member`'s names) and the
+/// object they came from, their callback this value (`Given`).
 ///
+/// Made on the constructor's frame and moved into its controller's own State.
 /// They were private properties of the controller's wrapper. Each call read
 /// two of them back - a property lookup, a handle made and ended - and a pull
-/// or a write is a call a chunk (lane str652, GitHub #652); a hold is read
-/// where it is.
+/// or a write is a call a chunk; then a block of their own, made and freed with
+/// every stream (lane str652, GitHub #652).
 pub fn AlgorithmValues(comptime Member: type) type {
     return struct {
         const Self = @This();
 
-        values: std.EnumArray(Member, Kept) = .initFill(.absent),
-
-        const Kept = union(enum) { absent, owned: Value, traced: TracedValue };
-
-        /// `value` (OWNED) as `member`; null for a member script did not give.
-        pub fn set(self: *Self, member: Member, value: ?Value) void {
-            self.drop(member);
-            self.values.set(member, if (value) |v| .{ .owned = v } else .absent);
-        }
+        given: std.EnumArray(Member, Given) = .initFill(.absent),
 
         pub fn has(self: *const Self, member: Member) bool {
-            return self.values.get(member) != .absent;
+            return self.given.getPtrConst(member).* != .absent;
         }
 
-        /// `member`, BORROWED; null when absent. Enough for a call: the engine
-        /// reads the function and its this before any script runs, so the
-        /// function may end its own algorithms.
-        pub fn get(self: *const Self, member: Member) ?Value {
-            return switch (self.values.get(member)) {
-                .absent => null,
-                .owned => |value| value,
-                .traced => |value| value.get(),
-            };
-        }
-
-        /// `member` still OWNED, the caller's from here; null when absent.
-        pub fn take(self: *Self, member: Member) ?Value {
-            const value = switch (self.values.get(member)) {
-                .absent => return null,
-                .owned => |value| value,
-                .traced => invariant.fail(@src(), "an algorithm's value is taken before the controller keeps it"),
-            };
-            self.values.set(member, .absent);
-            return value;
+        /// `member`, BORROWED; null when absent (`Given.get`).
+        pub fn get(self: *const Self, realm: Realm, member: Member) ?Value {
+            return self.given.getPtrConst(member).get(realm);
         }
 
         pub fn drop(self: *Self, member: Member) void {
-            switch (self.values.get(member)) {
-                .absent => return,
-                .owned => |value| dispose(value),
-                .traced => |value| value.release(),
-            }
-            self.values.set(member, .absent);
+            self.given.getPtr(member).drop();
         }
 
         /// Every value traced from `controller`, which has the algorithms from
-        /// here. One that could not be kept stays owned: the setup fails, and
-        /// `release` ends it.
+        /// here.
         pub fn keepTraced(self: *Self, controller: *runtime.Instance) error{OutOfMemory}!void {
-            for (std.enums.values(Member)) |member| switch (self.values.get(member)) {
-                .absent, .traced => {},
-                .owned => |value| {
-                    const kept = TracedValue.keep(controller, value) catch return error.OutOfMemory;
-                    dispose(value);
-                    self.values.set(member, .{ .traced = kept });
-                },
-            };
+            for (&self.given.values) |*given| try given.keepTraced(controller);
         }
 
         /// From the controller's `traceHeldNodes`, in the collection's atomic
         /// pause.
         pub fn trace(self: *const Self, tracer: *engine.Tracer) void {
-            for (self.values.values) |kept| switch (kept) {
-                .absent, .owned => {},
-                .traced => |value| value.trace(tracer),
-            };
+            for (&self.given.values) |*given| given.trace(tracer);
         }
 
         /// ClearAlgorithms.
         pub fn release(self: *Self) void {
-            for (std.enums.values(Member)) |member| self.drop(member);
+            for (&self.given.values) |*given| given.drop();
         }
     };
 }
 
-/// Result objects, arrays and microtasks.
-pub const ResultOrder = enum {
-    /// A ReadableStreamReadResult dictionary: members in lexicographic order.
-    dictionary,
-    /// ECMAScript CreateIterResultObject(value, done).
-    iterator,
+/// What an algorithm of the specification's own keeps, traced from the object
+/// it acquired to run on - a pipe's promise from its writer, that of a body's
+/// full read from its reader - for as long as it runs. A part of the
+/// algorithm's state, which takes it off the object at its end.
+pub const AlgorithmTrace = struct {
+    /// In the collection's atomic pause.
+    trace: *const fn (self: *const AlgorithmTrace, tracer: *engine.Tracer) void,
+};
+
+/// The `optional object` a stream's constructor was given, BORROWED from its
+/// call; null when it is missing, as undefined is. Any other value that is no
+/// object throws.
+pub fn objectArgument(realm: Realm, argument: anytype) error{TypeError}!?Value {
+    if (!argument.was_passed) return null;
+    switch (argument.value) {
+        .undefined => return null,
+        .handle => {
+            const value: Value = .{ .value = argument.value, .realm = realm.ctx };
+            return if (isObject(value)) value else error.TypeError;
+        },
+        else => return error.TypeError,
+    }
+}
+
+/// Who keeps a new stream while its controller is set up.
+pub const Maker = enum {
+    /// The constructor's call, whose object the stream's wrapper is
+    /// (engine.bindConstructed).
+    constructor,
+    /// Nobody yet: the setup has to.
+    algorithm,
+
+    /// Taken by the setup of `controller`, whose edge keeps its stream.
+    pub fn hold(self: Maker, controller: *runtime.Instance) Error!?Hold {
+        return if (self == .algorithm) try Hold.take(controller) else null;
+    }
+};
+
+/// What a stream answers a method with, `{ value, done }`: a new ordinary
+/// object of the promise's realm - the reader's, whichever realm the chunk came
+/// from.
+pub const ResultOf = enum {
+    /// read()'s, a ReadableStreamReadResult: its members in lexicographic order
+    /// (WebIDL 3.2.17).
+    read,
+    /// An asynchronous iterator's next()'s: ECMA-262 CreateIterResultObject.
+    next,
+
+    const read_shape: engine.DictionaryShape = .of(&.{ "done", "value" });
+    const next_shape: engine.DictionaryShape = .of(&.{ "value", "done" });
+
+    /// A new promise of `realm`, resolved with it. Owned.
+    pub fn promise(self: ResultOf, realm: Realm, value: runtime.JSValue, done: bool) Error!Value {
+        const made = switch (self) {
+            .read => engine.createPromiseResolvedWithDictionary(realm.ctx, &read_shape, &.{ .{ .boolean = done }, value }),
+            .next => engine.createPromiseResolvedWithDictionary(realm.ctx, &next_shape, &.{ value, .{ .boolean = done } }),
+        } catch |err| return fromEngineError(err);
+        return adopt(realm.ctx, made);
+    }
+
+    /// `held`, a promise of `realm`, resolved with it. An engine failure (a
+    /// terminating agent) leaves the promise pending for good.
+    pub fn resolve(self: ResultOf, realm: Realm, held: engine.HeldPromise, value: runtime.JSValue, done: bool) void {
+        const resolved = switch (self) {
+            .read => engine.resolveHeldPromiseWithDictionary(realm.ctx, held, &read_shape, &.{ .{ .boolean = done }, value }),
+            .next => engine.resolveHeldPromiseWithDictionary(realm.ctx, held, &next_shape, &.{ value, .{ .boolean = done } }),
+        };
+        resolved catch {};
+    }
 };
 
 /// CreateArrayFromList(values). Owned.
@@ -1111,6 +1222,13 @@ pub const Started = union(enum) {
             .normal => |value| .{ .normal = value },
             .thrown => |value| .{ .thrown = value },
         };
+    }
+
+    pub fn deinit(self: Started) void {
+        switch (self) {
+            .normal, .thrown => |value| dispose(value),
+            .internal => {},
+        }
     }
 };
 
@@ -1395,18 +1513,6 @@ pub const Deferred = struct {
         self.settle(.{ .resolve = value });
     }
 
-    /// Resolve with a read's result, `{ value, done }` in `order`: a new
-    /// ordinary object of the promise's realm - the reader's, whichever realm
-    /// the chunk came from.
-    pub fn resolveResult(self: Deferred, value: Value, done: bool, order: ResultOrder) void {
-        const done_member: engine.DictionaryMember = .{ .name = "done", .value = .{ .boolean = done } };
-        const value_member: engine.DictionaryMember = .{ .name = "value", .value = value.value };
-        self.settle(.{ .resolve_dictionary = &switch (order) {
-            .dictionary => [2]engine.DictionaryMember{ done_member, value_member },
-            .iterator => [2]engine.DictionaryMember{ value_member, done_member },
-        } });
-    }
-
     pub fn resolveUndefined(self: Deferred, realm: Realm) void {
         self.resolve(realm, .{ .value = .undefined, .realm = realm.ctx });
     }
@@ -1424,13 +1530,12 @@ pub const Deferred = struct {
     /// no-op - never a second settle of a promise already resolved with a
     /// thenable, nor a second release of the capability. An engine failure
     /// (a terminating agent) leaves the promise pending and settleable.
-    fn settle(self: Deferred, how: union(enum) { resolve: Value, resolve_dictionary: []const engine.DictionaryMember, reject: Value }) void {
+    fn settle(self: Deferred, how: union(enum) { resolve: Value, reject: Value }) void {
         if (self.settled.settled) return;
         self.settled.settled = true;
         var capability = self.capability;
         const done = switch (how) {
             .resolve => |value| engine.resolvePromise(&capability, value.value),
-            .resolve_dictionary => |members| engine.resolvePromiseWithDictionary(self.promise.realm, &capability, members),
             .reject => |reason| engine.rejectPromise(&capability, reason.value),
         };
         done catch {
@@ -1532,12 +1637,12 @@ pub const Deferred = struct {
     /// member, traced from it (engine.keepPromiseCapabilityTraced), and no
     /// longer as a root: `owner`'s InternalState traces it in its
     /// `traceHeldNodes` (`traceCapability`) for as long as it keeps this
-    /// Deferred, settles it there, or makes it strong
-    /// (`holdCapabilityStrongly`) before it lets it go unsettled - a read
-    /// request taken out of [[readRequests]], an abort request handed to its
-    /// reaction. Blink: ScriptPromiseResolverBase::Trace visits resolver_,
-    /// and the resolver is a Member of the reader, the writer, the stream
-    /// (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
+    /// Deferred, and settles it there, or makes it strong
+    /// (`holdCapabilityStrongly`) before it lets it go unsettled - a tee's
+    /// cancelPromise, whose branches are closed first, a pipe's promise, whose
+    /// writer is released first. Blink: ScriptPromiseResolverBase::Trace
+    /// visits resolver_, and the resolver is a Member of the writer, the
+    /// stream (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
     /// the capability stays strong - a root while its realm is attached, as
     /// before. Every copy of the Deferred shares the capability's state.
     pub fn keepCapabilityTraced(self: *Deferred, owner: *runtime.Instance) void {
@@ -1678,13 +1783,4 @@ pub fn isObject(value: Value) bool {
         .handle => engine.typeOf(value.realm, value.value) == .object,
         else => false,
     };
-}
-
-/// Callback function member `member` of a dictionary engine.convertFromJS
-/// made, taken out of it: the function, OWNED, or null when it was not
-/// present.
-pub fn takeCallbackMember(realm: Realm, member: *?runtime.BorrowedCallbackFunction) ?Value {
-    const callback = member.* orelse return null;
-    member.* = null;
-    return .{ .value = callback.function, .realm = realm.ctx };
 }

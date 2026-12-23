@@ -59,7 +59,7 @@ pub fn afterAction(ctx: *Context, page: *Page, options: Options, action: anytype
     const Started = struct {
         w: *Watch,
         fn done(self: @This()) bool {
-            return self.w.navigation_started or self.w.aborted or self.w.page.closed;
+            return self.w.navigation_started or self.w.aborted or self.w.page.closed or self.w.page.crashed;
         }
     };
     _ = try session.waitUntil(options.expect_navigation_in, Started{ .w = &watch }, Started.done);
@@ -67,14 +67,14 @@ pub fn afterAction(ctx: *Context, page: *Page, options: Options, action: anytype
         const Finished = struct {
             w: *Watch,
             fn done(self: @This()) bool {
-                return self.w.navigation_finished or self.w.aborted or self.w.page.closed;
+                return self.w.navigation_finished or self.w.aborted or self.w.page.closed or self.w.page.crashed;
             }
         };
         const cpu_mult = if (page.emulation.cpu_throttling_rate > 1) page.emulation.cpu_throttling_rate else 1;
         const scaled_nav_timeout: u32 = @intFromFloat(@as(f64, @floatFromInt(navigation_timeout_ms)) * session_mod.Emulation.networkMultiplier(page.emulation.network_conditions) * cpu_mult);
         _ = try session.waitUntil(options.timeout orelse scaled_nav_timeout, Finished{ .w = &watch }, Finished.done);
     }
-    if (!watch.dialog_detected and options.wait_for_stable_dom and !page.closed) try stableDom(ctx, page);
+    if (!watch.dialog_detected and options.wait_for_stable_dom and !page.closed and !page.crashed) try stableDom(ctx, page);
     return .{
         .navigated_to_url = if (watch.loaded_new_document or !std.mem.eql(u8, page.url, initial_url)) try ctx.arena.dupe(u8, page.url) else null,
         .dialog_detected = watch.dialog_detected,

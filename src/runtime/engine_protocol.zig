@@ -480,6 +480,38 @@ pub const PromiseCapability = struct {
     }
 };
 
+/// "A new promise" that the specification keeps in a list of its own and
+/// settles once - a stream's read that waits - as ONE hold: its owner traces
+/// it (`traceHeldPromise`), and nothing of the engine's or of the host's names
+/// the promise besides. No root: it lives as long as script has the promise or
+/// `owner` lives, and it roots no realm.
+///
+/// OWNED: ended by exactly one of `resolveHeldPromiseWithDictionary`,
+/// `rejectHeldPromise` and `dropHeldPromise`, on the agent's thread; an owner
+/// that outlives its agent drops it afterwards all the same. From its making
+/// until then `owner`'s VTable.trace_held_nodes hook traces it, with nothing
+/// between that could collect: a hold no trace reached is emptied by the next
+/// full collection EVEN while script has the promise, and its settle then does
+/// nothing.
+///
+/// Blink keeps two collected objects for one, a request and a
+/// ScriptPromiseResolver with a TraceWrapperV8Reference
+/// (core/streams/readable_stream_default_reader.cc); Gecko a request and a
+/// Promise in the runtime's table of holders (dom/streams/
+/// ReadableStreamDefaultReader.cpp, HoldJSObjectsWithKey); WebKit a
+/// DeferredPromise in a set of its global object (bindings/js/
+/// JSDOMGuardedObject.cpp). V8: a cell of the agent's hold slab, 16 bytes.
+pub const HeldPromise = struct {
+    /// The adapter's.
+    state: *anyopaque,
+
+    /// What making one gives: the hold, and the promise to hand out, OWNED.
+    pub const Made = struct {
+        held: HeldPromise,
+        promise: Owned,
+    };
+};
+
 /// WebIDL "react to" a promise: steps for fulfillment and for rejection. The
 /// value each is given is BORROWED for the call.
 ///
@@ -601,6 +633,44 @@ pub const ArrayBufferViewDescription = runtime.ArrayBufferViewDescription;
 pub const StringConversion = runtime.StringConversion;
 pub const StringRecordEntry = runtime.StringRecordEntry;
 pub const DictionaryMember = runtime.DictionaryMember;
+
+/// The members a dictionary the specification makes itself always has - a
+/// read's `{ done, value }` - by name, in the order they become properties
+/// (createDictionaryObject's). A constant of the host's, handed over by its
+/// address: an engine finds what it keeps for the names by that address, and
+/// reads no name again.
+pub const DictionaryShape = extern struct {
+    names: [*]const Name,
+    count: usize,
+
+    /// One member's name, UTF-8.
+    pub const Name = extern struct {
+        ptr: [*]const u8,
+        len: usize,
+
+        pub fn slice(self: Name) []const u8 {
+            return self.ptr[0..self.len];
+        }
+    };
+
+    /// The most members a shape has.
+    pub const max_members = 8;
+
+    /// The shape of a dictionary with `members`, all present.
+    pub fn of(comptime members: []const []const u8) DictionaryShape {
+        comptime {
+            if (members.len == 0 or members.len > max_members) @compileError("a dictionary shape has 1 to 8 members");
+            var names: [members.len]Name = undefined;
+            for (members, 0..) |member, i| {
+                if (member.len == 0 or member.len > 255 or std.ascii.isDigit(member[0])) @compileError("no shape has a member named '" ++ member ++ "'");
+                for (members[0..i]) |before| if (std.mem.eql(u8, before, member)) @compileError("two members are named '" ++ member ++ "'");
+                names[i] = .{ .ptr = member.ptr, .len = member.len };
+            }
+            const all = names;
+            return .{ .names = &all, .count = all.len };
+        }
+    }
+};
 pub const SerializedWithTransfer = runtime.SerializedWithTransfer;
 pub const SerializedForStorage = runtime.SerializedForStorage;
 pub const SharedMemory = runtime.SharedMemory;
@@ -4082,8 +4152,14 @@ pub inline fn createFrozenArray(realm: Context, values: []const JSValue) Error!O
 }
 
 /// A WebIDL asynchronous iterator object over `steps`. OWNED.
-pub inline fn createAsyncIterator(realm: Context, steps: *const AsyncIteratorSteps, data: ?*anyopaque) Error!Owned {
-    return impl.createAsyncIterator(realm, steps, data);
+///
+/// `keeps`, the platform object the steps work on (WebIDL's "target", or what
+/// they made of it), lives as long as the iterator object does: a link between
+/// two collected objects, as Blink's IterationSource traces its reader. A
+/// strong handle in `data` instead would be a root, and a loop that waits for
+/// what never comes would keep all of it for the realm's life.
+pub inline fn createAsyncIterator(realm: Context, steps: *const AsyncIteratorSteps, data: ?*anyopaque, keeps: ?*Instance) Error!Owned {
+    return impl.createAsyncIterator(realm, steps, data, keeps);
 }
 
 // ============================================================================
@@ -4114,14 +4190,6 @@ pub inline fn createPromise(realm: Context) Error!PromiseCapability {
 /// its wrapper in the promise's realm).
 pub inline fn resolvePromise(capability: *PromiseCapability, value: JSValue) Error!void {
     return impl.resolvePromise(capability, value);
-}
-
-/// WebIDL "resolve" with a dictionary value, given as its present members in
-/// their order: `resolvePromise` with `createDictionaryObject(realm, members)`,
-/// `realm` the promise's own - a reader's `{ done, value }`, whose object
-/// nothing but the promise ever holds. One call into the engine for both.
-pub inline fn resolvePromiseWithDictionary(realm: Context, capability: *PromiseCapability, members: []const DictionaryMember) Error!void {
-    return impl.resolvePromiseWithDictionary(realm, capability, members);
 }
 
 /// WebIDL "reject" with `reason` (BORROWED).
@@ -4186,8 +4254,8 @@ pub inline fn tracePromiseCapability(tracer: *Tracer, capability: *const Promise
 /// The reverse of `keepPromiseCapabilityTraced`, for the window between a
 /// capability leaving its owner's traced set and its settle (lesson
 /// architecture-a-rescue-that-roots-a-tree-covers-windows-a-trace-must-name):
-/// a read request removed from [[readRequests]] whose chunk steps then make
-/// a result object and resolve with it. From here on the capability holds
+/// a writable stream's pending abort, which leaves the stream's slot before its
+/// reaction settles it. From here on the capability holds
 /// its promise strongly (realm-tagged) until it is released; no JavaScript
 /// heap allocation happens in this call, so no collection can come between
 /// the owner's last trace and it. Nothing for a capability that is not kept
@@ -4197,6 +4265,48 @@ pub inline fn tracePromiseCapability(tracer: *Tracer, capability: *const Promise
 /// bookkeeping fails as an error, the step goes on without it).
 pub inline fn keepPromiseCapabilityStrong(capability: *PromiseCapability) Error!void {
     return impl.keepPromiseCapabilityStrong(capability);
+}
+
+/// "A new promise" in `owner`'s realm, kept by a hold `owner` traces from this
+/// call on (HeldPromise). An owner with no wrapper yet is registered first
+/// (`noteUnwrappedTracedOwner`). JavaScriptCore, QuickJS and the test adapter:
+/// NotSupported, as `createPromise`.
+pub inline fn createHeldPromise(owner: *Instance) Error!HeldPromise.Made {
+    return impl.createHeldPromise(owner);
+}
+
+/// Inside a VTable.trace_held_nodes hook only (as `traceHeld`): the promise
+/// lives as long as the owner being traced. Read-only, allocates nothing, runs
+/// no script.
+pub inline fn traceHeldPromise(tracer: *Tracer, held: HeldPromise) void {
+    impl.traceHeldPromise(tracer, held);
+}
+
+/// WebIDL "resolve" with a dictionary value, a new ordinary object of `realm`,
+/// the promise's own: `shape`'s members with `values`, BORROWED, one for each.
+/// Ends the hold whatever it answers. The promise is the engine's from before
+/// anything is allocated, so the owner may have let go of it. Runs script: the
+/// object's `then` is looked up. Nothing is done for a promise the collector
+/// took, which nobody can observe.
+pub inline fn resolveHeldPromiseWithDictionary(realm: Context, held: HeldPromise, shape: *const DictionaryShape, values: []const JSValue) Error!void {
+    return impl.resolveHeldPromiseWithDictionary(realm, held, shape, values);
+}
+
+/// WebIDL "reject" with `reason` (BORROWED). Ends the hold whatever it answers.
+pub inline fn rejectHeldPromise(realm: Context, held: HeldPromise, reason: JSValue) Error!void {
+    return impl.rejectHeldPromise(realm, held, reason);
+}
+
+/// Ends the hold of a promise nothing will settle.
+pub inline fn dropHeldPromise(held: HeldPromise) void {
+    impl.dropHeldPromise(held);
+}
+
+/// WebIDL "a new promise", then "resolve" it with a dictionary value, in one:
+/// what a method returns that answers its read before it returns. `realm`'s,
+/// OWNED; `values` as for `resolveHeldPromiseWithDictionary`.
+pub inline fn createPromiseResolvedWithDictionary(realm: Context, shape: *const DictionaryShape, values: []const JSValue) Error!Owned {
+    return impl.createPromiseResolvedWithDictionary(realm, shape, values);
 }
 
 /// WebIDL "a promise resolved with" `value`, made in `realm`. OWNED.
@@ -4223,6 +4333,31 @@ pub inline fn promiseResolve(realm: Context, value: JSValue) Error!Completion {
 /// WebIDL "react to" `promise`: `steps` upon fulfillment and upon rejection.
 pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.reactToPromise(realm, promise, steps, data);
+}
+
+/// WebIDL "react to" `promise` with one step, upon fulfillment, that returns
+/// undefined: the promise that gives - fulfilled with undefined once `promise`
+/// is, rejected with its reason once it rejects. OWNED. Nothing but `promise`
+/// keeps what settles it.
+pub inline fn createPromiseOfUndefined(realm: Context, promise: JSValue) Error!Owned {
+    return impl.createPromiseOfUndefined(realm, promise);
+}
+
+/// `reactToPromise` with steps that run on `object`. The reaction keeps it, by
+/// a link the collector follows from the promise, and is no root: `object`
+/// lives for as long as the promise can still settle and until the step is
+/// over, and a promise nobody can reach takes it along - one that only `object`
+/// itself leads to among them, as the promise a source's pull() returned from
+/// its own members. Once `object`'s own realm has ended, which frees it whoever
+/// keeps it, `steps.dropped` runs in the place of a step. `data` may be
+/// `object` itself; then there is nothing for `dropped` to free, and none need
+/// be given.
+///
+/// Blink's reactions trace what they run on the same way (a ThenCallable's
+/// Trace, core/streams/readable_stream_default_controller.cc); Gecko's hold it
+/// for the cycle collector (NS_IMPL_CYCLE_COLLECTION of a native handler).
+pub inline fn reactToPromiseFor(realm: Context, promise: JSValue, steps: *const PromiseReactionSteps, data: ?*anyopaque, object: *Instance) Error!void {
+    return impl.reactToPromiseFor(realm, promise, steps, data, object);
 }
 
 /// HTML "queue a microtask" (8.1.7.2) whose steps belong to `realm`: on
@@ -4589,7 +4724,10 @@ pub inline fn abortWebAssemblyResponse(compilation: *WebAssemblyResponseCompilat
 /// which leaves a wrapped one to the collector. An error leaves it the
 /// caller's, unwrapped. Outside a construct call of the instance's interface
 /// - an algorithm that makes a stream of its own - nothing happens.
-pub inline fn bindConstructed(instance: *Instance) Error!void {
+///
+/// True when O is `instance`'s wrapper now, which the call keeps until it has
+/// returned: the steps need no hold of their own on what O reaches.
+pub inline fn bindConstructed(instance: *Instance) Error!bool {
     return impl.bindConstructed(instance);
 }
 

@@ -107,25 +107,49 @@ const Log = struct {
     fn until(self: *Log, client: *cdp.Client, id: i64) !void {
         const deadline = give_up.Deadline.default();
         while (true) {
-            if (client.queued.items.len == 0 and client.pending.items.len == 0) {
-                if (deadline.expired()) {
-                    std.debug.print("no answer to #{d} in {d} ms; the last messages:\n", .{ id, give_up.default_ms });
-                    const from = self.items.items.len -| 12;
-                    for (self.items.items[from..]) |p| std.debug.print("  {f}\n", .{std.json.fmt(p.value, .{})});
-                    return error.NoAnswerInTime;
-                }
-                var ready: [1]std.posix.pollfd = .{.{ .fd = client.transport.socket.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-                if ((std.posix.poll(&ready, 200) catch 0) == 0) continue;
-            }
-            const text = (try client.receive()) orelse return error.ConnectionClosed;
-            defer testing.allocator.free(text);
-            const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{ .allocate = .alloc_always });
-            self.items.append(testing.allocator, parsed) catch |err| {
-                parsed.deinit();
+            const message = self.receive(client, deadline) catch |err| {
+                std.debug.print("no answer to #{d}\n", .{id});
                 return err;
             };
-            if (answerId(parsed.value)) |got| if (got == id) return;
+            if (answerId(message)) |got| if (got == id) return;
         }
+    }
+
+    /// Read until a `method` event on `session` - kept as the last item -
+    /// within the give-up limit: its index.
+    fn untilEvent(self: *Log, client: *cdp.Client, method: []const u8, session: []const u8) !usize {
+        const deadline = give_up.Deadline.default();
+        while (true) {
+            const from = self.items.items.len;
+            _ = self.receive(client, deadline) catch |err| {
+                std.debug.print("no {s}\n", .{method});
+                return err;
+            };
+            if (self.indexOfEvent(method, session, from)) |at| return at;
+        }
+    }
+
+    /// Read one message - kept as the last item - by `deadline`: past it, what
+    /// came last is printed.
+    fn receive(self: *Log, client: *cdp.Client, deadline: give_up.Deadline) !std.json.Value {
+        while (client.queued.items.len == 0 and client.pending.items.len == 0) {
+            if (deadline.expired()) {
+                std.debug.print("nothing in {d} ms; the last messages:\n", .{give_up.default_ms});
+                const from = self.items.items.len -| 12;
+                for (self.items.items[from..]) |p| std.debug.print("  {f}\n", .{std.json.fmt(p.value, .{})});
+                return error.NoAnswerInTime;
+            }
+            var ready: [1]std.posix.pollfd = .{.{ .fd = client.transport.socket.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+            if ((std.posix.poll(&ready, 200) catch 0) != 0) break;
+        }
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer testing.allocator.free(text);
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{ .allocate = .alloc_always });
+        self.items.append(testing.allocator, parsed) catch |err| {
+            parsed.deinit();
+            return err;
+        };
+        return parsed.value;
     }
 
     fn indexOfAnswer(self: *const Log, id: i64) ?usize {
@@ -640,6 +664,44 @@ test "the default context's one renderer on a profile directory (the console's -
     try expectAnsweredWith(&log, reload, "Page.reload", isEmptyResult(log.answer(reload).?));
     try evaluateOn(client, a, "document.title", "page");
     try testing.expect(host.crashReason() != null);
+}
+
+/// A page whose script, run by the parser, fills the heap.
+const crashing_url = "data:text/html,<title>full</title><script>const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });</script><p>end";
+
+test "a page that runs out of memory as it loads is told as crashed, and not as loaded before (GitHub #848)" {
+    // Chrome's renderer is gone when the heap runs out: it comes to no end of
+    // its document, and its sessions hear nothing between what the page did
+    // before and Inspector.targetCrashed. Here the script unwinds into the
+    // parser, on the thread that tells the crash after that task.
+    const f = try Fixture.start(testing.allocator, 2);
+    defer f.stop();
+    const t = try f.newTarget(page_url, null);
+    defer testing.allocator.free(t);
+    const a = try attach(f.client, t);
+    defer testing.allocator.free(a);
+    try evaluateOn(f.client, a, "document.title", "page");
+    for ([_][2][]const u8{ .{ "Page.enable", "{}" }, .{ "Network.enable", "{}" }, .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" } }) |c| (try send(f.client, c[0], c[1], a)).deinit();
+    const navigate = try sendOnly(f.client, "Page.navigate", "{\"url\":\"" ++ crashing_url ++ "\"}", a);
+    var log: Log = .{};
+    defer log.deinit();
+    const crash_at = try log.untilEvent(f.client, "Inspector.targetCrashed", a);
+    const shown_at = log.indexOfEvent("Page.frameNavigated", a, log.indexOfAnswer(navigate) orelse return error.NavigateUnanswered) orelse return error.NotShown;
+    const over = [_][]const u8{ "Page.domContentEventFired", "Page.loadEventFired", "Page.frameStoppedLoading" };
+    const over_lifecycle = [_][]const u8{ "DOMContentLoaded", "load", "networkAlmostIdle", "networkIdle" };
+    var wrong = false;
+    for (log.items.items[shown_at..crash_at]) |message| {
+        const method = cdp.stringAt(message.value, "method") orelse continue;
+        const name = cdp.stringAt(message.value, "params.name") orelse "";
+        for (over) |one| if (std.mem.eql(u8, method, one)) {
+            wrong = true;
+        };
+        if (std.mem.eql(u8, method, "Page.lifecycleEvent")) for (over_lifecycle) |one| if (std.mem.eql(u8, name, one)) {
+            wrong = true;
+        };
+        if (wrong) std.debug.print("before the crash: {s} {s}\n", .{ method, name });
+    }
+    try testing.expect(!wrong);
 }
 
 const site_mod = @import("crash420_site.zig");

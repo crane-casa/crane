@@ -447,7 +447,8 @@ fn wrapperFlags(b: *std.Build, resolved: *const Resolved, extra: []const []const
 const unchecked_headers = "src/runtime/engines/v8/build/unchecked_headers.txt";
 
 /// The flags `request` adds to a compile of the adapter's C++:
-///   - `handle_accounting`: the live-handle counters;
+///   - `handle_accounting`: the live-handle counters, and `live_handle_counts`
+///     the two of them the tests read;
 ///   - `engine_headers_checked` false: clang puts no undefined-behaviour
 ///     check into a function that V8's own headers define (`unchecked_headers`).
 ///     clang decides it per function, by the file that defines the function,
@@ -462,6 +463,7 @@ const unchecked_headers = "src/runtime/engines/v8/build/unchecked_headers.txt";
 fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []const u8 {
     var flags: std.ArrayList([]const u8) = .empty;
     if (request.handle_accounting) flags.append(b.allocator, "-DCRANE_TRACK_GLOBALS=1") catch @panic("OOM");
+    if (request.live_handle_counts) flags.append(b.allocator, "-DCRANE_COUNT_LIVE_HANDLES=1") catch @panic("OOM");
     if (!request.engine_headers_checked) flags.append(b.allocator, "-fsanitize-ignorelist=" ++ unchecked_headers) catch @panic("OOM");
     return flags.items;
 }
@@ -492,6 +494,8 @@ fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []cons
 ///   - `request.handle_accounting`: the wrapper counts live Global<T> handles
 ///     (-DCRANE_TRACK_GLOBALS=1). It runs on every handle creation, so only
 ///     the binary that reports the count pays for it, never a browser;
+///   - `request.live_handle_counts`: only those of objects and contexts
+///     (-DCRANE_COUNT_LIVE_HANDLES=1), for the same reason;
 ///   - `request.engine_headers_checked` false: V8's header code compiled into
 ///     the wrapper carries no C sanitizer check (`requestFlags`);
 ///   - `request.link` false: the wrapper is compiled and nothing is linked -

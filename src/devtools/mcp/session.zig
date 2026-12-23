@@ -219,9 +219,15 @@ pub const Page = struct {
     /// Page, Runtime, Network and Log enabled on its session (`initPage`).
     initialized: bool = false,
     closed: bool = false,
+    /// Its renderer crashed, its script out of memory: the browser holds what
+    /// it is asked until it is reloaded or navigated (GitHub #831).
+    crashed: bool = false,
+    /// How often it crashed: whether it did in a call (tools.zig `call`).
+    crashes: u32 = 0,
     dialog: ?Dialog = null,
-    /// Page.loadEventFired seen since the last `expectLoad`.
-    load_fired: bool = false,
+    /// The loaderId of the main frame's newest document (Page.frameNavigated's),
+    /// the one `new_document` is about; null before the first. OWNED.
+    loader_id: ?[]u8 = null,
     /// A main-frame Page.navigatedWithinDocument seen since it was last
     /// cleared: what ends Puppeteer's waitForNavigation for a same-document
     /// navigation (LifecycleWatcher's sameDocumentNavigation).
@@ -336,6 +342,7 @@ pub const Page = struct {
         allocator.free(self.browser_context_id);
         if (self.isolated_context) |n| allocator.free(n);
         if (self.main_frame_id) |id| allocator.free(id);
+        if (self.loader_id) |id| allocator.free(id);
         self.clearDialog(allocator);
         self.console.deinit(allocator);
         self.network.deinit(allocator);
@@ -519,7 +526,7 @@ pub const Session = struct {
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .client = .{ .allocator = allocator, .link = link }, .paths = .{ .allocator = allocator }, .url_policy = owned_policy };
         errdefer self.url_policy.deinit();
-        self.client.sink = .{ .context = self, .on_event = onEvent };
+        self.client.sink = .{ .context = self, .on_event = onEvent, .has_crashed = hasCrashed };
         var discover = try self.client.call("Target.setDiscoverTargets", "{\"discover\":true}", "", command_timeout_ms);
         discover.deinit();
         self.initial_attach = true;
@@ -734,6 +741,17 @@ pub const Session = struct {
         self.event(method, params, session_id) catch |err| log.warn("mcp: event {s}: {t}", .{ method, err });
     }
 
+    /// Whether `session_id` is a crashed page's: its own, or its universe's.
+    fn hasCrashed(context: *anyopaque, session_id: []const u8) bool {
+        const self: *const Session = @ptrCast(@alignCast(context));
+        for (self.pages.items) |page| {
+            if (!page.crashed) continue;
+            if (std.mem.eql(u8, page.session_id, session_id)) return true;
+            if (page.debugger_session_id) |universe| if (std.mem.eql(u8, universe, session_id)) return true;
+        }
+        return false;
+    }
+
     fn event(self: *Session, method: []const u8, params: std.json.Value, session_id: []const u8) !void {
         if (params != .object) return;
         const p = params.object;
@@ -805,6 +823,17 @@ pub const Session = struct {
         };
         // A page session's events.
         const page = self.pageBySession(session_id) orelse return;
+        // Told without Inspector.enable, as Chrome tells it; the reload's
+        // comes before its answer.
+        if (std.mem.eql(u8, method, "Inspector.targetCrashed")) {
+            page.crashed = true;
+            page.crashes += 1;
+            return;
+        }
+        if (std.mem.eql(u8, method, "Inspector.targetReloadedAfterCrash")) {
+            page.crashed = false;
+            return;
+        }
         if (std.mem.eql(u8, method, "HeapProfiler.addHeapSnapshotChunk")) {
             if (self.heap_capture) |cap| {
                 if (std.mem.eql(u8, cap.session_id, session_id) and !cap.failed) {
@@ -859,7 +888,6 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Page.loadEventFired")) {
-            page.load_fired = true;
             if (page.new_document == .committed) page.new_document = .loaded;
             if (self.watch) |w| if (w.page == page and w.loaded_new_document) {
                 w.navigation_finished = true;
@@ -914,6 +942,9 @@ pub const Session = struct {
             page.clearCssSheets(self.allocator);
             // A new document: its "load" is still to come (`new_document`).
             page.new_document = .committed;
+            const loader_id = try self.allocator.dupe(u8, str(frame.get("loaderId")));
+            if (page.loader_id) |old| self.allocator.free(old);
+            page.loader_id = loader_id;
             if (self.watch) |w| if (w.page == page) {
                 w.loaded_new_document = true;
                 w.navigation_started = true;

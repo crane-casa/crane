@@ -7,7 +7,9 @@
 //! untagged and disposed: part of the 5,100 instructions a native promise
 //! cost (two-point, Linux). The capability is one Global now, as it already
 //! was once made strong again from its traced cell
-//! (keepPromiseCapabilityStrong). What must not change, pinned here: the
+//! (keepPromiseCapabilityStrong), and its agent lists it in the place of the
+//! tag: a realm's detach finds its own there
+//! (protocol_agents.weakenHandlesOf). What must not change, pinned here: the
 //! promise settles and reads as before - resolved, rejected, adopting a
 //! thenable, after a traced-then-strong round trip - and releasing a
 //! capability, settled or not, leaves no handle and no tag behind.
@@ -89,17 +91,60 @@ fn expose(realm: runtime.Context, capability: *const protocol.PromiseCapability,
     try run(realm, try std.fmt.bufPrint(&buf, "{s}.then(v => {{ globalThis.{s}Seen = 'fulfilled ' + String(v); }}, e => {{ globalThis.{s}Seen = 'rejected ' + String(e); }});", .{ name, name, name }));
 }
 
-test "a pending capability is one realm-tagged handle, and releasing it leaves none" {
+test "a pending capability is one handle in its agent's list, in no table of the process's, and releasing it leaves none" {
     defer test_agent.close();
-    _ = try agent();
+    const isolate = try agent();
     const w = try windowRealm();
     defer protocol.destroyWindowRealm(w, .global_detached);
     const tags0 = ffi.v8_Debug_RealmTaggedHandleCount();
+    const listed0 = v8.protocol_agents.strongCapabilities(isolate);
     var capabilities: [10]protocol.PromiseCapability = undefined;
     for (&capabilities) |*c| c.* = try protocol.createPromise(w);
-    try std.testing.expectEqual(tags0 + capabilities.len, ffi.v8_Debug_RealmTaggedHandleCount());
-    for (&capabilities) |*c| protocol.releasePromiseCapability(c);
     try std.testing.expectEqual(tags0, ffi.v8_Debug_RealmTaggedHandleCount());
+    try std.testing.expectEqual(listed0 + capabilities.len, v8.protocol_agents.strongCapabilities(isolate));
+    // From the middle, the head and the end of the list, settled and not.
+    for ([_]usize{ 5, 9, 0, 4, 6, 1, 8, 2, 7, 3 }, 0..) |i, released| {
+        try std.testing.expectEqual(listed0 + capabilities.len - released, v8.protocol_agents.strongCapabilities(isolate));
+        if (i % 2 == 0) try protocol.resolvePromise(&capabilities[i], runtime.JSValue.fromNumber(1));
+        protocol.releasePromiseCapability(&capabilities[i]);
+    }
+    try std.testing.expectEqual(listed0, v8.protocol_agents.strongCapabilities(isolate));
+    try std.testing.expectEqual(tags0, ffi.v8_Debug_RealmTaggedHandleCount());
+}
+
+test "a realm's detach makes its own capabilities weak in one go, and leaves another realm's" {
+    defer test_agent.close();
+    const isolate = try agent();
+    const w = try windowRealm();
+    defer protocol.destroyWindowRealm(w, .global_detached);
+    const other = try windowRealm();
+    defer protocol.destroyWindowRealm(other, .global_detached);
+    const listed0 = v8.protocol_agents.strongCapabilities(isolate);
+    // More of them than one batch, the other realm's among them.
+    var own: [70]protocol.PromiseCapability = undefined;
+    var others: [3]protocol.PromiseCapability = undefined;
+    for (&own, 0..) |*c, i| {
+        if (i % 30 == 0) others[i / 30] = try protocol.createPromise(other);
+        c.* = try protocol.createPromise(w);
+    }
+    try std.testing.expectEqual(listed0 + 73, v8.protocol_agents.strongCapabilities(isolate));
+    {
+        // The realm's retained store keeps each promise from here.
+        const store = try evalOwned(w, "({})");
+        defer store.release();
+        const key = v8.context_manager.keyOf(@ptrCast(@alignCast(w.engine_ctx.?))).?;
+        v8.protocol_agents.weakenHandlesOf(isolate, @ptrCast(@alignCast(store.value.handle.ptr)), key, "crane:retained");
+        try std.testing.expectEqual(listed0 + 3, v8.protocol_agents.strongCapabilities(isolate));
+        ffi.v8_Isolate_RequestGarbageCollection(isolate);
+        for (&own) |*c| try std.testing.expect(c.promiseValue() != null);
+    }
+    for (0..2) |_| ffi.v8_Isolate_RequestGarbageCollection(isolate);
+    for (&own) |*c| try std.testing.expect(c.promiseValue() == null);
+    for (&others) |*c| try std.testing.expect(c.promiseValue() != null);
+    for (&own) |*c| protocol.releasePromiseCapability(c);
+    try std.testing.expectEqual(listed0 + 3, v8.protocol_agents.strongCapabilities(isolate));
+    for (&others) |*c| protocol.releasePromiseCapability(c);
+    try std.testing.expectEqual(listed0, v8.protocol_agents.strongCapabilities(isolate));
 }
 
 test "a one-handle capability resolves, rejects and adopts a thenable as before" {

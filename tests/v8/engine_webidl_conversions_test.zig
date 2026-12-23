@@ -1327,7 +1327,7 @@ test "protocol: an asynchronous iterator object - its own @@asyncIterator, queue
     defer test_agent.close();
     const ctx = try realm();
     var counter: Counter = .{ .ctx = ctx };
-    const iterator = try protocol.createAsyncIterator(ctx, &Counter.steps, &counter);
+    const iterator = try protocol.createAsyncIterator(ctx, &Counter.steps, &counter, null);
     defer iterator.release();
     try setGlobal("asyncIt", iterator.value.handle.ptr);
     try std.testing.expectEqual(@as(i32, 1), try evalInt(
@@ -1350,7 +1350,7 @@ test "protocol: an asynchronous iterator object - its own @@asyncIterator, queue
     try std.testing.expectEqual(@as(usize, 0), counter.returned);
 
     var early: Counter = .{ .ctx = ctx };
-    const second = try protocol.createAsyncIterator(ctx, &Counter.steps, &early);
+    const second = try protocol.createAsyncIterator(ctx, &Counter.steps, &early, null);
     defer second.release();
     try setGlobal("earlyIt", second.value.handle.ptr);
     try std.testing.expectEqual(@as(i32, 1), try evalInt(
@@ -1372,7 +1372,7 @@ test "protocol: an asynchronous iterator's finalize runs when it is collected" {
     defer test_agent.close();
     const ctx = try realm();
     finalized_counter = .{ .ctx = ctx };
-    (try protocol.createAsyncIterator(ctx, &Counter.steps_finalized, &finalized_counter)).release();
+    (try protocol.createAsyncIterator(ctx, &Counter.steps_finalized, &finalized_counter, null)).release();
     for (0..5) |_| {
         ffi.v8_Isolate_PerformMicrotaskCheckpoint(test_isolate.?);
         ffi.v8_Isolate_RequestGarbageCollection(test_isolate.?);
@@ -1443,7 +1443,7 @@ test "protocol: callback contexts, asynchronous iterators and async-from-sync le
         fn run(c: runtime.Context, o: runtime.Context, n: runtime.JSValue, v: runtime.JSValue) !void {
             (try protocol.invokeCallbackFunction(c, "", &callbackFunction(n, o), .undefined, &.{}, .rethrow)).normal.release();
             var counter: Counter = .{ .ctx = c };
-            const iterator = try protocol.createAsyncIterator(c, &Counter.steps, &counter);
+            const iterator = try protocol.createAsyncIterator(c, &Counter.steps, &counter, null);
             const next = try protocol.getProperty(c, iterator.value, "next");
             const called = try protocol.invokeCallbackFunction(c, "", &callbackFunction(next.value, c), .{ .value = iterator.value }, &.{}, .rethrow);
             called.normal.release();
