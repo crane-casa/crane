@@ -142,6 +142,7 @@ pub const Implementation = struct {
     set: *const fn (element: *runtime.Instance, local_name: []const u8, value: []const u8, prefix: ?[]const u8, namespace: ?[]const u8) Error!void,
     set_directly: *const fn (element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void,
     set_value_directly: *const fn (element: *NodeBase, name: NameId, value: ValueId, writer: Writer) error{AskGeneric}!void,
+    set_class_directly: *const fn (element: *NodeBase, value: ValueId) error{AskGeneric}!void,
     set_named_directly: *const fn (element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void,
     remove: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void,
     remove_directly: *const fn (element: *NodeBase, name: NameId, writer: Writer) error{AskGeneric}!void,
@@ -279,6 +280,13 @@ pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{Ask
 /// reference on it, which stays the caller's when the answer is error.AskGeneric.
 pub fn setValueDirectly(element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void {
     if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value, .member);
+    return error.AskGeneric;
+}
+
+/// `setValueDirectly` of the attribute `class`, which a class list writes: with its name known where the code is made, half of
+/// what a direct writer asks of a name is no question.
+pub fn setClassDirectly(element: *NodeBase, value: ValueId) error{AskGeneric}!void {
+    if (implementation.read().*) |*impl| return impl.set_class_directly(element, value);
     return error.AskGeneric;
 }
 

@@ -312,6 +312,7 @@ pub fn installHooks() void {
         .set = &setAttributeHook,
         .set_directly = &setDirectly,
         .set_value_directly = &setValueDirectly,
+        .set_class_directly = &setClassDirectly,
         .set_named_directly = &direct_setAttribute,
         .remove = &removeAttributeHook,
         .remove_directly = &removeDirectly,
@@ -895,6 +896,15 @@ fn setDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: *do
 
 /// `dom.element_attributes.setValueDirectly`: `setDirectly` for a value that has a number.
 fn setValueDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+    return setNumberedDirectly(element, name, value, writer);
+}
+
+/// `dom.element_attributes.setClassDirectly`: for a direct member of DOMTokenList alone.
+fn setClassDirectly(element: *dom.NodeBase, value: dom.attribute_values.ValueId) error{AskGeneric}!void {
+    return setNumberedDirectly(element, comptime dom.attribute_names.comptimeLocalId("class"), value, .member);
+}
+
+inline fn setNumberedDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
     const attributes = dom.element_data.ofElement(element);
     const document = element.documentBase() orelse return error.AskGeneric;
     const record = dom.attribute_names.staticRecord(name);
