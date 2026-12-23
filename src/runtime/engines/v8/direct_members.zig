@@ -258,7 +258,8 @@ inline fn tryWrite(comptime Interface: type, comptime change: anytype, comptime 
     // It queued no tree to tear down: nothing it was given is freed below.
     if (comptime checks) invariant.assert(teardown.queued_total == queued, @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");
-    protocol_agents.countReadPath(isolate, "direct_writes");
+    // A walker or an iterator that moved changed no tree.
+    if (comptime takes.len != 1 or takes[0].? == *NodeBase) protocol_agents.countReadPath(isolate, "direct_writes");
     // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
     teardown.returnToScript();
 }
