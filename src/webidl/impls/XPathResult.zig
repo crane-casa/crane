@@ -72,14 +72,14 @@ pub const InternalState = struct {
         self.document.trace(tracer);
     }
 
-    /// runtime.VTable.ends_plainly: no block is its own, and it lets go of no node that something else does not hold.
+    /// runtime.VTable.ends_plainly: no block is its own.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{ "type", "boolean", "position", "number", "string", "node", "nodes", "document", "version" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.string.len == 0 and self.nodes.holds.len == 0 and self.document.hold.node == null and NodeMemberHold.endPlainly(&.{&self.node});
+        return self.string.len == 0 and self.nodes.holds.len == 0 and self.document.hold.node == null and NodeMemberHold.may_end_plainly;
     }
 
     pub fn letGo(state: anytype) void {

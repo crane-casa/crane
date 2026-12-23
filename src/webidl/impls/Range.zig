@@ -117,15 +117,13 @@ pub const InternalState = struct {
         return self.end_hold.hold.node;
     }
 
-    /// runtime.VTable.ends_plainly: it lets go of no node that something else does not hold: `deinit` would find its two holds and its
-    /// place in its document's list and nothing else (`letGo`).
+    /// runtime.VTable.ends_plainly: `deinit` would find its two holds and its place in its document's list and nothing else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{ "start_offset", "end_offset", "around", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection", "selection_generation" });
         }
-        const self: *const InternalState = &state._embedded;
-        return self.start_hold.bothEndPlainly(&self.end_hold);
+        return NodeMemberHold.may_end_plainly;
     }
 
     pub fn letGo(state: anytype) void {

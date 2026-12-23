@@ -82,16 +82,15 @@ pub const InternalState = struct {
     root_hold: NodeMemberHold = .{},
     current_hold: NodeMemberHold = .{},
 
-    /// runtime.VTable.ends_plainly: it has no filter, and lets go of no node
-    /// that something else does not hold: `deinit` would find these two holds
-    /// and nothing else (`letGo`).
+    /// runtime.VTable.ends_plainly: it has no filter: `deinit` would find these
+    /// two holds and nothing else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{ "what_to_show", "active_flag", "filter", "root_hold", "current_hold" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.filter == null and self.root_hold.bothEndPlainly(&self.current_hold);
+        return self.filter == null and NodeMemberHold.may_end_plainly;
     }
 
     pub fn letGo(state: anytype) void {

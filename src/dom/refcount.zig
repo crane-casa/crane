@@ -1206,21 +1206,6 @@ pub inline fn holderDerefBesides(node: *NodeBase, ends: u32) void {
     node.rc -%= ends * NodeBase.rc_one;
 }
 
-/// Whether the tree of `node` is kept by something else than a holder that lets go of `node`, as far as its parent says: the end of the
-/// last reference on `node` is one less there, and goes no further (`lower`). `ends`: how many nodes the holder lets go of at once,
-/// which can all have that parent.
-pub inline fn treeIsHeldBesides(node: *const NodeBase, ends: u32) bool {
-    return (node.parent_node orelse return false).subtree_holds > ends;
-}
-
-/// Whether the tree of `node` is kept by a reference on its document itself, which a page's Window has: whatever else of the tree is let go,
-/// nothing is freed. Not said of a node in no document's tree.
-pub inline fn isKeptByDocument(node: *const NodeBase) bool {
-    if (!node.is_connected) return false;
-    const document = node.documentBase() orelse return false;
-    return isHeld(document) and !document.rc_flags.garbage;
-}
-
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }

@@ -59,8 +59,8 @@ pub const InternalState = struct {
         self.root.trace(tracer);
     }
 
-    /// runtime.VTable.ends_plainly: a collection with no block of its own whose root stays. An element's `children` are kept by the
-    /// element, which is told of their end.
+    /// runtime.VTable.ends_plainly: a collection with no block of its own. An element's `children` are kept by the element, which is told
+    /// of their end.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{"length"});
@@ -68,7 +68,7 @@ pub const InternalState = struct {
         }
         const self: *const InternalState = &state._embedded;
         return self.what != .children and self.what.outsideBytes() == 0 and self.elements.outsideBytes() == 0 and self.answers.table == null and
-            dom.node_holds.NodeMemberHold.endPlainly(&.{&self.root});
+            dom.node_holds.NodeMemberHold.may_end_plainly;
     }
 
     pub fn letGo(state: anytype) void {

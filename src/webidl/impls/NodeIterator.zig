@@ -122,9 +122,8 @@ pub const InternalState = struct {
     reference_hold: NodeMemberHold = .{},
     candidate_hold: NodeMemberHold = .{},
 
-    /// runtime.VTable.ends_plainly: it has no filter, and lets go of no node
-    /// that something else does not hold: `deinit` would find its holds and
-    /// its place in its document's list and nothing else (`letGo`).
+    /// runtime.VTable.ends_plainly: it has no filter: `deinit` would find its
+    /// holds and its place in its document's list and nothing else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
@@ -132,7 +131,7 @@ pub const InternalState = struct {
         }
         const self: *const InternalState = &state._embedded;
         // (A candidate is there while a step runs.)
-        return self.filter == null and self.candidate_hold.hold.node == null and self.root_hold.bothEndPlainly(&self.reference_hold);
+        return self.filter == null and self.candidate_hold.hold.node == null and NodeMemberHold.may_end_plainly;
     }
 
     pub fn letGo(state: anytype) void {

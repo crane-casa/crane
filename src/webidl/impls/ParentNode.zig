@@ -146,10 +146,18 @@ const FirstFinds = [32]*NodeBase;
 fn searchIn(first_finds: *FirstFinds, node: *const NodeBase, selectors: *dom.CallText) !*runtime.Instance {
     const searched = node.instance();
     var room: std.heap.BufferFirstAllocator = .init(std.mem.sliceAsBytes(first_finds), runtime.allocatorOf(searched));
-    var found: std.ArrayList(*NodeBase) = .empty;
-    defer found.deinit(room.allocator());
+    // The finds have all of the buffer from the first on, as an array that `room` gave would: asking for it, and giving it back, was
+    // more than the search of a small part of a page.
+    room.fixed_buffer_allocator.end_index = @sizeOf(FirstFinds);
+    var found: std.ArrayList(*NodeBase) = .initBuffer(first_finds);
+    defer if (!inFirst(first_finds, &found)) found.deinit(room.allocator());
     if (!try dom.selector_matching.querySelectorAllText(node, selectors, room.allocator(), &found)) return error.AskGeneric;
-    return listOf(searched, @constCast(node), &found, found.items.len != 0 and room.fixed_buffer_allocator.ownsPtr(@ptrCast(found.items.ptr)));
+    return listOf(searched, @constCast(node), &found, inFirst(first_finds, &found));
+}
+
+/// Whether the finds are in the call's own buffer still.
+inline fn inFirst(first_finds: *const FirstFinds, found: *const std.ArrayList(*NodeBase)) bool {
+    return found.items.ptr == @as([*]const *NodeBase, first_finds);
 }
 
 /// The static NodeList of `found`, the elements below `searched`; `borrowed` as dom.node_lists.setFound has it.
