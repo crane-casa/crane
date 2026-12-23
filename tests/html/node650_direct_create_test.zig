@@ -329,27 +329,33 @@ test "what one call's words came to is never the answer to another's" {
     defer fixture.stop();
     try fixture.expectOk(setup);
     try fixture.expectOk(
-        \\const bad = [];
-        \\const same = (what, a, b) => { if (a !== b) bad.push(what); };
-        \\const names = ['div', 'span', 'p', 'a', 'li'];
-        \\const main = document, inner = other;
-        \\const third = document.implementation.createHTMLDocument('');
-        \\for (const name of names) for (const d of [main, inner, third]) d.createElement(name);
-        \\for (let i = 0; i < 400; i++) {
-        \\  const name = names[(i * 7) % 5], d = [main, inner, third][(i >> 1) % 3];
-        \\  const made = d.createElement(name);
-        \\  same('the name at ' + i, made.localName, name);
-        \\  same('the document at ' + i, made.ownerDocument, d);
-        \\  same('the realm at ' + i, Object.getPrototypeOf(made), (d === inner ? frame.contentWindow : window)[made.constructor.name].prototype);
-        \\  // The function of one realm on a document of another, after a call that said two of the three words.
-        \\  const lent = create.call(d, name);
-        \\  same('lent at ' + i, lent.ownerDocument, d);
-        \\  // A name that is the same text and another String, and one a collection moved.
-        \\  same('built at ' + i, d.createElement(name.slice(0, 1) + name.slice(1)).localName, name);
-        \\  if (i % 40 === 39) TestUtils.gc();
-        \\}
-        \\bad.length === 0 ? 'ok' : bad.slice(0, 6).join('; ')
+        \\globalThis.bad = [];
+        \\globalThis.docs = [document, other, document.implementation.createHTMLDocument('')];
+        \\globalThis.names = ['div', 'span', 'p', 'a', 'li'];
+        \\for (const name of names) for (const d of docs) d.createElement(name);
+        \\globalThis.calls = (from, to) => {
+        \\  const same = (what, a, b) => { if (a !== b) bad.push(what); };
+        \\  for (let i = from; i < to; i++) {
+        \\    const name = names[(i * 7) % 5], d = docs[(i >> 1) % 3];
+        \\    const made = d.createElement(name);
+        \\    same('the name at ' + i, made.localName, name);
+        \\    same('the document at ' + i, made.ownerDocument, d);
+        \\    same('the realm at ' + i, Object.getPrototypeOf(made), (d === other ? frame.contentWindow : window)[made.constructor.name].prototype);
+        \\    // The function of one realm on a document of another, after a call that said two of the three words.
+        \\    const lent = create.call(d, name);
+        \\    same('lent at ' + i, lent.ownerDocument, d);
+        \\    // A name that is the same text and another String.
+        \\    same('built at ' + i, d.createElement(name.slice(0, 1) + name.slice(1)).localName, name);
+        \\  }
+        \\  return bad.length === 0 ? 'ok' : bad.slice(0, 6).join('; ');
+        \\};
+        \\'ok'
     );
+    // Between two of them a collection, which moves the words the last call said.
+    inline for (0..10) |round| {
+        try fixture.expectOk(std.fmt.comptimePrint("calls({d}, {d})", .{ round * 40, (round + 1) * 40 }));
+        try fixture.collect();
+    }
     // The realm of the last call ends, and its document stays with script: what it said is asked again, of a document that
     // makes nothing the short way any more.
     try fixture.expectOk(
