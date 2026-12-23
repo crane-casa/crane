@@ -242,6 +242,11 @@ pub const ManagedMediaSource = struct {
         try event_handlers.setValue(EventHandler, instance, "onendstreaming", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstartstreaming = event_handlers.directSetter("onstartstreaming", @hasDecl(ManagedMediaSourceImpl, "set_onstartstreaming"));
+    pub const direct_set_onendstreaming = event_handlers.directSetter("onendstreaming", @hasDecl(ManagedMediaSourceImpl, "set_onendstreaming"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstartstreaming", "set_onendstreaming" };
 

@@ -608,6 +608,28 @@ pub const ServiceWorkerGlobalScope = struct {
         return try ServiceWorkerGlobalScopeImpl.call_skipWaiting(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oninstall = event_handlers.directSetter("oninstall", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_oninstall"));
+    pub const direct_set_onactivate = event_handlers.directSetter("onactivate", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onactivate"));
+    pub const direct_set_onfetch = event_handlers.directSetter("onfetch", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onfetch"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onmessage"));
+    pub const direct_set_onmessageerror = event_handlers.directSetter("onmessageerror", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onmessageerror"));
+    pub const direct_set_onbackgroundfetchsuccess = event_handlers.directSetter("onbackgroundfetchsuccess", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onbackgroundfetchsuccess"));
+    pub const direct_set_onbackgroundfetchfail = event_handlers.directSetter("onbackgroundfetchfail", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onbackgroundfetchfail"));
+    pub const direct_set_onbackgroundfetchabort = event_handlers.directSetter("onbackgroundfetchabort", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onbackgroundfetchabort"));
+    pub const direct_set_onbackgroundfetchclick = event_handlers.directSetter("onbackgroundfetchclick", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onbackgroundfetchclick"));
+    pub const direct_set_onsync = event_handlers.directSetter("onsync", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onsync"));
+    pub const direct_set_oncontentdelete = event_handlers.directSetter("oncontentdelete", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_oncontentdelete"));
+    pub const direct_set_oncookiechange = event_handlers.directSetter("oncookiechange", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_oncookiechange"));
+    pub const direct_set_onnotificationclick = event_handlers.directSetter("onnotificationclick", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onnotificationclick"));
+    pub const direct_set_onnotificationclose = event_handlers.directSetter("onnotificationclose", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onnotificationclose"));
+    pub const direct_set_onperiodicsync = event_handlers.directSetter("onperiodicsync", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onperiodicsync"));
+    pub const direct_set_onpush = event_handlers.directSetter("onpush", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onpush"));
+    pub const direct_set_onpushsubscriptionchange = event_handlers.directSetter("onpushsubscriptionchange", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onpushsubscriptionchange"));
+    pub const direct_set_oncanmakepayment = event_handlers.directSetter("oncanmakepayment", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_oncanmakepayment"));
+    pub const direct_set_onpaymentrequest = event_handlers.directSetter("onpaymentrequest", @hasDecl(ServiceWorkerGlobalScopeImpl, "set_onpaymentrequest"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_oninstall", "set_onactivate", "set_onfetch", "set_onmessage", "set_onmessageerror", "set_onbackgroundfetchsuccess", "set_onbackgroundfetchfail", "set_onbackgroundfetchabort", "set_onbackgroundfetchclick", "set_onsync", "set_oncontentdelete", "set_oncookiechange", "set_onnotificationclick", "set_onnotificationclose", "set_onperiodicsync", "set_onpush", "set_onpushsubscriptionchange", "set_oncanmakepayment", "set_onpaymentrequest" };
 

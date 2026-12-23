@@ -59,6 +59,8 @@ const retarget = @import("retarget.zig");
 const slot_helpers = @import("slot_helpers.zig");
 const activation = @import("activation.zig");
 const indexeddb = @import("indexeddb.zig");
+const instance_bridge = @import("instance_bridge.zig");
+const event_listener_types = @import("event_listener_types.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const shadow_hosts = @import("shadow_hosts.zig");
 
@@ -270,6 +272,30 @@ const Walk = struct {
         return .{ .target = candidate, .behavior = behavior };
     }
 };
+
+/// Whether an event of `event_type` fired at `target` may find a listener: whether a target on the path it would take holds one of
+/// that type. What the user agent fires for nobody it need not make (dom.fire_event `fire`).
+///
+/// No is exact. Yes may be wrong, where the walk asks less than `build` does: at a shadow host, any of whose children may be
+/// assigned to a slot in a tree of its own, and at a shadow root that an event with its composed flag unset does not leave.
+pub fn mayBeHeard(target: *runtime.Instance, event_type: []const u8) bool {
+    const hears = event_listener_types.hasListenersOfType;
+    // A target that is no node has no parent, but for IndexedDB's chain.
+    var node = instance_bridge.getNodeBase(@ptrCast(target)) orelse return hears(target, event_type) or indexeddb.getTheParent(target) != null;
+    while (true) {
+        if (node.hasEventListenerBlock() and hears(node.instance(), event_type)) return true;
+        if (node.parent_node) |parent| {
+            if (parent.is_shadow_host) return true;
+            node = parent;
+        } else if (retarget.isShadowRoot(node)) {
+            node = retarget.hostOf(node) orelse return false;
+        } else break;
+    }
+    // A load goes no further than its document (`Walk.parentOf`).
+    if (node.node_type != NodeBase.DOCUMENT_NODE or std.mem.eql(u8, event_type, "load")) return false;
+    const window = (interfaces.Document.get_defaultView(node.instance()) catch null) orelse return false;
+    return hears(window, event_type);
+}
 
 /// Dispatch steps 4-6.11 for `target`: build the event's path into `path`
 /// - the dispatch's own, empty on entry, which `state` points at from here

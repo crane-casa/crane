@@ -4999,6 +4999,22 @@ pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
     return .{ .agent = a, .mark = beginNativeFrame(a) };
 }
 
+/// Keep `instance`'s wrapper in its relevant realm, made now if script has not
+/// seen the object, for the native algorithm under way - as handing the object
+/// to script would (`enterNativeFrame`), and as long: until the binding call
+/// that runs the algorithm returns, or the host's native frame leaves. For an
+/// algorithm that hands one object to script again and again, so that it can
+/// say of each call that the wrapper is kept (CallbackInterface.this_rooted,
+/// arguments_rooted): DOM dispatch's event, when the browser made it, and a
+/// target that is no node. A second keep of the same object in one algorithm
+/// adds nothing. False, with nothing kept that was not, outside any frame, for
+/// an object that cannot be wrapped, and where an isolated world may be handed
+/// the object: the caller says nothing then, and each call keeps what it hands
+/// over. An engine whose wrappers a frame need not keep says false.
+pub inline fn keepInNativeFrame(instance: *Instance) bool {
+    return impl.keepInNativeFrame(instance);
+}
+
 /// Which of its children an owner keeps through `traceChild`: the member that
 /// holds it, by name ("selection", "navigator") - Blink's `Member<>` field that
 /// the owner's `Trace` visits. A key, never a property: script cannot see or

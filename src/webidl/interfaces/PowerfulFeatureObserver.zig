@@ -105,6 +105,11 @@ pub const PowerfulFeatureObserver = struct {
         try event_handlers.setValue(EventHandler, instance, "onpromptdismiss", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onpromptaction = event_handlers.directSetter("onpromptaction", @hasDecl(PowerfulFeatureObserverImpl, "set_onpromptaction"));
+    pub const direct_set_onpromptdismiss = event_handlers.directSetter("onpromptdismiss", @hasDecl(PowerfulFeatureObserverImpl, "set_onpromptdismiss"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onpromptaction", "set_onpromptdismiss" };
 

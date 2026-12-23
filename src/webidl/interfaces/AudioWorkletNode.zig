@@ -246,6 +246,10 @@ pub const AudioWorkletNode = struct {
         try event_handlers.setValue(EventHandler, instance, "onprocessorerror", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onprocessorerror = event_handlers.directSetter("onprocessorerror", @hasDecl(AudioWorkletNodeImpl, "set_onprocessorerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onprocessorerror"};
 

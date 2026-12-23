@@ -35,23 +35,25 @@ test "the signals and the Headers objects that a page dropped end together, but 
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
-    const Row = struct { made: []const u8, interface: []const u8, ends: [2]i64 };
-    const none = .{ 0, 40 };
-    const one = .{ 290, 360 };
-    const both = .{ 580, 660 };
+    // How many objects of each turn end together: the controllers, that hold no more than their signals' names, always do.
+    const Row = struct { made: []const u8, interface: []const u8, ends: comptime_int };
     const rows = comptime [_]Row{
-        .{ .made = drop("new AbortController().signal"), .interface = "AbortSignal", .ends = both },
-        .{ .made = drop("const c = new AbortController(); if (c.signal.aborted) throw 0; c.abort(i)"), .interface = "AbortSignal", .ends = both },
-        // The controller alone, of a signal that somebody listens to, listened to, or follows.
-        .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = one },
-        .{ .made = drop("const s = new AbortController().signal, f = () => {}; s.addEventListener('abort', f); s.removeEventListener('abort', f)"), .interface = "AbortSignal", .ends = one },
-        .{ .made = drop("const s = new AbortController().signal, f = () => {}; document.body.addEventListener('x', f, { signal: s }); document.body.removeEventListener('x', f)"), .interface = "AbortSignal", .ends = one },
-        .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = one },
-        .{ .made = drop("new Headers()"), .interface = "Headers", .ends = one },
-        .{ .made = drop("new Response('x', { headers: { a: 'b' } }).headers"), .interface = "Headers", .ends = one },
-        .{ .made = drop("new Headers({ a: 'b' })"), .interface = "Headers", .ends = none },
-        .{ .made = drop("const h = new Headers(); h.append('a', 'b'); h.delete('a')"), .interface = "Headers", .ends = none },
-        .{ .made = drop("for (const pair of new Response('x', { headers: { a: 'b' } }).headers) if (pair[0] === 'b') throw 0"), .interface = "Headers", .ends = none },
+        .{ .made = drop("new AbortController().signal"), .interface = "AbortSignal", .ends = 2 },
+        .{ .made = drop("const c = new AbortController(); if (c.signal.aborted) throw 0; c.abort({ i })"), .interface = "AbortSignal", .ends = 2 },
+        // One signal that follows another names it in its place.
+        .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = 3 },
+        // The one that follows two has a block for them, and so has one that somebody listens to, listened to or gave to a listener.
+        .{ .made = drop("AbortSignal.any([new AbortController().signal, new AbortController().signal])"), .interface = "AbortSignal", .ends = 4 },
+        .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = 1 },
+        .{ .made = drop("const s = new AbortController().signal, f = () => {}; s.addEventListener('abort', f); s.removeEventListener('abort', f)"), .interface = "AbortSignal", .ends = 1 },
+        .{ .made = drop("const s = new AbortController().signal, f = () => {}; document.body.addEventListener('x', f, { signal: s }); document.body.removeEventListener('x', f)"), .interface = "AbortSignal", .ends = 1 },
+        .{ .made = drop("new Headers()"), .interface = "Headers", .ends = 1 },
+        .{ .made = drop("new Response().headers"), .interface = "Headers", .ends = 2 },
+        // A Response that was given anything goes by its steps, and its Headers object does not.
+        .{ .made = drop("new Response('x', { headers: { a: 'b' } }).headers"), .interface = "Headers", .ends = 1 },
+        .{ .made = drop("new Headers({ a: 'b' })"), .interface = "Headers", .ends = 0 },
+        .{ .made = drop("const h = new Headers(); h.append('a', 'b'); h.delete('a')"), .interface = "Headers", .ends = 0 },
+        .{ .made = drop("for (const pair of new Response('x', { headers: { a: 'b' } }).headers) if (pair[0] === 'b') throw 0"), .interface = "Headers", .ends = 0 },
     };
     inline for (rows) |row| {
         const before = live(&fixture, row.interface);
@@ -65,7 +67,8 @@ test "the signals and the Headers objects that a page dropped end together, but 
         try loop_settle.settle(fixture.browser);
         const ended = try fixture.counter("plain_object_ends") - ends;
         errdefer std.debug.print("{d} ended together, and {d} are left of {d}, of {s}\n", .{ ended, live(&fixture, row.interface), before, row.made });
-        try testing.expect(ended >= row.ends[0] and ended <= row.ends[1]);
+        // (What the loop's last turns made may still be named by the call's frame; the test's own steps end an event or two.)
+        try testing.expect(ended >= 300 * row.ends - 16 and ended <= 300 * row.ends + 60);
         // Each is gone, however it went.
         try testing.expect(live(&fixture, row.interface) <= before + 8);
     }

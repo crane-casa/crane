@@ -2008,6 +2008,10 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCa
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8(info: *const FunctionCallbackInfo, index: c_int) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8Into(info: *const FunctionCallbackInfo, shape: *const DictionaryShape) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+/// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
+/// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
+/// the callback, by handles of the callback's own scope.
+pub extern fn v8_FunctionCallbackInfo_SetReturnObjects(info: *const FunctionCallbackInfo, count: i32, wrap: *const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value, data: ?*anyopaque) bool;
 
 /// Create an array [] in a specific context (for cross-realm support).
 /// The array's prototype will be the target context's Array.prototype.
