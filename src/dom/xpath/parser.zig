@@ -13,6 +13,7 @@ const Path = forms.Path;
 const Predicate = forms.Predicate;
 const Step = forms.Step;
 const Test = forms.Test;
+const work_counts = @import("../work_counts.zig");
 
 /// Who says which namespace a prefix stands for (an XPathNSResolver). What it answers is `allocator`'s.
 pub const Resolver = struct {
@@ -24,12 +25,17 @@ pub const Resolver = struct {
 pub const Compiled = struct {
     arena: std.heap.ArenaAllocator,
     expression: *const Expr,
+    /// The text, its own copy.
+    source: []const u8,
     /// How many steps it has, in all its paths (`Step.number`).
     steps: u32,
+    /// The resolver was asked what a prefix stands for: the text alone does not say what the expression is.
+    asked_resolver: bool,
 
     /// `source` compiled: error.SyntaxError, error.NamespaceError for a prefix that nobody or nothing is behind, or what the
     /// resolver throws. The text is copied.
     pub fn parse(allocator: Allocator, source: []const u8, resolver: ?Resolver) anyerror!Compiled {
+        work_counts.add(.xpath_compiles);
         var arena: std.heap.ArenaAllocator = .init(allocator);
         errdefer arena.deinit();
         const memory = arena.allocator();
@@ -38,7 +44,7 @@ pub const Compiled = struct {
         const whole = try parser.expression(0);
         if (parser.token.kind != .end) return error.SyntaxError;
         // The arena as it is now: the parser's allocations are in it.
-        return .{ .arena = arena, .expression = whole, .steps = parser.steps };
+        return .{ .arena = arena, .expression = whole, .source = parser.source, .steps = parser.steps, .asked_resolver = parser.asked_resolver };
     }
 
     pub fn deinit(self: *Compiled) void {
@@ -60,6 +66,7 @@ const Parser = struct {
     depth: usize = 0,
     steps: u32 = 0,
     resolver: ?Resolver,
+    asked_resolver: bool = false,
 
     fn advance(p: *Parser) anyerror!void {
         while (p.offset < p.source.len and xmlSpace(p.source[p.offset])) p.offset += 1;
@@ -365,6 +372,7 @@ const Parser = struct {
                 try p.consume(.rp);
             } else if (std.mem.indexOfScalar(u8, name, ':')) |colon| {
                 const resolver = p.resolver orelse return error.NamespaceError;
+                p.asked_resolver = true;
                 const uri = try resolver.lookup(resolver.context, name[0..colon], p.allocator);
                 const local = name[colon + 1 ..];
                 test_node = .{ .name = .{ .local = local, .namespace = uri, .wildcard = std.mem.eql(u8, local, "*") } };

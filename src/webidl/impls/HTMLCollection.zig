@@ -891,9 +891,20 @@ noinline fn refreshedLength(collection: *const runtime.Instance) u32 {
 }
 
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
+    dom.work_counts.add(.list_items);
     const elements = try unchangedElements(state);
     if (index >= elements.len) return null;
     return dom.node_base.ofState((elements[index].get() orelse return error.AskGeneric).state);
+}
+
+/// NodeList.direct_item_run's of a collection: none of one that has to be filled first.
+pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeBase) u32 {
+    return live_collections.runOf(unchangedElements(state) catch return 0, from, nodes);
+}
+
+/// NodeList.direct_item_place's.
+pub fn direct_item_place(state: *const State, node: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
+    return live_collections.placeOf(try unchangedElements(state), node, from);
 }
 
 /// `namedItem(name)`, and `collection[name]`. Of the controls of a form more than one may have the name, and then
