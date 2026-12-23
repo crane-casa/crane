@@ -135,7 +135,7 @@ fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
     const document = nodeDocumentOf(owner) orelse return;
     const e = hooks.engineOf(document) orelse return;
     if (owner != document) e.addAdoptingRoot(owner) catch {};
-    e.sheetsChanged();
+    e.sheetsChanged(document);
 }
 
 pub const array_hooks: engine.ObservableArrayHooks = .{

@@ -913,6 +913,7 @@ pub const StyleEngine = struct {
         try registry.register(options, definition);
         self.moveGeneration(.registered_property);
         if (self.resourceState()) |resources| resources.invalidate();
+        self.askForUpdate(document);
     }
 
     /// The document's SVG presentation-attribute hint cache, made on first
@@ -974,7 +975,7 @@ pub const StyleEngine = struct {
     /// sheet set name is null enable a CSS style sheet set with name name":
     /// each titled sheet's actual disabled flag changes synchronously.
     /// StyleSheet.disabled reads the same flag buildActive uses.
-    pub fn changePreferredStyleSheetSetName(self: *StyleEngine, name: []const u8) Error!void {
+    pub fn changePreferredStyleSheetSetName(self: *StyleEngine, document: *runtime.Instance, name: []const u8) Error!void {
         const rare = try self.ensureRare();
         if (rare.preferred_set_name) |current| {
             if (std.mem.eql(u8, current, name)) return;
@@ -983,7 +984,7 @@ pub const StyleEngine = struct {
         if (rare.preferred_set_name) |current| self.allocator.free(current);
         rare.preferred_set_name = owned;
         self.enableStyleSheetSet(name);
-        self.sheetsChanged();
+        self.sheetsChanged(document);
     }
 
     /// CSSOM 6.2 "enable a CSS style sheet set", steps 1–2. Untitled
@@ -1023,9 +1024,9 @@ pub const StyleEngine = struct {
         rare.media_query_lists.remove(link);
     }
 
-    /// `element` (a style or link element of this document) may own a
-    /// sheet. Idempotent.
-    pub fn addOwner(self: *StyleEngine, element: *runtime.Instance) Error!void {
+    /// `element` (a style or link element of `document`, whose engine this
+    /// is) may own a sheet. Idempotent.
+    pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) Error!void {
         if (hooks.sheetOf(element)) |record| {
             resource_loading.sheetChanged(record);
             animationsSheetChanged(record);
@@ -1041,7 +1042,7 @@ pub const StyleEngine = struct {
             i += 1;
         }
         try self.insertOwner(.{ .element = element, .generation = runtime.SlabAllocator.generationOf(element) });
-        self.sheetsChanged();
+        self.sheetsChanged(document);
         // CSSOM 6.2 "add a CSS style sheet", steps 3–6. Registration
         // order establishes the preferred name; cascade order remains tree
         // order. Removing the first sheet never selects a different name.
@@ -1049,13 +1050,13 @@ pub const StyleEngine = struct {
         if (record.disabled) return;
         const preferred = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         if (record.title.len != 0 and !record.alternate and preferred.len == 0)
-            try self.changePreferredStyleSheetSetName(record.title);
+            try self.changePreferredStyleSheetSetName(document, record.title);
         const current = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         record.disabled = record.title.len != 0 and !std.mem.eql(u8, record.title, current);
     }
 
-    /// `element` no longer owns a sheet in this document.
-    pub fn removeOwner(self: *StyleEngine, element: *runtime.Instance) void {
+    /// `element` no longer owns a sheet in `document`, whose engine this is.
+    pub fn removeOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) void {
         var i: usize = 0;
         while (i < self.owners.items.len) {
             const o = self.owners.items[i];
@@ -1065,7 +1066,7 @@ pub const StyleEngine = struct {
             }
             i += 1;
         }
-        self.sheetsChanged();
+        self.sheetsChanged(document);
     }
 
     /// The final sweep's exit for `element`, a sheet owner of this document
@@ -1119,9 +1120,9 @@ pub const StyleEngine = struct {
     /// A registered owner was moved by DOM "move" (`movingSteps`): the
     /// list is put back in tree order at its next read, and the active
     /// sheets are rebuilt.
-    fn ownerMoved(self: *StyleEngine) void {
+    fn ownerMoved(self: *StyleEngine, document: *runtime.Instance) void {
         self.owners_unordered = true;
-        self.sheetsChanged();
+        self.sheetsChanged(document);
     }
 
     /// `owners` back in tree order after a move (`ownerMoved`): one stable
@@ -1255,7 +1256,7 @@ pub const StyleEngine = struct {
         record.inspector_document = document;
         if (rare.inspector_sheet) |old| old.unref();
         rare.inspector_sheet = record;
-        self.sheetsChanged();
+        self.sheetsChanged(document);
         return record;
     }
 
@@ -1265,11 +1266,22 @@ pub const StyleEngine = struct {
         return rare.inspector_sheet;
     }
 
-    /// A sheet of this document was made, removed or changed one of its
-    /// flags: the active sheets are rebuilt when style is next read.
-    pub fn sheetsChanged(self: *StyleEngine) void {
+    /// A sheet of `document`, whose engine this is, was made, removed or
+    /// changed one of its flags: the active sheets are rebuilt when style is
+    /// next read.
+    pub fn sheetsChanged(self: *StyleEngine, document: *runtime.Instance) void {
         self.sheets_version +%= 1;
         if (self.resourceState()) |resources| resources.invalidate();
+        self.askForUpdate(document);
+    }
+
+    /// Styles of `document`, whose engine this is, may be others from here on
+    /// and no mutation of its tree said so: the rendering opportunity is asked
+    /// for whose style update starts their transitions and animations, or that
+    /// tells an observer (dom.update_the_rendering.changed).
+    fn askForUpdate(self: *const StyleEngine, document: *runtime.Instance) void {
+        const rendering = @import("../update_the_rendering.zig");
+        if (self.declaresAnimations()) rendering.requestFrame(document) else rendering.changed(document);
     }
 
     /// An SVG animation's override style changed as its timeline moved
@@ -1289,11 +1301,11 @@ pub const StyleEngine = struct {
     /// Fast path: disconnected elements and documents that have never read
     /// style (`active == null`) pay nothing. Otherwise bumps `generation`
     /// so cached styles recompute on next read, and wakes the rendering loop
-    /// if the document declares CSS transitions or animations.
+    /// if somebody hears of it there (`askForUpdate`).
     pub fn notifyDynamicStateChanged(self: *StyleEngine, document: *runtime.Instance) void {
         if (self.active == null) return;
         self.moveGeneration(.dynamic_state);
-        if (self.declaresAnimations()) @import("../update_the_rendering.zig").requestFrame(document);
+        self.askForUpdate(document);
     }
 
     /// A dynamic state change the style invalidation handled
@@ -1305,7 +1317,7 @@ pub const StyleEngine = struct {
         const rare = self.ensureRare() catch return self.notifyDynamicStateChanged(document);
         rare.invalidation.pending = true;
         rare.invalidation.state_changes +%= 1;
-        if (self.declaresAnimations()) @import("../update_the_rendering.zig").requestFrame(document);
+        self.askForUpdate(document);
     }
 
     /// Whether `active`'s sheets are the ones it was built from, the
@@ -7374,7 +7386,7 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     if (hooks.sheetOf(owner) == null) return false;
     const document = (interfaces.Node.get_ownerDocument(owner) catch null) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
-    engine.ownerMoved();
+    engine.ownerMoved(document);
     return true;
 }
 
@@ -7521,11 +7533,8 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     // A build all of whose sheets report here reads only this version
     // (StyleEngine.contentsFresh, GitHub #436).
     engine.sheets_version +%= 1;
-    if (engine.declaresAnimations()) {
-        @import("../update_the_rendering.zig").requestFrame(document);
-        return;
-    }
-    if (sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
+    engine.askForUpdate(document);
+    if (!engine.declaresAnimations() and sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
 }
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
@@ -8725,6 +8734,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     // style is keyed again, as is any change the invalidation cannot make.
     if (!isAutoDirection(instance) and invalidation.slotAssignmentChanged(slot, old, new)) return engine.stateChangeHandled(document);
     engine.moveSlotVersion();
+    engine.askForUpdate(document);
 }
 
 /// Whether `element`'s dir attribute is in the auto state (HTML 3.2.6.4).

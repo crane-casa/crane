@@ -274,14 +274,11 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 /// asks for a frame and starts the watch.
 pub fn focusedAreaChanged(document: *runtime.Instance, element: ?*runtime.Instance) void {
     if (element == null) {
-        // One watch, three reasons: a document that declares transitions or
-        // animations keeps it (`watchStyle`), and so does one whose lazy
-        // load intersection observer has targets not yet intersecting
-        // (dom.lazy_load_observer).
-        // The lazy targets are read only of a live Document (its counts,
-        // which the watch itself needs).
-        const lazy_waiting = refcount.documentCounts(document) != null and @import("lazy_load_observer.zig").hasTargets(document);
-        refcount.watchRendering(document, style_engine.declaresAnimations(document) or lazy_waiting);
+        // What `:focus` styled is styled otherwise from here on, and the
+        // watch has other reasons than the focus.
+        const waits = somebodyWaits(document);
+        if (waits) requestFrame(document);
+        refcount.watchRendering(document, waits);
         return;
     }
     refcount.watchRendering(document, true);
@@ -300,6 +297,70 @@ pub fn watchStyle(document: *runtime.Instance) void {
 /// The focus fixup ran and an element is still focused: watch again.
 pub fn watchFocusedArea(document: *runtime.Instance) void {
     refcount.watchRendering(document, true);
+}
+
+// ============================================================================
+// What a change of styles and boxes is asked a frame for
+// ============================================================================
+//
+// Resize Observer gathers and Intersection Observer computes when the
+// rendering is updated (HTML 8.1.7.3 steps 16 and 19), and the rendering is
+// updated because something made it stale. The browsers know that when it
+// happens: Blink marks the style or the layout dirty and schedules the next
+// frame there (Document::ScheduleLayoutTreeUpdateIfNeeded, LocalFrameView::
+// ScheduleRelayout -> ScheduleAnimation), Gecko asks its refresh driver for a
+// style or layout flush (PresShell::SetNeedStyleFlush, SetNeedLayoutFlush),
+// and WebKit's own timers lay out, after which it schedules the
+// ResizeObservations and IntersectionObservations rendering steps of a document
+// that has observers (LocalFrameViewLayoutContext, Document::
+// scheduleRenderingUpdate).
+//
+// Crane reads styles and boxes only when somebody asks for them and draws
+// nothing, so nobody hears of a change but those who wait for one: the style
+// update that starts transitions and animations, the lazy load observer, and
+// the page's own observers. While one of them waits, the next change asks for
+// a frame, once, and the update watches again. An observer waits in every
+// document of its tab: a box of a frame moves with the page around it, and an
+// observer may observe what is in another document. (Before, an observer heard
+// of a change only when something else brought a frame: GitHub #882.)
+
+/// Whether a ResizeObserver or an IntersectionObserver of `document`'s tab
+/// observes something.
+fn observed(document: *runtime.Instance) bool {
+    const lists = @import("browser_object_lists.zig");
+    const tab = runtime.TabScope.ofRealm(document.ctx);
+    inline for (.{ .resize_observers, .intersection_observers }) |kind| {
+        if (lists.existing(document, kind)) |observing| for (observing.slice()) |observer| {
+            if (runtime.TabScope.ofRealm(observer.ctx) == tab) return true;
+        };
+    }
+    return false;
+}
+
+/// Whether somebody hears of a change of `document`'s styles or boxes at a
+/// rendering opportunity and nowhere else. (Not a focused element: its fixup
+/// is asked for by the next mutation alone, above.)
+fn somebodyWaits(document: *runtime.Instance) bool {
+    // The lazy targets are read only of a live Document (its counts, which
+    // the watch itself needs).
+    if (refcount.documentCounts(document) == null) return false;
+    return style_engine.declaresAnimations(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document);
+}
+
+/// What `document` shows may have changed with no move of its tree version: a
+/// style sheet, a state that selectors read, an image's size. A frame is asked
+/// for as at a mutation, by the document's watch, when somebody waits for it.
+pub fn changed(document: *runtime.Instance) void {
+    const counts = refcount.documentCounts(document) orelse return;
+    if (!counts.version.rendering_watch or !somebodyWaits(document)) return;
+    counts.version.rendering_watch = false;
+    requestFrame(document);
+}
+
+/// The loop's, for each document of an update before any observer is told: what
+/// changes from here on is told at the next opportunity, which it asks for.
+pub fn watchObserved(document: *runtime.Instance) void {
+    if (observed(document)) refcount.watchRendering(document, true);
 }
 
 // ============================================================================
