@@ -4024,6 +4024,35 @@ pub const Engine = struct {
         self.freeInstance(slot);
     }
 
+    // ------------------------------------------------------------------
+    // Storage that waits for the next node of its type
+    // ------------------------------------------------------------------
+
+    /// A node's block, freed for everyone but the one who keeps it for the next
+    /// node of that type (runtime.DeadStorage): filled as a freed one is, all
+    /// but its stamp (`fillNode`), from here until `wakeNode`. The heap has it
+    /// as issued meanwhile: no quarantine, no span takes it, and its site stays
+    /// what it was, that type's.
+    pub inline fn restNode(self: *Engine, block: []align(16) u8) void {
+        switch (self.config.fill) {
+            inline else => |fill| fillNode(block.ptr, block.len, fill.byte()),
+        }
+        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block.ptr));
+    }
+
+    /// The block is issued to a node again, `bytes` of it in all: it reads as
+    /// `restNode` left it, or someone wrote into a freed block, which is said;
+    /// and it is zero, all but its stamp, which the caller writes.
+    pub inline fn wakeNode(self: *Engine, comptime bytes: usize, block: [*]align(16) u8) void {
+        if (self.config.fill != .zero or !freedZero(.node, bytes, block)) self.verifyIssued(&self.node, block, bytes, false);
+        if (comptime alloc_log_compiled) self.noteAlloc(.node, bytes, @intFromPtr(block));
+    }
+
+    /// Storage that waits was freed already.
+    pub fn namedFreedTwice(self: *Engine, slot: *[instance_slot_bytes]u8) void {
+        self.violation(.double_free, @intFromPtr(slot));
+    }
+
     inline fn offsetOf(self: *Engine, address: usize) ?usize {
         const base = self.heap.reserved.base;
         if (address -% base >= self.heap.reserved.size) return null;

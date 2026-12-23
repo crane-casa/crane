@@ -1777,7 +1777,10 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took a dropped wrapper's instead;
 /// - `plain_node_wraps`: the current isolate's node wrappers made in one
-///   entry so far (plain_node_wrap.zig), of the ones made;
+///   entry so far (plain_node_wrap.zig), of the ones made - this one,
+///   `node_anchors_reused` and `node_anchors_dropped_waiting` are counted in
+///   the builds that test alone, and are 0 in Crane as it ships
+///   (engine_build_protocol.zig `LinkRequest.for_tests`);
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);

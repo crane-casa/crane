@@ -483,6 +483,23 @@ extern "C" int64_t v8_Debug_CreatedGlobals() {
 #define CRANE_TRACK_GLOBALS 0
 #endif
 
+// What only a build that tests Crane keeps: the test executables, gc_bench, the
+// bug-finding runner (-DCRANE_FOR_TESTS=1, engine_build.zig `requestFlags`;
+// GitHub #650). It is the counts of what a path of this file did, each an
+// instruction of every wrapper or realm entry, which the tests and gc_bench
+// read and nothing in Crane as it ships does - an answer that reports one says
+// 0 there - and one print that stops nothing (CHECK_ALIGNMENT_LOG). It is never
+// a check whose failure would mean memory corruption or another realm's data:
+// those stop the process in every build.
+#ifndef CRANE_FOR_TESTS
+#define CRANE_FOR_TESTS 0
+#endif
+#if CRANE_FOR_TESTS
+#define COUNT_FOR_TESTS(count, by) ((void)((count) += (by)))
+#else
+#define COUNT_FOR_TESTS(count, by) ((void)0)
+#endif
+
 // The counts of live Global<Object> and Global<Context> handles, and of what
 // made an object's: OFF unless -DCRANE_COUNT_LIVE_HANDLES=1, which the builds
 // that read them have: the test executables (their runner compares the first
@@ -595,31 +612,20 @@ static Global<T>* trackHandle(Global<T>* handle) {
 }
 
 // ============================================================================
-// Debug Alignment Checks
+// A misaligned handle pointer named, in the builds that test
 // ============================================================================
 //
 // V8 uses pointer tagging on some platforms (arm64). When Zig code receives
 // tagged pointers and casts them with @alignCast, it can trigger alignment
-// errors. These macros help detect misaligned pointers at the FFI boundary.
-//
-// Usage: CHECK_ALIGNMENT(ptr, Type) at the start of functions that receive
-// Global<T>* pointers from Zig.
+// errors. CHECK_ALIGNMENT_LOG names such a Global<T>* at the FFI boundary, and
+// goes on: what stops the process is the C sanitizer's own test of the same
+// pointer, at its first use a few lines on, which Crane as it ships has as well
+// (v8_Object_Get's machine code: one test and branch to the trap for each of
+// its three pointers).
 
-#ifdef NDEBUG
-// Release build: no-op
-#define CHECK_ALIGNMENT(ptr, type) ((void)0)
+#if !CRANE_FOR_TESTS
 #define CHECK_ALIGNMENT_LOG(ptr, type, func_name) ((void)0)
 #else
-// Debug build: check alignment and log errors
-#define CHECK_ALIGNMENT(ptr, type) \
-    do { \
-        if (ptr && (reinterpret_cast<uintptr_t>(ptr) & (alignof(type) - 1)) != 0) { \
-            fprintf(stderr, "V8_WRAPPER: Misaligned pointer %p for type %s (requires %zu-byte alignment, got %zu)\n", \
-                    static_cast<const void*>(ptr), #type, alignof(type), \
-                    reinterpret_cast<uintptr_t>(ptr) & (alignof(type) - 1)); \
-        } \
-    } while (0)
-
 #define CHECK_ALIGNMENT_LOG(ptr, type, func_name) \
     do { \
         if (ptr && (reinterpret_cast<uintptr_t>(ptr) & (alignof(type) - 1)) != 0) { \
@@ -4450,14 +4456,15 @@ struct SpareAnchors {
     NodeAnchor* nodes = nullptr;
     PlatformAnchor* platforms = nullptr;
     PlatformAnchor* holders = nullptr;
-    /// How many wait, of every kind.
+    /// How many wait, of every kind: the builds that test count them
+    /// (COUNT_FOR_TESTS).
     size_t count = 0;
 
     void add(NodeAnchor* anchor) {
         anchor->slot_ = nullptr;
         anchor->next_spare_ = nodes;
         nodes = anchor;
-        count += 1;
+        COUNT_FOR_TESTS(count, 1);
     }
 
     void add(PlatformAnchor* anchor) {
@@ -4465,7 +4472,7 @@ struct SpareAnchors {
         anchor->sever();
         anchor->next_spare_ = head;
         head = anchor;
-        count += 1;
+        COUNT_FOR_TESTS(count, 1);
     }
 
     /// The newest spare node anchor, `slot`'s from here, or null.
@@ -4473,7 +4480,7 @@ struct SpareAnchors {
         NodeAnchor* anchor = nodes;
         if (!anchor) return nullptr;
         nodes = anchor->next_spare_;
-        count -= 1;
+        COUNT_FOR_TESTS(count, -1);
         anchor->slot_ = slot;
         anchor->roots_ = 0;
         return anchor;
@@ -4485,7 +4492,7 @@ struct SpareAnchors {
         PlatformAnchor* anchor = head;
         if (!anchor) return nullptr;
         head = anchor->next_spare_;
-        count -= 1;
+        COUNT_FOR_TESTS(count, -1);
         anchor->link_ = reinterpret_cast<uintptr_t>(instance);
         anchor->same_object_owner_ = nullptr;
         return anchor;
@@ -4558,6 +4565,14 @@ struct V8FrameConstant {
 /// comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
     return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
+}
+
+/// Whether the call runs in the realm whose context `context` holds: V8 enters
+/// a function's own realm for it.
+bool v8_FunctionCallbackInfo_RunsInContext(const FunctionCallbackInfo<Value>* info, const Global<Context>* context) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    return isolate->GetCurrentContext() == *context;
 }
 
 /// The tagged value `this` is, as `This()` reads it. Debug comparisons only.
@@ -5190,9 +5205,10 @@ struct IsolateData {
     /// Debug: the scope entered last and not left yet, which must be the next
     /// one left (giveBackRealmScope).
     RealmScope* innermost_realm_scope = nullptr;
-    /// Debug: the contexts realm scopes entered (v8_Debug_RealmContextsEntered).
-    uint64_t realm_contexts_entered = 0;
 #endif
+    /// The contexts realm scopes entered (v8_Debug_RealmContextsEntered,
+    /// COUNT_FOR_TESTS).
+    uint64_t realm_contexts_entered = 0;
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
     std::shared_ptr<ForegroundTasks> foreground_tasks = std::make_shared<ForegroundTasks>();
@@ -5298,19 +5314,17 @@ struct IsolateData {
     /// the isolate's thread only.
     void* node_wrappers = nullptr;
     /// A node wrapper's anchor was found dead in a collection's atomic pause
-    /// (NodeWrapperRegistry::ProcessWeak), or a young-generation collection
-    /// dropped its wrapper and its reference has to wait
-    /// (`node_wrapper_dropped`): `slot` is its node's slot. Zig bookkeeping
-    /// only - the slot written empty (raw: V8 frees the TracedNode itself),
-    /// the release recorded. No V8 call, no count change, no free.
+    /// (NodeWrapperRegistry::ProcessWeak): `slot` is its node's slot. Zig
+    /// bookkeeping only - the slot written empty (raw: V8 frees the TracedNode
+    /// itself), the release recorded. No V8 call, no count change, no free.
     void (*node_wrapper_collected)(void* registry, void* slot) = nullptr;
     /// A young-generation collection dropped the wrapper of the node whose
-    /// slot, emptied by now, `slot` is (NodeWrapperRootsHandler::ResetRoot):
-    /// whether the wrapper's reference on the node went there and then. False
-    /// when it may be the last hold of the node's tree, or a document's:
-    /// nothing changed, and `node_wrapper_collected` records it. Counts only,
-    /// on the agent's thread: no V8 call, no allocation, no free.
-    bool (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
+    /// slot, emptied by now, `slot` is (NodeWrapperRootsHandler::ResetRoot).
+    /// The wrapper's reference on the node goes there and then, by counting -
+    /// or is recorded, as a full collection's are, when it may be the last
+    /// hold of the node's tree or is a document's. On the agent's thread: no
+    /// V8 call, no free, nothing allocated on V8's heaps.
+    void (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
     /// (its drain).
@@ -5363,6 +5377,9 @@ struct IsolateData {
         uint32_t global_context = 0;
     } last_call;
     uint32_t last_full_epoch = 0;
+    /// The last collection that dropped a wrapper and owed the agent's safe
+    /// point for it (`oweForDropped`).
+    uint32_t dropped_owed_in = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
     /// first safe point after it (the bound).
@@ -5572,11 +5589,12 @@ struct IsolateData {
     void (*platform_wrappers_trace_unwrapped)(void* data, void* node_wrappers, void* visitor) = nullptr;
     /// Node and platform anchors made on the C++ heap so far, and wraps that
     /// took a spare one instead: diagnostics and tests/v8
-    /// (engine.diagnosticCounters).
+    /// (engine.diagnosticCounters), the second in the builds that test alone
+    /// (COUNT_FOR_TESTS).
     uint64_t node_anchors_made = 0;
     uint64_t node_anchors_reused = 0;
     /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain):
-    /// diagnostics and tests/v8 (engine.diagnosticCounters).
+    /// diagnostics and tests/v8 (engine.diagnosticCounters; COUNT_FOR_TESTS).
     uint64_t plain_node_wraps = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
     /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
@@ -6312,6 +6330,7 @@ extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Gl
 
 static void drainNodeWrappers(IsolateData* record);
 static void noteNodeWrappersCollected(IsolateData* record);
+static inline void oweForDropped(IsolateData* record);
 static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate);
 
 /// The first pass queued a finalizer, or a collection recorded a node
@@ -7387,7 +7406,8 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 //
 // THE RULE: only ResetRoot touches node memory - the node's slot, the
 // anchor, the registry, the record, the Zig side's collected callback - and
-// it runs on the isolate's own thread (checked below in Debug). TryResetRoot
+// it runs on the isolate's own thread (checked below, in Crane as it ships
+// too: `onItsThread`). TryResetRoot
 // touches none of them: it answers false, and V8 then calls ResetRoot on the
 // isolate's thread for that handle. Why the rule must be written down: who
 // calls TryResetRoot depends on the V8 version.
@@ -7424,17 +7444,39 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
               "the young-generation EmbedderRootsHandler contract was read from V8 15.7.112.43: re-read "
               "TracedHandles::ProcessWeakYoungObjects / TryResetRoot before upgrading");
 
+/// The running thread, by a name no other running thread has. Every dropped
+/// wrapper asks (ResetRoot), so it is one read of the thread's own register
+/// where the C library keeps the address of the thread's control block in the
+/// one the compiler knows: Linux, whose ABIs lay it down (x86-64: the word at
+/// %fs:0; arm64: TPIDR_EL0). Anywhere else it is the library's answer - Apple's
+/// systems keep another register - which on Linux is the same word, by a call:
+/// eight instructions for the check instead of three.
+#if defined(__linux__) && __has_builtin(__builtin_thread_pointer)
+using ThreadName = void*;
+V8_INLINE static ThreadName runningThread() {
+    return __builtin_thread_pointer();
+}
+#else
+using ThreadName = std::thread::id;
+V8_INLINE static ThreadName runningThread() {
+    return std::this_thread::get_id();
+}
+#endif
+
 class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
  public:
     /// Made on the isolate's own thread, right after Isolate::Initialize
     /// (installNodeWrapperRootsHandler) - the agent's thread, the one thread
     /// that touches its nodes.
-    explicit NodeWrapperRootsHandler(Isolate* isolate) : isolate_(isolate), owner_(std::this_thread::get_id()) {}
+    explicit NodeWrapperRootsHandler(Isolate* isolate) : isolate_(isolate), owner_(runningThread()) {}
+
+    /// Whether the caller runs on the isolate's own thread.
+    bool onItsThread() const { return runningThread() == owner_; }
 
     void ResetRoot(const TracedReference<Value>& handle) final {
 #ifndef NDEBUG
         // The rule above: node memory is touched on the agent's thread only.
-        if (std::this_thread::get_id() != owner_) {
+        if (!onItsThread()) [[unlikely]] {
             fprintf(stderr, "v8_wrapper: ResetRoot called off the isolate's own thread - only TryResetRoot may run on "
                             "V8's workers, and it touches no node\n");
             abort();
@@ -7484,16 +7526,11 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         record->node_wrappers_dropped += 1;
         if (!record->node_wrappers) return;
         // The wrapper's reference: in place, or recorded for the agent's next
-        // safe point (one flag and one byte: no V8 call, no allocation). That
-        // safe point has V8 told of what the dropped wrappers left
-        // (reportDroppedTableEntries), so a collection that dropped any owes
-        // it, once.
-        if (record->node_wrapper_dropped(record->node_wrappers, slot)) {
-            if (record->node_wrappers_collected) return;
-        } else {
-            record->node_wrapper_collected(record->node_wrappers, slot);
-        }
-        noteNodeWrappersCollected(record);
+        // safe point (no V8 call, no allocation). That safe point has V8 told
+        // of what the dropped wrappers left (reportDroppedTableEntries) too, so
+        // a collection that dropped any owes it: one flag and one byte, once.
+        record->node_wrapper_dropped(record->node_wrappers, slot);
+        oweForDropped(record);
     }
 
     /// Which kind of anchor a droppable reference's wrapper points at, by its
@@ -7539,19 +7576,25 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
 
     /// Runs on V8's worker threads (15.7: the comment above). It reads
     /// nothing of the handle and touches no node, anchor, registry or
-    /// record: it counts the call on the handler's own atomic and answers
-    /// false, so the handle goes to ResetRoot on the isolate's thread.
+    /// record: it answers false, so the handle goes to ResetRoot on the
+    /// isolate's thread. The builds that test count the call (CRANE_FOR_TESTS)
+    /// on an atomic of the handler's; in Crane as it ships a worker writes
+    /// nothing here, for that word is on the cache line the isolate's thread
+    /// reads at every wrapper it drops meanwhile.
     bool TryResetRoot(const TracedReference<Value>&) final {
+#if CRANE_FOR_TESTS
         try_reset_root_calls_.fetch_add(1, std::memory_order_relaxed);
+#endif
         return false;
     }
 
-    /// TryResetRoot's calls so far (v8_test_NodeWrappers_TryResetRootCalls).
+    /// TryResetRoot's calls so far, where they are counted
+    /// (v8_test_NodeWrappers_TryResetRootCalls).
     uint64_t tryResetRootCalls() const { return try_reset_root_calls_.load(std::memory_order_relaxed); }
 
  private:
     Isolate* isolate_;
-    std::thread::id owner_;
+    ThreadName owner_;
     std::atomic<uint64_t> try_reset_root_calls_{0};
 };
 
@@ -7945,6 +7988,14 @@ static void drainNodeWrappers(IsolateData* record) {
 /// chat.local, 2026-11-13, x7). Nothing here depends on V8's second pass -
 /// not on its being a task either (Isolate::SetMemorySaverMode makes it
 /// synchronous, global-handles.cc:881-889).
+/// `noteNodeWrappersCollected` for a wrapper a young collection dropped: once a
+/// collection, however many it drops.
+static inline void oweForDropped(IsolateData* record) {
+    if (record->dropped_owed_in == record->collection_serial) return;
+    record->dropped_owed_in = record->collection_serial;
+    noteNodeWrappersCollected(record);
+}
+
 static void noteNodeWrappersCollected(IsolateData* record) {
     record->node_wrappers_collected = true;
     // A new batch: the next binding exit asks whatever the slices' pacing
@@ -7969,7 +8020,7 @@ extern "C" void* v8_Isolate_NodeWrappers(Isolate* isolate) {
 /// False for an isolate with no record or no C++ heap (the snapshot
 /// creator's): no node is wrapped there.
 extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, void (*collected)(void*, void*),
-                                           bool (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
+                                           void (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
                                            void* (*instance_of)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
@@ -8047,7 +8098,7 @@ extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, vo
     IsolateData* record = isolateData(isolate);
     PlatformAnchor* anchor = record ? record->spare_anchors.takePlatform(instance, holds_nodes) : nullptr;
     if (anchor) {
-        record->node_anchors_reused += 1;
+        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
     } else {
         if (holds_nodes) {
             anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
@@ -8899,7 +8950,7 @@ V8_INLINE static void linkNodeWrapper(Isolate* isolate, IsolateData* record, Loc
     //    a new one.
     NodeAnchor* anchor = record->spare_anchors.takeNode(slot);
     if (anchor) [[likely]] {
-        record->node_anchors_reused += 1;
+        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
     } else {
         anchor = newNodeAnchor(isolate, record, slot);
     }
@@ -8944,12 +8995,23 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
 /// The object is a Local until the slot has it: the copy may collect, and
 /// then the anchor's allocation, both before anything of the node is reached.
 /// No strong handle is made: the caller hands the slot's handle to script
-/// before anything else allocates, as it does with a wrapper `arm` let go.
-extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+/// before anything else allocates, as it does with a wrapper `arm` let go. And
+/// none is made of `prepared`: its handle outlives the call, and a handle is
+/// what the copy reads its object through.
+V8_INLINE static void makePlainNodeWrapper(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+    static_assert(sizeof(Local<Object>) == sizeof(Global<Object>), "a Local and a Global are each the address of a handle");
     IsolateData* record = isolateData(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    linkNodeWrapper(isolate, record, pattern->Clone(isolate), slot, true);
+    COUNT_FOR_TESTS(record->plain_node_wraps, 1);
+}
+extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
     HandleScope scope(isolate);
-    linkNodeWrapper(isolate, record, prepared->Get(isolate)->Clone(isolate), slot, true);
-    record->plain_node_wraps += 1;
+    makePlainNodeWrapper(isolate, prepared, slot);
+}
+/// In a callback V8 called: its handle scope has the one handle.
+extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Global<Object>* prepared, void* slot) {
+    makePlainNodeWrapper(isolate, prepared, slot);
 }
 
 /// A kept node's wrapper becomes a traced root (design 7 P4: "Kept nodes are
@@ -9199,6 +9261,14 @@ extern "C" uint64_t v8_test_NodeWrappers_Dropped(Isolate* isolate) {
 extern "C" uint64_t v8_test_NodeWrappers_TryResetRootCalls(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record && record->roots_handler ? record->roots_handler->tryResetRootCalls() : 0;
+}
+
+/// tests/v8: what every dropped wrapper asks before it touches a node: whether
+/// the caller runs on `isolate`'s own thread. Asked from any thread; it reads
+/// what was written when the isolate was made, and nothing else.
+extern "C" bool v8_test_NodeWrappers_OnTheirThread(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && record->roots_handler && record->roots_handler->onItsThread();
 }
 
 /// What V8 has done with a node's wrapper that a young-generation collection
@@ -20245,7 +20315,7 @@ RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
     if (current == entering && isolate->GetEnteredOrMicrotaskContext() == entering) return scope;
     scope->context = entering;
     scope->context->Enter();
-#ifndef NDEBUG
+#if CRANE_FOR_TESTS
     if (record) record->realm_contexts_entered += 1;
 #endif
     return scope;
@@ -20272,16 +20342,11 @@ uint64_t v8_Debug_RealmScopesMade(Isolate* isolate) {
     return record ? record->realm_scopes_made : 0;
 }
 
-/// How many contexts `isolate`'s realm scopes entered. For the tests; Debug
-/// builds count, any other answers 0.
+/// How many contexts `isolate`'s realm scopes entered. For the tests; Crane as
+/// it ships does not count them and answers 0 (CRANE_FOR_TESTS).
 uint64_t v8_Debug_RealmContextsEntered(Isolate* isolate) {
-#ifndef NDEBUG
     IsolateData* record = isolateData(isolate);
     return record ? record->realm_contexts_entered : 0;
-#else
-    (void)isolate;
-    return 0;
-#endif
 }
 
 // ============================================================================

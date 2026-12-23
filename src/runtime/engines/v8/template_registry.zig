@@ -312,7 +312,12 @@ pub fn wrapInstanceAsV8Object(
     // slot holds the wrapper itself - a TracedReference - and its address is
     // the handle (node_wrappers, the wrapper redesign's P2 and P4).
     if (!in_world) {
-        if (@import("node_wrappers.zig").wrapperOfInstance(instance)) |bound_wrapper| return bound_wrapper;
+        if (@import("node_wrappers.zig").wrapperOfInstance(instance)) |bound_wrapper| {
+            if (comptime builtin.is_test) if (@import("wrapper_cache.zig").cacheOf(instance)) |cache| {
+                cache.nodes_met_for_test += 1;
+            };
+            return bound_wrapper;
+        }
     }
 
     // ========================================

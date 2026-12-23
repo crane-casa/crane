@@ -191,6 +191,20 @@ pub fn Reads(comptime moved: ?Moved) type {
             return count;
         }
 
+        /// Whether the call runs in the realm whose context the Global `context` holds: `isolate->GetCurrentContext() ==
+        /// context`. V8 keeps its context register in the call's frame (`kContextIndex`; builtins, Generate_CallApiCallbackImpl).
+        /// For a function its builtins call that is the realm's own context, and one comparison says yes. For a call the
+        /// optimizing compiler makes in place it is the CALLING function's (js-call-reducer.cc, ReduceCallApiFunction), which
+        /// is one of its own when the function has captured locals: V8 says then.
+        pub inline fn runsInContext(info: *const FunctionCallbackInfo, context: *const ffi.Context) bool {
+            const location = load(usize, @intFromPtr(context), 0);
+            if (location != 0 and frameOf(info)[placed("context_index")] == load(Tagged, location, 0)) {
+                if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_RunsInContext(info, context), @src());
+                return true;
+            }
+            return ffi.v8_FunctionCallbackInfo_RunsInContext(info, context);
+        }
+
         /// `Isolate::GetData` (v8-isolate.h; `Internals::GetEmbedderData`): the embedder data in `slot`.
         pub inline fn isolateData(isolate: *Isolate, comptime slot: u32) ?*anyopaque {
             comptime std.debug.assert(slot < placed("isolate_embedder_data_slots"));

@@ -221,6 +221,11 @@ pub const InternalState = struct {
     /// src/dom/refcount.zig, through `countsOf`.
     refcounts: @import("refcount.zig").DocumentCounts = .{},
 
+    /// What the document's next element of a tag is made from
+    /// (dom.prepared_elements; GitHub #650). OWNED; null until "create an
+    /// element" first makes one for script. Reached only through that file.
+    prepared_elements: ?*@import("prepared_elements.zig").PreparedElements = null,
+
     /// The document base URL, parsed, for "encoding-parse a URL"
     /// (dom.encoding_parse): Blink's Document::base_url_ and WebKit's
     /// Document::m_baseURL keep the same. OWNED; null until a URL is first
@@ -707,6 +712,7 @@ pub const InternalState = struct {
         // domindex1: the maps go first, and keep nothing after: a node the
         // rest of this teardown releases is in no reader's answer.
         self.tree_index.deinit();
+        if (self.prepared_elements) |prepared| prepared.destroy();
         if (interaction) |shared| {
             if (shared.top_layer) |layer| {
                 layer.releaseAfterRealmEnded();

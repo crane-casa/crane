@@ -950,7 +950,31 @@ pub inline fn wrapperTakes(node: *NodeBase) void {
 /// what it writes after the platform's layout or a rendering request was told -
 /// a document's foreign holds - is about a root whose word this leaves as it
 /// was.
-pub fn wrapperLeaves(node: *NodeBase) bool {
+pub inline fn wrapperLeaves(node: *NodeBase) bool {
+    return wrapperLeavesHere(node) orelse wrapperLeavesAny(node);
+}
+
+/// `wrapperLeaves` for the two kinds of node nearly every wrapper a page drops
+/// is one's; null, with nothing changed, for any other (`wrapperLeavesAny`).
+/// Each has its wrapper's reference alone, and nothing held below it.
+pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
+    if (node.subtree_holds != 1) return null;
+    // The root of its tree, which that reference is the last hold of: an
+    // element made, looked at and dropped. (Of a shadow root whose host
+    // something keeps it is not the last; the safe point finds that.)
+    if (node.rc == NodeBase.rc_one) return false;
+    // With a parent something else keeps: a child of a tree script walked
+    // (`takeReference`'s one step).
+    if (node.rc == NodeBase.rc_one | NodeBase.rc_parent_bit) if (node.parent_node) |parent| if (parent.subtree_holds > 1) {
+        node.rc = NodeBase.rc_parent_bit;
+        node.subtree_holds = 0;
+        parent.subtree_holds -= 1;
+        return true;
+    };
+    return null;
+}
+
+pub noinline fn wrapperLeavesAny(node: *NodeBase) bool {
     const count_before = node.rc;
     if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
     if (count_before >= 2 * NodeBase.rc_one) {
@@ -1122,7 +1146,15 @@ inline fn unledgeredRefIn(node: *NodeBase, comptime who: []const u8, document: ?
 inline fn takeReference(node: *NodeBase, document: ?SharedDocument) void {
     const was_held = isHeld(node);
     node.rc += NodeBase.rc_one;
-    if (!was_held) if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
+    if (was_held) return;
+    // The climb's one step, for a node nothing held at or below whose parent
+    // keeps something already: a child of a tree script walks.
+    if (node.subtree_holds == 0) if (node.parent_node) |parent| if (parent.subtree_holds != 0) {
+        node.subtree_holds = 1;
+        parent.subtree_holds += 1;
+        return;
+    };
+    if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
 }
 
 /// `deref` without a ledger (see `unledgeredRef`).
@@ -1562,6 +1594,14 @@ inline fn link(node: *NodeBase, parent: *NodeBase, shared: ?SharedDocument, addr
 /// `copyStandsAlone` gives it.
 pub fn copiesMade(counts: *DocumentCounts, copies: usize) void {
     addTo(&counts.referencing_nodes, @intCast(copies), "referencing_nodes");
+}
+
+/// A node just made as its document's others are (dom.prepared_elements), its own flags written: `copiesMade` and
+/// `copyStandsAlone` of one node its creator holds.
+pub inline fn detachedNodeMade(counts: *DocumentCounts) void {
+    counts.referencing_nodes += 1;
+    counts.foreign_holds += 1;
+    counts.foreign_roots += 1;
 }
 
 /// The copy `node`, just made, is not linked at once: the root of a detached tree of its document.

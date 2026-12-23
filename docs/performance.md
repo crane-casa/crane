@@ -178,6 +178,9 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
+| `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
+| `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
 | `dom.node-type-kinds-used` | `el.nodeType` over elements of eight kinds in turn, which is what a walk of a page's tree gives a read: each kind is a shape of object of its own to the engine, and it compiles a read for a few shapes only. In a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, a form has a property of a script's own and a control elsewhere names it (GitHub #621; workloads/used-page-kinds.html) | |
 | `dom.first-child-kinds-used` | `el.firstChild`, over the same elements | |
 | `dom.get-attribute-kinds-used` | `el.getAttribute('role')`, over the same elements | |

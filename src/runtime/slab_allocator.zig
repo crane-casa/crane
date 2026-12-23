@@ -242,7 +242,68 @@ pub const SlabAllocator = struct {
         }
     }
 
+    /// `node`, torn down, keeps its block for the next node of its type
+    /// (dead_storage.zig): freed for whoever still names it - its slot reads
+    /// dead under a mark no other has (`resting`), its words and its State as in
+    /// a freed block - until `issueAgain` or `endRest`. `state_size`: its
+    /// type's. `engine_of_it`: its heap.
+    pub inline fn rest(node: *align(16) Instance, engine_of_it: *heap.Engine, state_size: usize) void {
+        if (builtin.mode == .debug) invariant.assert(isNode(node.vtable) and node.vtable.state_size == state_size, @src());
+        const slot: *Slot = @ptrCast(node);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        const block: [*]align(16) u8 = @ptrCast(node);
+        engine_of_it.restNode(block[0 .. heap.node_head_bytes + state_size]);
+    }
+
+    /// Whether `inst` stands under `generation`, with the lifecycle flags `flags` and no other: one read of its stamp.
+    pub inline fn standsWith(inst: *const Instance, generation: u64, flags: u8) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        return slot.loadStamp() == (@as(u64, flags) << generation_bits) | generation;
+    }
+
+    /// The heap of a Browser that has issued an object.
+    pub fn standingHeap(self: *SlabAllocator) *heap.Engine {
+        const BrowserScope = @import("browser_scope.zig").BrowserScope;
+        const scope: *BrowserScope = @fieldParentPtr("slab", self);
+        return scope.existingHeapEngine().?;
+    }
+
+    /// `node`, which rested, is a node of `vtable` from here, whose State is a
+    /// `StateType`: zeroed, and under a generation no earlier occupant of its
+    /// address carried, as `allocWithState` makes one.
+    pub inline fn issueAgain(self: *SlabAllocator, node: *align(16) Instance, vtable: *const VTable, comptime StateType: type) void {
+        comptime std.debug.assert(@import("lifetime.zig").countedOf(StateType) != null);
+        if (builtin.mode == .debug) invariant.assert(isResting(node) and isNode(vtable) and vtable.state_size == @sizeOf(StateType), @src());
+        const block: [*]align(16) u8 = @ptrCast(node);
+        heap.Engine.of(browser_heap.heapOf(node)).wakeNode(comptime heap.node_head_bytes + @sizeOf(StateType), block);
+        const slot: *Slot = @ptrCast(node);
+        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
+        slot.storeStamp(generation & generation_mask);
+        node.* = .{
+            .vtable = vtable,
+            .state = @ptrCast(@alignCast(block + heap.node_head_bytes)),
+            .ctx = undefined, // Caller will set this
+        };
+    }
+
+    /// `node`, a node of `vtable` which rested, waits for no other: it is as
+    /// `markTornDown` leaves one, for `freeTornDown`.
+    pub fn endRest(node: *align(16) Instance, vtable: *const VTable) void {
+        invariant.assert(isResting(node), @src());
+        const block: [*]align(16) u8 = @ptrCast(node);
+        node.* = .{ .vtable = vtable, .state = @ptrCast(@alignCast(block + heap.node_head_bytes)), .ctx = undefined };
+        markTornDown(node);
+    }
+
+    /// Whether `inst`'s storage rests (`rest`).
+    pub inline fn isResting(inst: *const Instance) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        return slot.loadStamp() == (@as(u64, resting) << generation_bits) | dead_generation;
+    }
+
     const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
+    /// The lifecycle flags of a resting slot: every one, which no teardown leaves.
+    const resting: u8 = 0xff;
 
     /// Raise the generation counter to at least `seed` (never back).
     pub fn seedGenerations(self: *SlabAllocator, seed: u64) void {
@@ -287,6 +348,14 @@ pub const SlabAllocator = struct {
         slot.storeStamp((slot.loadStamp() & generation_mask) | (@as(u64, bits) << generation_bits));
     }
 
+    /// Set the lifecycle flags `set` of the slot holding `inst` and clear
+    /// `clear`: one read and one write of its stamp (`setLifecycleBits` of
+    /// `lifecycleBitsOf` reads it twice).
+    pub inline fn changeLifecycleBits(inst: *const Instance, comptime set: u8, comptime clear: u8) void {
+        const slot: *Slot = @ptrCast(@constCast(inst));
+        slot.storeStamp((slot.loadStamp() | @as(u64, set) << generation_bits) & ~(@as(u64, clear) << generation_bits));
+    }
+
     /// Free an Instance `alloc` made: its stamp reads dead (its lifecycle flags
     /// stay until the slot is issued again), then the heap takes it back -
     /// validated, its Instance words zeroed, held while its task runs - with
@@ -306,8 +375,11 @@ pub const SlabAllocator = struct {
     /// `free` of an Instance whose stamp is dead already: what the heap names.
     fn freeSlot(self: *SlabAllocator, inst: *Instance) void {
         const slot: *Slot = @ptrCast(inst);
-        slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         const e = self.engine() catch @panic("SlabAllocator.free: an Instance of a scope that never had a heap");
+        // Freed, and waiting for the next node of its type (`rest`): the heap
+        // has its block as issued, and could not say so.
+        if (isResting(inst)) return e.namedFreedTwice(@ptrCast(slot));
+        slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         e.freeInstance(@ptrCast(slot));
     }
 
@@ -352,10 +424,17 @@ pub const SlabAllocator = struct {
         const scope: *BrowserScope = @fieldParentPtr("slab", self);
         const e = scope.existingHeapEngine() orelse return .{};
         const counts = e.instanceCounts();
+        // Resting storage is no object's (`rest`), though the heap has it as
+        // issued.
+        var live = counts.live;
+        var slots = e.instanceSlots();
+        while (slots.next()) |bytes| {
+            if (isResting(@ptrCast(@alignCast(bytes)))) live -= 1;
+        }
         return .{
             .total_allocated = counts.issued,
-            .total_freed = counts.issued - counts.live,
-            .currently_allocated = counts.live,
+            .total_freed = counts.issued - live,
+            .currently_allocated = live,
             .peak_allocated = counts.peak,
             .total_capacity = counts.capacity,
         };

@@ -80,8 +80,15 @@ fn waits(registry: *const Registry, node: *NodeBase) bool {
 }
 
 /// V8's finding that `node`'s wrapper, which script holds nowhere, is
-/// unreachable and unmodified, at this moment and with no collection.
+/// unreachable and unmodified. In a young collection of its own, as V8 finds
+/// it: what a collection drops it owes the agent's safe point once, and the
+/// one before may have been paid. The collection finds the wrapper itself, or
+/// - an older one - is told of it right after.
 fn drop(page: *const Page, node: *NodeBase) !void {
+    const before = ffi.v8_Debug_MinorGCCount(isolateOf(page));
+    ffi.v8_test_Isolate_MinorGC(isolateOf(page), 1);
+    try testing.expect(ffi.v8_Debug_MinorGCCount(isolateOf(page)) > before);
+    if (node.wrapper.isEmpty()) return;
     try testing.expect(ffi.v8_test_NodeWrapper_DropAsYoung(isolateOf(page), @ptrCast(&node.wrapper)));
     try testing.expect(node.wrapper.isEmpty());
 }

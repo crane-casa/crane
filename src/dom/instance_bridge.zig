@@ -78,6 +78,13 @@ pub const Bridge = struct {
     /// reissued it). Single-threaded the read answers null and is invisible,
     /// so tests count it (`deadSlotLookups`).
     dead_slot_lookups: std.atomic.Value(usize) = .init(0),
+    /// The documents that keep prepared elements, linked by them
+    /// (dom.prepared_elements): the window agent's thread's.
+    prepared: ?*@import("prepared_elements.zig").PreparedElements = null,
+    /// Those of their storages a safe point has something to do with.
+    busy_storages: runtime.DeadStorage.Busy = .{},
+    /// A Debug build's count of the dead elements' storages its safe points opened (dom.prepared_elements.opened).
+    storages_opened: if (@import("builtin").mode == .debug) usize else void = if (@import("builtin").mode == .debug) 0 else {},
 
     pub fn init(allocator: std.mem.Allocator) Bridge {
         _ = allocator;
@@ -231,7 +238,7 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
 /// The counts of `registerCopy`: `copies` nodes that hold `bytes`. A clone gives them before it
 /// returns, whole or failed (dom.node_copy Destination.settle), so `entryCount` is exact wherever
 /// one is not running - at the agent's end too.
-pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
+pub inline fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
     bridge.nodesMade(scope, copies, bytes);
 }
 
