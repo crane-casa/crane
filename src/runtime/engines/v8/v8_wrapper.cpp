@@ -1794,7 +1794,11 @@ void v8_TryCatch_End(void* storage) {
 /// reach it; the steps did not run and it stays pending. -2: the isolate is
 /// terminating; the steps did not run.
 int v8_WithBindingExceptionSetAside(Isolate* isolate, void (*steps)(void*), void* data) {
-    Isolate::Scope isolate_scope(isolate);
+    // A binding's member has its isolate entered: to enter it again does nothing but cost what the scope does.
+    if (Isolate::TryGetCurrent() != isolate) {
+        Isolate::Scope isolate_scope(isolate);
+        return v8_WithBindingExceptionSetAside(isolate, steps, data);
+    }
     HandleScope handle_scope(isolate);
     if (isolate->IsExecutionTerminating()) return -2;
     TryCatch* scope = static_cast<TryCatch*>(isolate->GetData(kBindingCatchScopeSlot));

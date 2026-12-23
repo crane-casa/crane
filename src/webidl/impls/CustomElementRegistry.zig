@@ -351,7 +351,9 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     collected.observed_attributes = &.{};
     inline for (comptime std.meta.fieldNames(CustomElementDefinition.LifecycleCallbacks)) |field_name| {
         if (@field(collected.lifecycle_callbacks, field_name)) |cb| {
-            @field(def.lifecycle_callbacks, field_name) = toTracedCallback(cb);
+            const kept = keepTraced(cb);
+            @field(def.lifecycle_callbacks, field_name) = kept.callback;
+            if (kept.script_function) def.script_functions.insert(CustomElementDefinition.LifecycleCallbacks.kindOf(field_name));
         }
     }
     def.form_associated = collected.form_associated;
@@ -407,9 +409,15 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
 /// Convert a strong CallbackFunction held during step 14 into a TracedCallback
 /// preserving the callback context captured when it was read.
 fn toTracedCallback(cb: engine.CallbackFunction) engine.TracedCallback {
-    var traced = engine.keepCallbackFunctionTraced(.{ .function = cb.function.value });
-    traced.context = cb.context;
-    return traced;
+    return keepTraced(cb).callback;
+}
+
+/// `toTracedCallback`, and whether the function is one a script wrote. Such a function's callback context is the realm it was
+/// made in: nothing can tell that from the one it was read in (engine.keepCallbackFunction).
+fn keepTraced(cb: engine.CallbackFunction) engine.KeptCallbackInterface {
+    var kept = engine.keepCallbackInterfaceTraced(.{ .object = cb.function.value });
+    if (!kept.script_function) kept.callback.context = cb.context;
+    return kept;
 }
 
 /// Strong lifecycle callback holds collected during step 14 (while arbitrary
