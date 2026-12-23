@@ -647,7 +647,7 @@ test "node650: a plain options object is read from the call with its enumeration
     }) |case| {
         // A type of so few members learns an object's shape at its second sight.
         ffi.v8_Value_Dispose(try eval("(() => { const make = () => (" ++ case[0] ++ "); for (let i = 0; i < 4; i++) takesPlain(make()); })()"));
-        testing.expectEqual(@as(Plain, case[1]), plain) catch |err| {
+        testing.expectEqual(@as(?Plain, case[1]), plain) catch |err| {
             std.debug.print("{s}\n", .{case[0]});
             return err;
         };
