@@ -162,13 +162,16 @@ const layout = browser_heap.layout;
 const KiB: usize = 1024;
 const MiB: usize = 1024 * KiB;
 
-/// A span: whole pages on every host (browser_heap.span_bytes).
+/// A span (browser_heap.span_bytes).
 pub const span_bytes: usize = @intCast(browser_heap.span_bytes);
+/// The spans at the start of a super page that stay inaccessible (browser_heap.super_page_guard_bytes).
+const guard_spans: usize = guard_bytes / span_bytes;
+const guard_bytes: usize = @intCast(browser_heap.super_page_guard_bytes);
 const super_page: usize = @intCast(browser_heap.super_page_bytes);
 /// The spans of a super page past its guard span: the longest run a large
 /// block can take (a run never crosses a super page, so its decommit never
 /// does: BrowserHeap.decommit).
-pub const max_run_spans: usize = super_page / span_bytes - 1;
+pub const max_run_spans: usize = super_page / span_bytes - guard_spans;
 /// The most slots a span has: 16-byte blocks.
 const max_slots: usize = span_bytes / 16;
 /// The words of a slot map: 2 bits per slot.
@@ -2029,12 +2032,12 @@ pub const Engine = struct {
         var at = p.frontier;
         // A super page's first span is its guard (oss R19), and a run never
         // crosses a super page.
-        if (at % super_page == 0) at += span_bytes;
-        if (at % super_page + run * span_bytes > super_page) at = std.mem.alignForward(usize, at, super_page) + span_bytes;
+        if (at % super_page == 0) at += guard_bytes;
+        if (at % super_page + run * span_bytes > super_page) at = std.mem.alignForward(usize, at, super_page) + guard_bytes;
         // Design §4.4: permanently skip the cage super page containing
         // 0xDDDDDDDD so a dereferenced bug-finding poisoned Link always faults.
         if (browser_heap.overlapsPoisonSuperPage(at, run * span_bytes)) {
-            at = @as(usize, @intCast(browser_heap.poison_super_page_offset)) + super_page + span_bytes;
+            at = @as(usize, @intCast(browser_heap.poison_super_page_offset)) + super_page + guard_bytes;
         }
         const end = at + run * span_bytes;
         if (end > p.limit) return error.OutOfMemory;
@@ -2047,7 +2050,7 @@ pub const Engine = struct {
                 p.data_hi = super_start + super_page;
                 continue;
             }
-            self.heap.commit(super_start + span_bytes, super_page - span_bytes) catch return error.OutOfMemory;
+            self.heap.commit(super_start + guard_bytes, super_page - guard_bytes) catch return error.OutOfMemory;
             p.data_hi = super_start + super_page;
         }
         const first = at / span_bytes;
@@ -3420,6 +3423,7 @@ pub const Engine = struct {
         p.stats.spans_empty -= r.len;
         p.stats.spans_decommitted += r.len;
         self.insertBytesFreeRun(p, r.first, r.len, false, r.empty_since);
+        self.giveBackSharedPages(p, r.first, r.len);
         return true;
     }
 
@@ -3544,14 +3548,14 @@ pub const Engine = struct {
         // 3. Open fresh spans at `p.frontier` (super-page safe, no bitmap needed).
         if (!found) {
             var at = p.frontier;
-            if (at % super_page == 0) at += span_bytes;
-            if (at % super_page + run_bytes > super_page) at = std.mem.alignForward(usize, at, super_page) + span_bytes;
+            if (at % super_page == 0) at += guard_bytes;
+            if (at % super_page + run_bytes > super_page) at = std.mem.alignForward(usize, at, super_page) + guard_bytes;
             const end = at + run_bytes;
             if (end > p.limit) return error.OutOfMemory;
             if (self.grow_hook) |hook| if (!hook.call(hook.context)) return error.OutOfMemory;
             while (p.data_hi < end) {
                 const super_start = std.mem.alignBackward(usize, p.data_hi, super_page);
-                self.heap.commit(super_start + span_bytes, super_page - span_bytes) catch return error.OutOfMemory;
+                self.heap.commit(super_start + guard_bytes, super_page - guard_bytes) catch return error.OutOfMemory;
                 p.data_hi = super_start + super_page;
             }
             first = @intCast(at / span_bytes);
@@ -3765,15 +3769,15 @@ pub const Engine = struct {
         } else index: {
             if (p.huge_count == huge_regions_max) return error.OutOfMemory;
             var at = std.mem.alignForward(usize, p.frontier, super_page);
-            const supers = (span_bytes + need * span_bytes + super_page - 1) / super_page;
+            const supers = (guard_bytes + need * span_bytes + super_page - 1) / super_page;
             if (browser_heap.overlapsPoisonSuperPage(at, supers * super_page)) {
                 at = @as(usize, @intCast(browser_heap.poison_super_page_offset)) + super_page;
             }
             const end = at + supers * super_page;
             if (end > p.limit) return error.OutOfMemory;
             if (self.grow_hook) |hook| if (!hook.call(hook.context)) return error.OutOfMemory;
-            const first = at / span_bytes + 1;
-            const data_spans = supers * (super_page / span_bytes) - 1;
+            const first = at / span_bytes + guard_spans;
+            const data_spans = supers * (super_page / span_bytes) - guard_spans;
             try self.commitMeta(&p.table_hi, @as(usize, @intCast(layout.span_table.offset)) + (first + data_spans) * @sizeOf(SpanEntry));
             try self.hugeRange(first * span_bytes, need * span_bytes, .commit);
             // Class spans open past it: nothing commits over its guards.
@@ -3888,11 +3892,12 @@ pub const Engine = struct {
         }
     }
 
-    /// Commit, retire or recommit `[offset, offset + length)` of a huge region, a
-    /// super page at a time (BrowserHeap: never across a super page).
+    /// Commit, retire or recommit `[offset, offset + length)` of a huge region - with the
+    /// rest of its last page, which is the region's - a super page at a time
+    /// (BrowserHeap: never across a super page).
     fn hugeRange(self: *Engine, offset: usize, length: usize, comptime op: enum { commit, retire, recommit, protect_none, unprotect }) Error!void {
         var at = offset;
-        const end = offset + length;
+        const end = std.mem.alignForward(usize, offset + length, self.page);
         while (at < end) {
             const piece = @min(end, std.mem.alignForward(usize, at + 1, super_page)) - at;
             switch (op) {
@@ -4626,6 +4631,38 @@ pub const Engine = struct {
         }
     }
 
+    /// `run` spans from `first` were given back. Where the system's page is
+    /// larger than a span only the whole pages among them went
+    /// (BrowserHeap.decommit): the pages at their two ends go now, each if no
+    /// other span in it is in use.
+    inline fn giveBackSharedPages(self: *Engine, p: *const Partition, first: usize, run: usize) void {
+        if (self.page > span_bytes) self.giveBackEndPages(p, first, run);
+    }
+
+    noinline fn giveBackEndPages(self: *Engine, p: *const Partition, first: usize, run: usize) void {
+        const in_page = self.page / span_bytes;
+        const first_page = first / in_page;
+        const last_page = (first + run - 1) / in_page;
+        self.giveBackSharedPage(p, first_page * in_page, in_page);
+        if (last_page != first_page) self.giveBackSharedPage(p, last_page * in_page, in_page);
+    }
+
+    fn giveBackSharedPage(self: *Engine, p: *const Partition, at: usize, in_page: usize) void {
+        for (at..at + in_page) |index| {
+            // Past the frontier no span has an entry.
+            if (index * span_bytes >= p.frontier) break;
+            const e = self.entry(index);
+            switch (e.state) {
+                .unopened, .decommitted => {},
+                // Its run's first span says.
+                .run_tail => if (self.entry(e.chunk).state != .decommitted) return,
+                else => return,
+            }
+        }
+        // What could not be given back waits for the next time.
+        self.heap.decommit(at * span_bytes, in_page * span_bytes) catch {};
+    }
+
     /// Give an empty span's pages back: decommit it, or (the bug-finding
     /// run) retire it - discard, then make it inaccessible.
     fn releaseSpan(self: *Engine, p: *Partition, b: *Bucket, index: u32, retire: bool) void {
@@ -4643,6 +4680,7 @@ pub const Engine = struct {
         self.setTier(p, b, e, .empty, false);
         self.setTier(p, b, e, .released, true);
         if (b.current == index) b.current = no_span;
+        if (!retire) self.giveBackSharedPages(p, index, e.run);
         p.stats.spans_active -= 1;
         p.stats.spans_empty -= 1;
         p.stats.committed_span_bytes -= bytes;

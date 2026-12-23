@@ -40,7 +40,7 @@ const TextState = struct { _embedded: TextInternal };
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 /// The largest class: one block per span.
-const BigState = struct { words: [2048]u64 = @splat(0) };
+const BigState = struct { words: [heap.span_bytes / 8]u64 = @splat(0) };
 
 comptime {
     std.debug.assert(@sizeOf(DivState) == 112 and @sizeOf(TextState) == 112 and @sizeOf(EventState) == 112);
@@ -248,7 +248,8 @@ test "A8: after a churn the emptied spans wait, and are decommitted once idle, b
     // oldest went back inside the frees, and a page that built the next tree took
     // them again: now what was not needed goes at the ends of tasks (tests/
     // runtime/parse2_spans_by_need_test.zig).
-    try testing.expect(engine.emptySpanDirtyBytes(.node) >= count * 112);
+    // (But for the span of the bucket's claim: slots taken for the next blocks.)
+    try testing.expect(engine.emptySpanDirtyBytes(.node) + heap.span_bytes >= count * 112);
     // Not yet old enough (decommit_age_ms after the churn): nothing goes.
     engine.setNow(1_000 + heap.decommit_age_ms - 1);
     const early = engine.decommitAged(1_000 + heap.decommit_age_ms - 1, heap.decommit_age_ms, std.math.maxInt(usize));
@@ -386,7 +387,7 @@ test "A12: the address space a class takes is counted, and pressure is raised at
     try testing.expectEqual(@as(usize, 0), engine.bucketSpans(.objects, @sizeOf(BigState), @alignOf(BigState)));
     var made: std.ArrayListUnmanaged(*BigState) = .empty;
     defer made.deinit(testing.allocator);
-    // One 16 KiB block per span: past 90% of 4 MiB (bounded: a heap that
+    // One block per span: past 90% of 4 MiB (bounded: a heap that
     // counts nothing would never get there).
     for (0..1024) |_| {
         if (engine.stats().objects.va_assigned * 10 >= 4 * 1024 * 1024 * 9) break;
