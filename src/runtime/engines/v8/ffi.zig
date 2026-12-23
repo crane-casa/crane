@@ -1582,7 +1582,8 @@ pub extern fn v8_Value_SerializeWithTransfer_CrossIsolate(
 /// object throws DataCloneError.
 ///
 /// `options`: forStorage (a WebAssembly.Module then throws DataCloneError),
-/// and the current realm's agent cluster, which a module's record keeps.
+/// and who says the current realm's agent cluster, which a module's record
+/// keeps.
 pub extern fn v8_Value_StructuredSerializeWithTransfer(
     value: *Value,
     transfer_list: [*]*Value,
@@ -1594,13 +1595,28 @@ pub extern fn v8_Value_StructuredSerializeWithTransfer(
     options: *const StructuredSerializeOptions,
 ) ?[*]u8;
 
+/// What a realm says of its memory's sharing: its agent cluster (the host's
+/// HostHooks.agentClusterOf; 0 when the host keeps none), and whether its
+/// settings object has the cross-origin isolated capability.
+pub const RealmSharing = extern struct {
+    agent_cluster: u64,
+    cross_origin_isolated: bool,
+};
+
+/// Who answers it, called when a value of the message is a SharedArrayBuffer
+/// or a WebAssembly.Module - once a message at the most, and not at all for
+/// any other (GitHub #851). `ask` runs no script. `data` is BORROWED for the
+/// call the options are given to. None: nothing is known.
+pub const RealmSharingAsk = extern struct {
+    ask: ?*const fn (data: ?*const anyopaque, sharing: *RealmSharing) callconv(.c) void = null,
+    data: ?*const anyopaque = null,
+};
+
 /// What a structured serialization needs beyond the value: HTML's
-/// forStorage, and the current realm's agent cluster (the host's
-/// HostHooks.agentClusterOf; 0 when the host keeps none).
+/// forStorage, and what the current realm shares.
 pub const StructuredSerializeOptions = extern struct {
     for_storage: bool,
-    agent_cluster: u64,
-    cross_origin_isolated: bool = false,
+    sharing: RealmSharingAsk = .{},
 };
 
 /// Adapter-owned shared_ptr<BackingStore> sidecar. Never a V8 handle.
@@ -1624,7 +1640,8 @@ pub extern fn v8_Value_StructuredSerializeWithSharedMemory(
 ) ?[*]u8;
 
 /// The sidecar is BORROWED for deserialization; the resulting objects take
-/// their own backing-store references. Target isolation and cluster are checked.
+/// their own backing-store references. Target isolation and cluster are
+/// checked, as `sharing` says them.
 pub extern fn v8_Value_DeserializeWithSharedMemory(
     serialized_data: [*]const u8,
     serialized_size: usize,
@@ -1632,9 +1649,8 @@ pub extern fn v8_Value_DeserializeWithSharedMemory(
     arraybuffer_count: usize,
     error_code: *c_int,
     host: ?*const HostObjectSteps,
-    agent_cluster: u64,
+    sharing: *const RealmSharingAsk,
     shared_memory: ?*const SharedMemory,
-    cross_origin_isolated: bool,
 ) ?*Value;
 
 /// Deserialize V8 structured clone data with ArrayBuffer transfer.
@@ -1648,8 +1664,8 @@ pub extern fn v8_Value_DeserializeWithSharedMemory(
 ///   host: nullable - how a platform object is deserialized (its interface's
 ///         deserialization steps, HostObjectSteps.read); with none, a
 ///         serialized platform object fails
-///   agent_cluster: the target realm's agent cluster (0: none known), which a
-///         WebAssembly.Module's record must name
+/// Nothing is asked of the target realm's agent cluster: a stored record holds
+/// no module and no shared memory.
 /// Returns: Global<Value>* to the deserialized value in current isolate
 pub extern fn v8_Value_DeserializeWithTransfer_CrossIsolate(
     serialized_data: [*]const u8,
@@ -1658,7 +1674,6 @@ pub extern fn v8_Value_DeserializeWithTransfer_CrossIsolate(
     arraybuffer_count: usize,
     error_code: *c_int,
     host: ?*const HostObjectSteps,
-    agent_cluster: u64,
 ) ?*Value;
 
 /// Free serialized buffer from v8_Value_SerializeWithTransfer_CrossIsolate

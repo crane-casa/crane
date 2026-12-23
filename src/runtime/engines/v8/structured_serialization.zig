@@ -25,6 +25,24 @@ const value_operations = @import("value_operations.zig");
 const serializable_objects = @import("serializable_objects.zig");
 const protocol_agents = @import("protocol_agents.zig");
 
+/// What `realm` shares, asked by V8's delegates of the first SharedArrayBuffer
+/// or WebAssembly.Module of a message (ffi.RealmSharingAsk): the host works
+/// its agent cluster out from its document's origin, which a message with
+/// neither has no use for (GitHub #851). `realm` is of the current isolate.
+fn sharingOf(realm: *const runtime.Context) ffi.RealmSharingAsk {
+    const Answer = struct {
+        fn ask(data: ?*const anyopaque, sharing: *ffi.RealmSharing) callconv(.c) void {
+            const asked: *const runtime.Context = @ptrCast(@alignCast(data.?));
+            const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
+            sharing.* = .{
+                .agent_cluster = protocol_agents.agentClusterOf(isolate, asked.*),
+                .cross_origin_isolated = protocol_agents.crossOriginIsolatedCapability(isolate, asked.*),
+            };
+        }
+    };
+    return .{ .ask = Answer.ask, .data = @ptrCast(realm) };
+}
+
 /// A Global of our own for `value` - always one the caller disposes.
 fn ownGlobal(isolate: *ffi.Isolate, context: *ffi.Context, value: runtime.JSValue) EngineError!*ffi.Value {
     return value_operations.ownHandle(isolate, context, value);
@@ -98,8 +116,11 @@ pub fn structuredSerializeWithTransfer(
     // Step 3: Let serialized be ? StructuredSerializeInternal(value, false,
     // memory). Steps 5.1-5.4 for the ArrayBuffers: their contents are copied
     // out and the originals detached.
-    const subject = try ownGlobal(isolate, context, value);
-    defer ffi.v8_Global_Dispose(subject);
+    // A value the engine handed over is a handle already, the caller's for the
+    // call; any other is made one here.
+    const borrowed: ?*ffi.Value = if (value == .handle) @ptrCast(@alignCast(value.handle.ptr)) else null;
+    const subject = borrowed orelse try ownGlobal(isolate, context, value);
+    defer if (borrowed == null) ffi.v8_Global_Dispose(subject);
     const buffer_data = allocator.alloc(ffi.ArrayBufferTransferData, buffers.items.len) catch return EngineError.OutOfMemory;
     defer allocator.free(buffer_data);
     var size: usize = 0;
@@ -119,8 +140,9 @@ pub fn structuredSerializeWithTransfer(
         .write_attachments = &attachments,
         .attachments_allocator = allocator,
     };
-    // A WebAssembly.Module's [[AgentCluster]]: the current realm's.
-    const options: ffi.StructuredSerializeOptions = .{ .for_storage = false, .agent_cluster = protocol_agents.agentClusterOf(isolate, realm), .cross_origin_isolated = protocol_agents.crossOriginIsolatedCapability(isolate, realm) };
+    // A WebAssembly.Module's [[AgentCluster]], and whether a SharedArrayBuffer
+    // may leave: the current realm's.
+    const options: ffi.StructuredSerializeOptions = .{ .for_storage = false, .sharing = sharingOf(&realm) };
     var shared_memory: ?*ffi.SharedMemory = null;
     errdefer if (shared_memory) |memory| ffi.v8_SharedMemory_Release(memory);
     const bytes = ffi.v8_Value_StructuredSerializeWithSharedMemory(
@@ -183,8 +205,6 @@ pub fn structuredDeserializeWithOptions(realm: runtime.Context, serialized: []co
     const entered = try engine.enterRealm(realm);
     defer entered.leaveAgent();
     defer entered.leaveScope();
-    // targetRealm's agent cluster, which a WebAssembly.Module's record must name.
-    const agent_cluster = protocol_agents.agentClusterOf(entered.isolate, realm);
     // Step 2: each transferred ArrayBuffer made anew in the target realm, from
     // its contents (V8 copies them). Step 3: StructuredDeserialize.
     var stack: [16]ffi.ArrayBufferTransferData = undefined;
@@ -208,7 +228,10 @@ pub fn structuredDeserializeWithOptions(realm: runtime.Context, serialized: []co
         .transferred = transferred,
         .read_attachments = options.attachments,
     };
-    const value = ffi.v8_Value_DeserializeWithSharedMemory(serialized.ptr, serialized.len, data.ptr, data.len, &code, host.hostObjectSteps(), agent_cluster, if (options.shared_memory) |memory| @ptrCast(memory) else null, protocol_agents.crossOriginIsolatedCapability(entered.isolate, realm)) orelse
+    // targetRealm's agent cluster, which a WebAssembly.Module's record must
+    // name, and a SharedArrayBuffer's.
+    const sharing = sharingOf(&realm);
+    const value = ffi.v8_Value_DeserializeWithSharedMemory(serialized.ptr, serialized.len, data.ptr, data.len, &code, host.hostObjectSteps(), &sharing, if (options.shared_memory) |memory| @ptrCast(memory) else null) orelse
         return EngineError.DataCloneError;
     return .{ .handle = .{ .ptr = @ptrCast(value) } };
 }

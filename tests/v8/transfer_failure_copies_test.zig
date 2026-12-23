@@ -111,7 +111,7 @@ fn leftoversCallback(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     var out = [_]ffi.ArrayBufferTransferData{ .{ .data = null, .size = 0 }, .{ .data = null, .size = 0 } };
     var size: usize = 0;
     var code: c_int = 0;
-    const options: ffi.StructuredSerializeOptions = .{ .for_storage = false, .agent_cluster = 0 };
+    const options: ffi.StructuredSerializeOptions = .{ .for_storage = false };
     if (ffi.v8_Value_StructuredSerializeWithTransfer(value, &list, list.len, &size, &out, &code, null, &options)) |bytes| {
         ffi.v8_Free_SerializedBuffer(bytes);
         ffi.v8_Free_ArrayBufferTransferData(&out, out.len);

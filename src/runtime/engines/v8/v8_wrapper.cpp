@@ -21218,13 +21218,28 @@ struct HostObjectSteps {
 };
 // ---- end lane: serializable ----
 
-/// What a structured serialization needs to know beyond the value - HTML's
-/// forStorage, and the current realm's agent cluster (the host's
-/// engine.HostHooks.agentClusterOf; 0 when the host keeps none).
-struct StructuredSerializeOptions {
-    bool for_storage;
+/// What a realm says of its memory's sharing: its agent cluster (the host's
+/// engine.HostHooks.agentClusterOf; 0 when the host keeps none), and whether
+/// its settings object has the cross-origin isolated capability.
+struct RealmSharing {
     uint64_t agent_cluster;
     bool cross_origin_isolated;
+};
+
+/// Who answers it, when a value of the message is a SharedArrayBuffer or a
+/// WebAssembly.Module: nothing else of a message asks, and the host works its
+/// answer out from the realm's origin (GitHub #851). `ask` runs no script -
+/// V8 reads a message with script disallowed. A null one: nothing is known.
+struct RealmSharingAsk {
+    void (*ask)(const void* data, RealmSharing* sharing);
+    const void* data;
+};
+
+/// What a structured serialization needs to know beyond the value: HTML's
+/// forStorage, and what the current realm shares.
+struct StructuredSerializeOptions {
+    bool for_storage;
+    RealmSharingAsk sharing;
 };
 
 } // extern "C"
@@ -21298,6 +21313,25 @@ struct CraneSharedMemory {
     uint64_t agent_cluster;
     std::vector<std::shared_ptr<BackingStore>> stores;
     explicit CraneSharedMemory(uint64_t cluster) : agent_cluster(cluster) {}
+};
+
+/// A RealmSharingAsk's answer, asked for by the first value that needs it and
+/// kept for the rest of the message's.
+class AskedSharing {
+ public:
+    explicit AskedSharing(const RealmSharingAsk* ask) : ask_(ask && ask->ask ? *ask : RealmSharingAsk{nullptr, nullptr}) {}
+
+    const RealmSharing& get() {
+        if (ask_.ask) {
+            ask_.ask(ask_.data, &sharing_);
+            ask_.ask = nullptr;
+        }
+        return sharing_;
+    }
+
+ private:
+    RealmSharingAsk ask_;
+    RealmSharing sharing_{0, false};
 };
 
 /// What travels in the envelope.
@@ -21403,13 +21437,8 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
  public:
     explicit DataCloneErrorDelegate(Isolate* isolate, const HostObjectSteps* host = nullptr,
                                     const StructuredSerializeOptions* options = nullptr, bool carries_shared_memory = false)
-        : isolate_(isolate), host_(host) {
-        if (options) {
-            for_storage_ = options->for_storage;
-            attachments_.agent_cluster = options->agent_cluster;
-            shared_allowed_ = carries_shared_memory && options->cross_origin_isolated;
-        }
-    }
+        : isolate_(isolate), host_(host), for_storage_(options && options->for_storage),
+          carries_shared_memory_(carries_shared_memory), sharing_(options ? &options->sharing : nullptr) {}
 
     /// What the serialization put in its envelope: its modules' bytes.
     const SerializationAttachments& attachments() const { return attachments_; }
@@ -21488,11 +21517,11 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
         // HTML StructuredSerializeInternal: reject storage and non-isolated
         // settings before retaining any shared memory. An unknown cluster is
         // not sufficient authority to send it to another agent.
-        if (for_storage_ || !shared_allowed_ || attachments_.agent_cluster == 0) {
+        if (for_storage_ || !carries_shared_memory_ || !sharing_.get().cross_origin_isolated || sharing_.get().agent_cluster == 0) {
             ThrowDataCloneError(String::NewFromUtf8Literal(isolate, "A SharedArrayBuffer could not be cloned."));
             return Nothing<uint32_t>();
         }
-        if (!shared_memory_) shared_memory_ = std::make_unique<CraneSharedMemory>(attachments_.agent_cluster);
+        if (!shared_memory_) shared_memory_ = std::make_unique<CraneSharedMemory>(sharing_.get().agent_cluster);
         const uint32_t id = static_cast<uint32_t>(shared_memory_->stores.size());
         shared_memory_->stores.push_back(shared_array_buffer->GetBackingStore());
         return Just(id);
@@ -21506,7 +21535,8 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     ///   2. serialized.[[Bytes]]: the sub-serialization of value.[[Bytes]] -
     ///      its wire bytes, in the envelope.
     ///   3. serialized.[[AgentCluster]]: the current realm's agent cluster -
-    ///      the envelope's, one for the whole serialization.
+    ///      the envelope's, one for the whole serialization. (An envelope with
+    ///      no module names none: only a module's reader looks at it.)
     /// V8 writes the module as this transfer id, the bytes' index.
     Maybe<uint32_t> GetWasmModuleTransferId(Isolate* isolate, Local<WasmModuleObject> module) override {
         // 1.
@@ -21517,6 +21547,7 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
         // 2.
         std::span<const uint8_t> bytes = module->GetCompiledModule().GetWireBytesRef();
         attachments_.wasm_modules.emplace_back(bytes.data(), bytes.data() + bytes.size());
+        attachments_.agent_cluster = sharing_.get().agent_cluster;
         return Just(static_cast<uint32_t>(attachments_.wasm_modules.size() - 1));
     }
 
@@ -21524,8 +21555,9 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     Isolate* isolate_;
     const HostObjectSteps* host_;
     ValueSerializer* serializer_ = nullptr;
-    bool for_storage_ = false;
-    bool shared_allowed_ = false;
+    bool for_storage_;
+    bool carries_shared_memory_;
+    AskedSharing sharing_;
     std::unique_ptr<CraneSharedMemory> shared_memory_;
     SerializationAttachments attachments_;
 };
@@ -21572,10 +21604,8 @@ static void throwDeserializationError(Isolate* isolate, Local<String> message) {
 class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate {
  public:
     explicit HostObjectDeserializerDelegate(const HostObjectSteps* host, const SerializationAttachments* attachments = nullptr,
-                                            uint64_t agent_cluster = 0, const CraneSharedMemory* shared_memory = nullptr,
-                                            bool cross_origin_isolated = false)
-        : host_(host), attachments_(attachments), agent_cluster_(agent_cluster),
-          shared_memory_(shared_memory), cross_origin_isolated_(cross_origin_isolated) {}
+                                            const RealmSharingAsk* sharing = nullptr, const CraneSharedMemory* shared_memory = nullptr)
+        : host_(host), attachments_(attachments), sharing_(sharing), shared_memory_(shared_memory) {}
     void SetDeserializer(ValueDeserializer* deserializer) { deserializer_ = deserializer; }
 
     /// WebAssembly Web API section 3, a Module's deserialization steps, in
@@ -21597,7 +21627,8 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
             return MaybeLocal<WasmModuleObject>();
         }
         // 3.
-        if (attachments_->agent_cluster != 0 && agent_cluster_ != 0 && attachments_->agent_cluster != agent_cluster_) {
+        const uint64_t agent_cluster = attachments_->agent_cluster != 0 ? sharing_.get().agent_cluster : 0;
+        if (agent_cluster != 0 && attachments_->agent_cluster != agent_cluster) {
             throwDeserializationError(isolate, String::NewFromUtf8Literal(isolate, "DataCloneError: a WebAssembly.Module cannot be received in another agent cluster."));
             return MaybeLocal<WasmModuleObject>();
         }
@@ -21614,8 +21645,8 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
     MaybeLocal<SharedArrayBuffer> GetSharedArrayBufferFromId(Isolate* isolate, uint32_t id) override {
         // HTML StructuredDeserialize: target settings must permit sharing and
         // [[AgentCluster]] must match, before creating a receiver-side object.
-        if (!cross_origin_isolated_ || !shared_memory_ ||
-            shared_memory_->agent_cluster != agent_cluster_ || id >= shared_memory_->stores.size()) {
+        if (!shared_memory_ || !sharing_.get().cross_origin_isolated ||
+            shared_memory_->agent_cluster != sharing_.get().agent_cluster || id >= shared_memory_->stores.size()) {
             throwDeserializationError(isolate, String::NewFromUtf8Literal(isolate, "DataCloneError: shared memory is not available in this agent cluster."));
             return {};
         }
@@ -21648,9 +21679,8 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
  private:
     const HostObjectSteps* host_;
     const SerializationAttachments* attachments_;
-    uint64_t agent_cluster_;
+    AskedSharing sharing_;
     const CraneSharedMemory* shared_memory_;
-    bool cross_origin_isolated_;
     ValueDeserializer* deserializer_ = nullptr;
 };
 
@@ -21903,7 +21933,8 @@ uint8_t* v8_Value_SerializeWithTransfer_CrossIsolate(
 /// none, every platform object throws DataCloneError.
 ///
 /// `options`: forStorage (a WebAssembly.Module then throws DataCloneError),
-/// and the current realm's agent cluster, which a module's record keeps.
+/// and who says the current realm's agent cluster, which a module's record
+/// keeps.
 uint8_t* v8_Value_StructuredSerializeWithTransfer(
     Global<Value>* value,
     Global<Value>** transfer_list,
@@ -21957,8 +21988,10 @@ size_t v8_test_SharedMemory_RefCount(const CraneSharedMemory* memory) {
 /// @param host - nullable: how a platform object is deserialized (its
 ///               interface's deserialization steps, through the host's
 ///               `read`); with none, a serialized platform object fails
-/// @param agent_cluster - the target realm's agent cluster (0: none known),
-///               which a WebAssembly.Module's record must name
+/// @param sharing - nullable: who says the target realm's agent cluster,
+///               which a WebAssembly.Module's record and a shared buffer's
+///               must name, and whether the realm may share memory; asked
+///               when the message holds one
 /// @return Global<Value>* to the deserialized value in current isolate
 static Global<Value>* deserializeWithSharedMemory(
     const uint8_t* serialized_data,
@@ -21967,9 +22000,8 @@ static Global<Value>* deserializeWithSharedMemory(
     size_t arraybuffer_count,
     int* error_code,
     const HostObjectSteps* host,
-    uint64_t agent_cluster,
-    const CraneSharedMemory* shared_memory,
-    bool cross_origin_isolated
+    const RealmSharingAsk* sharing,
+    const CraneSharedMemory* shared_memory
 ) {
     if (error_code) *error_code = 0;
 
@@ -22003,7 +22035,7 @@ static Global<Value>* deserializeWithSharedMemory(
     }
 
     // Create ValueDeserializer
-    HostObjectDeserializerDelegate delegate(host, &attachments, agent_cluster, shared_memory, cross_origin_isolated);
+    HostObjectDeserializerDelegate delegate(host, &attachments, sharing, shared_memory);
     ValueDeserializer deserializer(isolate, payload, payload_size, &delegate);
     delegate.SetDeserializer(&deserializer);
 
@@ -22057,16 +22089,15 @@ static Global<Value>* deserializeWithSharedMemory(
 
 Global<Value>* v8_Value_DeserializeWithTransfer_CrossIsolate(
     const uint8_t* bytes, size_t size, const ArrayBufferTransferData* buffers,
-    size_t count, int* error_code, const HostObjectSteps* host, uint64_t cluster) {
-    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, cluster, nullptr, false);
+    size_t count, int* error_code, const HostObjectSteps* host) {
+    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, nullptr, nullptr);
 }
 
 Global<Value>* v8_Value_DeserializeWithSharedMemory(
     const uint8_t* bytes, size_t size, const ArrayBufferTransferData* buffers,
-    size_t count, int* error_code, const HostObjectSteps* host, uint64_t cluster,
-    const CraneSharedMemory* shared_memory, bool cross_origin_isolated) {
-    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, cluster,
-                                       shared_memory, cross_origin_isolated);
+    size_t count, int* error_code, const HostObjectSteps* host, const RealmSharingAsk* sharing,
+    const CraneSharedMemory* shared_memory) {
+    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, sharing, shared_memory);
 }
 
 // ---- lane: serializable ----
