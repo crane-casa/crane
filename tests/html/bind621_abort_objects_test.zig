@@ -40,9 +40,8 @@ test "the signals and the Headers objects that a page dropped end together, but 
     const rows = comptime [_]Row{
         .{ .made = drop("new AbortController().signal"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const c = new AbortController(); if (c.signal.aborted) throw 0; c.abort({ i })"), .interface = "AbortSignal", .ends = 2 },
-        // A signal that another follows names it in its place, and so does the one that follows. (That one is told of its listeners,
-        // for which its list needs no block before it has one.) One that follows two has a block for them, and goes by its steps, as one
-        // that somebody listens to, listened to or gave to a listener does.
+        // A signal that another follows names it in its place, and so does the one that follows; the second it follows takes a block, and it
+        // goes by its steps, as one that somebody listens to, listened to or gave to a listener does.
         .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = 3 },
         .{ .made = drop("AbortSignal.any([new AbortController().signal, new AbortController().signal])"), .interface = "AbortSignal", .ends = 4 },
         .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = 1 },

@@ -67,14 +67,15 @@ pub fn installHooks() void {
     event_dispatch.install(.{ .state = &stateOf, .of_state = &dispatchStateOf, .swap_type = &swapTypeHook });
 }
 
-/// Initialize instance (creates the instance)
-pub fn init(
+/// Initialize instance (creates the instance). In line, with what it calls, in the one place each interface has for it: a page that makes
+/// events makes nothing else of them there (`direct_constructor`).
+pub inline fn init(
     allocator: std.mem.Allocator,
     comptime StateType: type,
     vtable: *const runtime.VTable,
     ctx: runtime.Context,
 ) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
+    const instance = try @call(.always_inline, runtime.Instance.init, .{ allocator, StateType, vtable, ctx });
     // Initialize state will be done in call_constructor
     return instance;
 }
@@ -171,9 +172,9 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
 
 /// `new Event(type)` and `new Event(type, init)`, answered from the call's own words (engines/v8 direct_members.zig
 /// `tryConstruct`): what `call_constructor` makes for it. A type longer than the event has room for is that function's.
-pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText, init_dict: ?*const dictionaries.EventInit) error{AskGeneric}!*runtime.Instance {
+pub inline fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText, init_dict: ?*const dictionaries.EventInit) error{AskGeneric}!*runtime.Instance {
     if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
-    const instance = Event.init(realm.allocator, realm) catch return error.AskGeneric;
+    const instance = @call(.always_inline, Event.init, .{ realm.allocator, realm }) catch return error.AskGeneric;
     event_construction.startPlainly(State, State, realm, instance, event_type, if (init_dict) |given| event_construction.eventInitFrom(given.*) else null);
     return instance;
 }

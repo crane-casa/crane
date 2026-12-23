@@ -974,10 +974,17 @@ pub const CssomSelector = struct { text: []u8, selectors: SelectorList };
 /// Consumes `source` on success AND failure. Component-value preprocessing
 /// has already run. Only parsed An+B spans change here; a forgiven invalid
 /// selector remains unparsed text, never accidentally repaired.
-pub fn parseCssomOwned(allocator: Allocator, source: []u8, options: ParseOptions) ParserError!CssomSelector {
-    errdefer allocator.free(source);
+pub noinline fn parseCssomOwned(allocator: Allocator, source: []u8, options: ParseOptions) ParserError!CssomSelector {
+    // The scratch memory, with ReleaseSafe's 0xAA fill off for its declaration only (engines/v8 interface.zig `keyBufferNote`): it was a
+    // ninth of what the selector of a plain rule cost (GitHub #1011).
+    @setRuntimeSafety(false);
     var stack_buffer: [4096]u8 = undefined;
-    var stack: std.heap.BufferFirstAllocator = .init(&stack_buffer, allocator);
+    return parseCssomOwnedIn(&stack_buffer, allocator, source, options);
+}
+
+fn parseCssomOwnedIn(stack_buffer: *[4096]u8, allocator: Allocator, source: []u8, options: ParseOptions) ParserError!CssomSelector {
+    errdefer allocator.free(source);
+    var stack: std.heap.BufferFirstAllocator = .init(stack_buffer, allocator);
     const scratch = stack.allocator();
     var tokenizer = Tokenizer.init(scratch, source);
     var parser = try Parser.initWithScratch(allocator, scratch, &tokenizer);

@@ -15,6 +15,8 @@
 //! lint-impls: hook for Event, UIEvent, MouseEvent
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -124,14 +126,16 @@ pub fn initializeEventState(event: *runtime.Instance) !void {
 
 /// The Event part of `event`, just made in `realm` as an object of the interface whose State is `Made`, by a constructor that
 /// was given `event_type` and perhaps `init` (engines/v8 direct_members.zig `tryConstruct`): "inner event creation steps" 2
-/// to 4, and the type. Every other attribute is as the heap gave the State: false, null, 0.
+/// to 4, and the type. Every other attribute is as the heap gave the State: false, null, 0. So is a new EventState but for
+/// what is written here: a fifth of the 189 instructions of these steps wrote zeros over zeros.
 /// `EventPart` is Event's own State, a level of `Made`; the type is no longer than an event has room for
 /// (`event_dispatch.inline_type_capacity`), which the caller asked.
 pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance, event_type: *const CallText, init: ?EventInit) void {
     const state = start(EventPart, Made, realm, event);
     const internal = &state._embedded;
     const kept = internal.type_storage[0..event_type.len];
-    std.mem.copyForwards(u8, kept, event_type.bytes());
+    // Nearly every type is a word or two.
+    if (kept.len <= Words.most) event_type.words.write(kept.ptr, kept.len) else @memcpy(kept, event_type.bytes());
     state.own.type = runtime.DOMString.initInterned(kept);
     if (init) |given| {
         state.own.bubbles = given.bubbles;
@@ -142,8 +146,9 @@ pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm:
 
 /// `startPlainly` but for the type and what an EventInit says, which are the caller's to write. The answer is the Event level.
 pub inline fn start(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance) *EventPart {
+    if (comptime !runtime.newIsZeroed(event_dispatch.EventState, &.{"type_storage"})) @compileError("a new EventState is not zeros any more: write what differs");
     const internal = runtime.OwnState(EventPart, event_dispatch.EventState).createFor(Made, event);
-    internal.* = .init(realm.allocator);
+    if (comptime builtin.mode == .debug) invariant.assert(std.mem.allEqual(u8, std.mem.asBytes(internal), 0), @src());
     internal.initialized_flag = true;
     const state: *EventPart = @alignCast(@fieldParentPtr("_embedded", internal));
     // !canceled_flag
@@ -175,7 +180,7 @@ pub inline fn initializePlainly(state: anytype, event_type: *const CallText, bub
     internal.is_trusted = false;
     // Steps 5 to 7.
     const kept = internal.type_storage[0..event_type.len];
-    std.mem.copyForwards(u8, kept, event_type.bytes());
+    if (kept.len <= Words.most) event_type.words.write(kept.ptr, kept.len) else @memcpy(kept, event_type.bytes());
     state.own.type = runtime.DOMString.initInterned(kept);
     state.own.bubbles = bubbles;
     state.own.cancelable = cancelable;

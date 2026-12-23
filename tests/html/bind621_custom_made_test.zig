@@ -41,6 +41,19 @@ test "a page's custom elements take no handle of the engine's each" {
     }
 }
 
+test "a realm whose page asked for no other node yet makes its custom elements so too" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.frame = document.body.appendChild(document.createElement('iframe')).contentWindow; 'ok'");
+    const before = try fixture.counter("known_element_constructions");
+    try fixture.expectOk("frame.eval(\"customElements.define('x-in', class extends HTMLElement { a = 1; }); let k = 0; for (let i = 0; i < 100; i++) if (document.createElement('x-in').a === 1) k++; k === 100 ? 'ok' : 'no'\")");
+    const known = try fixture.counter("known_element_constructions") - before;
+    errdefer std.debug.print("{d} of 100 were made in one entry into the engine\n", .{known});
+    // The first is made the general way: there is none before it to be made like.
+    try testing.expect(known >= 98);
+}
+
 test "what a class makes, throws, returns and does to its element is what the standard says, from the first element on" {
     var fixture = try Fixture.start();
     defer fixture.stop();
