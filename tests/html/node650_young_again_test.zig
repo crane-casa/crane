@@ -142,8 +142,9 @@ fn keptIsTold() !void {
     );
     const live = untold.memory.live;
     const most = try number(page, "String(most)");
-    // And a collection leaves nothing untold.
-    try page.run("TestUtils.gc();");
+    // And a collection leaves nothing untold: the next member that returns to script tells it (TestUtils.gc() is a namespace's
+    // function, which is no such return).
+    try page.run("TestUtils.gc(); document.createElement('i');");
     const after = untold.memory.live;
     const waits = untold.now();
     errdefer std.debug.print("{d} B of elements kept, at most {d} B of them untold on the way; {d} B and {d} B after a collection\n", .{ live, most, after, waits });
