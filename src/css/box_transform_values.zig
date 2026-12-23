@@ -134,9 +134,11 @@ pub const List = struct {
         for (self.items, list.items) |function, *destination| {
             const own = numbers[made..][0..function.arguments.len];
             for (function.arguments, own, 0..) |argument, *number, i| {
-                var of_argument = context;
-                if (box) |size| of_argument.percentage_basis = if (axisOf(function.kind, i)) |axis| size[axis] else null;
-                number.* = try functions.computeArgument(argument, allocator, of_argument);
+                number.* = if (box) |size| of_box: {
+                    var of_argument = context;
+                    of_argument.percentage_basis = if (axisOf(function.kind, i)) |axis| size[axis] else null;
+                    break :of_box try argument.compute(allocator, of_argument);
+                } else try functions.computeArgument(argument, allocator, context);
                 made += 1;
             }
             destination.* = .{ .allocator = allocator, .kind = function.kind, .arguments = own, .computed = true };

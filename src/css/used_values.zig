@@ -131,11 +131,11 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
         },
         .transform_origin => of: {
             const value = style.get(l);
-            break :of value == .transform_origin and value.transform_origin.needsBox();
+            break :of value.isKeyword(.center) or (value == .transform_origin and value.transform_origin.needsBox());
         },
         .perspective_origin => of: {
             const value = style.get(l);
-            break :of value == .image_position and transforms.perspectiveNeedsBox(value.image_position);
+            break :of value.isKeyword(.center) or (value == .image_position and transforms.perspectiveNeedsBox(value.image_position));
         },
     };
 }
@@ -179,6 +179,15 @@ pub fn serializeTransform(style: *const ComputedStyle, l: Longhand, box: *const 
     };
     const size: [2]f64 = if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
     const value = style.get(l);
+    // The initial value of both origins.
+    if (value.isKeyword(.center)) {
+        for (size, 0..) |side, i| {
+            if (i != 0) try out.append(allocator, ' ');
+            try values.appendNumber(side / 2, out, allocator);
+            try out.appendSlice(allocator, "px");
+        }
+        return true;
+    }
     switch (part) {
         .transform => try value.transform_list.serializeUsed(size, out, allocator),
         .transform_origin => try value.transform_origin.serializeUsed(size, out, allocator),
