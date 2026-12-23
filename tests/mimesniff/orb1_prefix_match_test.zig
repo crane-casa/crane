@@ -242,8 +242,9 @@ test "orb1 prefix twins: what the limit rules out is settled - an MP4 box or an 
     // An ADTS frame of 8191 bytes: the next sync word is past the limit.
     try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("\xff\xf1\x50\x83\xff\xff\xfc", limit));
     try testing.expectEqual(pm.PrefixMatch.need_more, pm.matchAudioOrVideoTypePatternPrefix("\xff\xf1\x50\x80\x19\x1f\xfc", limit));
-    try testing.expectEqual(pm.PrefixMatch.need_more, pm.matchAudioOrVideoTypePatternPrefix("G", limit));
-    try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("G", 752));
+    // MPEG-TS: five packets do not fit. (Four bytes settle every other one.)
+    try testing.expectEqual(pm.PrefixMatch.need_more, pm.matchAudioOrVideoTypePatternPrefix("GGGG", limit));
+    try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("GGGG", 752));
     // An MPEG-1 Layer III header of a 417-byte frame: the second header is
     // past a 400-byte limit.
     try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("\xff\xfb\x90\x64", 400));
