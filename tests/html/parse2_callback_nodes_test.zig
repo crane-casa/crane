@@ -213,8 +213,9 @@ fn treesToo() !void {
     );
     // The one that a register held may wait for the next collection, and with it what that one finds.
     try f.expectOk("said.every(({ alone, queued, live }) => alone >= 398 && queued === 0 && live <= 82) ? 'ok' : JSON.stringify(said)");
-    // All but the newest of the round before were there to be written into: 512 of a kind wait, of five kinds.
-    try f.expectOk("said.slice(1).every(({ asked }) => asked < 4000) ? 'ok' : JSON.stringify(said)");
+    // All but the newest of the round before were there to be written into, 512 of a kind of five, and from the third round on
+    // those too: a list's own element is made too seldom.
+    try f.expectOk("said[1].asked < 8200 && said[2].asked < 1000 ? 'ok' : JSON.stringify(said)");
 }
 
 test "parse2: a tree that a listener makes and drops goes at once at a return to its script, and is never queued" {

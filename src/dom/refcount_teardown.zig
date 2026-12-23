@@ -373,7 +373,10 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         books.freed_plain += slice.plain;
         books.freed_lone += slice.trees;
         books.freed_alike += slice.in_a_loop;
-        if (step.in_callback) books.freed_lone_in_callbacks += slice.trees;
+        if (step.in_callback) {
+            books.freed_lone_in_callbacks += slice.trees;
+            step.queue.?.freed_in_callbacks += slice.plain;
+        }
         slice.settle();
     }
     if (paced and waits) {
