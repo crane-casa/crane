@@ -575,11 +575,20 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
 /// block of its own holds what every other one of its interface holds.
 pub fn plainFactsOf(instance: *const runtime.Instance) @import("plain_object_wrap.zig").Facts {
     const facts = wrapperFactsOf(instance);
-    return .{
+    var plain: @import("plain_object_wrap.zig").Facts = .{
         .held = if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0,
         .weak = heldByWeakHandle(facts),
         .holds_nodes = instance.vtable.trace_held_nodes != null,
     };
+    if (facts.state_blocks.len == 1) {
+        const block = &facts.state_blocks[0];
+        if (block.kept == .by_value and block.traced_holds == null) if (block.outside) |outside| {
+            plain.outside = outside;
+            plain.at = @intCast(block.offset);
+            plain.fixed = @intCast(heldBytes(instance, facts) - outside(@as([*]const u8, @ptrCast(instance.state)) + block.offset));
+        };
+    }
+    return plain;
 }
 
 /// `Cell.Stamp.held` of a wrapper made for `instance` now.
@@ -616,7 +625,7 @@ const held_shift = 4;
 /// What a record whose instance holds `bytes` puts into the figure
 /// (`Cell.Stamp.held`), encoded: `bytes` to the next `held_unit` when that is
 /// at most `exact_units` units, else `held_digits` digits and a power of two.
-fn heldCode(bytes: usize) u8 {
+pub fn heldCode(bytes: usize) u8 {
     const units = bytes / held_unit + @intFromBool(bytes % held_unit != 0);
     if (units <= exact_units) return @intCast(units);
     const top = std.math.log2_int(usize, units);
