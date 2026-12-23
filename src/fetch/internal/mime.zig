@@ -5,6 +5,7 @@
 //! Spec: https://fetch.spec.whatwg.org/#concept-header-extract-mime-type
 
 const std = @import("std");
+const infra = @import("infra");
 const mimesniff = @import("mimesniff");
 const HeaderList = @import("header_list.zig").HeaderList;
 
@@ -88,6 +89,16 @@ pub fn parameterIndex(record: mimesniff.MimeType, comptime name: []const u8) ?us
         if (std.mem.eql(u16, entry.key, wide)) return i;
     }
     return null;
+}
+
+/// The MIME type "extract a MIME type" gives from `headers`, serialized, as
+/// text; empty for failure. OWNED.
+pub fn extractMimeTypeText(allocator: std.mem.Allocator, headers: *const HeaderList) ![]u8 {
+    var extracted = (try extractMimeType(allocator, headers)) orelse return &.{};
+    defer extracted.deinit();
+    const bytes = try mimesniff.serializeMimeTypeToBytes(allocator, extracted);
+    defer allocator.free(bytes);
+    return infra.bytes.isomorphicDecodeToUtf8(allocator, bytes);
 }
 
 /// The essence of the MIME type "extract a MIME type" gives from `headers`,

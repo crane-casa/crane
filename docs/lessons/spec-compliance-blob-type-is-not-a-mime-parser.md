@@ -2,6 +2,7 @@
 
 **Date**: 2026-10-11
 **Status**: The provenance advice below was superseded on 2026-10-11 by row 21: body presence selects Blob packaging behavior.
+**Status**: Superseded for Request and Response on 2026-12-22 (GitHub #481): blob() gives the MIME type Fetch extracts from the headers, serialized and in its own case, whatever the body is. WebKit does so since 2288542e758c (2026-12-16) and upstream WPT expects it since 43ad44a7c4 (2026-12-13). What is said of new Blob() and new File() stands: no browser parses the type they are given.
 **Lesson**: A MIME parser's WPT result cannot decide a Blob constructor's normalization contract by itself.
 
 **Why**: Blob/File accept a type by lowercasing printable ASCII and rejecting other characters. Fetch specifies extracting a MIME record from headers when packaging a Blob, but browser behavior also depends on the body being packaged.
