@@ -651,6 +651,9 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         break :two change(object, first, second);
     };
     const value = try result;
+    // An object that is no node changed no tree. Asked before the answer is made: its wrapper's allocation may collect, and the
+    // collection queues the trees of what it finds dead (GitHub #923).
+    if (comptime checks and takes[0].? != *NodeBase) invariant.assert(teardown.queued_total == queued, @src());
     if (comptime @TypeOf(value) == *NodeBase) {
         // The node an argument is, by the value that was passed.
         const passed = comptime @intFromBool(hands_back_second);
@@ -666,7 +669,7 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
     }
     // Nothing it was given is freed below: the trees it may have queued for their teardown are ones that nobody held
     // (dom.mutation `Going`), and its node is held by the wrapper it is.
-    if (comptime checks) invariant.assert(if (comptime takes[0].? == *NodeBase) !object.rc_flags.garbage else teardown.queued_total == queued, @src());
+    if (comptime checks and takes[0].? == *NodeBase) invariant.assert(!object.rc_flags.garbage, @src());
     if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
     // A walker or an iterator that moved changed no tree.
     if (comptime takes.len != 1 or takes[0].? == *NodeBase) protocol_agents.countReadPath(isolate, "direct_writes");
