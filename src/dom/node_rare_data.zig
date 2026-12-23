@@ -473,7 +473,8 @@ pub const Holder = extern struct {
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
-        invariant.assert(@intFromPtr(b) & hold_bits == 0, @src());
+        // The sign alone tells a block: what else its address has, as `whose` in a hold's word, is asked with it.
+        invariant.assert(@intFromPtr(b) & lone == 0, @src());
         self.word = b;
     }
 
