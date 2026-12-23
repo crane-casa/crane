@@ -39,24 +39,6 @@ pub const Segments = struct {
     }
 };
 
-test Segments {
-    for ([_]struct { []const u8, []const []const u8 }{
-        .{ "", &.{} },
-        .{ "/", &.{""} },
-        .{ "/a", &.{"a"} },
-        .{ "/a/", &.{ "a", "" } },
-        .{ "//", &.{ "", "" } },
-        .{ "//a//b", &.{ "", "a", "", "b" } },
-    }) |row| {
-        var list: Segments = .{ .rest = row[0] };
-        for (row[1]) |segment| try std.testing.expectEqualStrings(segment, list.next().?);
-        try std.testing.expect(list.next() == null and list.next() == null);
-        var last: Segments = .{ .rest = Segments.withoutLast(row[0]) };
-        for (row[1][0..row[1].len -| 1]) |segment| try std.testing.expectEqualStrings(segment, last.next().?);
-        try std.testing.expect(last.next() == null);
-    }
-}
-
 /// Check if path segment is single-dot (spec line 838)
 ///
 /// Returns true if segment is:

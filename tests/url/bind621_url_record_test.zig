@@ -55,3 +55,23 @@ test "a reference is resolved into one block too, and holds nothing of its base 
         try testing.expect(count != 0);
     }
 }
+
+test "a list's segments are read off its text, and the text without the last one is the shortened list's" {
+    // What a record answers its path's segments with.
+    const Segments = @typeInfo(@TypeOf(url.internal.url_record.URLRecord.segments)).@"fn".return_type.?;
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "", &.{} },
+        .{ "/", &.{""} },
+        .{ "/a", &.{"a"} },
+        .{ "/a/", &.{ "a", "" } },
+        .{ "//", &.{ "", "" } },
+        .{ "//a//b", &.{ "", "a", "", "b" } },
+    }) |row| {
+        var list: Segments = .{ .rest = row[0] };
+        for (row[1]) |segment| try testing.expectEqualStrings(segment, list.next().?);
+        try testing.expect(list.next() == null and list.next() == null);
+        var last: Segments = .{ .rest = Segments.withoutLast(row[0]) };
+        for (row[1][0..row[1].len -| 1]) |segment| try testing.expectEqualStrings(segment, last.next().?);
+        try testing.expect(last.next() == null);
+    }
+}
