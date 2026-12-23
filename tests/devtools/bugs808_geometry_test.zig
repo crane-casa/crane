@@ -246,7 +246,7 @@ test "DOM.scrollIntoViewIfNeeded scrolls the page to a node that is not in view,
 }
 
 fn turned(tab: *Tab) !void {
-    _ = try tab.run("addEventListener('wheel', event => { got = event.deltaY; if (event.shiftKey) event.preventDefault(); }, { passive: false })", .{});
+    _ = try tab.run("{s}", .{"addEventListener('wheel', event => { got = event.deltaY; if (event.shiftKey) event.preventDefault(); }, { passive: false })"});
     const At = struct {
         fn expect(t: *Tab, modifiers: u8, position: []const u8) !void {
             _ = try t.call("Input.dispatchMouseEvent", "{{\"type\":\"mouseWheel\",\"x\":60,\"y\":20,\"deltaX\":0,\"deltaY\":120,\"modifiers\":{d}}}", .{modifiers});
