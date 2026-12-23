@@ -4894,6 +4894,25 @@ bool v8_ResultStrings_KeepProperty(CraneResultStrings* kept, int slot, const Pro
     return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
 }
 
+/// The String of a text's bytes: one for each of its code units with `ascii`,
+/// else UTF-8.
+static MaybeLocal<String> stringOfText(Isolate* isolate, const char* bytes, int length, bool ascii) {
+    if (ascii) return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, length);
+    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+}
+
+bool v8_ResultStrings_KeepText(CraneResultStrings* kept, int slot, Isolate* isolate, const char* bytes, int length, bool ascii) {
+    if (slot < 0 || slot >= 256) return false;
+    HandleScope handle_scope(isolate);
+    Local<String> string;
+    if (!stringOfText(isolate, bytes, length, ascii).ToLocal(&string)) {
+        kept->strings[slot].Reset();
+        return false;
+    }
+    kept->strings[slot].Reset(isolate, string);
+    return true;
+}
+
 /// Whether `value`, what a call returns, is a String of `length` bytes of WTF-8. Debug comparisons only.
 static bool isText(Isolate* isolate, Local<Value> value, const char* bytes, int length) {
     if (!value->IsString()) return false;
@@ -26146,6 +26165,44 @@ static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
     return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
 }
 
+/// ffi.KnownValue, field for field.
+struct CraneKnownValue {
+    int32_t kind;
+    uint32_t length;
+    union {
+        const char* bytes;
+        const CraneResultStrings* kept;
+        double number;
+    } of;
+};
+
+/// A known call with values for its arguments (v8_Callback_CallKnownValues):
+/// kKnownValues at the most, `call`'s own argument null.
+struct CraneKnownValuesCall {
+    CraneKnownCall call;
+    int32_t count;
+    const CraneKnownValue* values;
+};
+static constexpr int kKnownValues = 4;
+
+/// `value` as a local: a primitive, which is no realm's. It may allocate, and
+/// runs no script. Empty for a text V8 makes no String of.
+static MaybeLocal<Value> knownValue(Isolate* isolate, const CraneKnownValue& value) {
+    switch (value.kind) {
+        case 0: return Undefined(isolate).As<Value>();
+        case 1: return Null(isolate).As<Value>();
+        case 2: return True(isolate).As<Value>();
+        case 3: return False(isolate).As<Value>();
+        case 4: return Number::New(isolate, value.of.number).As<Value>();
+        case 7: return value.of.kept->strings[value.length].Get(isolate).As<Value>();
+        default: {
+            Local<String> string;
+            if (!stringOfText(isolate, value.of.bytes, static_cast<int>(value.length), value.kind == 5).ToLocal(&string)) return {};
+            return string.As<Value>();
+        }
+    }
+}
+
 /// v8_Callback_CallScriptFunction for the call most listeners get: made below
 /// other script, so with no clean up after it and no backup incumbent anyone
 /// could see (protocol_callbacks.callKnownFunction), for a callback that
@@ -26155,18 +26212,28 @@ static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
 /// nothing ran (a handle a collection emptied).
 ///
 /// `observer` is `call`'s, for a call with a sequence argument, and a constant
-/// null for one without, in which nothing is left of it.
-__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, bool handler) {
+/// null for one without, in which nothing is left of it; so is `given`, for a
+/// call with values, of which there are `room` at the most.
+extern "C++" {
+template <int room>
+__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, const CraneKnownValuesCall* given, bool handler) {
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
     HandleScope handle_scope(isolate);
     // Every handle read before anything runs.
     Local<Function> function = call->function->Get(isolate).As<Function>();
     Local<Value> receiver = call->receiver->Get(isolate);
-    Local<Value> argv[2];
+    Local<Value> argv[room];
     int argc = observer ? 1 : 0;
-    if (call->argument) argv[argc++] = call->argument->Get(isolate);
+    if (!given && call->argument) argv[argc++] = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
+    if (given) {
+        // Each is the call's own from here on: a text made, or one the table
+        // has - which the next may take the place of.
+        for (; argc < given->count; argc++) {
+            if (!knownValue(isolate, given->values[argc]).ToLocal(&argv[argc])) return -1;
+        }
+    }
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
     MaybeContextScope context_scope(context, already);
@@ -26193,12 +26260,18 @@ __attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* c
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+}  // extern "C++"
 
-int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr, false); }
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, false); }
 
-int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown(call, nullptr, true); }
+int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, true); }
 
-int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer, false); }
+int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown<2>(&observer->call, observer, nullptr, false); }
+
+int32_t v8_Callback_CallKnownValues(CraneKnownValuesCall* given) {
+    if (given->count < 0 || given->count > kKnownValues) return -1;
+    return callKnown<kKnownValues>(&given->call, nullptr, given, false);
+}
 
 /// An object's known call: `call`, whose `function` is an ordinary object a
 /// script made in its context (v8_Value_IsScriptObject), and its receiver too,

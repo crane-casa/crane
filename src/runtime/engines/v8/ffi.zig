@@ -174,6 +174,10 @@ pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
 pub extern fn v8_ResultStrings_KeepProperty(strings: *ResultStrings, slot: c_int, info: *const PropertyCallbackInfo) bool;
+/// The String of `bytes` - `length` of them, one for each of its code units
+/// with `ascii`, else UTF-8 - made and kept in `slot`. False when it cannot be
+/// made: the slot is then empty.
+pub extern fn v8_ResultStrings_KeepText(strings: *ResultStrings, slot: c_int, isolate: *Isolate, bytes: [*]const u8, length: c_int, ascii: bool) bool;
 /// The property's value: `length` bytes of UTF-8 as a new String, `one_byte` when all of them are ASCII.
 pub extern fn v8_PropertyCallbackInfo_SetReturnString(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int, one_byte: bool) void;
 /// Whether the interceptor's holder has an own property `name`, asked of V8 with no interceptor.
@@ -5343,6 +5347,25 @@ pub const KnownObserverCall = extern struct {
     record: ?*const fn (data: ?*anyopaque) callconv(.c) void,
     data: ?*anyopaque,
 };
+/// One argument of `v8_Callback_CallKnownValues`: a value that needs nothing
+/// that runs script to be made. For a text its `length` bytes, or the kept
+/// String of it (`ResultStrings`) at the index `length`.
+pub const KnownValue = extern struct {
+    kind: Kind,
+    length: u32 = 0,
+    of: extern union { bytes: [*]const u8, kept: *ResultStrings, number: f64 } = .{ .number = 0 },
+
+    pub const Kind = enum(i32) { undefined = 0, null = 1, true = 2, false = 3, number = 4, ascii = 5, utf8 = 6, kept = 7 };
+};
+/// `v8_Callback_CallKnownValues`'s call: `count` values, KnownValuesCall.
+/// capacity at the most, in place of `call`'s argument.
+pub const KnownValuesCall = extern struct {
+    call: KnownCall,
+    count: i32,
+    values: [*]const KnownValue,
+
+    pub const capacity = 4;
+};
 /// `v8_Callback_CallKnownObject`'s call: `call.function`, an object of a
 /// script's (`v8_Value_IsScriptObject`), is `call.receiver` too, and `op` the
 /// operation read of it. `incumbent` is the stored callback context, null for
@@ -5360,6 +5383,7 @@ pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 /// The same for an event handler: `returned` says what its caller looks at.
 pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
 pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
+pub extern fn v8_Callback_CallKnownValues(call: *KnownValuesCall) i32;
 /// The same for an object with an operation, which it reads and calls: 1 too
 /// for one that throws as it is read, or is not callable (a TypeError of the
 /// realm's, with no site).
