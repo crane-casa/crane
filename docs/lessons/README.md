@@ -1268,6 +1268,7 @@ A lane brief now carries the lessons chosen for its batch.
 - [An opaque origin's serialization is not its identity](spec-compliance-an-opaque-origins-serialization-is-not-its-identity.md) - Two "null"s are not one origin, and one "null" is not every opaque origin: compare origin records and key by the opaque nonce, never by the serialization.
 - [A step that waits for a promise says by type whether it is that promise or one resolved with it](spec-compliance-a-step-that-waits-for-a-promise-says-by-type-whether-it-is-that-promise-or-one-resolved-with-it.md) - **Give "the promise itself" and "a promise resolved with it" two types, and record the order of script's own microtasks on the old code before you change how a promise is made or reacted to.**
 - [Muting an error is for what script sees, not for the developer](spec-compliance-muting-an-error-is-for-what-script-sees-not-for-the-developer.md) - when a spec step hides something, ask from whom, and hide it at the reader the step names
+- ["The same object each time" is said of one holder](spec-compliance-the-same-object-each-time-is-said-of-one-holder.md) - Test an identity with two holders of the shared thing, one after the other. Kept in the wrong place, it passes every test that has one.
 
 ### Codegen
 - [Unforgeable accessors must be installed on derived instances](codegen-unforgeable-accessors-must-be-installed-on-derived-instances.md) - An inherited WebIDL member still needs explicit instance installation when the engine template does not inherit that property representation.

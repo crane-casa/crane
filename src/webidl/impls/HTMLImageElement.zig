@@ -90,6 +90,8 @@ const ImageRequest = struct {
     /// request ends. Attribute changes cannot retag a completed image.
     cors: available_images.CorsSetting = .none,
     origin: ?*dom.origin_record.OriginRecord = null,
+    /// Broken because the element has no source, not because an image could not be had (`imageUsability`).
+    sourceless: bool = false,
 
     fn available(self: *const ImageRequest) bool {
         return self.state == .partially_available or self.state == .completely_available;
@@ -154,6 +156,9 @@ pub const InternalState = struct {
     /// HTML 4.8.4.3: the current request, and the pending request.
     current: ImageRequest = .{},
     pending: ?ImageRequest = null,
+    /// The element's source names another image than the current request's, and no request for that one is made yet: from the
+    /// mutation until the update's microtask (`sourceMoved`).
+    source_moved: bool = false,
     /// decode() promises waiting for the current request to settle.
     decodes: std.ArrayList(PendingDecode) = .empty,
 
@@ -308,6 +313,13 @@ pub const InternalState = struct {
             if (active.fetch) |transport| transport.terminate();
             active.allocator.destroy(active);
         }
+    }
+
+    /// Whether the current request's image is the one the element's source names, as far as is known (`sourceMoved`).
+    fn showsItsSource(self: *const InternalState) bool {
+        if (self.source_moved) return false;
+        const pending = self.pending orelse return true;
+        return std.mem.eql(u8, pending.url, self.current.url);
     }
 
     /// "Abort the image request" for the pending request and set it to
@@ -592,8 +604,9 @@ pub fn direct_complete(image: *const dom.NodeBase) bool {
     }
     const internal = getInternal(image.instance()) orelse return true;
     // ... or if the current request is completely available or broken and
-    // there is no pending request.
-    if (internal.pending != null) return false;
+    // there is no pending request - nor one about to be made for another
+    // image (`sourceMoved`).
+    if (internal.pending != null or internal.source_moved) return false;
     return internal.current.state == .completely_available or internal.current.state == .broken;
 }
 
@@ -743,8 +756,12 @@ fn roundedCss(value: f64) u32 {
 /// image when good.
 fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     const internal = getInternal(instance) orelse return .bad;
-    // A broken current request is an InvalidStateError.
-    if (internal.current.state == .broken) return .invalid_state;
+    // An image that is no more the element's, while the one its source names now is still to come (`sourceMoved`).
+    if (!internal.showsItsSource()) return .bad;
+    // A broken current request is an InvalidStateError. One with no source has no image that could be broken: to HTML its
+    // request is, and to every browser it is not (Gecko's nsLayoutUtils::SurfaceFromElement, "Treat the empty URI as
+    // available instead of broken state"; Blink's and WebKit's request goes with its source, `sourceMoved`).
+    if (internal.current.state == .broken) return if (internal.current.sourceless) .bad else .invalid_state;
     // Not fully decodable - its current request not completely available -
     // or a zero natural size: bad.
     //
@@ -800,6 +817,7 @@ fn abortDocument(document: *runtime.Instance) void {
         internal.cancelFetch();
         internal.load_generation +%= 1;
         internal.complete = true;
+        internal.source_moved = false;
         internal.event_pending = false;
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
         internal.releaseLoad(instance);
@@ -948,6 +966,34 @@ fn updateTheImageData(instance: *runtime.Instance) void {
     // caller's task. A base element inserted in that task affects the URL
     // (WPT image-base-url.html); a later unrelated insertion does not.
     startLoad(instance, .select_source, "") catch |err| log.debug("img: the update did not start: {s}", .{@errorName(err)});
+    sourceMoved(instance);
+}
+
+/// An update of the image data has begun, and is in flight. Where the element's source names another image than the one it
+/// has, that one is not the element's any more: from here, not from step 8's microtask, until the new image is there, a
+/// canvas draws nothing of it and `complete` is false. With no source left the element has no image at all, at once.
+///
+/// Deviation from the spec text (golden rule 2; docs/deviations.md), as Chrome and Safari do: "update the image data" leaves
+/// the current request, completely available, until the new image has been fetched. A page that sets `src` and draws in the
+/// same task means the new picture, and would draw the old one with nothing to tell it; one that asks `complete` whether to
+/// wait for the load event would not wait. Blink's ImageLoader::UpdateFromElement clears image_complete_, or the image with an
+/// empty source (chromium 067ec1ed116d core/loader/image_loader.cc), and ImageElementBase::GetSourceImageForCanvas draws
+/// neither; WebKit's ImageLoader::didUpdateCachedImage takes the new image or none (1fb70662be8d loader/ImageLoader.cpp).
+/// Gecko draws the old image until the new one is there, and none where the source is gone.
+///
+/// The source is chosen again after the microtask, against what the task has done by then (`loadMicrotaskCallback`).
+fn sourceMoved(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
+    internal.source_moved = false;
+    // Nothing is in flight, or there is no image that could be taken for the new one.
+    if (internal.complete or internal.current.state != .completely_available) return;
+    const selected = selectedLoad(instance, .select_source, "");
+    defer if (selected.owned_url) instance.ctx.allocator.free(selected.url);
+    if (selected.selection == .fetch and std.mem.eql(u8, selected.url, internal.current.url)) return;
+    internal.source_moved = true;
+    if (selected.selection != .no_source) return;
+    endRequests(instance, internal, .unavailable);
+    naturalSizeChanged(instance);
 }
 
 /// HTML update-image-data step 7. The cache holds only complete images;
@@ -992,6 +1038,7 @@ fn reuseAvailableImage(instance: *runtime.Instance) bool {
     internal.current.deinit(allocator);
     internal.load_generation += 1;
     internal.complete = true;
+    internal.source_moved = false;
     internal.event_pending = false;
     internal.document = same_object.Link.to(document);
     internal.current = .{
@@ -1249,10 +1296,18 @@ fn isLazyValue(value: ?[]const u8) bool {
 
 /// Steps 11 and 13 after the microtask: the current request is broken and
 /// both requests are aborted; the task sets the current URL and fires error.
-fn breakCurrentRequest(instance: *runtime.Instance, internal: *InternalState) void {
+/// `sourceless`: step 11's, an element with no source.
+fn breakCurrentRequest(instance: *runtime.Instance, internal: *InternalState, sourceless: bool) void {
+    internal.source_moved = false;
+    endRequests(instance, internal, .broken);
+    internal.current.sourceless = sourceless;
+}
+
+/// Both requests are aborted, and the current one is `state`.
+fn endRequests(instance: *runtime.Instance, internal: *InternalState, state: RequestState) void {
     internal.abortPending();
     internal.current.forgetImage(internal.allocator);
-    internal.current.state = .broken;
+    internal.current.state = state;
     internal.current.generation = internal.load_generation;
     // The current request changed: decode() promises waiting on it reject.
     settleDecodes(instance, internal, .reject_all);
@@ -1262,6 +1317,7 @@ fn breakCurrentRequest(instance: *runtime.Instance, internal: *InternalState) vo
 /// `url`, which is the current request if the current one is unavailable
 /// or broken, else the pending request.
 fn makeImageRequest(instance: *runtime.Instance, internal: *InternalState, url: []const u8, generation: u64, density: f64) void {
+    internal.source_moved = false;
     internal.abortPending();
     var request: ImageRequest = .{ .generation = generation, .pixel_density = density };
     request.setUrl(internal.allocator, url);
@@ -1397,7 +1453,7 @@ fn performSynchronousLoad(instance: *runtime.Instance, selection: Selection, url
     defer if (selected.owned_url) allocator.free(selected.url);
     var outcome: Outcome = switch (selected.selection) {
         .no_source, .bad_url => blk: {
-            breakCurrentRequest(instance, internal);
+            breakCurrentRequest(instance, internal, selected.selection == .no_source);
             const url = allocator.dupe(u8, selected.url) catch return;
             break :blk .{ .no_request = .{ .url = url, .only_with_src = selected.selection == .no_source } };
         },
@@ -1462,7 +1518,7 @@ fn loadMicrotaskCallback(data: ?*anyopaque) void {
     switch (selected.selection) {
         // Steps 11 and 13.
         .no_source, .bad_url => {
-            breakCurrentRequest(instance, internal);
+            breakCurrentRequest(instance, internal, selected.selection == .no_source);
             internal.complete = true;
             const url = allocator.dupe(u8, selected.url) catch {
                 queueImageTask(instance, generation, .broken, allocator);
