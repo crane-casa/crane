@@ -1918,10 +1918,12 @@ fn gateShape(arena: Allocator, log: RemoteLog, inv: Invocation, kind: NativeKind
 
 /// Why a crane-release build is no release smoke, or null: built on macOS
 /// as published - `-Dcpu=apple_m1` (the published macOS binaries' CPU, never
-/// the build host's), never the ReleaseFast build - and the build's crane (or
+/// the build host's), never the ReleaseFast build or a counting console - and the build's crane (or
 /// a copy a `cp` made of it after the build) run on the smoke page
 /// (`isSmokeRun`).
 fn smokeShape(log: RemoteLog, inv: Invocation, crane_runs: u32) ?[]const u8 {
+    if (inv.hasArg("-Dcounting-console") or inv.hasArg("-Dcounting-console=true"))
+        return "-Dcounting-console builds a counting console, for a lane's own counts (GitHub #805), never the published crane";
     if (log.os == null or log.os.? != .macos) return "not built on macOS";
     if (!inv.hasArg("-Dcpu=apple_m1")) return "the release crane was not built as published: no -Dcpu=apple_m1";
     if (inv.hasArg("-Dwpt-runner-release-fast") or inv.hasArg("-Dwpt-runner-release-fast=true"))
@@ -3429,6 +3431,8 @@ pub const CostRun = struct {
     second_read_rule: bool = false,
     /// window.log has a `== SECOND READ` line: the second read ran.
     second_read_logged: bool = false,
+    /// window.log's first line that names a counting console (GitHub #805).
+    counting: ?Found = null,
     /// The report's near-bar section (`SecondRead`): every row read twice.
     second: []const SecondRead = &.{},
     /// WINDOW's `verdict=confirm` (GitHub #692): the speed tripwire's
@@ -3520,12 +3524,18 @@ pub fn memoryWithin(line: []const u8) bool {
     return mem.eql(u8, line, "VERDICT: within the bar") or mem.startsWith(u8, line, "VERDICT: within the bar on memory;");
 }
 
+/// What a build made to count a lane's own work calls itself, in its
+/// crane.modes, its BUILD_INFO and so in what a window prints of it
+/// (tests/wpt_runner/build_mode.zig `counting_console_name`, GitHub #805).
+const counting_console = "counting console";
+
 pub fn parseWindowLog(run: *CostRun, text: []const u8) void {
     var n: usize = 1;
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| : (n += 1) {
         const l = mem.trimEnd(u8, raw, "\r");
         if (mem.startsWith(u8, l, "== SECOND READ")) run.second_read_logged = true;
+        if (run.counting == null and mem.indexOf(u8, l, counting_console) != null) run.counting = .{ .line_no = n, .line = l };
         if (mem.indexOf(u8, l, "WINDOW END ")) |at| {
             run.end = .{ .line_no = n, .line = l[at..] };
             run.exit = if (numberAfter(l, ": exit ")) |e| @intCast(@min(e, 255)) else null;
@@ -7988,6 +7998,7 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     if (run.verdict == null) return "no VERDICT line";
     if (run.tip.len == 0) return "no WINDOW file naming the tip";
     if (run.exit) |e| if (e > 1) return try std.fmt.allocPrint(arena, "perf_bench window exited {d}: no verdict", .{e});
+    if (run.counting) |c| return try std.fmt.allocPrint(arena, "a side of it is a counting console ({s}/window.log:{d}), a lane's own count and never a cost pair: pair two release consoles", .{ run.dir, c.line_no });
     // Never a train's (the user's ruling of 2026-12-21, "share the
     // comparisons"; lane train2): a cost row must be attributable to one
     // lane's diff, and a train's tip holds several.
