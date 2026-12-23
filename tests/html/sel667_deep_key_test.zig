@@ -68,10 +68,7 @@ test "a key's entries are converted in order, and what one of them throws comes 
     );
 }
 
-test "a multiEntry index takes each entry that is a key: an array in itself is left out, one that stands twice counts once" {
-    // An entry of more arrays than a key can have is left out too. A record with one waits for GitHub #870: put() makes the clone back
-    // into objects and serializes them a second time, where V8 takes 512 bytes of stack for each array, and on arm64 macOS the script's
-    // stack ends at 1,917 of them. The number itself is asked of cmp() above.
+test "a multiEntry index takes each entry that is a key: a deep one is left out, one that stands twice counts once" {
     try deep_page.on(struct {
         fn steps(page: deep_page.Page) anyerror!void {
             try page.run(helpers ++
@@ -83,7 +80,7 @@ test "a multiEntry index takes each entry that is a key: an array in itself is l
                 \\  const twice = [2];
                 \\  const itself = [1];
                 \\  itself.push(itself);
-                \\  store.put({ keys: [twice, 1, nested(999, ['deep']), twice, itself] }, 'record');
+                \\  store.put({ keys: [twice, 1, nested(1999, ['deep']), nested(2000), twice, itself] }, 'record');
                 \\};
                 \\open.onsuccess = () => {
                 \\  const all = open.result.transaction('store').objectStore('store').index('each').openKeyCursor();
@@ -100,7 +97,7 @@ test "a multiEntry index takes each entry that is a key: an array in itself is l
                 \\};
             );
             try page.settle();
-            try page.run("equal(found, [[0, 1], [1, 2], [999, 'deep']]);");
+            try page.run("equal(found, [[0, 1], [1, 2], [1999, 'deep']]);");
         }
     }.steps);
 }

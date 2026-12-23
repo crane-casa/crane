@@ -14,6 +14,8 @@ pub const Counts = struct {
     children_steps: u64 = 0,
     /// Attribute selectors whose names and value a query readied for its matcher (selector_matching.zig AttributeOperands).
     operands: u64 = 0,
+    /// Values serialized for an IndexedDB record: put()'s, add()'s and a cursor's update()'s.
+    values_serialized: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {
