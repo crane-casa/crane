@@ -11,7 +11,8 @@
 //! - P3: the bug-finding heap, which makes an emptied span inaccessible, leaves one alone that shares its page.
 //!
 //! The system here is the real platform, which says that its page is 64 KiB: a range that is not whole pages of that size
-//! stops the test.
+//! stops the test. P1 to P3 run where a system may have such a page, on arm64 Linux: the start of a super page is whole
+//! pages of the largest its target may have, and no more (browser_heap.super_page_guard_bytes).
 
 const std = @import("std");
 const testing = std.testing;
@@ -75,6 +76,7 @@ const LargePages = struct {
 /// The engine of `scope`'s heap, on the system with large pages.
 fn largePageEngine(scope: *BrowserScope, config: heap.Config) !*heap.Engine {
     if (platform.capabilities.address_space == .unsupported or BrowserScope.Heap.profile == .pointer32) return error.SkipZigTest;
+    if (std.heap.page_size_max < large_page) return error.SkipZigTest;
     try scope.reserveHeap(LargePages, null);
     const engine = try scope.heapEngine();
     if (!engine.heap.general_pools) return error.SkipZigTest;
