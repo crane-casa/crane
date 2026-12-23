@@ -1023,6 +1023,35 @@ test "a details lays out its first summary first and the rest under it, which ta
     };
 }
 
+test "a details with display: contents has its two parts all the same: its first summary, and the rest, which takes no room while it is closed" {
+    for ([_]bool{ false, true }) |open| for ([_]bool{ false, true }) |with_summary| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = test_tree.contents();
+        style.line_height = .{ .kind = .length, .value = 18 };
+        style.details = true;
+        style.details_open = open;
+        const details = try f.tree.element(body, "details", style);
+        const first = try f.tree.element(details, "p", sized(test_tree.block(), null, 50));
+        const summary = if (with_summary) try f.tree.element(details, "summary", sized(test_tree.block(), null, 20)) else 0;
+        const second = try f.tree.element(details, "p", sized(test_tree.block(), null, 50));
+        const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+        f.start();
+        // Chrome 160 and Firefox 162.
+        const lead: f64 = if (with_summary) 20 else 18;
+        for (0..2) |_| {
+            try expectRect(.{ .x = 0, .y = if (open) lead + 100 else lead, .width = 800, .height = 10 }, try f.rect(after));
+            if (with_summary) try expectRect(.{ .x = 0, .y = 0, .width = 800, .height = 20 }, try f.rect(summary));
+            try testing.expectEqual(open, f.layout.isRendered(TestTree.document, .{ .id = first }));
+            try testing.expectError(error.NoBox, f.rect(details));
+            // Asked for, and then all of it again.
+            try expectRect(.{ .x = 0, .y = lead, .width = 800, .height = 50 }, try f.rect(first));
+            try expectRect(.{ .x = 0, .y = lead + 50, .width = 800, .height = 50 }, try f.rect(second));
+        }
+    };
+}
+
 test "contents that are skipped take no room and are not hit, and have their geometry for who asks (CSS Contain 2 4)" {
     var f = try Fixture.init();
     defer f.deinit();
