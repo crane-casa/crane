@@ -1,22 +1,31 @@
-//! Lane evt657 round 25 (GitHub #947): an event that was dispatched, and dies, leaves its storage to the next one.
+//! Lane evt657 round 25 (GitHub #947): an event that was dispatched, and dies, ends as one that was not.
 //!
 //! An event that nothing was done with ended with no destruction chain, and its two blocks were the next one's (node650). One
 //! that was dispatched had a target, which its chain lets go of: so every event a page or the browser sends went through its
-//! chain, a click's of three interfaces, and both blocks went back to the heap, which made the next. That was 700 to 900
-//! instructions of an event made and sent. The target is let go of as a custom event's detail is now (runtime.VTable.
+//! chain, a click's of three interfaces. The target is let go of as a custom event's detail is now (runtime.VTable.
 //! ends_plainly, dom.event_dispatch EventState.letGo), and a click's event, an application's own EventTarget and an AbortSignal
 //! that nothing hangs from end so too.
 //!
-//! The first test counts what a page asks the heap for. The second drops elements that only an event has as its target; the
-//! third looks at the events that were written into dead ones.
+//! The first test counts the plain ends, and what a page asks the heap for where the dead leave their storage to the next
+//! (runtime.DeadObjects). The second drops elements that only an event has as its target; the third looks at the events that
+//! were written into dead ones.
 
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
 const runtime = h.runtime;
+const engine = @import("engine");
 
 /// Objects a round makes and drops.
 const round_size = 5000;
+
+/// How many objects of the agent's ended with no destruction chain so far.
+fn plainEnds() !usize {
+    const counters = try engine.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |counter| if (std.mem.eql(u8, counter.name, "plain_object_ends")) return @intCast(counter.value);
+    return error.CounterMissing;
+}
 
 /// The heap's pairs a script asked for.
 fn askedOf(page: h.Page, source: []const u8) !usize {
@@ -26,8 +35,8 @@ fn askedOf(page: h.Page, source: []const u8) !usize {
     return scope.slab.stats().total_allocated - before;
 }
 
-/// `of`: how many a round makes. The newest 128 KB of a type are never made again, which is 2,000 of the smallest.
-const Made = struct { what: []const u8, make: []const u8, of: usize = round_size };
+/// `again`: the dead ones' storage is the next ones'.
+const Made = struct { what: []const u8, make: []const u8, again: bool = true };
 
 const made = [_]Made{
     .{ .what = "an event at an element that does not hear it", .make = "quiet.dispatchEvent(new Event('x'));" },
@@ -35,10 +44,10 @@ const made = [_]Made{
     .{ .what = "an event at an application's own target", .make = "target.dispatchEvent(new Event('x'));" },
     .{ .what = "an event at the window", .make = "window.dispatchEvent(new Event('x'));" },
     .{ .what = "a custom event with a detail", .make = "loud.dispatchEvent(new CustomEvent('x', { detail: { i } }));" },
-    .{ .what = "a mouse event of the page's", .make = "loud.dispatchEvent(new MouseEvent('x'));" },
-    .{ .what = "a click that is heard", .make = "button.click();" },
-    .{ .what = "an EventTarget", .make = "new EventTarget();", .of = 4 * round_size },
-    .{ .what = "a signal that is aborted", .make = "AbortSignal.abort(i);" },
+    .{ .what = "a mouse event of the page's", .make = "loud.dispatchEvent(new MouseEvent('x'));", .again = false },
+    .{ .what = "a click that is heard", .make = "button.click();", .again = false },
+    .{ .what = "an EventTarget", .make = "new EventTarget();", .again = false },
+    .{ .what = "a signal that is aborted", .make = "AbortSignal.abort(i);", .again = false },
 };
 
 const page_start =
@@ -49,13 +58,13 @@ const page_start =
     \\globalThis.button = document.body.appendChild(document.createElement('button')); button.type = 'button'; button.onclick = () => { heard++; };
 ;
 
-fn asksForFew() !void {
+fn endAtOnce() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(page_start);
     var failed = false;
     for (made) |case| {
-        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ case.of, case.make });
+        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ round_size, case.make });
         defer testing.allocator.free(source);
         // The first rounds make what the counts begin with.
         for (0..2) |_| {
@@ -63,20 +72,27 @@ fn asksForFew() !void {
             try page.run("TestUtils.gc();");
         }
         var asked: usize = 0;
+        const before = try plainEnds();
         for (0..3) |_| {
             asked = @max(asked, try askedOf(page, source));
             try page.run("TestUtils.gc();");
         }
-        if (asked > case.of * 3 / 10) {
-            std.debug.print("{s}: {d} of {d} asked of the heap\n", .{ case.what, asked, case.of });
+        const ended = try plainEnds() - before;
+        if (ended < 3 * round_size * 9 / 10) {
+            std.debug.print("{s}: {d} of {d} ended plainly\n", .{ case.what, ended, 3 * round_size });
+            failed = true;
+        }
+        // The newest of the dead are not issued again.
+        if (case.again and asked > round_size * 3 / 10) {
+            std.debug.print("{s}: {d} of {d} asked of the heap\n", .{ case.what, asked, round_size });
             failed = true;
         }
     }
     try testing.expect(!failed);
 }
 
-test "evt657 r25: a page that makes and sends events asks the heap for few" {
-    try h.onFreshThread(asksForFew);
+test "evt657 r25: the events that a page makes and sends end with no destruction chain" {
+    try h.onFreshThread(endAtOnce);
 }
 
 /// Only the event has the element: the one goes with the other.

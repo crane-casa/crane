@@ -20,12 +20,13 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const h = @import("refcount_holders_helpers.zig");
+const give_up = @import("give_up");
 const Probes = @import("natural_collection.zig").Probes;
 
 const Fixture = struct {
     page: h.Page,
     probes: Probes = .{},
-    functions: [functions.len]engine.BuiltinFunction = undefined,
+    builtins: [functions.len]engine.BuiltinFunction = undefined,
 
     const functions = .{
         .{ "liveNodes", liveNodes },
@@ -40,8 +41,8 @@ const Fixture = struct {
         const realm = self.page.browser.getRealm() orelse return error.NoRealm;
         try self.probes.define(realm);
         inline for (functions, 0..) |function, i| {
-            self.functions[i] = .{ .steps = function[1], .data = self };
-            try engine.defineBuiltinFunction(realm, function[0], 0, &self.functions[i]);
+            self.builtins[i] = .{ .steps = function[1], .data = self };
+            try engine.defineBuiltinFunction(realm, function[0], 0, &self.builtins[i]);
         }
         try self.page.run(helpers);
     }
@@ -71,12 +72,12 @@ const Fixture = struct {
     /// `expectOk` of a function's answer, which a timer's callback asks for.
     fn expectOkInACallback(self: *Fixture, comptime function: []const u8) !void {
         try self.page.run("globalThis.said = ''; setTimeout(() => { try { said = " ++ function ++ "; } catch (why) { said = String(why); } }, 0);");
-        // So many turns only end a page that never answers.
-        for (0..10_000) |_| {
-            if (try self.hasSaid()) return self.expectOk("said");
+        const waiting: give_up.Deadline = .default();
+        while (!try self.hasSaid()) {
+            if (!waiting.on("the callback's answer")) return error.NoAnswer;
             _ = try self.page.browser.runEventLoopBlocking(20);
         }
-        return error.NoAnswer;
+        try self.expectOk("said");
     }
 
     fn hasSaid(self: *Fixture) !bool {

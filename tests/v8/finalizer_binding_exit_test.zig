@@ -652,11 +652,12 @@ test "wrappers a callback's script makes and drops are finalized inside the call
     try page.run("globalThis.work = function () { for (let i = 0; i < 300000; i++) new Event('x'); };");
     const scope = test_agent.own_scope.?;
     const freed_before = scope.slab.stats().total_freed;
-    const made_before = scope.slab.stats().total_allocated;
+    // As at depth zero: a dead event of the callback's may have left its storage to the next one.
+    const made_before = scope.slab.generationNow();
 
     try invoke(page, "work");
 
-    const made = scope.slab.stats().total_allocated - made_before;
+    const made = scope.slab.generationNow() - made_before;
     const freed = scope.slab.stats().total_freed - freed_before;
     const waiting = page.queued();
     const slices = page.slices();
