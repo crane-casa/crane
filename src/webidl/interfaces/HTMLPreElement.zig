@@ -379,6 +379,8 @@ pub const HTMLPreElement = struct {
         return try reflection.get(i32, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLPreElementImpl, "direct_width")) HTMLPreElementImpl.direct_width else if (@hasDecl(HTMLPreElementImpl, "get_width")) {} else reflection.Direct(i32, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: i32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLPreElement = struct {
         if (comptime @hasDecl(HTMLPreElementImpl, "set_width")) return try HTMLPreElementImpl.set_width(instance, value);
         try reflection.set(i32, instance, .{ .name = "width" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_width = reflection.directSetter(i32, .{ .name = "width" }, @hasDecl(HTMLPreElementImpl, "set_width"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

@@ -689,8 +689,17 @@ pub fn currentRealm(isolate: *v8.Isolate) ?runtime.Context {
 /// incumbentRealm), as `currentRealm` reads the current one. V8 walks the stack
 /// for it.
 pub fn incumbentRealm(isolate: *v8.Isolate) ?runtime.Context {
+    protocol_agents.countReadPath(isolate, "incumbent_realm_asks");
     if (v8.v8_Isolate_IncumbentRealmEntry(isolate)) |entry| return hosted(isolate, entry);
     const context = v8.v8_Isolate_GetIncumbentContext(isolate) orelse return null;
+    defer v8.v8_Context_Dispose(context);
+    return getInMap(context);
+}
+
+/// The realm of `isolate`'s entered or microtask context (protocol_realms.entryRealm), read as the current one is.
+pub fn enteredRealm(isolate: *v8.Isolate) ?runtime.Context {
+    if (v8.v8_Isolate_EnteredRealmEntry(isolate)) |entry| return hosted(isolate, entry);
+    const context = v8.v8_Isolate_GetEnteredOrMicrotaskContext(isolate) orelse return null;
     defer v8.v8_Context_Dispose(context);
     return getInMap(context);
 }
@@ -902,6 +911,7 @@ fn markInRealmMap(ctx_data: runtime.Context, in_map: bool) void {
     if (!in_map) {
         cache.plain.close(cache.allocator);
         cache.held.close();
+        @import("plain_object_wrap.zig").close(cache);
     }
 }
 

@@ -1918,10 +1918,12 @@ fn gateShape(arena: Allocator, log: RemoteLog, inv: Invocation, kind: NativeKind
 
 /// Why a crane-release build is no release smoke, or null: built on macOS
 /// as published - `-Dcpu=apple_m1` (the published macOS binaries' CPU, never
-/// the build host's), never the ReleaseFast build - and the build's crane (or
+/// the build host's), never the ReleaseFast build or a counting console - and the build's crane (or
 /// a copy a `cp` made of it after the build) run on the smoke page
 /// (`isSmokeRun`).
 fn smokeShape(log: RemoteLog, inv: Invocation, crane_runs: u32) ?[]const u8 {
+    if (inv.hasArg("-Dcounting-console") or inv.hasArg("-Dcounting-console=true"))
+        return "-Dcounting-console builds a counting console, for a lane's own counts (GitHub #805), never the published crane";
     if (log.os == null or log.os.? != .macos) return "not built on macOS";
     if (!inv.hasArg("-Dcpu=apple_m1")) return "the release crane was not built as published: no -Dcpu=apple_m1";
     if (inv.hasArg("-Dwpt-runner-release-fast") or inv.hasArg("-Dwpt-runner-release-fast=true"))
@@ -3429,6 +3431,8 @@ pub const CostRun = struct {
     second_read_rule: bool = false,
     /// window.log has a `== SECOND READ` line: the second read ran.
     second_read_logged: bool = false,
+    /// window.log's first line that names a counting console (GitHub #805).
+    counting: ?Found = null,
     /// The report's near-bar section (`SecondRead`): every row read twice.
     second: []const SecondRead = &.{},
     /// WINDOW's `verdict=confirm` (GitHub #692): the speed tripwire's
@@ -3520,12 +3524,18 @@ pub fn memoryWithin(line: []const u8) bool {
     return mem.eql(u8, line, "VERDICT: within the bar") or mem.startsWith(u8, line, "VERDICT: within the bar on memory;");
 }
 
+/// What a build made to count a lane's own work calls itself, in its
+/// crane.modes, its BUILD_INFO and so in what a window prints of it
+/// (tests/wpt_runner/build_mode.zig `counting_console_name`, GitHub #805).
+const counting_console = "counting console";
+
 pub fn parseWindowLog(run: *CostRun, text: []const u8) void {
     var n: usize = 1;
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| : (n += 1) {
         const l = mem.trimEnd(u8, raw, "\r");
         if (mem.startsWith(u8, l, "== SECOND READ")) run.second_read_logged = true;
+        if (run.counting == null and mem.indexOf(u8, l, counting_console) != null) run.counting = .{ .line_no = n, .line = l };
         if (mem.indexOf(u8, l, "WINDOW END ")) |at| {
             run.end = .{ .line_no = n, .line = l[at..] };
             run.exit = if (numberAfter(l, ": exit ")) |e| @intCast(@min(e, 255)) else null;
@@ -7542,10 +7552,11 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // the first refused log in the folder's order was quoted, a red, and it
     // hid the real gate log's refusal.
     //
-    // A verify that no single run answers is answered file by file (GitHub
-    // #825): a train's tree that changed by one test has that file's own run
-    // and the earlier tree's for the others. Of the runs that cover a file
-    // the newest decides for it, however it ended.
+    // A verify is answered file by file (GitHub #825): a train's tree that
+    // changed by one test has that file's own run and the earlier tree's for
+    // the others. Of the runs that cover a file the newest decides for it,
+    // however it ended and however many other files an older one covers with
+    // it (GitHub #888).
     const Gate = struct { it: Item, how: []const u8, for_files: []const u8 = "" };
     for (needs.items) |need| {
         const kind_text = kindName(need.kind);
@@ -7597,9 +7608,10 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 nearest_stamp = cand.stamp;
             };
         }
-        // One run that answers for all of it, else each file's own.
         var gates: std.ArrayList(Gate) = .empty;
-        if (gate) |g| try gates.append(arena, g) else if (by_file.len > 0) {
+        if (!verifies) {
+            if (gate) |g| try gates.append(arena, g);
+        } else {
             var parts: std.ArrayList(std.ArrayList([]const u8)) = .empty;
             const every = for (by_file, changed_tests) |slot, t| {
                 const g = slot orelse break false;
@@ -7614,13 +7626,13 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
             } else true;
             // A file that no run covers: the need is not met by the others'.
             if (!every) gates.clearRetainingCapacity();
-            for (gates.items, 0..) |*g, i| {
+            if (gates.items.len > 1) for (gates.items, 0..) |*g, i| {
                 const files = parts.items[i].items;
                 g.for_files = if (files.len <= 3)
                     try std.fmt.allocPrint(arena, " for {s}", .{try mem.join(arena, ", ", files)})
                 else
                     try std.fmt.allocPrint(arena, " for {d} of the {d} files", .{ files.len, changed_tests.len });
-            }
+            };
         }
         if (gates.items.len == 0) {
             try report.missing("{s} on {s}: {s}", .{ kind_text, os_text, nearest orelse "no log of it in the evidence directory" });
@@ -7988,6 +8000,7 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     if (run.verdict == null) return "no VERDICT line";
     if (run.tip.len == 0) return "no WINDOW file naming the tip";
     if (run.exit) |e| if (e > 1) return try std.fmt.allocPrint(arena, "perf_bench window exited {d}: no verdict", .{e});
+    if (run.counting) |c| return try std.fmt.allocPrint(arena, "a side of it is a counting console ({s}/window.log:{d}), a lane's own count and never a cost pair: pair two release consoles", .{ run.dir, c.line_no });
     // Never a train's (the user's ruling of 2026-12-21, "share the
     // comparisons"; lane train2): a cost row must be attributable to one
     // lane's diff, and a train's tip holds several.
@@ -9471,6 +9484,15 @@ test "the smoke: the release crane built as published on macOS, its dump of the 
         try testing.expect(items[0].shape != null);
     }
 
+    // A counting console (GitHub #805) counts a lane's own work; it is never
+    // the crane that ships.
+    for ([_][]const u8{ "-Dcounting-console", "-Dcounting-console=true" }) |counting| {
+        const cmd = try std.fmt.allocPrint(ar, "zig build crane-release -j2 -Dcpu=apple_m1 {s} --summary line && ./zig-out/bin/crane --dump-dom '{s}'", .{ counting, smoke_url });
+        const items = try itemsOf(ar, try remoteLogRt(ar, at, "macos", cmd, smoke_body, "0"));
+        try testing.expect(mem.indexOf(u8, items[0].problem orelse return error.TestUnexpectedResult, "counting console") != null);
+        try testing.expect(items[0].shape != null);
+    }
+
     // The line, exactly, after the build: nothing else is the page's dump.
     for ([_][]const u8{
         "Build Summary: 5/5 steps succeeded\nUncaught TypeError: Cannot set properties of null\n",
@@ -10250,6 +10272,22 @@ test "the check: everything at the lane's last tree before a docs commit and mai
     try testing.expect(reportHas(&report, "OK ruling lane1-1", "/css/p.html :: b"));
     try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost or newly blocking; 2 subtest(s)"));
     try testing.expect(reportHas(&report, "OK cost pair", "src/dom/a.zig"));
+}
+
+test "the check: a window that names a counting console is no cost pair (#805)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const files = try ar.dupe(EvidenceFile, try evidenceFiles(ar, sha_a));
+    for (files) |*f| if (mem.eql(u8, f.path, "cost/window.log")) {
+        f.text = "perf_bench: tip /w/tip: host=linux-2 kind=counting console v8=15.7.112.43 commit=" ++ sha_a ++ "\nWINDOW END 9:00 PM ET -> /w: exit 0 (within)\n";
+    };
+    const ev = try readEvidence(ar, files);
+    const report = try check(ar, g.git(), .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" }, ev, held_text, .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(reportHas(&report, "MISSING cost pair", "counting console"));
+    try testing.expect(!reportHas(&report, "OK cost pair", ""));
 }
 
 test "the check: a subtest loss without a ruling, an unknown ruling id, a lane change after the evidence" {
@@ -16943,6 +16981,51 @@ test "mg825: a member with a corrected test and others has a verify file by file
     const fails = remoteLogAt("20261222T230000", "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ second ++ " --summary line", "VERIFY FAIL css.d_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
     const red = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try withFile(ar, files, "train-earlier/verify-again.log", fails)), held_text, train_policy);
     try testing.expect(reportHas(&red, "MISSING test-verify (plain) on linux", "train-earlier/verify-again.log"));
+}
+
+/// A verify on Linux at the train's tree over `tests`, stamped `stamp`, that
+/// failed.
+fn verifyFailed(comptime stamp: []const u8, comptime tests: []const u8) []const u8 {
+    return remoteLogAt(stamp, "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ tests ++ " --summary line", "VERIFY FAIL css.d_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+}
+
+test "the newest verify that covers a file decides for it, whether or not an older one covers every file (#888)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const second = "tests/css/d_test.zig";
+    const both = mg825_tests ++ "," ++ second;
+    const paths = "src/css/c.zig\x00" ++ mg825_tests ++ "\x00" ++ second ++ "\x00";
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, "docs/lessons/l.md\x00", "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ second ++ "\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, paths);
+    const shared = try withOwnCost(ar, try trainShared(ar, "train-earlier", sha_e, train2_tests ++ "," ++ second, train_text, abCompareAt(sha_n, sha_e), bug_text));
+    // Each file's own run, both newer than the failure over the two of them
+    // and both passing; then a later one of the second file that fails, over
+    // the runs that passed, the one of every file among them.
+    const passes = [_]EvidenceFile{ mg825_own[1], .{ .path = "train-earlier/verify-second.log", .text = verifyOnly(sha_t, "linux", second) } };
+    const cases = [_]struct { failed: EvidenceFile, stands: bool }{
+        .{ .failed = .{ .path = "train-earlier/verify-failed.log", .text = verifyFailed("20261222T210000", both) }, .stands = true },
+        .{ .failed = .{ .path = "train-earlier/verify-failed.log", .text = verifyFailed("20261222T230000", second) }, .stands = false },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |first| {
+        // The runs in either order in the evidence folder.
+        var files: std.ArrayList(EvidenceFile) = .empty;
+        if (first) try files.append(ar, case.failed);
+        try files.appendSlice(ar, &passes);
+        try files.appendSlice(ar, shared);
+        if (!first) try files.append(ar, case.failed);
+        const r = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files.items), held_text, train_policy);
+        const refused = reportHas(&r, "MISSING test-verify (plain) on linux", "train-earlier/verify-failed.log");
+        if (refused == case.stands or (r.problems == 0) != case.stands) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+        if (case.stands) try testing.expect(reportHas(&r, "OK test-verify (plain) on linux: train-earlier/verify-second.log", "for tests/css/d_test.zig"));
+    };
 }
 
 test "mg825: a corrected test with no run of its own at the train's tree, or one that fails there, leaves the whole test run standing for nothing" {

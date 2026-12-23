@@ -407,6 +407,8 @@ pub const MathMLAnchorElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "target" });
     }
 
+    pub const direct_target = if (@hasDecl(MathMLAnchorElementImpl, "direct_target")) MathMLAnchorElementImpl.direct_target else if (@hasDecl(MathMLAnchorElementImpl, "get_target")) {} else reflection.Direct(runtime.DOMString, .{ .name = "target" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_target(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime @hasDecl(MathMLAnchorElementImpl, "set_target")) return try MathMLAnchorElementImpl.set_target(instance, value);
@@ -454,10 +456,32 @@ pub const MathMLAnchorElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_hreflang = mixins.HyperlinkElementUtils.get_hreflang;
     pub const set_hreflang = mixins.HyperlinkElementUtils.set_hreflang;
+    pub const direct_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_hreflang")) mixins.HyperlinkElementUtils.direct_hreflang else {};
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_type = mixins.HyperlinkElementUtils.get_type;
     pub const set_type = mixins.HyperlinkElementUtils.set_type;
+    pub const direct_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_type")) mixins.HyperlinkElementUtils.direct_type else {};
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_origin = mixins.HyperlinkElementUtils.direct_origin;
+    pub const direct_protocol = mixins.HyperlinkElementUtils.direct_protocol;
+    pub const direct_username = mixins.HyperlinkElementUtils.direct_username;
+    pub const direct_password = mixins.HyperlinkElementUtils.direct_password;
+    pub const direct_host = mixins.HyperlinkElementUtils.direct_host;
+    pub const direct_hostname = mixins.HyperlinkElementUtils.direct_hostname;
+    pub const direct_port = mixins.HyperlinkElementUtils.direct_port;
+    pub const direct_pathname = mixins.HyperlinkElementUtils.direct_pathname;
+    pub const direct_search = mixins.HyperlinkElementUtils.direct_search;
+    pub const direct_hash = mixins.HyperlinkElementUtils.direct_hash;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_href = reflection.directSetter(runtime.USVString, .{ .name = "href" }, @hasDecl(MathMLAnchorElementImpl, "set_href"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(MathMLAnchorElementImpl, "set_target"));
+    pub const direct_set_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_set_hreflang")) mixins.HyperlinkElementUtils.direct_set_hreflang else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "hreflang" }, false);
+    pub const direct_set_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_set_type")) mixins.HyperlinkElementUtils.direct_set_type else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "type" }, false);
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

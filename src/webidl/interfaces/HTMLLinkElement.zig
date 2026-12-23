@@ -481,6 +481,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "href", .url = true });
     }
 
+    pub const direct_href = if (@hasDecl(HTMLLinkElementImpl, "direct_href")) HTMLLinkElementImpl.direct_href else if (@hasDecl(HTMLLinkElementImpl, "get_href")) {} else reflection.Direct(runtime.USVString, .{ .name = "href", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -512,6 +514,8 @@ pub const HTMLLinkElement = struct {
         if (comptime @hasDecl(HTMLLinkElementImpl, "get_rel")) return try HTMLLinkElementImpl.get_rel(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rel" });
     }
+
+    pub const direct_rel = if (@hasDecl(HTMLLinkElementImpl, "direct_rel")) HTMLLinkElementImpl.direct_rel else if (@hasDecl(HTMLLinkElementImpl, "get_rel")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rel" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -573,6 +577,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "media" });
     }
 
+    pub const direct_media = if (@hasDecl(HTMLLinkElementImpl, "direct_media")) HTMLLinkElementImpl.direct_media else if (@hasDecl(HTMLLinkElementImpl, "get_media")) {} else reflection.Direct(runtime.DOMString, .{ .name = "media" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -588,6 +594,8 @@ pub const HTMLLinkElement = struct {
         if (comptime @hasDecl(HTMLLinkElementImpl, "get_integrity")) return try HTMLLinkElementImpl.get_integrity(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "integrity" });
     }
+
+    pub const direct_integrity = if (@hasDecl(HTMLLinkElementImpl, "direct_integrity")) HTMLLinkElementImpl.direct_integrity else if (@hasDecl(HTMLLinkElementImpl, "get_integrity")) {} else reflection.Direct(runtime.DOMString, .{ .name = "integrity" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_integrity(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -605,6 +613,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "hreflang" });
     }
 
+    pub const direct_hreflang = if (@hasDecl(HTMLLinkElementImpl, "direct_hreflang")) HTMLLinkElementImpl.direct_hreflang else if (@hasDecl(HTMLLinkElementImpl, "get_hreflang")) {} else reflection.Direct(runtime.DOMString, .{ .name = "hreflang" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_hreflang(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -620,6 +630,8 @@ pub const HTMLLinkElement = struct {
         if (comptime @hasDecl(HTMLLinkElementImpl, "get_type")) return try HTMLLinkElementImpl.get_type(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
+
+    pub const direct_type = if (@hasDecl(HTMLLinkElementImpl, "direct_type")) HTMLLinkElementImpl.direct_type else if (@hasDecl(HTMLLinkElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -665,6 +677,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "imagesrcset" });
     }
 
+    pub const direct_imageSrcset = if (@hasDecl(HTMLLinkElementImpl, "direct_imageSrcset")) HTMLLinkElementImpl.direct_imageSrcset else if (@hasDecl(HTMLLinkElementImpl, "get_imageSrcset")) {} else reflection.Direct(runtime.USVString, .{ .name = "imagesrcset" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_imageSrcset(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -680,6 +694,8 @@ pub const HTMLLinkElement = struct {
         if (comptime @hasDecl(HTMLLinkElementImpl, "get_imageSizes")) return try HTMLLinkElementImpl.get_imageSizes(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "imagesizes" });
     }
+
+    pub const direct_imageSizes = if (@hasDecl(HTMLLinkElementImpl, "direct_imageSizes")) HTMLLinkElementImpl.direct_imageSizes else if (@hasDecl(HTMLLinkElementImpl, "get_imageSizes")) {} else reflection.Direct(runtime.DOMString, .{ .name = "imagesizes" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_imageSizes(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -741,6 +757,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLLinkElementImpl, "direct_disabled")) HTMLLinkElementImpl.direct_disabled else if (@hasDecl(HTMLLinkElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -773,6 +791,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "charset" });
     }
 
+    pub const direct_charset = if (@hasDecl(HTMLLinkElementImpl, "direct_charset")) HTMLLinkElementImpl.direct_charset else if (@hasDecl(HTMLLinkElementImpl, "get_charset")) {} else reflection.Direct(runtime.DOMString, .{ .name = "charset" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_charset(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -788,6 +808,8 @@ pub const HTMLLinkElement = struct {
         if (comptime @hasDecl(HTMLLinkElementImpl, "get_rev")) return try HTMLLinkElementImpl.get_rev(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rev" });
     }
+
+    pub const direct_rev = if (@hasDecl(HTMLLinkElementImpl, "direct_rev")) HTMLLinkElementImpl.direct_rev else if (@hasDecl(HTMLLinkElementImpl, "get_rev")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rev" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rev(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -805,6 +827,8 @@ pub const HTMLLinkElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "target" });
     }
 
+    pub const direct_target = if (@hasDecl(HTMLLinkElementImpl, "direct_target")) HTMLLinkElementImpl.direct_target else if (@hasDecl(HTMLLinkElementImpl, "get_target")) {} else reflection.Direct(runtime.DOMString, .{ .name = "target" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_target(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -816,6 +840,21 @@ pub const HTMLLinkElement = struct {
     }
 
     pub const get_sheet = mixins.LinkStyle.get_sheet;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_href = reflection.directSetter(runtime.USVString, .{ .name = "href", .url = true }, @hasDecl(HTMLLinkElementImpl, "set_href"));
+    pub const direct_set_rel = reflection.directSetter(runtime.DOMString, .{ .name = "rel" }, @hasDecl(HTMLLinkElementImpl, "set_rel"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(HTMLLinkElementImpl, "set_media"));
+    pub const direct_set_integrity = reflection.directSetter(runtime.DOMString, .{ .name = "integrity" }, @hasDecl(HTMLLinkElementImpl, "set_integrity"));
+    pub const direct_set_hreflang = reflection.directSetter(runtime.DOMString, .{ .name = "hreflang" }, @hasDecl(HTMLLinkElementImpl, "set_hreflang"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLLinkElementImpl, "set_type"));
+    pub const direct_set_imageSrcset = reflection.directSetter(runtime.USVString, .{ .name = "imagesrcset" }, @hasDecl(HTMLLinkElementImpl, "set_imageSrcset"));
+    pub const direct_set_imageSizes = reflection.directSetter(runtime.DOMString, .{ .name = "imagesizes" }, @hasDecl(HTMLLinkElementImpl, "set_imageSizes"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLLinkElementImpl, "set_disabled"));
+    pub const direct_set_charset = reflection.directSetter(runtime.DOMString, .{ .name = "charset" }, @hasDecl(HTMLLinkElementImpl, "set_charset"));
+    pub const direct_set_rev = reflection.directSetter(runtime.DOMString, .{ .name = "rev" }, @hasDecl(HTMLLinkElementImpl, "set_rev"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(HTMLLinkElementImpl, "set_target"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

@@ -362,6 +362,16 @@ pub fn ownWorkReferences(instance: *runtime.Instance) u32 {
     return pending.countFor(instance);
 }
 
+/// Whether `document` has what `documentDereffed` looks for: a parser, a pending task, references of its own state. A document
+/// that is loaded has none, and is asked at the end of every reference on it: a Range's two, a list's, a parentless node's.
+pub inline fn mayHaveOwnWork(document: *NodeBase) bool {
+    const instance = instanceOf(document) orelse return false;
+    const internal = @import("document_state.zig").ofBase(document) orelse return false;
+    if (internal.active_parser != null or internal.destroyed) return true;
+    const pending = @import("document_state.zig").PendingLifecycleTasks.of(instance) orelse return false;
+    return pending.head != null;
+}
+
 /// A reference on `document` ended. When what is left is only its own
 /// pending work - nothing outside holds the Document: its wrapper is gone,
 /// no holder names it, a Window would (refcount step 5i), and a held node of

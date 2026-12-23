@@ -366,6 +366,8 @@ pub const SVGScriptElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(SVGScriptElementImpl, "direct_type")) SVGScriptElementImpl.direct_type else if (@hasDecl(SVGScriptElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime @hasDecl(SVGScriptElementImpl, "set_type")) return try SVGScriptElementImpl.set_type(instance, value);
@@ -408,6 +410,10 @@ pub const SVGScriptElement = struct {
         state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(SVGScriptElementImpl, "set_type"));
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

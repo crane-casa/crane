@@ -88,26 +88,32 @@ pub const IDBError = error{
     SecurityError,
 };
 
-/// Convert IDBError to DOMException name
-pub fn toDOMExceptionName(err: IDBError) []const u8 {
+/// The name of the DOMException that a request or a transaction fails with for `err`: a page is told a name the specification has.
+/// An error of Crane's own - the engine's, an allocator's, the store's - is "UnknownError": "The operation failed for transient
+/// reasons unrelated to the database itself or not covered by any other error."
+pub fn toDOMExceptionName(err: anyerror) []const u8 {
     return switch (err) {
-        error.UnknownError => "UnknownError",
-        error.ConstraintError => "ConstraintError",
-        error.DataError => "DataError",
-        error.TransactionInactiveError => "TransactionInactiveError",
-        error.ReadOnlyError => "ReadOnlyError",
-        error.VersionError => "VersionError",
-        error.NotFoundError => "NotFoundError",
-        error.InvalidStateError => "InvalidStateError",
-        error.InvalidAccessError => "InvalidAccessError",
-        error.AbortError => "AbortError",
-        error.QuotaExceededError => "QuotaExceededError",
-        error.DataCloneError => "DataCloneError",
-        error.InvalidKeyError => "DataError", // Maps to DataError per spec
+        error.AbortError,
+        error.ConstraintError,
+        error.DataCloneError,
+        error.DataError,
+        error.InvalidAccessError,
+        error.InvalidStateError,
+        error.NotFoundError,
+        error.NotReadableError,
+        error.QuotaExceededError,
+        error.ReadOnlyError,
+        error.SecurityError,
+        error.SyntaxError,
+        error.TransactionInactiveError,
+        error.UnknownError,
+        error.VersionError,
+        => @errorName(err),
+        error.InvalidKeyError => "DataError",
         error.InvalidKeyPathError => "SyntaxError",
-        error.OutOfMemory => "UnknownError",
-        error.TypeError => "TypeError",
-        error.SecurityError => "SecurityError",
+        // The platform's store is full.
+        error.QuotaExceeded => "QuotaExceededError",
+        else => "UnknownError",
     };
 }
 
@@ -142,6 +148,14 @@ test "toDOMExceptionName" {
     try std.testing.expectEqualStrings("ConstraintError", toDOMExceptionName(error.ConstraintError));
     try std.testing.expectEqualStrings("DataError", toDOMExceptionName(error.DataError));
     try std.testing.expectEqualStrings("VersionError", toDOMExceptionName(error.VersionError));
+    try std.testing.expectEqualStrings("SyntaxError", toDOMExceptionName(error.InvalidKeyPathError));
+    try std.testing.expectEqualStrings("QuotaExceededError", toDOMExceptionName(error.QuotaExceeded));
+}
+
+test "an error of Crane's own has no name a page is told" {
+    for ([_]anyerror{ error.ExceptionPending, error.OperationFailed, error.OutOfMemory, error.NotSupported, error.Corrupt, error.NoTaskQueue }) |err| {
+        try std.testing.expectEqualStrings("UnknownError", toDOMExceptionName(err));
+    }
 }
 
 test "toMessage" {

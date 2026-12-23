@@ -36,24 +36,10 @@ const webidl = @import("webidl");
 // URL modules
 const url_record = @import("url_record");
 const url_serializer = @import("url_serializer");
-const host_serializer = @import("host_serializer");
 const origin = @import("origin");
 const basic_parser = @import("basic_parser");
 const ParserState = @import("parser_state").ParserState;
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
-
-/// Special schemes default ports
-/// Per WHATWG URL spec: https://url.spec.whatwg.org/#special-scheme
-fn getDefaultPort(scheme: []const u8) ?u16 {
-    if (std.mem.eql(u8, scheme, "http") or std.mem.eql(u8, scheme, "ws")) {
-        return 80;
-    } else if (std.mem.eql(u8, scheme, "https") or std.mem.eql(u8, scheme, "wss")) {
-        return 443;
-    } else if (std.mem.eql(u8, scheme, "ftp")) {
-        return 21;
-    }
-    return null;
-}
 
 const Location = interfaces.Location;
 
@@ -107,8 +93,8 @@ pub const InternalState = struct {
     empty_ancestor_origins: ?*runtime.Instance = null,
     empty_ancestor_origins_edge: @import("dom").same_object.Traced = .{ .slot = .{ .name = "Location.emptyAncestorOrigins" } },
 
-    /// Cached href for comparison
-    cached_href: ?[]const u8 = null,
+    /// `url`, serialized, which the members that give a part of it read (`textOf`): gone when the url changes.
+    text: ?url_serializer.Text = null,
     /// The document URL string `url` was last parsed from, so a document whose
     /// URL has not changed costs one comparison per access, not a parse.
     url_source: ?[]const u8 = null,
@@ -122,10 +108,14 @@ pub const InternalState = struct {
     /// For iframe contexts, this is the IFrameIntegration*.
     navigate_context: ?*anyopaque = null,
 
+    /// The url changes, or goes.
+    fn forgetText(self: *InternalState) void {
+        if (self.text) |*text| text.deinit(self.allocator);
+        self.text = null;
+    }
+
     pub fn deinit(self: *InternalState) void {
-        if (self.cached_href) |href| {
-            self.allocator.free(href);
-        }
+        self.forgetText();
         if (self.url_source) |src| self.allocator.free(src);
         // Free the URL if we own it (allocated in init)
         if (self.url) |url| {
@@ -213,10 +203,8 @@ fn checkGetter(instance: *runtime.Instance) !void {
 /// in place: an unreadable document URL is not a reason to report a wrong one.
 fn refreshFromDocument(internal: *InternalState) void {
     const document = relevantDocument(internal) orelse urlDocumentWithoutRelevantDocument(internal);
-    // The interface getter clones into the DOCUMENT's context allocator, so
-    // that is what frees it (AGENTS.md, "Interface getters clone").
-    const doc_url = if (document) |doc| interfaces.Document.get_URL(doc) catch return else "about:blank";
-    defer if (document) |doc| doc.ctx.allocator.free(doc_url);
+    // The document's own text, borrowed: nothing below changes it.
+    const doc_url = if (document) |doc| dom.document_internals.documentURL(doc) orelse return else "about:blank";
     if (doc_url.len == 0) return;
     if (internal.url_source) |src| {
         if (std.mem.eql(u8, src, doc_url)) return;
@@ -240,10 +228,7 @@ fn refreshFromDocument(internal: *InternalState) void {
     internal.url = parsed;
     if (internal.url_source) |src| internal.allocator.free(src);
     internal.url_source = source;
-    if (internal.cached_href) |href| {
-        internal.allocator.free(href);
-        internal.cached_href = null;
-    }
+    internal.forgetText();
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -336,10 +321,7 @@ fn setURLFromString(instance: *runtime.Instance, url_string: []const u8) anyerro
     internal.url = parsed_url;
     if (internal.url_source) |src| allocator.free(src);
     internal.url_source = source;
-    if (internal.cached_href) |href| {
-        allocator.free(href);
-        internal.cached_href = null;
-    }
+    internal.forgetText();
 }
 
 /// The Window this Location belongs to, or null: made for none, or not a
@@ -412,231 +394,110 @@ pub fn deinit(instance: *runtime.Instance) void {
 // URL Component Getters
 // =============================================================================
 
-/// Getter for href
-/// Per spec §7.1.3: Returns the URL serialization of this Location's URL.
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
-pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
+const Part = url_serializer.Part;
+
+/// The getter of a part of this's url (HTML 7.2.4): "If this's relevant Document is non-null and its origin is not same origin-domain with
+/// the entry settings object's origin, then throw a "SecurityError" DOMException", then the part, OWNED by `instance`'s allocator.
+fn read(instance: *runtime.Instance, comptime part: Part) !runtime.USVString {
     try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    refreshFromDocument(internal);
     const allocator = instance.ctx.allocator;
-
-    // Serialize the URL (exclude fragment = false)
-    const serialized = try url_serializer.serialize(allocator, url, false);
-
-    return serialized;
-}
-
-/// Getter for origin
-/// Per spec §7.1.3: Returns the serialization of this Location's origin.
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
-pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    // Get origin from URL
-    const url_origin = try origin.getOrigin(allocator, url);
+    if ((try textOf(internal)).get(part)) |text| return allocator.dupe(u8, text);
+    // An origin that is not in the text: a blob URL's.
+    const url_origin = try origin.getOrigin(allocator, internal.url.?);
     defer url_origin.deinit(allocator);
-
-    // Serialize the origin
-    const serialized = try url_origin.serialize(allocator);
-
-    return serialized;
+    return url_origin.serialize(allocator);
 }
 
-/// Getter for protocol
-/// Per spec §7.1.3: Returns the scheme of this Location's URL, followed by ":".
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+/// A part's direct member (engines/v8 direct_members.zig, Receiver.own_location): the page's script reads its own Location, so the check
+/// is of one origin against itself - where the realm this was made in, which asks, is the realm of this's Window. BORROWED.
+fn readOwn(location: *const runtime.Instance, comptime part: Part) error{AskGeneric}![]const u8 {
+    const internal = getInternal(@constCast(location)) orelse return error.AskGeneric;
+    const window = internal.window orelse return error.AskGeneric;
+    if (window.ctx != location.ctx) return error.AskGeneric;
+    refreshFromDocument(internal);
+    const text = textOf(internal) catch return error.AskGeneric;
+    return text.get(part) orelse error.AskGeneric;
+}
+
+/// This's url, serialized the first time a part of it is asked for and kept while the url is the same: a page reads its Location far more
+/// often than its document's URL changes. BORROWED: `InternalState.forgetText`.
+fn textOf(internal: *InternalState) !*const url_serializer.Text {
+    if (internal.text == null) internal.text = try .of(internal.allocator, internal.url orelse return error.InvalidStateError);
+    return &internal.text.?;
+}
+
+pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
+    return read(instance, .href);
+}
+
+pub fn direct_href(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .href);
+}
+
+pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
+    return read(instance, .origin);
+}
+
+pub fn direct_origin(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .origin);
+}
+
 pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    const scheme = url.scheme();
-
-    // Allocate scheme + ":"
-    const result = try allocator.alloc(u8, scheme.len + 1);
-    @memcpy(result[0..scheme.len], scheme);
-    result[scheme.len] = ':';
-
-    return result;
+    return read(instance, .protocol);
 }
 
-/// Getter for host
-/// Per spec §7.1.3: Returns this Location's URL host and port (if different from default).
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+pub fn direct_protocol(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .protocol);
+}
+
 pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    // If no host, return empty string
-    if (url.host == null) {
-        return "";
-    }
-
-    // Serialize host
-    const host_str = try host_serializer.serializeHost(allocator, url.host.?);
-    defer allocator.free(host_str);
-
-    // If no port or default port, return just host
-    if (url.port == null) {
-        const buffer = try allocator.dupe(u8, host_str);
-        return buffer;
-    }
-
-    // Check if port is default for scheme
-    const scheme = url.scheme();
-    const default_port = getDefaultPort(scheme);
-    if (default_port != null and url.port.? == default_port.?) {
-        const buffer = try allocator.dupe(u8, host_str);
-        return buffer;
-    }
-
-    // Return host:port
-    const result = try std.fmt.allocPrint(allocator, "{s}:{d}", .{ host_str, url.port.? });
-
-    return result;
+    return read(instance, .host);
 }
 
-/// Getter for hostname
-/// Per spec §7.1.3: Returns this Location's URL host, serialized.
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+pub fn direct_host(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .host);
+}
+
 pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    // If no host, return empty string
-    if (url.host == null) {
-        return "";
-    }
-
-    // Serialize host
-    const host_str = try host_serializer.serializeHost(allocator, url.host.?);
-
-    return host_str;
+    return read(instance, .hostname);
 }
 
-/// Getter for port
-/// Per spec §7.1.3: Returns this Location's URL port, serialized.
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+pub fn direct_hostname(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .hostname);
+}
+
 pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    // If no port, return empty string
-    if (url.port == null) {
-        return "";
-    }
-
-    // Serialize port
-    const result = try std.fmt.allocPrint(allocator, "{d}", .{url.port.?});
-
-    return result;
+    return read(instance, .port);
 }
 
-/// Getter for pathname
-/// Per spec §7.1.3: Returns the URL path serialized.
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+pub fn direct_port(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .port);
+}
+
 pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    // Use the path component from URL
-    switch (url.path) {
-        .opaque_path => |op| {
-            const buffer = try allocator.dupe(u8, op);
-            return buffer;
-        },
-        .segments => |segs| {
-            // Build path string with "/" separators
-            var result = std.ArrayListUnmanaged(u8).empty;
-            errdefer result.deinit(allocator);
-
-            var i: usize = 0;
-            while (i < segs.len) : (i += 1) {
-                try result.append(allocator, '/');
-                if (segs.get(i)) |segment| {
-                    try result.appendSlice(allocator, segment);
-                }
-            }
-
-            // If empty segments, return "/"
-            if (result.items.len == 0) {
-                try result.append(allocator, '/');
-            }
-
-            const buffer = try result.toOwnedSlice(allocator);
-            return buffer;
-        },
-    }
+    return read(instance, .pathname);
 }
 
-/// Getter for search
-/// Per spec §7.1.3: Returns this Location's URL query (includes "?").
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+pub fn direct_pathname(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .pathname);
+}
+
 pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
-
-    // If no query, return empty string
-    const query = url.query() orelse {
-        return "";
-    };
-    // HTML search getter step 2: null AND the empty query return "".
-    if (query.len == 0) return "";
-
-    // Return "?" + query
-    const result = try allocator.alloc(u8, query.len + 1);
-    result[0] = '?';
-    @memcpy(result[1..], query);
-
-    return result;
+    return read(instance, .search);
 }
 
-/// Getter for hash
-/// Per spec §7.1.3: Returns this Location's URL fragment (includes "#").
-/// Returns DOMString with owned memory that caller must free.
-/// Uses instance.ctx.allocator so interface layer can clean up.
+pub fn direct_search(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .search);
+}
+
 pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // Step 1: the same-origin-domain check (checkSameOriginDomain).
-    try checkGetter(instance);
-    const url = getURL(instance) orelse return error.InvalidStateError;
-    const allocator = instance.ctx.allocator;
+    return read(instance, .hash);
+}
 
-    // If no fragment, return empty string
-    const fragment = url.fragment() orelse {
-        return "";
-    };
-    // HTML hash getter step 2: null AND the empty fragment return "".
-    if (fragment.len == 0) return "";
-
-    // Return "#" + fragment
-    const result = try allocator.alloc(u8, fragment.len + 1);
-    result[0] = '#';
-    @memcpy(result[1..], fragment);
-
-    return result;
+pub fn direct_hash(location: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return readOwn(location, .hash);
 }
 
 /// HTML 7.2.4 ancestorOrigins getter steps 1-4. Not [SameObject] (HTML

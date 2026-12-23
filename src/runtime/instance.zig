@@ -201,7 +201,11 @@ pub const Instance = struct {
         // (Blink's C++ constructors initialize every field instead). The
         // heap zeroes the request once; this used to zero it again (lane
         // perf2, batch 3).
-        const instance = try scope.slab.allocWithState(vtable, StateType);
+        // A dead one of the realm's may have left it (dead_objects.zig).
+        const instance = if (comptime @import("plain_end_of.zig").endsPlainlyOf(StateType) != null) made: {
+            if (vtable.keeps_storage != 0) if (ctx.dead_objects) |dead| if (dead.take(vtable, StateType)) |again| break :made again;
+            break :made try scope.slab.allocWithState(vtable, StateType);
+        } else try scope.slab.allocWithState(vtable, StateType);
 
         // Step 3: Link the context to the instance (the state is linked).
         instance.ctx = ctx;
@@ -471,6 +475,24 @@ pub const VTable = struct {
     /// the default - when one level declares nothing (`plainTeardownOf`: an
     /// allowlist; GitHub #680, lane parse2). Opaque here, as `node_steps` is.
     plain_teardown: ?*const anyopaque = null,
+
+    /// Whether an instance of this type - no node - has nothing to end, for
+    /// the one that lets its storage go: then its destruction chain would
+    /// give nothing back and tell nobody anything, and it is freed without
+    /// it (engines/v8 wrapper_cache.zig `endPlainly`). Composed at comptime
+    /// from what every level of its State chain answers, and null - the
+    /// default - when one level answers nothing (`endsPlainlyOf`: an
+    /// allowlist; GitHub #650). With true, a hold of an engine value the
+    /// instance had is let go of already (a level's `letGo`), so the caller
+    /// frees it; with false, nothing was done. It allocates nothing and runs
+    /// no script. On the agent's thread, outside a collection.
+    ends_plainly: ?*const fn (*Instance) bool = null,
+
+    /// Whether the storage of a dead object of this interface stays with its
+    /// realm for the next one, and where: its place, from 1 on, among the
+    /// interfaces that do (dead_objects.zig, GitHub #650); 0 - the default -
+    /// for the heap.
+    keeps_storage: u8 = 0,
 
     /// Cleanup function (called by GC finalizer)
     /// Points directly to the interface's deinit function

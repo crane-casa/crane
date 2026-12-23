@@ -379,6 +379,8 @@ pub const HTMLTimeElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "datetime" });
     }
 
+    pub const direct_dateTime = if (@hasDecl(HTMLTimeElementImpl, "direct_dateTime")) HTMLTimeElementImpl.direct_dateTime else if (@hasDecl(HTMLTimeElementImpl, "get_dateTime")) {} else reflection.Direct(runtime.DOMString, .{ .name = "datetime" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_dateTime(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLTimeElement = struct {
         if (comptime @hasDecl(HTMLTimeElementImpl, "set_dateTime")) return try HTMLTimeElementImpl.set_dateTime(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "datetime" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_dateTime = reflection.directSetter(runtime.DOMString, .{ .name = "datetime" }, @hasDecl(HTMLTimeElementImpl, "set_dateTime"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

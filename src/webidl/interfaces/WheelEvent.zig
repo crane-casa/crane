@@ -243,23 +243,35 @@ pub const WheelEvent = struct {
     }
 
     pub fn get_deltaX(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_deltaX) @compileError("WheelEventImpl declares no get_deltaX: WheelEvent.deltaX is not implemented");
-        return try WheelEventImpl.get_deltaX(instance);
+        return instance.getState(State).own.deltaX;
+    }
+
+    pub inline fn direct_deltaX(state: *const State) f64 {
+        return state.own.deltaX;
     }
 
     pub fn get_deltaY(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_deltaY) @compileError("WheelEventImpl declares no get_deltaY: WheelEvent.deltaY is not implemented");
-        return try WheelEventImpl.get_deltaY(instance);
+        return instance.getState(State).own.deltaY;
+    }
+
+    pub inline fn direct_deltaY(state: *const State) f64 {
+        return state.own.deltaY;
     }
 
     pub fn get_deltaZ(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_deltaZ) @compileError("WheelEventImpl declares no get_deltaZ: WheelEvent.deltaZ is not implemented");
-        return try WheelEventImpl.get_deltaZ(instance);
+        return instance.getState(State).own.deltaZ;
+    }
+
+    pub inline fn direct_deltaZ(state: *const State) f64 {
+        return state.own.deltaZ;
     }
 
     pub fn get_deltaMode(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_deltaMode) @compileError("WheelEventImpl declares no get_deltaMode: WheelEvent.deltaMode is not implemented");
-        return try WheelEventImpl.get_deltaMode(instance);
+        return instance.getState(State).own.deltaMode;
+    }
+
+    pub inline fn direct_deltaMode(state: *const State) u32 {
+        return state.own.deltaMode;
     }
 
     pub fn get_momentum(instance: *runtime.Instance) anyerror!bool {
@@ -272,10 +284,10 @@ pub const WheelEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_deltaX = @hasDecl(WheelEventImpl, "get_deltaX"),
-        .get_deltaY = @hasDecl(WheelEventImpl, "get_deltaY"),
-        .get_deltaZ = @hasDecl(WheelEventImpl, "get_deltaZ"),
-        .get_deltaMode = @hasDecl(WheelEventImpl, "get_deltaMode"),
+        .get_deltaX = true,
+        .get_deltaY = true,
+        .get_deltaZ = true,
+        .get_deltaMode = true,
         .get_momentum = false, // WheelEventImpl.get_momentum is a NotImplemented stub
         .call_constructor = @hasDecl(WheelEventImpl, "call_constructor"),
     };

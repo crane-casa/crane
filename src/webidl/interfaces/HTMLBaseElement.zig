@@ -399,6 +399,8 @@ pub const HTMLBaseElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "target" });
     }
 
+    pub const direct_target = if (@hasDecl(HTMLBaseElementImpl, "direct_target")) HTMLBaseElementImpl.direct_target else if (@hasDecl(HTMLBaseElementImpl, "get_target")) {} else reflection.Direct(runtime.DOMString, .{ .name = "target" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_target(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -408,6 +410,11 @@ pub const HTMLBaseElement = struct {
         if (comptime @hasDecl(HTMLBaseElementImpl, "set_target")) return try HTMLBaseElementImpl.set_target(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "target" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_href = reflection.directSetter(runtime.USVString, .{ .name = "href" }, @hasDecl(HTMLBaseElementImpl, "set_href"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(HTMLBaseElementImpl, "set_target"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

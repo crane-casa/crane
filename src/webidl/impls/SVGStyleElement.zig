@@ -196,30 +196,8 @@ fn mediaChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?
 // Attributes
 // ============================================================================
 
-/// The value of the content attribute `name` (no namespace), "" when absent:
-/// the getter of a reflected DOMString.
-fn reflected(instance: *runtime.Instance, name: []const u8) !runtime.DOMString {
-    const value = try interfaces.Element.call_getAttributeNS(instance, null, runtime.DOMString.initInterned(name));
-    return value orelse runtime.DOMString.initInterned("");
-}
-
 fn setReflected(instance: *runtime.Instance, name: []const u8, value: runtime.DOMString) !void {
     try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned(name), .{ .domstring = value });
-}
-
-/// Getter for type: reflects the type content attribute.
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflected(instance, "type");
-}
-
-/// Getter for media: reflects the media content attribute.
-pub fn get_media(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflected(instance, "media");
-}
-
-/// Getter for title: reflects the title content attribute.
-pub fn get_title(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflected(instance, "title");
 }
 
 /// Getter for disabled, as HTMLStyleElement's: "If this does not have an

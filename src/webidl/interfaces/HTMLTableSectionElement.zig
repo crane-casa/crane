@@ -403,6 +403,8 @@ pub const HTMLTableSectionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_rows = if (@hasDecl(HTMLTableSectionElementImpl, "kept_rows")) HTMLTableSectionElementImpl.kept_rows else {};
+
     pub fn get_rows(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_rows) @compileError("HTMLTableSectionElementImpl declares no get_rows: HTMLTableSectionElement.rows is not implemented");
         return try HTMLTableSectionElementImpl.get_rows(instance);
@@ -415,6 +417,8 @@ pub const HTMLTableSectionElement = struct {
         if (comptime @hasDecl(HTMLTableSectionElementImpl, "get_align")) return try HTMLTableSectionElementImpl.get_align(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
+
+    pub const direct_align = if (@hasDecl(HTMLTableSectionElementImpl, "direct_align")) HTMLTableSectionElementImpl.direct_align else if (@hasDecl(HTMLTableSectionElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -432,6 +436,8 @@ pub const HTMLTableSectionElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "char" });
     }
 
+    pub const direct_ch = if (@hasDecl(HTMLTableSectionElementImpl, "direct_ch")) HTMLTableSectionElementImpl.direct_ch else if (@hasDecl(HTMLTableSectionElementImpl, "get_ch")) {} else reflection.Direct(runtime.DOMString, .{ .name = "char" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="char"]
     pub fn set_ch(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -448,6 +454,8 @@ pub const HTMLTableSectionElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "charoff" });
     }
 
+    pub const direct_chOff = if (@hasDecl(HTMLTableSectionElementImpl, "direct_chOff")) HTMLTableSectionElementImpl.direct_chOff else if (@hasDecl(HTMLTableSectionElementImpl, "get_chOff")) {} else reflection.Direct(runtime.DOMString, .{ .name = "charoff" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="charoff"]
     pub fn set_chOff(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -463,6 +471,8 @@ pub const HTMLTableSectionElement = struct {
         if (comptime @hasDecl(HTMLTableSectionElementImpl, "get_vAlign")) return try HTMLTableSectionElementImpl.get_vAlign(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "valign" });
     }
+
+    pub const direct_vAlign = if (@hasDecl(HTMLTableSectionElementImpl, "direct_vAlign")) HTMLTableSectionElementImpl.direct_vAlign else if (@hasDecl(HTMLTableSectionElementImpl, "get_vAlign")) {} else reflection.Direct(runtime.DOMString, .{ .name = "valign" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_vAlign(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -489,6 +499,13 @@ pub const HTMLTableSectionElement = struct {
 
         return try HTMLTableSectionElementImpl.call_deleteRow(instance, index);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableSectionElementImpl, "set_align"));
+    pub const direct_set_ch = reflection.directSetter(runtime.DOMString, .{ .name = "char" }, @hasDecl(HTMLTableSectionElementImpl, "set_ch"));
+    pub const direct_set_chOff = reflection.directSetter(runtime.DOMString, .{ .name = "charoff" }, @hasDecl(HTMLTableSectionElementImpl, "set_chOff"));
+    pub const direct_set_vAlign = reflection.directSetter(runtime.DOMString, .{ .name = "valign" }, @hasDecl(HTMLTableSectionElementImpl, "set_vAlign"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

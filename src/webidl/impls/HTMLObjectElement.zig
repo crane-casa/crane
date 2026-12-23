@@ -200,9 +200,9 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u
 // IDL members
 // ============================================================================
 
-/// Getter for form
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return @import("html").form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return @import("html").form_associated.formOwnerOf(element);
 }
 
 /// The contentDocument getter steps: "return this's content document".

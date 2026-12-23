@@ -20,6 +20,7 @@ const typedefs = @import("typedefs");
 const webidl = @import("webidl");
 const CSSStyleProperties = interfaces.CSSStyleProperties;
 const css_attributes = @import("dom").style.css_attributes;
+const inline_style = @import("dom").style.inline_style;
 
 pub const State = CSSStyleProperties.State;
 
@@ -121,7 +122,9 @@ pub fn kept_getCssPropertyAttribute(element: *runtime.Instance, index: usize) an
     return Kept.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
 }
 
+/// "Invoke setProperty()" of the attribute's property, which is known: its
+/// steps are native code's, with no name to look up (GitHub #766).
 pub fn kept_setCssPropertyAttribute(element: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
     if (index >= css_attributes.attributes.len) return error.TypeError;
-    return Kept.call_setProperty(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property), value, webidl.Opt(typedefs.CSSOMString).notPassed());
+    return inline_style.setSupportedProperty(element, css_attributes.attributes[index].is, value.asSlice());
 }

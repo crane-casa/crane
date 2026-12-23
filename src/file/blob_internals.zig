@@ -24,6 +24,7 @@
 //! the underlying platform `FileToken`.
 
 const std = @import("std");
+const infra = @import("infra");
 const invariant = @import("invariant");
 
 /// Failure reading a file-backed Blob part.
@@ -489,6 +490,16 @@ pub const BlobData = struct {
     /// Returns empty string if type is unknown or invalid.
     pub fn getType(self: *const BlobData) []const u8 {
         return self.mime_type;
+    }
+
+    /// The type as the value of a header, "isomorphic encoded": a MIME type that
+    /// came from a header is its bytes again. OWNED.
+    pub fn typeBytes(self: *const BlobData, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        return infra.bytes.isomorphicEncodeUtf8(allocator, self.mime_type) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // No MIME type has a character past U+00FF.
+            else => allocator.dupe(u8, self.mime_type),
+        };
     }
 
     /// Where a chunked read of a BlobData is (`pieceAt`): a part, and an

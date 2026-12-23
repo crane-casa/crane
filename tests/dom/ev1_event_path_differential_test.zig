@@ -382,7 +382,7 @@ const TestActivation = struct {
     fn has(target: *Instance) bool {
         return hasActivationBehavior(target);
     }
-    fn run(_: *Instance, _: *Instance) void {}
+    fn run(_: *Instance, _: *Instance, _: *Instance) void {}
     fn of(target: *Instance) ?dom.activation.Behavior {
         if (!hasActivationBehavior(target)) return null;
         return .{ .has = &has, .run = &run };

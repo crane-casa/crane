@@ -272,8 +272,9 @@ test "evt657 r4: a page's dispatches find its activity and its listeners' realms
     try testing.expectEqual(found, document_activity.Counts.read(page.browser, .found));
     try testing.expectEqual(looked_up, DispatchCounts.read(page.browser, .listener_realm_lookups));
     // A callback that is no script function of its context's realm is asked
-    // about at every call: an object with a handleEvent, a bound function, a
-    // callable proxy, a built-in function.
+    // about at every call: a bound function, a callable proxy, a built-in
+    // function. Not an object with a handleEvent, whose realm is as fixed as a
+    // function's (round 12, evt657_r12_object_listener_test.zig).
     try fixture.ok(page.realm,
         \\globalThis.other = document.createElement('p');
         \\const f = function () { n++; };
@@ -286,7 +287,7 @@ test "evt657 r4: a page's dispatches find its activity and its listeners' realms
     );
     const before = DispatchCounts.read(page.browser, .listener_realm_lookups);
     try fixture.expect(page.realm, "n = 0; for (let i = 0; i < 10; i++) other.dispatchEvent(new Event('ping')); String(n)", "30");
-    if (builtin.mode == .debug) try testing.expectEqual(before + 40, DispatchCounts.read(page.browser, .listener_realm_lookups));
+    if (builtin.mode == .debug) try testing.expectEqual(before + 30, DispatchCounts.read(page.browser, .listener_realm_lookups));
 }
 
 test "evt657 r4: a listener replaced, removed or added while others run keeps the walk and the realms right" {

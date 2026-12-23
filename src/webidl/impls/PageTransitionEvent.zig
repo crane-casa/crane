@@ -65,8 +65,3 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // them dispatchEvent throws InvalidStateError.
     try @import("dom").event_construction.initializeEventState(instance);
 }
-
-/// Getter for persisted
-pub fn get_persisted(instance: *runtime.Instance) anyerror!bool {
-    return instance.getState(State).own.persisted;
-}

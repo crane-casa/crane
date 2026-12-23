@@ -168,6 +168,15 @@ pub fn channelOf(tag: []const u8) ?Channel {
     return .release;
 }
 
+/// Why the crane whose modes file says `modes` is not what a release or a
+/// nightly packages, or null. The release build's modes begin with its root's;
+/// a counting console's begin with its own name (tests/wpt_runner/
+/// build_mode.zig `describe`, GitHub #805).
+pub fn modesProblem(modes: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, modes, "optimize=root ReleaseSafe, Crane modules ReleaseSafe, ")) return null;
+    return "its modes file is not the release build's";
+}
+
 /// The version a release tag stamps, checked against build.zig.zon's
 /// `.version` (`zon`, the file's text): the one version string (the user,
 /// 2026-12-15 3:37 AM ET), so a tag can only publish the tree that says

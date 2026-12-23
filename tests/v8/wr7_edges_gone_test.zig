@@ -190,10 +190,11 @@ fn wrappersMadeBy(page: Page, source: []const u8) !i64 {
     return try wrappersMade(page) - before;
 }
 
-/// The engine's wrapper creations so far: from an interface's template, and a
-/// plain node's in one entry, a copy of its realm's prepared object.
+/// The engine's wrapper creations so far: from an interface's template, and in
+/// one entry, a copy of its realm's prepared object - a plain node's, and
+/// another object's (the list of a query).
 fn wrappersMade(page: Page) !i64 {
-    return try counter(page, "object_globals_from.ObjectTemplate_NewInstance") + try counter(page, "plain_node_wraps");
+    return try counter(page, "object_globals_from.ObjectTemplate_NewInstance") + try counter(page, "plain_node_wraps") + try counter(page, "plain_object_wraps");
 }
 
 /// gc_bench `qsa-deep`'s tree (tools/gc_bench_options.zig): 1,000 `b`

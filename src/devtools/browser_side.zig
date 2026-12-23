@@ -123,6 +123,11 @@ pub const CrashKeep = struct {
         for (listed orelse &.{}) |t| {
             var arena_state = std.heap.ArenaAllocator.init(allocator);
             defer arena_state.deinit();
+            // Saved first: the frames have gone with their documents, and the
+            // steps of those that script made with them, so what is listed
+            // here is what the revived tab lists.
+            var saved: ?host_bridge.Browser.SavedHistory = browser.saveSessionHistory(t.id, allocator) catch null;
+            defer if (saved) |*h| h.deinit(allocator);
             const history = browser.navigationHistory(t.id, arena_state.allocator()) catch continue;
             const entries = allocator.alloc(host_bridge.Browser.NavigationHistoryEntry, history.entries.len) catch continue;
             var made: usize = 0;
@@ -135,12 +140,12 @@ pub const CrashKeep = struct {
                 allocator.free(entries);
                 continue;
             }
-            var saved: ?host_bridge.Browser.SavedHistory = browser.saveSessionHistory(t.id, allocator) catch null;
             self.tabs.append(allocator, .{ .tab = t.id, .entries = entries, .current = history.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved }) catch {
                 for (entries) |e| freeEntry(allocator, e);
                 allocator.free(entries);
-                if (saved) |*h| h.deinit(allocator);
+                continue;
             };
+            saved = null;
         }
         // A Profile's jar outlives the Browser; a Browser's own is copied.
         if (browser.scope.profile != null) {

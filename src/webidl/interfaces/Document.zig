@@ -1273,38 +1273,31 @@ pub const Document = struct {
     }
 
     pub fn get_URL(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_URL) @compileError("DocumentImpl declares no get_URL: Document.URL is not implemented");
-        return try DocumentImpl.get_URL(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_URL")) try DocumentImpl.get_URL(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_URL);
     }
 
     pub fn get_documentURI(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_documentURI) @compileError("DocumentImpl declares no get_documentURI: Document.documentURI is not implemented");
-        return try DocumentImpl.get_documentURI(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_documentURI")) try DocumentImpl.get_documentURI(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_documentURI);
     }
 
     pub fn get_compatMode(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_compatMode) @compileError("DocumentImpl declares no get_compatMode: Document.compatMode is not implemented");
-        return try DocumentImpl.get_compatMode(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_compatMode")) try DocumentImpl.get_compatMode(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_compatMode);
     }
 
     pub fn get_characterSet(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_characterSet) @compileError("DocumentImpl declares no get_characterSet: Document.characterSet is not implemented");
-        return try DocumentImpl.get_characterSet(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_characterSet")) try DocumentImpl.get_characterSet(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_characterSet);
     }
 
     pub fn get_charset(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_charset) @compileError("DocumentImpl declares no get_charset: Document.charset is not implemented");
-        return try DocumentImpl.get_charset(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_charset")) try DocumentImpl.get_charset(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_charset);
     }
 
     pub fn get_inputEncoding(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_inputEncoding) @compileError("DocumentImpl declares no get_inputEncoding: Document.inputEncoding is not implemented");
-        return try DocumentImpl.get_inputEncoding(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_inputEncoding")) try DocumentImpl.get_inputEncoding(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_inputEncoding);
     }
 
     pub fn get_contentType(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_contentType) @compileError("DocumentImpl declares no get_contentType: Document.contentType is not implemented");
-        return try DocumentImpl.get_contentType(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_contentType")) try DocumentImpl.get_contentType(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_contentType);
     }
 
     pub fn get_doctype(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -1313,8 +1306,7 @@ pub const Document = struct {
     }
 
     pub fn get_documentElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_documentElement) @compileError("DocumentImpl declares no get_documentElement: Document.documentElement is not implemented");
-        return try DocumentImpl.get_documentElement(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_documentElement")) try DocumentImpl.get_documentElement(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_documentElement);
     }
 
     pub fn get_rootElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -1417,8 +1409,7 @@ pub const Document = struct {
     }
 
     pub fn get_referrer(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_referrer) @compileError("DocumentImpl declares no get_referrer: Document.referrer is not implemented");
-        return try DocumentImpl.get_referrer(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_referrer")) try DocumentImpl.get_referrer(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_referrer);
     }
 
     pub fn get_cookie(instance: *runtime.Instance) anyerror!runtime.USVString {
@@ -1437,14 +1428,12 @@ pub const Document = struct {
     }
 
     pub fn get_readyState(instance: *runtime.Instance) anyerror!DocumentReadyState {
-        if (comptime !implemented.get_readyState) @compileError("DocumentImpl declares no get_readyState: Document.readyState is not implemented");
-        return try DocumentImpl.get_readyState(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_readyState")) try DocumentImpl.get_readyState(instance) else try @import("dom").direct_getter.value(DocumentReadyState, instance, direct_readyState);
     }
 
     /// Extended attributes: [CEReactions]
     pub fn get_title(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_title) @compileError("DocumentImpl declares no get_title: Document.title is not implemented");
-        return try DocumentImpl.get_title(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_title")) try DocumentImpl.get_title(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_title);
     }
 
     /// Extended attributes: [CEReactions]
@@ -1475,8 +1464,7 @@ pub const Document = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_body(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_body) @compileError("DocumentImpl declares no get_body: Document.body is not implemented");
-        return try DocumentImpl.get_body(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_body")) try DocumentImpl.get_body(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_body);
     }
 
     /// Extended attributes: [CEReactions]
@@ -1490,8 +1478,7 @@ pub const Document = struct {
     }
 
     pub fn get_head(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_head) @compileError("DocumentImpl declares no get_head: Document.head is not implemented");
-        return try DocumentImpl.get_head(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_head")) try DocumentImpl.get_head(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_head);
     }
 
     /// Extended attributes: [SameObject]
@@ -1629,13 +1616,11 @@ pub const Document = struct {
     }
 
     pub fn get_hidden(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_hidden) @compileError("DocumentImpl declares no get_hidden: Document.hidden is not implemented");
-        return try DocumentImpl.get_hidden(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_hidden")) try DocumentImpl.get_hidden(instance) else try @import("dom").direct_getter.value(bool, instance, direct_hidden);
     }
 
     pub fn get_visibilityState(instance: *runtime.Instance) anyerror!DocumentVisibilityState {
-        if (comptime !implemented.get_visibilityState) @compileError("DocumentImpl declares no get_visibilityState: Document.visibilityState is not implemented");
-        return try DocumentImpl.get_visibilityState(instance);
+        return if (comptime @hasDecl(DocumentImpl, "get_visibilityState")) try DocumentImpl.get_visibilityState(instance) else try @import("dom").direct_getter.value(DocumentVisibilityState, instance, direct_visibilityState);
     }
 
     /// Extended attributes: [LegacyLenientThis]
@@ -2742,17 +2727,36 @@ pub const Document = struct {
 
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
+    pub const direct_URL = DocumentImpl.direct_URL;
+    pub const direct_documentURI = DocumentImpl.direct_documentURI;
+    pub const direct_compatMode = DocumentImpl.direct_compatMode;
+    pub const direct_characterSet = DocumentImpl.direct_characterSet;
+    pub const direct_charset = DocumentImpl.direct_charset;
+    pub const direct_inputEncoding = DocumentImpl.direct_inputEncoding;
+    pub const direct_contentType = DocumentImpl.direct_contentType;
     pub const direct_documentElement = DocumentImpl.direct_documentElement;
+    pub const direct_referrer = DocumentImpl.direct_referrer;
+    pub const direct_readyState = DocumentImpl.direct_readyState;
+    pub const direct_title = DocumentImpl.direct_title;
     pub const direct_set_title = DocumentImpl.direct_set_title;
     pub const direct_body = DocumentImpl.direct_body;
     pub const direct_head = DocumentImpl.direct_head;
+    pub const direct_hidden = DocumentImpl.direct_hidden;
+    pub const direct_visibilityState = DocumentImpl.direct_visibilityState;
+    pub const direct_activeElement = mixins.DocumentOrShadowRoot.direct_activeElement;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_getElementsByTagName = DocumentImpl.direct_getElementsByTagName;
     pub const direct_getElementsByClassName = DocumentImpl.direct_getElementsByClassName;
     pub const direct_createElement = DocumentImpl.direct_createElement;
+    pub const direct_createDocumentFragment = DocumentImpl.direct_createDocumentFragment;
+    pub const direct_createTextNode = DocumentImpl.direct_createTextNode;
+    pub const direct_createComment = DocumentImpl.direct_createComment;
+    pub const direct_importNode = DocumentImpl.direct_importNode;
+    pub const direct_createRange = DocumentImpl.direct_createRange;
     pub const direct_getElementsByName = DocumentImpl.direct_getElementsByName;
+    pub const direct_hasFocus = DocumentImpl.direct_hasFocus;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
     pub const direct_prepend = mixins.ParentNode.direct_prepend;
     pub const direct_append = mixins.ParentNode.direct_append;
@@ -2869,15 +2873,15 @@ pub const Document = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_implementation = @hasDecl(DocumentImpl, "get_implementation"),
-        .get_URL = @hasDecl(DocumentImpl, "get_URL"),
-        .get_documentURI = @hasDecl(DocumentImpl, "get_documentURI"),
-        .get_compatMode = @hasDecl(DocumentImpl, "get_compatMode"),
-        .get_characterSet = @hasDecl(DocumentImpl, "get_characterSet"),
-        .get_charset = @hasDecl(DocumentImpl, "get_charset"),
-        .get_inputEncoding = @hasDecl(DocumentImpl, "get_inputEncoding"),
-        .get_contentType = @hasDecl(DocumentImpl, "get_contentType"),
+        .get_URL = true,
+        .get_documentURI = true,
+        .get_compatMode = true,
+        .get_characterSet = true,
+        .get_charset = true,
+        .get_inputEncoding = true,
+        .get_contentType = true,
         .get_doctype = @hasDecl(DocumentImpl, "get_doctype"),
-        .get_documentElement = @hasDecl(DocumentImpl, "get_documentElement"),
+        .get_documentElement = true,
         .get_rootElement = @hasDecl(DocumentImpl, "get_rootElement"),
         .get_namedFlows = false, // DocumentImpl.get_namedFlows is a NotImplemented stub
         .get_activeViewTransition = @hasDecl(DocumentImpl, "get_activeViewTransition"),
@@ -2894,18 +2898,18 @@ pub const Document = struct {
         .set_location = @hasDecl(DocumentImpl, "get_location"),
         .get_domain = @hasDecl(DocumentImpl, "get_domain"),
         .set_domain = @hasDecl(DocumentImpl, "set_domain"),
-        .get_referrer = @hasDecl(DocumentImpl, "get_referrer"),
+        .get_referrer = true,
         .get_cookie = @hasDecl(DocumentImpl, "get_cookie"),
         .set_cookie = @hasDecl(DocumentImpl, "set_cookie"),
         .get_lastModified = @hasDecl(DocumentImpl, "get_lastModified"),
-        .get_readyState = @hasDecl(DocumentImpl, "get_readyState"),
-        .get_title = @hasDecl(DocumentImpl, "get_title"),
+        .get_readyState = true,
+        .get_title = true,
         .set_title = @hasDecl(DocumentImpl, "set_title"),
         .get_dir = @hasDecl(DocumentImpl, "get_dir"),
         .set_dir = @hasDecl(DocumentImpl, "set_dir"),
-        .get_body = @hasDecl(DocumentImpl, "get_body"),
+        .get_body = true,
         .set_body = @hasDecl(DocumentImpl, "set_body"),
-        .get_head = @hasDecl(DocumentImpl, "get_head"),
+        .get_head = true,
         .get_images = @hasDecl(DocumentImpl, "get_images"),
         .get_embeds = @hasDecl(DocumentImpl, "get_embeds"),
         .get_plugins = @hasDecl(DocumentImpl, "get_plugins"),
@@ -2916,8 +2920,8 @@ pub const Document = struct {
         .get_defaultView = @hasDecl(DocumentImpl, "get_defaultView"),
         .get_designMode = @hasDecl(DocumentImpl, "get_designMode"),
         .set_designMode = @hasDecl(DocumentImpl, "set_designMode"),
-        .get_hidden = @hasDecl(DocumentImpl, "get_hidden"),
-        .get_visibilityState = @hasDecl(DocumentImpl, "get_visibilityState"),
+        .get_hidden = true,
+        .get_visibilityState = true,
         .get_onreadystatechange = true,
         .set_onreadystatechange = true,
         .get_onvisibilitychange = true,

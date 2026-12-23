@@ -430,6 +430,10 @@ pub fn isScriptFunction(value: JSValue) bool {
     return protocol_realms.isScriptFunction(value);
 }
 
+pub fn isScriptObject(value: JSValue) bool {
+    return protocol_realms.isScriptObject(value);
+}
+
 pub fn installWindowOperations(realm: Context, operations: *const engine.WindowOperations) Error!void {
     return page_realm.installWindowOperations(realm, operations) catch |err| protocolError(err);
 }
@@ -736,7 +740,8 @@ pub fn callUserObjectOperation(realm: Context, identifier: []const u8, callback:
     return protocol_callbacks.callUserObjectOperation(realm, identifier, callback, operation, this_arg, args, behavior, &deferred);
 }
 
-pub fn invokeCallbackFunctionAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackFunction, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
+/// In line, as all between its caller and the one call into V8 (protocol_callbacks.zig, "The short ways into V8").
+pub inline fn invokeCallbackFunctionAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackFunction, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     // 14.6.2, after the invocation (above invokeCallbackFunction).
     var deferred: protocol_callbacks.DeferredReport = .{};
@@ -767,7 +772,8 @@ pub fn constructCallbackFunctionAs(comptime R: type, comptime return_options: en
     return protocol_callbacks.constructCallbackFunctionAs(R, return_options, realm, callback, args, allocator);
 }
 
-pub fn callUserObjectOperationAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackInterface, operation: []const u8, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
+/// In line, as invokeCallbackFunctionAs.
+pub inline fn callUserObjectOperationAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackInterface, operation: []const u8, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     // 15.4.2, after the invocation (above invokeCallbackFunction).
     var deferred: protocol_callbacks.DeferredReport = .{};
@@ -1013,7 +1019,7 @@ pub fn createSequenceOfValues(realm: Context, values: []const JSValue) Error!Own
     var relevant: support.RelevantList = undefined;
     try relevant.init(entered.isolate, values);
     defer relevant.release();
-    return owned(webidl_conversions.createSequenceOfValues(realm, relevant.slice()) catch |err| return protocolError(err));
+    return owned(webidl_conversions.createSequenceOfValues(entered.isolate, entered.context(), relevant.slice()) catch |err| return protocolError(err));
 }
 
 pub fn createSequenceOfPlatformObjects(realm: Context, instances: []const *Instance) Error!Owned {
@@ -1418,7 +1424,7 @@ pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionS
 
 /// engine.queueFunctionMicrotask: the function in the record of V8's native
 /// microtask (GitHub #657, #665).
-pub fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+pub inline fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
     return protocol_agents.enqueueFunctionMicrotask(realm, host, callback);
 }
 
@@ -1776,11 +1782,16 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took a dropped wrapper's instead;
-/// - `plain_node_wraps`: the current isolate's node wrappers made in one
-///   entry so far (plain_node_wrap.zig), of the ones made - this one,
+/// - `plain_node_wraps`, `plain_object_wraps`: the current isolate's node
+///   wrappers made in one entry so far (plain_node_wrap.zig), of the ones
+///   made, and other platform objects' (plain_object_wrap.zig) - these two,
 ///   `node_anchors_reused` and `node_anchors_dropped_waiting` are counted in
 ///   the builds that test alone, and are 0 in Crane as it ships
 ///   (engine_build_protocol.zig `LinkRequest.for_tests`);
+/// - `plain_object_ends`: the current isolate's objects that are no nodes
+///   freed without their destruction chain so far (wrapper_cache.zig), and
+///   `plain_object_runs`, the runs of them that were ended together, counted
+///   in the builds that test alone;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1791,8 +1802,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   0 in every other) - with the two above, where a pause goes (lane wr1
 ///   batch 8); 0 with no isolate current;
 /// - `globals_created`: Globals made through the wrapper's tracked path,
-///   cumulative - 0 unless v8_wrapper.cpp is built with
-///   -DCRANE_TRACK_GLOBALS=1, as gc_bench's is;
+///   cumulative - 0 but in the builds that test Crane (v8_wrapper.cpp
+///   COUNT_FOR_TESTS);
 /// - `object_globals_from.<entry point>`: Global<Object> creations by the FFI
 ///   entry point that made them, cumulative - which of them a per-element
 ///   leak comes from;
@@ -1866,6 +1877,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
+        .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
+        .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
+        .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },
@@ -1905,13 +1919,24 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
         .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
+        .{ .name = "maker_lookups", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().maker_lookups) },
+        .{ .name = "fast_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().fast_member_calls) },
+        .{ .name = "receiver_type_checks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_type_checks) },
         .{ .name = "direct_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_writes) },
+        .{ .name = "direct_makes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_makes) },
         .{ .name = "direct_named_misses", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_named_misses) },
         .{ .name = "property_name_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().property_name_reads) },
+        .{ .name = "incumbent_realm_asks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().incumbent_realm_asks) },
+        .{ .name = "lone_wrapper_deaths", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().lone_wrapper_deaths) },
+        // GitHub #843: the dictionary members asked of an object one at a time,
+        // in the builds that count, and the readers made.
+        .{ .name = "dictionary_member_gets", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryMemberGets(isolate)) else 0 },
+        .{ .name = "dictionary_readers_made", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryReadersMade(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "held_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().held_at_once) },
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
+        .{ .name = "kept_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_writes) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },

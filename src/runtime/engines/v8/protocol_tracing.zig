@@ -610,6 +610,7 @@ pub fn forgetUnwrappedTracedOwner(owner: *Instance) void {
 /// written empty in that collection's pause) or the agent ended.
 pub fn tracedHoldValue(hold: engine.TracedHold) engine.JSValue {
     const handle = hold.handle orelse return engine.JSValue.jsUndefined;
+    compareEmpty(hold);
     if (ffi.v8_TracedHold_IsEmpty(handle)) {
         // THE DEBUG GUARD (lane wedge1, GitHub #604, [ruling wedge1-2]): a
         // hold the collector emptied is read. Its owner's trace did not reach
@@ -622,9 +623,18 @@ pub fn tracedHoldValue(hold: engine.TracedHold) engine.JSValue {
     return engine.JSValue.fromHandle(handle);
 }
 
-/// engine.TracedHold.isEmpty on V8.
+/// engine.TracedHold.isEmpty on V8: the hold's cell starts with its reference
+/// (v8_wrapper.cpp's static_asserts at HoldCell), one word as a node's wrapper
+/// slot is. A Debug build asks V8 too, of each hold that is read or ended
+/// (`compareEmpty`): not here, where tests that link no engine come.
 pub fn tracedHoldIsEmpty(hold: engine.TracedHold) bool {
-    return ffi.v8_TracedHold_IsEmpty(hold.handle);
+    const reference: *const engine.NodeWrapperSlot = @ptrCast(@alignCast(hold.handle orelse return true));
+    return reference.isEmpty();
+}
+
+fn compareEmpty(hold: engine.TracedHold) void {
+    if (builtin.mode != .debug) return;
+    if (tracedHoldIsEmpty(hold) != ffi.v8_TracedHold_IsEmpty(hold.handle)) @panic("a traced hold's cell does not start with its reference: V8 answers otherwise whether it is empty (protocol_tracing.tracedHoldIsEmpty)");
 }
 
 /// engine.TracedHold.release on V8: the cell's TracedReference reset and the
@@ -632,6 +642,7 @@ pub fn tracedHoldIsEmpty(hold: engine.TracedHold) bool {
 /// handle left to reset, and one released after its agent's end makes no V8
 /// call (v8_wrapper.cpp, "the agent's hold slab": the teardown order).
 pub fn releaseTracedHold(hold: engine.TracedHold) void {
+    compareEmpty(hold);
     ffi.v8_TracedHold_Dispose(hold.handle);
 }
 

@@ -245,8 +245,11 @@ pub const DOMRect = struct {
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_x) @compileError("DOMRectImpl declares no get_x: DOMRect.x is not implemented");
-        return try DOMRectImpl.get_x(instance);
+        return try DOMRectReadOnly.get_x(instance);
+    }
+
+    pub inline fn direct_x(state: *const State) f64 {
+        return DOMRectReadOnly.direct_x(&state.base);
     }
 
     pub fn set_x(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -255,8 +258,11 @@ pub const DOMRect = struct {
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_y) @compileError("DOMRectImpl declares no get_y: DOMRect.y is not implemented");
-        return try DOMRectImpl.get_y(instance);
+        return try DOMRectReadOnly.get_y(instance);
+    }
+
+    pub inline fn direct_y(state: *const State) f64 {
+        return DOMRectReadOnly.direct_y(&state.base);
     }
 
     pub fn set_y(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -265,8 +271,11 @@ pub const DOMRect = struct {
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_width) @compileError("DOMRectImpl declares no get_width: DOMRect.width is not implemented");
-        return try DOMRectImpl.get_width(instance);
+        return try DOMRectReadOnly.get_width(instance);
+    }
+
+    pub inline fn direct_width(state: *const State) f64 {
+        return DOMRectReadOnly.direct_width(&state.base);
     }
 
     pub fn set_width(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -275,8 +284,11 @@ pub const DOMRect = struct {
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_height) @compileError("DOMRectImpl declares no get_height: DOMRect.height is not implemented");
-        return try DOMRectImpl.get_height(instance);
+        return try DOMRectReadOnly.get_height(instance);
+    }
+
+    pub inline fn direct_height(state: *const State) f64 {
+        return DOMRectReadOnly.direct_height(&state.base);
     }
 
     pub fn set_height(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -303,13 +315,13 @@ pub const DOMRect = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_x = @hasDecl(DOMRectImpl, "get_x"),
+        .get_x = true,
         .set_x = @hasDecl(DOMRectImpl, "set_x"),
-        .get_y = @hasDecl(DOMRectImpl, "get_y"),
+        .get_y = true,
         .set_y = @hasDecl(DOMRectImpl, "set_y"),
-        .get_width = @hasDecl(DOMRectImpl, "get_width"),
+        .get_width = true,
         .set_width = @hasDecl(DOMRectImpl, "set_width"),
-        .get_height = @hasDecl(DOMRectImpl, "get_height"),
+        .get_height = true,
         .set_height = @hasDecl(DOMRectImpl, "set_height"),
         .call_static_fromRect = @hasDecl(DOMRectImpl, "call_static_fromRect"),
         .call_constructor = @hasDecl(DOMRectImpl, "call_constructor"),

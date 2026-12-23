@@ -44,6 +44,7 @@ const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const platform = @import("platform");
 const html = @import("html");
+const html_core = @import("html_core");
 const registry_mod = @import("registry.zig");
 const router = @import("router.zig");
 
@@ -2673,8 +2674,10 @@ pub const Manager = struct {
             if (registration.cookie_subscriptions.items.len == 0) continue;
             // Fire Functional Event asserts an active worker.
             if (registration.active == null) continue;
-            // 2.1-2.3.
-            if (!cookiestore.registrationObserves(registration.scope_url, registration.cookie_subscriptions.items, cookie)) continue;
+            // 2.1-2.3. A registration a frame with a cross-site ancestor made
+            // hears of what its worker's cookieStore reads (GitHub #472).
+            const cross_site = if (html_core.web_storage.StorageKey.parse(registration.storage_key)) |key| key.has_cross_site_ancestor else false;
+            if (!cookiestore.registrationObserves(registration.scope_url, registration.cookie_subscriptions.items, cookie, if (cross_site) .none else .strict_or_less)) continue;
             // 2.4.
             var lists = try CookieChangeLists.ofChange(self.allocator, change_type, cookie);
             const event = FunctionalEvent.create(self.allocator, registration.id, .{ .cookie_change = lists }) catch |err| {

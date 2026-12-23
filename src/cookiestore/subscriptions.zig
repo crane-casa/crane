@@ -13,6 +13,7 @@
 const std = @import("std");
 const Cookie = @import("cookie.zig").Cookie;
 const CookieJar = @import("jar.zig").CookieJar;
+const SameSiteMode = @import("jar.zig").SameSiteMode;
 const RequestUrl = @import("http_integration.zig").RequestUrl;
 
 /// A cookie change subscription (2.3): a tuple of name (a string or null)
@@ -38,18 +39,16 @@ pub const ChangeSubscription = struct {
 /// Those conditions are the jar's own retrieval match for a non-HTTP
 /// request (`CookieJar.cookieMatches`): the host (host-only: equal; else
 /// domain-matched), the path, Secure only for a secure scheme, no HttpOnly.
-/// The same-site mode is "strict or less", as for the window's CookieStore
-/// change events (CookieStore.fireChangeEvent) and document.cookie's
-/// same-site top-level documents; no partition key, as cookieStore.set()
-/// stores none.
-pub fn observableFor(url: []const u8, cookie: *const Cookie) bool {
+/// `same_site` is as for "query cookies" (algorithms.queryCookies); no
+/// partition key, as cookieStore.set() stores none.
+pub fn observableFor(url: []const u8, cookie: *const Cookie, same_site: SameSiteMode) bool {
     const request = RequestUrl.of(url) orelse return false;
     return CookieJar.cookieMatches(cookie, .{
         .host = request.host,
         .path = request.path,
         .is_secure = request.secure,
         .is_http = false,
-        .same_site = .strict_or_less,
+        .same_site = same_site,
     });
 }
 
@@ -61,13 +60,13 @@ pub fn observableFor(url: []const u8, cookie: *const Cookie) bool {
 /// The cookie's name is compared as the jar keeps it: names are stored as
 /// UTF-8 (createCookieListItem decodes nothing either), and a subscription's
 /// name is a normalized USVString.
-pub fn registrationObserves(scope_url: []const u8, subscriptions: []const ChangeSubscription, cookie: *const Cookie) bool {
+pub fn registrationObserves(scope_url: []const u8, subscriptions: []const ChangeSubscription, cookie: *const Cookie, same_site: SameSiteMode) bool {
     // 2.2. Only a change in the observable changes for the scope url.
-    if (!observableFor(scope_url, cookie)) return false;
+    if (!observableFor(scope_url, cookie, same_site)) return false;
     // 2.2.2. For each subscription:
     for (subscriptions) |subscription| {
         // 2.2.2.1. The change must be observable for its url.
-        if (!observableFor(subscription.url, cookie)) continue;
+        if (!observableFor(subscription.url, cookie, same_site)) continue;
         // 2.2.2.2-3. A null name matches every cookie; otherwise the
         // cookie's name must be it. One match appends the change: break.
         const name = subscription.name orelse return true;

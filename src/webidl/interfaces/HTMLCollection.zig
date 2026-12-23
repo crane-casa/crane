@@ -176,8 +176,7 @@ pub const HTMLCollection = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("HTMLCollectionImpl declares no get_length: HTMLCollection.length is not implemented");
-        return try HTMLCollectionImpl.get_length(instance);
+        return if (comptime @hasDecl(HTMLCollectionImpl, "get_length")) try HTMLCollectionImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn call_namedItem(instance: *runtime.Instance, name: runtime.DOMString) anyerror!?*runtime.Instance {
@@ -203,7 +202,7 @@ pub const HTMLCollection = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(HTMLCollectionImpl, "get_length"),
+        .get_length = true,
         .call_namedItem = @hasDecl(HTMLCollectionImpl, "call_namedItem"),
         .call_item = @hasDecl(HTMLCollectionImpl, "call_item"),
     };

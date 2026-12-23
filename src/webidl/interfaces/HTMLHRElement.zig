@@ -395,6 +395,8 @@ pub const HTMLHRElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLHRElementImpl, "direct_align")) HTMLHRElementImpl.direct_align else if (@hasDecl(HTMLHRElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -410,6 +412,8 @@ pub const HTMLHRElement = struct {
         if (comptime @hasDecl(HTMLHRElementImpl, "get_color")) return try HTMLHRElementImpl.get_color(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "color" });
     }
+
+    pub const direct_color = if (@hasDecl(HTMLHRElementImpl, "direct_color")) HTMLHRElementImpl.direct_color else if (@hasDecl(HTMLHRElementImpl, "get_color")) {} else reflection.Direct(runtime.DOMString, .{ .name = "color" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_color(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -427,6 +431,8 @@ pub const HTMLHRElement = struct {
         return try reflection.get(bool, instance, .{ .name = "noshade" });
     }
 
+    pub const direct_noShade = if (@hasDecl(HTMLHRElementImpl, "direct_noShade")) HTMLHRElementImpl.direct_noShade else if (@hasDecl(HTMLHRElementImpl, "get_noShade")) {} else reflection.Direct(bool, .{ .name = "noshade" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_noShade(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -442,6 +448,8 @@ pub const HTMLHRElement = struct {
         if (comptime @hasDecl(HTMLHRElementImpl, "get_size")) return try HTMLHRElementImpl.get_size(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "size" });
     }
+
+    pub const direct_size = if (@hasDecl(HTMLHRElementImpl, "direct_size")) HTMLHRElementImpl.direct_size else if (@hasDecl(HTMLHRElementImpl, "get_size")) {} else reflection.Direct(runtime.DOMString, .{ .name = "size" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_size(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -459,6 +467,8 @@ pub const HTMLHRElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLHRElementImpl, "direct_width")) HTMLHRElementImpl.direct_width else if (@hasDecl(HTMLHRElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -468,6 +478,14 @@ pub const HTMLHRElement = struct {
         if (comptime @hasDecl(HTMLHRElementImpl, "set_width")) return try HTMLHRElementImpl.set_width(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "width" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLHRElementImpl, "set_align"));
+    pub const direct_set_color = reflection.directSetter(runtime.DOMString, .{ .name = "color" }, @hasDecl(HTMLHRElementImpl, "set_color"));
+    pub const direct_set_noShade = reflection.directSetter(bool, .{ .name = "noshade" }, @hasDecl(HTMLHRElementImpl, "set_noShade"));
+    pub const direct_set_size = reflection.directSetter(runtime.DOMString, .{ .name = "size" }, @hasDecl(HTMLHRElementImpl, "set_size"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLHRElementImpl, "set_width"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

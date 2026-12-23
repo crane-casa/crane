@@ -463,6 +463,8 @@ pub const HTMLScriptElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(HTMLScriptElementImpl, "direct_type")) HTMLScriptElementImpl.direct_type else if (@hasDecl(HTMLScriptElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -475,8 +477,7 @@ pub const HTMLScriptElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_src(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_src) @compileError("HTMLScriptElementImpl declares no get_src: HTMLScriptElement.src is not implemented");
-        return try HTMLScriptElementImpl.get_src(instance);
+        return if (comptime @hasDecl(HTMLScriptElementImpl, "get_src")) try HTMLScriptElementImpl.get_src(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_src);
     }
 
     /// Extended attributes: [CEReactions]
@@ -494,6 +495,8 @@ pub const HTMLScriptElement = struct {
         if (comptime @hasDecl(HTMLScriptElementImpl, "get_noModule")) return try HTMLScriptElementImpl.get_noModule(instance);
         return try reflection.get(bool, instance, .{ .name = "nomodule" });
     }
+
+    pub const direct_noModule = if (@hasDecl(HTMLScriptElementImpl, "direct_noModule")) HTMLScriptElementImpl.direct_noModule else if (@hasDecl(HTMLScriptElementImpl, "get_noModule")) {} else reflection.Direct(bool, .{ .name = "nomodule" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_noModule(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -526,6 +529,8 @@ pub const HTMLScriptElement = struct {
         if (comptime @hasDecl(HTMLScriptElementImpl, "get_defer")) return try HTMLScriptElementImpl.get_defer(instance);
         return try reflection.get(bool, instance, .{ .name = "defer" });
     }
+
+    pub const direct_defer = if (@hasDecl(HTMLScriptElementImpl, "direct_defer")) HTMLScriptElementImpl.direct_defer else if (@hasDecl(HTMLScriptElementImpl, "get_defer")) {} else reflection.Direct(bool, .{ .name = "defer" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_defer(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -602,6 +607,8 @@ pub const HTMLScriptElement = struct {
         if (comptime @hasDecl(HTMLScriptElementImpl, "get_integrity")) return try HTMLScriptElementImpl.get_integrity(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "integrity" });
     }
+
+    pub const direct_integrity = if (@hasDecl(HTMLScriptElementImpl, "direct_integrity")) HTMLScriptElementImpl.direct_integrity else if (@hasDecl(HTMLScriptElementImpl, "get_integrity")) {} else reflection.Direct(runtime.DOMString, .{ .name = "integrity" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_integrity(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -683,6 +690,8 @@ pub const HTMLScriptElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "charset" });
     }
 
+    pub const direct_charset = if (@hasDecl(HTMLScriptElementImpl, "direct_charset")) HTMLScriptElementImpl.direct_charset else if (@hasDecl(HTMLScriptElementImpl, "get_charset")) {} else reflection.Direct(runtime.DOMString, .{ .name = "charset" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_charset(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -698,6 +707,8 @@ pub const HTMLScriptElement = struct {
         if (comptime @hasDecl(HTMLScriptElementImpl, "get_event")) return try HTMLScriptElementImpl.get_event(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "event" });
     }
+
+    pub const direct_event = if (@hasDecl(HTMLScriptElementImpl, "direct_event")) HTMLScriptElementImpl.direct_event else if (@hasDecl(HTMLScriptElementImpl, "get_event")) {} else reflection.Direct(runtime.DOMString, .{ .name = "event" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_event(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -715,6 +726,8 @@ pub const HTMLScriptElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "for" });
     }
 
+    pub const direct_htmlFor = if (@hasDecl(HTMLScriptElementImpl, "direct_htmlFor")) HTMLScriptElementImpl.direct_htmlFor else if (@hasDecl(HTMLScriptElementImpl, "get_htmlFor")) {} else reflection.Direct(runtime.DOMString, .{ .name = "for" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="for"]
     pub fn set_htmlFor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -730,6 +743,20 @@ pub const HTMLScriptElement = struct {
 
         return try HTMLScriptElementImpl.call_static_supports(instance, @"type");
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_src = HTMLScriptElementImpl.direct_src;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLScriptElementImpl, "set_type"));
+    pub const direct_set_noModule = reflection.directSetter(bool, .{ .name = "nomodule" }, @hasDecl(HTMLScriptElementImpl, "set_noModule"));
+    pub const direct_set_defer = reflection.directSetter(bool, .{ .name = "defer" }, @hasDecl(HTMLScriptElementImpl, "set_defer"));
+    pub const direct_set_integrity = reflection.directSetter(runtime.DOMString, .{ .name = "integrity" }, @hasDecl(HTMLScriptElementImpl, "set_integrity"));
+    pub const direct_set_charset = reflection.directSetter(runtime.DOMString, .{ .name = "charset" }, @hasDecl(HTMLScriptElementImpl, "set_charset"));
+    pub const direct_set_event = reflection.directSetter(runtime.DOMString, .{ .name = "event" }, @hasDecl(HTMLScriptElementImpl, "set_event"));
+    pub const direct_set_htmlFor = reflection.directSetter(runtime.DOMString, .{ .name = "for" }, @hasDecl(HTMLScriptElementImpl, "set_htmlFor"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
@@ -766,7 +793,7 @@ pub const HTMLScriptElement = struct {
     pub const implemented = .{
         .get_type = true,
         .set_type = true,
-        .get_src = @hasDecl(HTMLScriptElementImpl, "get_src"),
+        .get_src = true,
         .set_src = @hasDecl(HTMLScriptElementImpl, "set_src"),
         .get_noModule = true,
         .set_noModule = true,

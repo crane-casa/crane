@@ -57,7 +57,8 @@ pub const CookieStoreState = struct {
 
 /// Cookie Store "query cookies" given `url` (serialized) and `name`:
 /// `jar`'s cookies for the URL as a "non-HTTP" API sees them - no HttpOnly
-/// cookie - those named `name`, or all for null.
+/// cookie - those named `name`, or all for null, and what `same_site` lets
+/// through (`queryCookies`).
 ///
 /// https://cookiestore.spec.whatwg.org/#query-cookies
 ///
@@ -67,9 +68,10 @@ pub fn queryItems(
     jar: *CookieJar,
     url: []const u8,
     name: ?[]const u8,
+    same_site: cookiestore.SameSiteMode,
 ) !std.ArrayListUnmanaged(CookieListItem) {
     const parts = cookiestore.RequestUrl.of(url) orelse return .empty;
-    return cookiestore.queryCookies(allocator, jar, parts.host, parts.path, name);
+    return cookiestore.queryCookies(allocator, jar, parts.host, parts.path, name, same_site);
 }
 
 /// Release a list returned by `queryItems`.

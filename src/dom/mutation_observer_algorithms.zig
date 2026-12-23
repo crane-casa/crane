@@ -942,7 +942,7 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
     defer if (made) |list| allocator.free(list);
     const notify_list = made orelse few[0..pending.len];
     for (pending, notify_list) |observer, *entry| entry.* = .of(observer);
-    sorting.stable(Notified, notify_list, {}, Notified.createdBefore);
+    if (notify_list.len > 1) sorting.stable(Notified, notify_list, {}, Notified.createdBefore);
 
     // Step 3: Empty the surrounding agent's pending mutation observers
     agent.pending_observers.clear();

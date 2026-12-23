@@ -383,6 +383,8 @@ pub const HTMLModElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "cite", .url = true });
     }
 
+    pub const direct_cite = if (@hasDecl(HTMLModElementImpl, "direct_cite")) HTMLModElementImpl.direct_cite else if (@hasDecl(HTMLModElementImpl, "get_cite")) {} else reflection.Direct(runtime.USVString, .{ .name = "cite", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_cite(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -399,6 +401,8 @@ pub const HTMLModElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "datetime" });
     }
 
+    pub const direct_dateTime = if (@hasDecl(HTMLModElementImpl, "direct_dateTime")) HTMLModElementImpl.direct_dateTime else if (@hasDecl(HTMLModElementImpl, "get_dateTime")) {} else reflection.Direct(runtime.DOMString, .{ .name = "datetime" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_dateTime(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -408,6 +412,11 @@ pub const HTMLModElement = struct {
         if (comptime @hasDecl(HTMLModElementImpl, "set_dateTime")) return try HTMLModElementImpl.set_dateTime(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "datetime" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_cite = reflection.directSetter(runtime.USVString, .{ .name = "cite", .url = true }, @hasDecl(HTMLModElementImpl, "set_cite"));
+    pub const direct_set_dateTime = reflection.directSetter(runtime.DOMString, .{ .name = "datetime" }, @hasDecl(HTMLModElementImpl, "set_dateTime"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

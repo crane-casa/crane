@@ -20,7 +20,9 @@
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
 //!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
-//!                node, a shadow root, a custom element definition, an inline style object.
+//!                node, a shadow root, a custom element definition. Not the place an inline style
+//!                object had, which the engine alone kept and the collector took
+//!                (dom.node_rare_data.isSpent): the block goes with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -78,6 +80,7 @@ const NodeBase = node_base.NodeBase;
 const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const ElementData = @import("element_data.zig").ElementData;
+const rare_data = @import("node_rare_data.zig");
 const element_name = @import("element_name.zig");
 const ElementStyle = @import("style/root.zig").ElementStyle;
 const instance_bridge = @import("instance_bridge.zig");
@@ -153,6 +156,9 @@ pub const ElementFields = struct {
     data: usize,
     /// Its `?*ElementStyle`.
     style: usize,
+    /// dom.node_rare_data.releaseKeptObjects, which only a module that links an
+    /// engine may name.
+    release_kept: *const fn (holder: *rare_data.Holder) void,
 };
 
 /// A node type's plain teardown (VTable.plain_teardown).
@@ -297,7 +303,7 @@ pub fn refusedBy(node: *const NodeBase) Words {
         if (plain.keepsObject(node)) words.insert(.object);
     } else words.insert(.type);
     if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) words.insert(.slot);
-    if (node.rare.block != null) words.insert(.rare);
+    if (!rare_data.isSpent(node.rare)) words.insert(.rare);
     if (countsOf(node) & counts_mask != 0) words.insert(.counts);
     return words;
 }
@@ -307,7 +313,7 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
     const plain = Plain.of(instance) orelse return null;
     if (flagsOf(node) & mask != plain.flags) return null;
     if (plain.keepsObject(node)) return null;
-    if (node.rare.block != null) return null;
+    if (!rare_data.isSpent(node.rare)) return null;
     if (countsOf(node) & counts_mask != 0) return null;
     if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return null;
     return plain;
@@ -445,47 +451,16 @@ pub const Slice = struct {
     /// and what the books are owed is owed once.
     pub fn freeAlike(self: *Slice, dead: []const runtime.lifetime.DeadWrapper) usize {
         const storage = self.kept_in orelse return 0;
-        const name = @intFromPtr(self.static_name orelse return 0);
+        if (self.static_name == null or !self.allowed) return 0;
         const vtable = self.kept_type.?;
         const plain: *const Plain = @ptrCast(@alignCast(vtable.plain_teardown.?));
-        const fields = switch (plain.content) {
-            .element => |fields| fields,
-            .text => return 0,
-        };
-        if (!self.allowed) return 0;
-        const document = self.document;
-        const flags = plain.flags | foreign_root;
-        const last_byte = runtime.heap.node_head_bytes + vtable.state_size - 1;
+        const places = Places.of(plain, vtable.state_size) orelse return 0;
         var keeper = storage.keeper();
-        const most = @min(dead.len, keeper.room);
-        const stop = dead.len - most;
-        var left = dead.len;
-        while (left != stop) {
-            const wrapper = dead.ptr[left - 1];
-            // The one whose turn is `ahead` from now: a collection found them, and they were made long before it.
-            if (left > ahead) {
-                const next: [*]const u8 = @ptrCast(dead.ptr[left - 1 - ahead].instance);
-                @prefetch(next, .{ .rw = .write });
-                @prefetch(next + 64, .{ .rw = .write });
-                @prefetch(next + last_byte, .{ .rw = .write });
-            }
-            if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
-            const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
-            if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
-            const object = if (plain.object == 0) 0 else wordAt(node, plain.object);
-            if (@intFromPtr(node.rare.block) | wordAt(node, fields.style) | wordAt(node, fields.data + @offsetOf(ElementData, "attrs")) | object != 0) break;
-            if (node.firstChild() != null or node.document_generation != document or wordAt(node, fields.data + @offsetOf(ElementData, "name")) != name) break;
-            if (builtin.mode == .debug) {
-                invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
-                setCounts(node, 0);
-                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
-                releaseContent(node, plain, self.scope);
-            }
-            keeper.keep(@alignCast(wrapper.instance));
-            left -= 1;
-        }
+        const freed = if (std.meta.eql(places, most_places) and keeper.engine.freesToZero())
+            self.freeWhileAlike(plain, dead, &keeper, most_places, true)
+        else
+            self.freeWhileAlike(plain, dead, &keeper, places, false);
         storage.kept(keeper);
-        const freed = dead.len - left;
         self.referencing += @intCast(freed);
         self.lone += @intCast(freed);
         self.unsettled += freed;
@@ -496,9 +471,72 @@ pub const Slice = struct {
         return freed;
     }
 
-    /// The State `node` is in, from its first byte.
-    inline fn stateOf(node: *NodeBase) [*]u8 {
-        return @as([*]u8, @ptrCast(node)) - node_base.offset_in_state;
+    /// Where an element's State keeps what says that it is like the one before it, in bytes from its NodeBase, and its length.
+    const Places = struct {
+        state_bytes: usize,
+        style: usize,
+        attributes: usize,
+        name: usize,
+        /// `Plain.object`: 0 for none.
+        object: usize,
+
+        fn of(plain: *const Plain, state_bytes: usize) ?Places {
+            const fields = switch (plain.content) {
+                .element => |fields| fields,
+                .text => return null,
+            };
+            return .{
+                .state_bytes = state_bytes,
+                .style = fields.style,
+                .attributes = fields.data + @offsetOf(ElementData, "attrs"),
+                .name = fields.data + @offsetOf(ElementData, "name"),
+                .object = plain.object,
+            };
+        }
+    };
+
+    /// Those of most elements a page makes: a div, a span, a p, an li, a section have one State. Known when Crane is compiled,
+    /// they leave the loop nothing to keep on the stack: a turn was 111 instructions, and half of them read there again what
+    /// no turn changes.
+    const Most = @import("interfaces").HTMLDivElement;
+    const most_places = Places.of(@ptrCast(@alignCast(Most.vtable.plain_teardown.?)), @sizeOf(Most.State)).?;
+
+    /// The loop of `freeAlike`. `known`: `places` is, when Crane is compiled, and the heap's freed blocks read zero.
+    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime known: bool) usize {
+        const vtable = self.kept_type.?;
+        const name = @intFromPtr(self.static_name.?);
+        const document = self.document;
+        const flags = plain.flags | foreign_root;
+        const stop = dead.len - @min(dead.len, keeper.room);
+        var left = dead.len;
+        while (left != stop) {
+            // Not below `stop`, nor 0: nothing here goes under.
+            const at = left -% 1;
+            const wrapper = dead.ptr[at];
+            // The one whose turn is `ahead` from now: a collection found them, and they were made long before it.
+            if (at >= ahead) {
+                const next: [*]const u8 = @ptrCast(dead.ptr[at -% ahead].instance);
+                @prefetch(next, .{ .rw = .write });
+                @prefetch(next + 64, .{ .rw = .write });
+                @prefetch(next + runtime.heap.node_head_bytes + places.state_bytes - 1, .{ .rw = .write });
+            }
+            if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
+            const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
+            if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
+            // Its flags say it is no leaf.
+            var held = @intFromPtr(node.rare.block) | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
+            if (places.object != 0) held |= wordAt(node, places.object);
+            if (held != 0 or node.document_generation != document or wordAt(node, places.name) != name) break;
+            if (builtin.mode == .debug) {
+                invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
+                setCounts(node, 0);
+                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
+                releaseContent(node, plain, self.scope);
+            }
+            if (comptime known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance)) else keeper.keep(@alignCast(wrapper.instance));
+            left = at;
+        }
+        return dead.len - left;
     }
 
     /// The word `at` bytes from `node`, in its State.
@@ -519,7 +557,7 @@ pub const Slice = struct {
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-        if (style.* != null or data.attrs != null) return false;
+        if (style.* != null or data.attrs != null or node.rare.block != null) return false;
         if (data.name == self.static_name) {
             self.alike = true;
             return true;
@@ -596,7 +634,7 @@ pub const Slice = struct {
 /// its tree cost, by one of its nodes. A shadow host, a node with listeners or an assigned slot, or one that a wrapper still
 /// keeps, takes its whole destruction chain.
 pub fn rootIsPlain(root: *const NodeBase, instance: *const runtime.Instance) bool {
-    return allowed() and Plain.of(instance) != null and root.rare.block == null and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+    return allowed() and Plain.of(instance) != null and rare_data.isSpent(root.rare) and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
 }
 
 /// Free `root`, a garbage tree's root with no children left, the plain way; false, and nothing
@@ -644,6 +682,10 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             }
             const data: *ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
             data.deinit(scope);
+            if (node.rare.block != null) {
+                fields.release_kept(&node.rare);
+                rare_data.freeSpent(rare_data.contextOfScope(scope, &scope.dom_memory), &node.rare);
+            }
         },
     }
     if (audits) audit(node);

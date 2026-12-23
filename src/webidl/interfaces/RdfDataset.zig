@@ -218,10 +218,18 @@ pub const RdfDataset = struct {
         .call_constructor = @hasDecl(RdfDatasetImpl, "call_constructor"),
     };
 
-    /// Get entries for pair iterable support (used by V8 for iteration)
-    /// Returns slice of entries with .name and .value fields
+    /// The value pairs to iterate over, each with .name and .value: BORROWED
+    /// until the object changes or is asked again; null for none.
     pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const RdfDatasetImpl.IterableEntry {
         return RdfDatasetImpl.getEntriesInternal(instance);
+    }
+
+    /// The one at `index`, or null past the last: what a step of an iterator
+    /// reads. An impl whose list is not at hand declares `getEntryInternal`.
+    pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?RdfDatasetImpl.IterableEntry {
+        if (comptime @hasDecl(RdfDatasetImpl, "getEntryInternal")) return RdfDatasetImpl.getEntryInternal(instance, index);
+        const entries = RdfDatasetImpl.getEntriesInternal(instance) orelse return null;
+        return if (index < entries.len) entries[index] else null;
     }
 
     /// The impl's snapshot of the value pairs to iterate over, taken once

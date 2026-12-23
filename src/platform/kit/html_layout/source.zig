@@ -66,6 +66,19 @@ pub const Reader = struct {
         return self.source.style(self.source.context, node, out);
     }
 
+    /// The pass's number for what `style` would answer for `node`
+    /// (LayoutSource.styleNumber; GitHub #847); 0 when there is none.
+    pub fn styleNumber(self: Reader, node: LayoutNode) u32 {
+        const ask = self.source.styleNumber orelse return 0;
+        return ask(self.source.context, node);
+    }
+
+    /// The pass's boxes are made (LayoutSource.boxesMade).
+    pub fn boxesMade(self: Reader, document: LayoutNode) void {
+        const tell = self.source.boxesMade orelse return;
+        tell(self.source.context, document);
+    }
+
     /// Whether a value a layout reads of `node` may have changed since the
     /// source last answered it (LayoutSource.styleChanged; GitHub #637):
     /// true from a source that cannot tell.

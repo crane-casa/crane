@@ -26,7 +26,7 @@ pub const ImplError = error{
 /// read made (`deinit`, which needs no element). It once stayed, with a
 /// block of the arena, past the arena's per-block heap (GH #411).
 pub const InternalState = struct {
-    rows: tables.Collection = .{},
+    rows: dom.same_object_cache.KeptCollection = .{},
 
     pub const embedded_in_state = true;
 
@@ -65,7 +65,7 @@ fn internalState(instance: *runtime.Instance) !*InternalState {
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     if (Own.get(instance)) |internal| {
-        internal.rows.deinit(instance, "rows");
+        internal.rows.end(instance, "rows");
     }
     Own.remove(instance);
     interfaces.HTMLElement.deinit(instance);
@@ -78,9 +78,15 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
+/// `rows`, while the collection made lives (engines/v8 direct_members.zig answerKept).
+pub inline fn kept_rows(state: *const State) ?*runtime.Instance {
+    const internal = Own.ofState(state) orelse return null;
+    return internal.rows.live();
+}
+
 /// Getter for rows
 pub fn get_rows(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return (try internalState(instance)).rows.get(instance, .section_rows, "rows");
+    return tables.collection(&(try internalState(instance)).rows, instance, .section_rows, "rows");
 }
 
 /// Operation: deleteRow

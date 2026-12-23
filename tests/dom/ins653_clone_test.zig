@@ -1,16 +1,15 @@
 //! ins653 round 2, D4 (GitHub #653, [ruling ins653-7]): "clone a node" step 4 appends a copy to a
 //! parent this clone made through mutation.appendClonedChild - every step of "insert" but the
 //! three that cannot act on two nodes no script has seen and no tree holds (pre-insert validity,
-//! adopt, the tree mutation record) - and a parent the caller gave (a template copy's contents, a
-//! selectedcontent's fragment) through the full append.
+//! adopt, the tree mutation record) - and a parent the caller gave (a selectedcontent's fragment)
+//! through the full append.
 //!
 //! - A deep clone's every copied descendant goes through the clone's own append (the counter
 //!   `mutation.cloned_appends` keeps), and the copy is the source's tree: names,
 //!   data, node document.
 //! - A document's clone: its children are copied into the copy, which is their node document.
-//! - A template's clone: the contents' children are appended to the copy's contents (a parent the
-//!   template's cloning steps give) by the full append, their descendants by the clone's own; all
-//!   of them are in the template contents owner document.
+//! - A template's clone: the contents are copied into the copy's contents, which this clone made too,
+//!   by the clone's own append; all of them are in the template contents owner document.
 //! - A clonable shadow root's copy gets its children by the clone's own append, and its slot is
 //!   assigned the host copy's child.
 //! - A shallow clone appends nothing.
@@ -168,7 +167,7 @@ test "a document's clone copies its children into the copy, their node document"
     try testing.expect(try interfaces.Node.get_isConnected(text_copy));
 }
 
-test "a template's clone appends the contents' children by the full append, their descendants by the clone's own" {
+test "a template's clone appends the copies of its contents by the clone's own append" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
@@ -188,9 +187,8 @@ test "a template's clone appends the contents' children by the full append, thei
     defer counting.restore();
 
     const copy = try interfaces.Node.call_cloneNode(template, deep);
-    // div and p go to the copy's contents (a parent the template's cloning steps give: the full
-    // append); span and the Text to the div's copy (the clone's own).
-    try testing.expectEqual(@as(u64, 2), appends);
+    // div and p go to the copy's contents, span and the Text to the div's copy.
+    try testing.expectEqual(@as(u64, 4), appends);
     const copy_content = try interfaces.HTMLTemplateElement.get_content(copy);
     try testing.expect(copy_content != content);
     const div_copy = try firstChild(copy_content);

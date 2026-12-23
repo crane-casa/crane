@@ -165,7 +165,7 @@ const generic_writes = [_]Generic{
     .{ .what = "a name no attribute can have", .write = "try { el.setAttribute('a b', ''); } catch (e) { if (e.name === 'InvalidCharacterError') k++; }" },
     .{ .what = "a name no attribute can have, though this one has it", .setup = "globalThis.odd = new DOMParser().parseFromString('<p =a=1>', 'text/html').querySelector('p');", .write = "try { odd.setAttribute('=a', '2'); } catch (e) { if (e.name === 'InvalidCharacterError' && odd.attributes[0].name === '=a' && odd.attributes[0].value === '1') k++; }" },
     .{ .what = "an empty name", .write = "try { el.setAttribute('', ''); } catch (e) { if (e.name === 'InvalidCharacterError') k++; }" },
-    .{ .what = "a value that is no String", .write = "el.setAttribute('data-n', i); if (el.attributes['data-n'].value === String(i)) k++;" },
+    .{ .what = "a value that is an object", .write = "el.setAttribute('data-n', { toString: () => 'n' + i }); if (el.attributes['data-n'].value === 'n' + i) k++;" },
     .{ .what = "a value whose conversion runs script", .write = "let ran = 0; el.id = { toString() { ran++; return 'made'; } }; if (ran === 1 && el.attributes.id.value === 'made') k++;" },
     .{ .what = "a name whose conversion runs script", .write = "el.setAttribute({ toString: () => 'data-o' }, 'o'); if (el.attributes['data-o'].value === 'o') k++;" },
     .{ .what = "null, whose text is a value", .write = "el.title = null; if (el.attributes.title.value === 'null') k++;" },

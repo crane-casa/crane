@@ -157,7 +157,6 @@ pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *
 /// The instance of the node that `object`, a held object, is of; null for any other object.
 pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
 pub extern fn v8_PropertyCallbackInfo_HolderHeldInstance(info: *const PropertyCallbackInfo) ?*anyopaque;
-pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
 
 /// string_caches.zig: the Strings an agent passes to DOM members and is given
 /// back (v8_wrapper.cpp, "string_caches.zig").
@@ -192,7 +191,9 @@ pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8
 /// What the last calls that asked said of their contexts: one's context and the entry it names as its realm
 /// (context_manager.callRealm); one Window member's receiver, its context and the entry that names, when the receiver was
 /// that realm's own global (currentGlobal) - apart, as a Window member's context is its realm's own and another call's is
-/// often a function's. Objects by their compressed addresses, 0 for none. The isolate's; emptied as each collection begins,
+/// often a function's; and one member's that made an element of a tag's name, all its frame says: its receiver, its context
+/// and the name, with the node the receiver is the wrapper of, that node's realm's open table and the tag
+/// (direct_members.Made). Objects by their compressed addresses, 0 for none. The isolate's; emptied as each collection begins,
 /// a young one too, and when a context of the isolate is given its realm, is detached from its global or takes over
 /// another's. Null for an isolate createAgent did not make.
 pub const LastCall = extern struct {
@@ -201,9 +202,27 @@ pub const LastCall = extern struct {
     entry: ?*anyopaque = null,
     global_entry: ?*anyopaque = null,
     global_context: u32 = 0,
+    made: Made = .{},
+
+    pub const Made = extern struct {
+        receiver: u32 = 0,
+        context: u32 = 0,
+        name: u32 = 0,
+        tag: u32 = 0,
+        /// BORROWED, both: `receiver` is 0 from before either goes (node_wrappers.nodeDestroyed, plain_node_wrap.Table.leave).
+        node: ?*const anyopaque = null,
+        table: ?*anyopaque = null,
+    };
+
+    comptime {
+        // v8_wrapper.cpp says the same of its side.
+        if (@sizeOf(LastCall) != 64 or @offsetOf(LastCall, "made") != 32) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
+    }
 };
 pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;
 pub extern fn v8_FunctionCallbackInfo_DebugReceiver(info: *const FunctionCallbackInfo) usize;
+/// Internal field `index` of `this`, as the API reads it. Debug comparisons only.
+pub extern fn v8_FunctionCallbackInfo_DebugReceiverField(info: *const FunctionCallbackInfo, index: u32) usize;
 /// Whether `context` is V8's current context or one of a function of its realm. Debug comparisons only.
 pub extern fn v8_FunctionCallbackInfo_DebugIsInContext(info: *const FunctionCallbackInfo, context: usize) bool;
 /// The entry `context` names as its realm, the context script runs in now names, and the realm a script function was made in
@@ -213,6 +232,7 @@ pub extern fn v8_FunctionCallbackInfo_DebugIsInContext(info: *const FunctionCall
 pub extern fn v8_Context_RealmEntry(isolate: *Isolate, context: *Context) ?*anyopaque;
 pub extern fn v8_Isolate_CurrentRealmEntry(isolate: *Isolate) ?*anyopaque;
 pub extern fn v8_Isolate_IncumbentRealmEntry(isolate: *Isolate) ?*anyopaque;
+pub extern fn v8_Isolate_EnteredRealmEntry(isolate: *Isolate) ?*anyopaque;
 /// The key the realm of the context script runs in now has (v8_Context_GetRawAddress); 0 for no context.
 pub extern fn v8_Isolate_CurrentRealmKey(isolate: *Isolate) usize;
 pub extern fn v8_Value_ScriptFunctionRealmEntry(isolate: *Isolate, value: *Value) ?*anyopaque;
@@ -1200,6 +1220,9 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
+/// Which collection of `isolate`'s was the last to begin, a young or a full
+/// one: 0 before the first. On the isolate's thread.
+pub extern fn v8_Isolate_CollectionSerial(isolate: *Isolate) u32;
 /// The reactions `isolate` made as one function over an instance of its
 /// reaction holder template (v8_Promise_React, lane str652): the tests'
 /// engaged count. 0 for a null
@@ -1275,8 +1298,14 @@ pub const NodeAnchorStats = extern struct {
     /// wrapper a scavenge had dropped instead.
     made: u64 = 0,
     reused: u64 = 0,
-    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain) so far.
+    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain) so far,
+    /// and other platform objects' (v8_PlatformWrapper_MakePlain).
     plain_node_wraps: u64 = 0,
+    plain_object_wraps: u64 = 0,
+    /// Those of them freed without their destruction chain
+    /// (wrapper_cache.zig `endsPlainly`).
+    plain_object_ends: u64 = 0,
+    plain_object_runs: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
@@ -1880,6 +1909,34 @@ pub extern fn v8_Object_NewWithNullPrototype(context: *Context) ?*Object;
 /// the result object must have other's Object.prototype, not the caller's.
 pub extern fn v8_Object_NewInContext(context: *Context) ?*Object;
 
+/// One value of a list made for script (v8_wrapper.cpp ListItem): a handle, borrowed, or a text a String is made of.
+pub const ListItem = extern struct {
+    data: ?*const anyopaque,
+    length: u32 = 0,
+    kind: Kind,
+
+    /// `latin1` is a text of one byte a character, as ASCII is.
+    pub const Kind = enum(u32) { handle = 0, latin1 = 1, utf8 = 2 };
+
+    pub fn ofHandle(value: *const Value) ListItem {
+        return .{ .data = value, .kind = .handle };
+    }
+
+    /// `ascii`: whether every byte of `bytes` is ASCII; else they are well-formed UTF-8.
+    pub fn ofText(bytes: []const u8, ascii: bool) ListItem {
+        return .{ .data = bytes.ptr, .length = @intCast(bytes.len), .kind = if (ascii) .latin1 else .utf8 };
+    }
+
+    /// A ByteString's: a character for each byte (WebIDL 3.2.11).
+    pub fn ofBytes(bytes: []const u8) ListItem {
+        return ofText(bytes, true);
+    }
+};
+/// A new Array of `context`'s realm that holds `items`: owned. Null when a text is longer than a String can be.
+pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, count: usize) ?*Array;
+/// The same of the call's realm, as its result; false, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+
 /// Create an array [] in a specific context (for cross-realm support).
 /// The array's prototype will be the target context's Array.prototype.
 pub extern fn v8_Array_NewInContext(context: *Context, length: c_int) ?*Array;
@@ -1902,6 +1959,11 @@ pub const DictionaryMember = extern struct {
     last: bool,
     /// A required member: the read stops at it when it is undefined.
     required: bool,
+    /// Its conversion runs no script, whatever the value: an interface's, which
+    /// looks at what the object is. A reader of the type reads on past it,
+    /// since nothing of the members after it that a reader reads can be seen
+    /// (v8_wrapper.cpp "DICTIONARY READERS").
+    quiet: bool,
 
     pub const Kind = enum(u8) {
         /// ToBoolean of the value: MemberRead `.false`, `.true` or `.null`.
@@ -1915,6 +1977,10 @@ pub const DictionaryMember = extern struct {
         /// when it says no, at which the read stops. A null stops it too,
         /// `.null` with an OWNED handle: the member's type decides it.
         callback = 3,
+        /// An `any`: every value is its own conversion (3.2.1), so the read
+        /// goes on. `.null`, `.false`, `.true` or `.number` with no handle;
+        /// anything else `.string` or `.value` with an OWNED one.
+        any = 4,
     };
 };
 
@@ -1931,7 +1997,7 @@ pub const MemberRead = extern struct {
     value: extern union {
         /// `.number`: ToNumber of the value.
         number: f64,
-        /// `.value`, and a `.null` of a member of `Kind.value` or
+        /// `.value`, `.string`, and a `.null` of a member of `Kind.value` or
         /// `Kind.callback`: OWNED.
         handle: *Value,
     },
@@ -1950,6 +2016,8 @@ pub const MemberRead = extern struct {
         refused = 6,
         /// The Get or the ToNumber threw: the exception is pending.
         threw = 7,
+        /// A String, of a member of `Kind.any`: its handle, OWNED.
+        string = 8,
     };
 };
 
@@ -1960,7 +2028,7 @@ pub const dictionary_is_refused: c_int = -3;
 
 /// sizeof and field offsets of the C++ side's three structs, for the test
 /// that pins this file's against them.
-pub extern fn v8_Dictionary_Layout(out: *[8]usize) void;
+pub extern fn v8_Dictionary_Layout(out: *[9]usize) void;
 
 /// WebIDL 3.2.18 step 4 for `value`: members `first` on of `dictionary`, in
 /// order, each with one Get, into `reads` - up to the first member the
@@ -1975,6 +2043,12 @@ pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallba
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
+/// The members `isolate` asked an object for one at a time (tests, in the
+/// builds that count: none for a plain object of a type read often).
+pub extern fn v8_Debug_DictionaryMemberGets(isolate: *Isolate) u64;
+/// The dictionary readers `isolate` made (tests: one a type, and none for a
+/// page that converts few).
+pub extern fn v8_Debug_DictionaryReadersMade(isolate: *Isolate) u64;
 /// The dictionary member keys `isolate` made (tests: a key is made once).
 pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
@@ -2071,16 +2145,36 @@ pub extern fn v8_test_WrapperCells_Strong(isolate: *Isolate, places: ?*u64) u64;
 /// The wrapper caches' two steps inside `isolate`'s collections, installed
 /// once per isolate: `weak(data)` in a full collection's atomic pause after
 /// its marking, `dropped(data, cell)` when a young-generation collection
-/// dropped `cell`'s wrapper (its reference Reset, its anchor severed). No V8
-/// call from either but v8_Isolate_QueueFinalizer. False for an isolate with
+/// dropped `cell`'s wrapper, or a weak-handle record's first pass ran (its
+/// handle Reset, its anchor severed). No V8 call from either but
+/// v8_Isolate_QueueDeadWrappers. False for an isolate with
 /// no record or no anchors' registry (node_wrappers.prepareHolderTracing
 /// makes it).
 pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     isolate: *Isolate,
     data: ?*anyopaque,
     weak: *const fn (?*anyopaque) callconv(.c) void,
-    dropped: *const fn (?*anyopaque, *WrapperCell) callconv(.c) void,
+    /// Answers the bytes the record's object put into the agent's figure, a
+    /// multiple of 8, which leave it (v8_Isolate_NoteWrapperDead), and one
+    /// more when the record's finalizer is to be queued.
+    dropped: *const fn (?*anyopaque, *WrapperCell) callconv(.c) usize,
     changed: *const fn (?*anyopaque, *WrapperCell) callconv(.c) void,
+    /// The finalizer of a record whose wrapper died, called with the record.
+    finalize: WeakCallbackFn,
+    /// It for the first of `n` waiting records whose objects have nothing to
+    /// end: how many of `words`, from the first on, it ended. A word is a
+    /// record's address, or - its low bit set - what is no record of a
+    /// cache's. It runs no script, no collection and no other finalizer. All
+    /// were queued by `collection` (its serial), and `waiting` that it queued
+    /// are left, these with them.
+    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize) callconv(.c) usize,
+    /// A run of the queued finalizers is over, outside any collection: how
+    /// many objects ended plainly in it (`plain_object_ends`).
+    drained: *const fn (?*anyopaque) callconv(.c) u64,
+    /// `dropped` for the `n` records whose addresses `words` are, on the
+    /// agent's queue already: a young collection dropped their wrappers, and is
+    /// at its end. Answers their bytes. Null: nobody is to be told.
+    died: ?*const fn (?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize,
 ) bool;
 /// Unwrapped-owner trace hook (lane rc9): invoked inside NodeWrapperRegistry::
 /// Trace during every full collection's atomic pause so unwrapped platform
@@ -2095,6 +2189,16 @@ pub extern fn v8_Isolate_SetUnwrappedTracedHook(
 /// wrapper), and the wrapper's anchor names `cell`. False, with nothing
 /// changed, as v8_WrapperCell_Attach.
 pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
+/// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
+/// wrapper of the object `cell`, a record just issued, is for: anchored
+/// (`holds_nodes`: by an anchor that traces the nodes it holds), held by the
+/// record alone - by a weak handle when `weak`, by a droppable traced
+/// reference otherwise - and `held` bytes told of what the object holds. The
+/// copy may collect, before the record names anything. It cannot fail: the
+/// isolate wrapped one of the interface before.
+pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
+/// The same for the object V8 made for the construct call `info` is.
+pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
 /// place: the binding changed the wrapper. Armed weak at once when `arm`,
 /// strong otherwise. False for an empty reference.
@@ -2109,11 +2213,11 @@ pub extern fn v8_WrapperCell_ArmWeak(isolate: *Isolate, cell: *WrapperCell) void
 /// The in-place Global of `cell` stops being weak: the cache holds the
 /// wrapper strongly (the caller sets the record's strong bit).
 pub extern fn v8_WrapperCell_Disarm(cell: *WrapperCell) void;
-/// `finalize(user_data, 0)` joins `isolate`'s finalizer queue: it runs at the
-/// agent's next safe point, as a collected weak Global's finalizer does.
-/// Callable inside a collection. False, with nothing queued, for an isolate
-/// with no record.
-pub extern fn v8_Isolate_QueueFinalizer(isolate: *Isolate, finalize: WeakCallbackFn, user_data: ?*anyopaque) bool;
+/// `n` records whose wrappers a collection took join `isolate`'s finalizer
+/// queue: the caches' finalizer (v8_Isolate_SetPlatformWrapperHooks) runs for
+/// each at the agent's next safe point, as a collected weak Global's does.
+/// Callable inside a collection. Nothing for an isolate with no record.
+pub extern fn v8_Isolate_QueueDeadWrappers(isolate: *Isolate, cells: [*]const *WrapperCell, n: usize) void;
 /// Every finalizer on `isolate`'s queue that is `finalize` and that `belongs`
 /// claims leaves the queue uncalled; `taken` is then called with each one's
 /// user data, oldest first (a realm's cache at its end).
@@ -2207,6 +2311,47 @@ pub const MemberFunction = extern struct {
         }.member;
     }
 };
+/// The iterator objects of one interface's iterable, setlike or maplike
+/// declaration: the C++ side's IteratorInterface, field for field. Its address,
+/// constant for the process, names them (iterator_objects.zig).
+pub const IteratorInterface = extern struct {
+    next: FunctionCallback,
+    /// "<Interface> Iterator", the class string.
+    tag: [*]const u8,
+    tag_length: i32,
+    /// What its iterator prototype object inherits from.
+    parent: Parent,
+
+    pub const Parent = enum(u32) { iterator = 0, set_iterator = 1, map_iterator = 2 };
+};
+/// A new iterator object of `interface` over `target` (BORROWED; `this` for
+/// null) at `place`, as the call's result; false, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnIterator(info: *const FunctionCallbackInfo, interface: *const IteratorInterface, target: ?*const Value, place: f64) bool;
+/// `this`, an iterator object: its place, and the instance its target wraps,
+/// null for one that is gone and for an iterator that ended
+/// (`v8_FunctionCallbackInfo_EndIterator`).
+pub extern fn v8_FunctionCallbackInfo_ReadIterator(info: *const FunctionCallbackInfo, place: *f64) ?*anyopaque;
+/// `this`, an iterator object, lets go of its target.
+pub extern fn v8_FunctionCallbackInfo_EndIterator(info: *const FunctionCallbackInfo) void;
+/// `{ value, done: false }` as the call's result, a step of `this`: `key`,
+/// `value`, or an Array of both - one value twice when they are one item - and
+/// `this` is at `place` from here on. False, and nothing set, for a text V8
+/// makes no String of.
+pub extern fn v8_FunctionCallbackInfo_SetReturnStep(info: *const FunctionCallbackInfo, key: ?*const ListItem, value: ?*const ListItem, place: f64) bool;
+/// `{ value: undefined, done: true }` as the call's result, the end of a walk:
+/// a new object, a copy of the one the current realm prepared.
+pub extern fn v8_FunctionCallbackInfo_SetReturnEnd(info: *const FunctionCallbackInfo) void;
+/// The call's first argument, a callable, called with « `value`, `key`, this »
+/// and the second argument for its `this`. False when it threw, which is the
+/// call's exception from there on, or - `made` false - when V8 made no String
+/// of a text.
+pub extern fn v8_FunctionCallbackInfo_CallForPair(info: *const FunctionCallbackInfo, value: *const ListItem, key: *const ListItem, made: *bool) bool;
+/// `v8_FunctionCallbackInfo_CallForPair` for each pair of `pairs`, an Array of
+/// keys each followed by its value, until one throws.
+pub extern fn v8_FunctionCallbackInfo_ForEachTaken(info: *const FunctionCallbackInfo, pairs: *Array) void;
+/// `next` of an iterator whose target is such an Array.
+pub extern fn v8_Iterator_NextOfTaken(info: *const FunctionCallbackInfo) callconv(.c) void;
+
 /// `context`'s function for `member`: one a context. OWNED; null on failure.
 pub extern fn v8_Context_MemberFunction(context: *Context, member: *const MemberFunction) ?*Function;
 /// Define operation `member` on `object`: a data property holding `context`'s
@@ -2238,9 +2383,6 @@ pub extern fn v8_Context_ErrorPrototype(context: *Context) ?*Object;
 /// %AsyncIteratorPrototype% of `context` - the realm's intrinsic, by V8's own
 /// name for it (no script is evaluated), kept per context. Caller owns it.
 pub extern fn v8_Context_AsyncIteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
-/// `context`'s %Iterator.prototype%, whatever script did to Array. OWNED;
-/// null on failure.
-pub extern fn v8_Context_IteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
 /// Whether two module handles name the same module.
 pub extern fn v8_Module_Equals(a: *Module, b: *Module) bool;
 
@@ -3025,10 +3167,25 @@ pub extern fn v8_Integer_New(isolate: *Isolate, value: i32) *Number;
 
 // FunctionTemplate (for namespace and interface bindings)
 pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value) ?*FunctionTemplate;
-/// Create FunctionTemplate with Signature (receiver type checking)
-/// The signature ensures the callback is only called when 'this' is an instance
-/// of the receiver template (or a subclass via inheritance).
-pub extern fn v8_FunctionTemplate_NewWithSignature(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value, receiver: *FunctionTemplate) ?*FunctionTemplate;
+/// What a member's fast call answers with (v8_wrapper.cpp fastCallOf).
+pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2, number = 3 };
+
+/// One function of a member's - an attribute's getter or setter, an operation - as its template is made (v8_wrapper.cpp
+/// TemplateFunction).
+pub const TemplateFunction = extern struct {
+    callback: FunctionCallback,
+    /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
+    accepts_any_receiver: bool = true,
+    fast_answer: FastAnswer = .boolean,
+    /// The template V8 checks `this` against before it calls, the function's v8::Signature (signatureOf): it refuses an object
+    /// made from neither it nor a template that inherits from it with a TypeError. Null for none.
+    receiver: ?*FunctionTemplate = null,
+    /// What V8's optimized code calls in place of `callback` (fastCallOf): `fn (receiver: usize, options: usize) callconv(.c)`
+    /// the answer. Null for none.
+    fast: ?*const anyopaque = null,
+};
+/// The template of a member's `function`. OWNED (v8_FunctionTemplate_Dispose).
+pub extern fn v8_FunctionTemplate_NewMember(isolate: *Isolate, function: *const TemplateFunction) ?*FunctionTemplate;
 pub extern fn v8_FunctionTemplate_GetFunction(function_template: *FunctionTemplate, context: *Context) ?*Function;
 pub extern fn v8_FunctionTemplate_Dispose(tpl: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetClassName(tpl: *FunctionTemplate, name: *String) void;
@@ -3810,10 +3967,13 @@ pub const FinalizerSliceStats = extern struct {
     /// The agent's last rounds that collected its heap, a finalizer still
     /// armed (`v8_Isolate_RunLastFinalizers`).
     last_collections: u64,
+    /// Records a look at such a return took off their list, to run one or to
+    /// ask when its object was made (v8_Isolate_RunFreshFinalizers).
+    looked_in_callback: u64,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(FinalizerSliceStats) == 13 * @sizeOf(u64));
+    std.debug.assert(@sizeOf(FinalizerSliceStats) == 14 * @sizeOf(u64));
 }
 
 /// `isolate`'s FinalizerSliceStats now; all 0 for an isolate with no record.
@@ -3930,6 +4090,19 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
 ) bool;
+/// After `v8_Isolate_SetNodeWrappers` took the isolate's registry: where a
+/// young collection leaves the slots of the node wrappers it drops (`dropped`,
+/// the registry's: node_wrappers.DroppedSlots), who makes room there for one
+/// more - inside the collection - and who asks their nodes at its end (V8's
+/// epilogue callback). Neither calls V8. A slot there is no room for, and one
+/// of a collection with no callbacks (V8 runs it inside another's), goes to
+/// `v8_Isolate_SetNodeWrappers`'s `dropped` by itself.
+pub extern fn v8_Isolate_SetDroppedSlots(
+    isolate: *Isolate,
+    dropped: *anyopaque,
+    make_room: *const fn (registry: ?*anyopaque) callconv(.c) void,
+    judge: *const fn (registry: ?*anyopaque) callconv(.c) void,
+) void;
 
 /// Whether `box`'s object is an API object a node's anchor can be Wrapped
 /// onto (the binding's wrappers always are).
@@ -4027,8 +4200,12 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 
 /// tests/v8: how many times V8 called `isolate`'s roots handler's
 /// TryResetRoot - from any thread - so far. It answers false and touches no
-/// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
+/// node (v8_wrapper.cpp NodeWrapperRootsHandler).
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
+
+/// tests/v8: what the handler's TryResetRoot answers, asked from the calling
+/// thread, whichever it is.
+pub extern fn v8_test_NodeWrappers_TryResetRoot(isolate: *Isolate) bool;
 
 /// tests/v8: what the roots handler asks at every dropped wrapper, and stops
 /// the process on: whether the caller runs on `isolate`'s own thread. From any
@@ -5078,6 +5255,7 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
 pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
+pub extern fn v8_Value_IsScriptObject(isolate: *Isolate, value: *Value) bool;
 /// Whether a value is exactly true, or exactly false.
 pub const ExactBoolean = enum(i32) { other = 0, true = 1, false = 2 };
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
@@ -5165,6 +5343,16 @@ pub const KnownObserverCall = extern struct {
     record: ?*const fn (data: ?*anyopaque) callconv(.c) void,
     data: ?*anyopaque,
 };
+/// `v8_Callback_CallKnownObject`'s call: `call.function`, an object of a
+/// script's (`v8_Value_IsScriptObject`), is `call.receiver` too, and `op` the
+/// operation read of it. `incumbent` is the stored callback context, null for
+/// none.
+pub const KnownObjectCall = extern struct {
+    call: KnownCall,
+    op: [*]const u8,
+    op_len: i32,
+    incumbent: ?*Context,
+};
 /// `v8_Callback_CallScriptFunction` below other script or in a microtask
 /// checkpoint, with these arguments and a callback that returns nothing: 0 a
 /// normal return, 1 thrown, 2 ended by the host's abort, -1 nothing ran.
@@ -5172,6 +5360,10 @@ pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 /// The same for an event handler: `returned` says what its caller looks at.
 pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
 pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
+/// The same for an object with an operation, which it reads and calls: 1 too
+/// for one that throws as it is read, or is not callable (a TypeError of the
+/// realm's, with no site).
+pub extern fn v8_Callback_CallKnownObject(call: *KnownObjectCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
@@ -5463,20 +5655,14 @@ pub extern fn v8_ObjectTemplate_SetCrossOriginAccessCheck(tpl: *ObjectTemplate, 
 /// The current function realm's security check for its unwrapped receiver.
 /// Local handles only; call after identifying it as a Window or Location.
 pub extern fn v8_FunctionCallbackInfo_ReceiverIsAccessible(info: *const FunctionCallbackInfo) bool;
+/// The link of the Location `this` is the proxy of (v8_layout_reads.zig PlatformLink), when its own realm's script asks; else 0.
+pub extern fn v8_FunctionCallbackInfo_OwnLocationLink(info: *const FunctionCallbackInfo) usize;
 /// The isolate's failed-access-check callback: a SecurityError.
 pub extern fn v8_Isolate_SetCrossOriginFailedAccessCheck(isolate: *Isolate) void;
 /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
 pub extern fn v8_FunctionTemplate_SetAcceptAnyReceiver(tpl: *FunctionTemplate, value: bool) void;
-/// v8_ObjectTemplate_SetAccessorProperty with each function's receiver check.
-pub extern fn v8_ObjectTemplate_SetAccessorPropertyChecked(
-    self: *ObjectTemplate,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-) void;
+/// v8_ObjectTemplate_SetAccessorProperty with what else each function is; null for an attribute with no setter.
+pub extern fn v8_ObjectTemplate_SetMemberAccessor(self: *ObjectTemplate, name: *String, getter: *const TemplateFunction, setter: ?*const TemplateFunction, attributes: c_int) void;
 /// HTML "Location object setup" steps 3-4: own valueOf (%Object.prototype.valueOf%)
 /// and %Symbol.toPrimitive% (undefined), read-only, non-enumerable, non-configurable.
 /// Borrow target, return the owned HTML Location exotic object identity.

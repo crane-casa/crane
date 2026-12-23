@@ -259,6 +259,49 @@ test "a node that keeps the object of a [SameObject] attribute goes through its 
     try h.onFreshThread(sameObject);
 }
 
+/// `source` run in the page, then what it left collected: how many nodes were freed, and how many of them the plain way.
+fn madeAndDropped(page: h.Page, comptime source: []const u8) !struct { usize, usize } {
+    const books = dom.refcount_teardown.booksOf(try page.node("host")) orelse return error.NoAgent;
+    try page.collect();
+    try turnUntilFreed(page);
+    const before = books.*;
+    try page.run(source);
+    try page.collect();
+    try turnUntilFreed(page);
+    return .{ books.freed_nodes - before.freed_nodes, books.freed_plain - before.freed_plain };
+}
+
+fn styleObject() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run("globalThis.host = document.createElement('div');");
+    // The object of `element.style` is the engine's alone and dies with the element's wrapper: the element's rare block
+    // has its place left, and nothing in it (dom.node_rare_data.isSpent).
+    try testing.expectEqual(.{ 60, 60 }, try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) document.createElement('i').style; })();"));
+    try testing.expectEqual(.{ 60, 60 }, try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) document.createElement('i').style.color = 'red'; })();"));
+    // With anything else in the block, by the chain.
+    const freed, const plain = try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) { const e = document.createElement('i'); e.style; e.classList; } })();");
+    try testing.expect(freed == 60 and plain == 0);
+}
+
+test "an element whose style object went with its wrapper is freed the plain way" {
+    try h.onFreshThread(styleObject);
+}
+
+fn styleObjectKept() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const first = try furnish(page, "'<p><b>x</b></p>'");
+    try testing.expect(!plain_teardown.refusedBy(first).contains(.rare));
+    try page.run("globalThis.kept = host.firstChild.style;");
+    try page.collect();
+    try testing.expect(plain_teardown.refusedBy(first).contains(.rare));
+}
+
+test "a node whose rare block has a style object that lives is refused by the block" {
+    try h.onFreshThread(styleObjectKept);
+}
+
 fn style() !void {
     const page = try h.Page.open();
     defer page.close();

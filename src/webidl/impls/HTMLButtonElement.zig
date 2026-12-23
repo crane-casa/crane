@@ -136,7 +136,7 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 }
 
 /// "A button element element's activation behavior given event".
-fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
     // 1. If element is disabled, then return.
     if (form_associated.isDisabled(element)) return;
     // 2. (Its node document is not fully active: there is no navigable for a
@@ -164,17 +164,22 @@ fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance) v
             else => {},
         }
     }
-    // 4-5. Resolve commandfor and run the command. Step 6's separate
-    // popovertarget activation remains with that unimplemented owner API.
-    runCommand(element) catch |err| log.warn("command not run: {}", .{err});
+    // 2, for what is left.
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return;
+    // 4. Let target be element's commandfor-associated element.
+    const target = (get_commandForElement(element) catch null) orelse {
+        // 6. Otherwise, run the popover target attribute activation behavior.
+        return @import("html").popover.targetAttributeActivation(element, dispatched_at);
+    };
+    // 5. If target is not null: run the command, valid for it or not.
+    runCommand(element, target) catch |err| log.warn("command not run: {}", .{err});
 }
 
 const DialogCommand = enum { show_modal, close, request_close };
 
-fn runCommand(element: *runtime.Instance) !void {
-    const document = (try interfaces.Node.get_ownerDocument(element)) orelse return;
-    if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return;
-    const target = (try get_commandForElement(element)) orelse return;
+/// Button activation step 5, given element's commandfor-associated element.
+fn runCommand(element: *runtime.Instance, target: *runtime.Instance) !void {
     // Step 5.1 uses the CONTENT attribute, preserving its case in the event.
     const command = attribute(element, "command") orelse return;
     defer element.ctx.allocator.free(command);
@@ -275,16 +280,13 @@ fn attribute(instance: *runtime.Instance, comptime name: []const u8) ?[]u8 {
     return form_associated.attributeValue(instance.ctx.allocator, instance, name) catch null;
 }
 
-/// Getter for type: "1. If this is a submit button, then return "submit".
+/// type: "1. If this is a submit button, then return "submit".
 /// 2. Let state be this's type attribute. 3. Assert: state is not in the
 /// Submit Button state. 4. If state is in the Auto state, then return
 /// "button". 5. Return the keyword value corresponding to state."
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    if (form_associated.isSubmitButton(instance)) return runtime.DOMString.initInterned("submit");
-    return runtime.DOMString.initInterned(switch (form_associated.buttonType(instance)) {
-        .reset => "reset",
-        else => "button",
-    });
+/// A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_type(button: *const dom.NodeBase) []const u8 {
+    return form_associated.buttonTypeKeyword(button);
 }
 
 /// Getter for command: "1. Let command be this's command attribute. 2. If
@@ -344,9 +346,9 @@ pub fn set_commandForElement(instance: *runtime.Instance, value: ?*runtime.Insta
     instance.getState(State).own._internal.?.command_target = dom.custom_elements.KeptInstance.of(value.?);
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
 /// Getter for formAction: reflects formaction as a URL, "except that on

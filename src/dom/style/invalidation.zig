@@ -423,6 +423,9 @@ pub const Features = struct {
     numbers: ?Numbers = null,
     /// There was no memory for them: every change asks by text.
     without_numbers: bool = false,
+    /// No selector names the style attribute: said where the numbers are made,
+    /// for `inlineStyleChanged`.
+    style_unnamed: bool = false,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -537,6 +540,7 @@ pub const Features = struct {
             self.without_numbers = true;
             return null;
         };
+        self.style_unnamed = self.numbers.?.find(.attribute, @backingInt(style_attribute)) == null;
         return &self.numbers.?;
     }
 
@@ -1167,7 +1171,11 @@ const AttributeChange = struct {
     });
 
     fn textOf(self: *const AttributeChange, value: ValueId) ?[]const u8 {
-        return if (value == ValueId.none) null else attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
+        if (value == ValueId.none) return null;
+        // A style attribute's value that nobody has read has no text yet (GitHub #766), and none is asked for: what reads
+        // that attribute is told by its name (`readersOf`, `changeByText`).
+        if (value == .unwritten) return "";
+        return attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
     }
 
     /// Whether the name is a static one in no namespace, whose answers are in the sets above.
@@ -1611,6 +1619,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // reached it as a subject alone (Cached.keep_serial).
     cached.keep_serial = if (cached.invalidated) cached.keep_serial and subject_only else subject_only;
     cached.invalidated = true;
+    state.rules_moved = true;
     // Its pseudo-elements' styles too: a rule like `.a::before`, or an
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
@@ -1635,7 +1644,7 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
         if (audits) if (node.registeredInstance()) |element| if (element_style.existingOf(element) != null) invariant.fail(@src(), "an element with a style state does not say so");
         return null;
     }
-    return element_style.existingOf(node.registeredInstance() orelse return null);
+    return element_style.existingOfNode(node);
 }
 
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
@@ -1754,7 +1763,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // attribute: the element's own style is all there is.
     if (reads.isNobodyElse()) if (numbers) |known| if (!of.isMentioned(known, which)) {
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
-        if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
+        if (which == .style) {
+            if (invalidateOwn(node, document_base, styleOf(node))) handled(engine);
+        } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
         return;
     };
     // The serial this change's walk memos stand under (WalkMemo).
@@ -1806,7 +1817,14 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     const by_sets = relation.ancestor and !node.is_shadow_host and !change.whole;
     var own = relation;
     if (by_sets) own.ancestor = false;
+    // Its style attribute's change reaches no other element through a selector:
+    // it moves what the attribute declares for it, and the rules that matched it
+    // still do, unless one names the attribute in its subject
+    // (engine.styleAttributeNamed).
+    const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
+    const rules_moved = if (state) |known| known.rules_moved else true;
     if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return;
+    if (state) |known| known.rules_moved = rules_moved;
     if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return;
     if (!invalidateSiblings(node, relation)) return;
     handled(engine);
@@ -1827,21 +1845,18 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
 /// was handled; when not (a radio button under sheets that read a group's
 /// state, a form owner named by a `form` attribute, what the invalidation
 /// does not model), the caller makes every style of the document stale.
-pub fn stateChanged(element: *runtime.Instance) bool {
-    const node = instance_bridge.getNodeBase(element) orelse return false;
-    if (!node.is_connected) return true;
-    const document_base = node.getNodeDocument() orelse return false;
+/// `node` is `element`'s, connected, `document_base` its document's own node
+/// and `engine` that document's.
+pub fn stateChanged(node: *NodeBase, element: *runtime.Instance, document_base: *NodeBase, engine: *engine_mod.StyleEngine) bool {
     if (!document_base.documentBits().styles_read) return true;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    const engine = hooks.engineOf(document) orelse return false;
     if (!engine.hasActiveSheets()) return true;
-    if (refcount.treeVersion(document) == null) return false;
+    if (refcount.countsOfDocumentNode(document_base) == null) return false;
     if (engine.resolving) return false;
-    if (@import("../animations/registry.zig").of(document.ctx) == null) return false;
-    if (inUseShadowTree(node)) return invalidateUseTree(node);
+    if (!countsSerials(engine, document_base)) return false;
+    if (inUseShadowTreeOf(node, document_base)) return invalidateUseTree(node);
     const features = featuresOf(engine) orelse return false;
     if (features.opaque_selector) return false;
-    const kind = stateGroupsOf(element);
+    const kind = stateGroupsOf(node, element);
     // A form owner's or radio group's state reads it (:valid, :invalid,
     // :default and :indeterminate on a form, fieldset or radio).
     var holders: [8]*NodeBase = undefined;
@@ -1874,10 +1889,12 @@ pub fn stateChanged(element: *runtime.Instance) bool {
 /// The states an element's kind has (`stateChanged`): a form control's,
 /// a media element's, a custom element's (its definition and custom
 /// states); `form` when a form owner's or radio group's state may follow.
-fn stateGroupsOf(element: *runtime.Instance) struct { groups: PseudoGroups, form: bool } {
+fn stateGroupsOf(node: *const NodeBase, element: *runtime.Instance) struct { groups: PseudoGroups, form: bool } {
     var groups: PseudoGroups = .{ .defined = true, .custom_state = true };
     var form = false;
-    const data = element_data.of(element) orelse return .{ .groups = all_states, .form = true };
+    const data = element_data.ofNode(node) orelse return .{ .groups = all_states, .form = true };
+    // An input's or a button's is the state that changes most: its name's record says so.
+    if (data.name.styling.document_wide == .form) return .{ .groups = @bitCast(@as(u32, @bitCast(groups)) | @as(u32, @bitCast(all_form_states))), .form = true };
     const tag = data.localName();
     const is = struct {
         fn eq(a: []const u8, b: []const u8) bool {
@@ -1944,7 +1961,7 @@ const SetList = struct {
 
 /// The style engine of the Document whose own node `document` is: both are in its State block, so it is found from the node,
 /// as refcount.countsOfDocumentNode finds its counts. Null before the Document's state is made, and once it is torn down.
-inline fn engineOfNode(document: *const NodeBase) ?*engine_mod.StyleEngine {
+pub inline fn engineOfNode(document: *const NodeBase) ?*engine_mod.StyleEngine {
     const engine: ?*engine_mod.StyleEngine = if (document.live & refcount.document_level == 0) null else @ptrFromInt(@intFromPtr(document) + engine_from_node);
     if (audits) if (document.registeredInstance()) |instance| {
         if (hooks.engineOf(instance) != engine) invariant.fail(@src(), "a Document's style engine found from its node is not the one its own accessor answers");
@@ -1982,6 +1999,40 @@ inline fn countsSerials(engine: *engine_mod.StyleEngine, document_base: *const N
 noinline fn realmCountsSerials(document_base: *const NodeBase) bool {
     const document = document_base.registeredInstance() orelse return false;
     return @import("../animations/registry.zig").of(document.ctx) != null;
+}
+
+const style_attribute = attribute_names.comptimeLocalId("style");
+
+/// `attributeChanged` for the style attribute of `node` when CSSOM changed its
+/// declarations and its value waits for a reader: `engine` is the engine of
+/// `document_base`, its document, and `state` the element's style state. In a
+/// document none of whose selectors names the attribute, nothing but the
+/// element's own style reads it, and a script that moves an element pays the
+/// marks of that alone.
+pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *engine_mod.StyleEngine, state: *element_style.ElementStyle, old: ValueId) void {
+    const record = comptime attribute_names.staticRecord(style_attribute);
+    const alone = node.is_connected and !engine.resolving and engine.hasActiveSheets() and
+        (if (engine.rare) |rare| if (rare.invalidation.features) |features| features.style_unnamed and features.serials_counted and !features.opaque_selector else false else false) and
+        !inUseShadowTreeOf(node, document_base);
+    if (!alone) return attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
+    if (audits) {
+        const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(node.instance()), .name = style_attribute, .record = record, .old = old, .new = .unwritten };
+        if (!of.readers().isNobodyElse() or !countsSerials(engine, document_base) or !changeAsBefore(engine.rare.?.invalidation.features.?, .style, &of).eql(&.{})) invariant.fail(@src(), "a style attribute that no selector names is read by more than its element");
+    }
+    if (invalidateOwn(node, document_base, state)) handled(engine);
+}
+
+/// `invalidateIn` of `node`, whose style state `state` is, for a change of its
+/// style attribute that no other element's style reads: it moves what the
+/// attribute declares, and the rules that matched the element still do, unless
+/// one names the attribute (engine.styleAttributeNamed, which its resolution
+/// asks).
+inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, state: ?*element_style.ElementStyle) bool {
+    layoutHears(node, document_base);
+    const known = state orelse return true;
+    const rules_moved = known.rules_moved;
+    defer known.rules_moved = rules_moved;
+    return invalidateState(node, known, !node.is_shadow_host);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -2177,11 +2228,7 @@ fn invalidateUseTree(node: *NodeBase) bool {
     return invalidate(host, false);
 }
 
-fn inUseShadowTree(node: *NodeBase) bool {
-    return if (node.getNodeDocument()) |document| inUseShadowTreeOf(node, document) else isInUseShadowTree(node);
-}
-
-/// `inUseShadowTree` of a node of `document`, which says whether it ever had one.
+/// Whether `node`, of `document`, which says whether it ever had one, is in a use element's shadow tree.
 inline fn inUseShadowTreeOf(node: *NodeBase, document: *const NodeBase) bool {
     if (!document.documentBitsConst().use_trees_seen) {
         if (audits and isInUseShadowTree(node)) invariant.fail(@src(), "a use element's shadow tree in a document that says it never had one");
@@ -2200,13 +2247,16 @@ fn isInUseShadowTree(node: *NodeBase) bool {
 // Child-list and text changes (queue 211)
 // ============================================================================
 
+/// A document's engine and features (`styledDocument`).
+const Styled = struct { engine: *engine_mod.StyleEngine, features: *Features };
+
 /// `document_base`, a document whose styles a change in it can make stale:
 /// its engine and features - null when the change is left to the
 /// document-wide answer (the tree version's move stands). Cheap returns
 /// first, before any lookup: a document whose style was never read, or a
 /// realm with no animation registry (main's condition for every mutation's
 /// hook; tests/perf's dom.* rows mutate documents never read).
-fn styledDocument(document_base: *NodeBase) ?struct { engine: *engine_mod.StyleEngine, features: *Features } {
+fn styledDocument(document_base: *NodeBase) ?Styled {
     const engine = readEngine(document_base) orelse return null;
     const features = featuresOf(engine) orelse return null;
     if (features.opaque_selector) return null;
@@ -2756,6 +2806,7 @@ fn markInserted(node: *NodeBase) bool {
         if (state.cached) |*cached| {
             cached.keep_serial = false;
             cached.invalidated = true;
+            state.rules_moved = true;
             for (state.pseudo.items) |*p| p.cached.invalidated = true;
         }
         state.walk.subtree = true;
@@ -2983,35 +3034,91 @@ pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase
     // root forgets them all before it can be freed (WalkMemo).
     styled.features.noteSerial(parent);
     if (!inserted) styled.features.noteRemoved(node);
-    if (childListInvalidation(styled.features, document, parent, node, previous, next, inserted)) handled(styled.engine);
+    if (childListInvalidation(styled.features, parent, .of(styled.features, document, parent, .change), node, previous, next, inserted)) handled(styled.engine);
 }
 
-fn childListInvalidation(features: *Features, document: *const NodeBase, parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) bool {
-    // Document-wide, by what the change reaches (each a reason above):
-    // a :has() whose argument can match above its anchor;
-    if (features.has_opaque) return false;
-    // a Document's children (a shadow root's are handled below, with every
-    // structural relation taken as read), and a use element's instances,
-    // which match another tree's sheets;
-    const shadow_root = parent.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE and shadowHostOf(parent) != null;
-    if (parent.node_type != NodeBase.ELEMENT_NODE and !shadow_root) return false;
-    // a use element's instances match another tree's sheets: its
-    // instance tree, whole (invalidateUseTree);
-    if (inUseShadowTreeOf(parent, document)) return invalidateUseTree(parent);
-    if (parent.registeredInstance() == null) return false;
-    // a slot's children are its fallback content, shown or not by its
-    // assignment; a select's, an optgroup's, an option's or a datalist's
-    // are the options and the button whose states and inheritance
-    // (engine.isSelectButton) follow their order;
-    if (!shadow_root and documentWideParent(parent)) return false;
-    // the elements whose insertion or removal reaches a style outside the
-    // selectors (`DocumentWide`);
+/// `childListChanged` for several children that come to one parent, or go from it, in one change of the tree: what is the
+/// parent's to say - whether its document's styles were read, who reads the text under it - is asked once for all of them
+/// (lane ins653, GitHub #856). Each child is a call of `changed`, after its own tree version move, as there.
+///
+/// It stands while nothing but those links and unlinks happens. A step that runs between two of them may change what it says:
+/// its holder asks again then (`of`).
+pub const ChildList = struct {
+    parent: *NodeBase,
+    /// Null where every change is left to the tree version's move, or `detached` is.
+    styled: ?Styled = null,
+    of_parent: OfParent = .document_wide,
+    /// The engine of a parent that is out of its document (`detachedChangeHandled`).
+    detached: ?*engine_mod.StyleEngine = null,
+
+    /// `parent`'s, whose node document's own node is `document`.
+    pub fn of(parent: *NodeBase, document: *NodeBase) ChildList {
+        if (!parent.is_connected) return .{ .parent = parent, .detached = readEngine(document) };
+        const styled = styledDocument(document) orelse return .{ .parent = parent };
+        return .{ .parent = parent, .styled = styled, .of_parent = .of(styled.features, document, parent, .change) };
+    }
+
+    pub fn changed(self: *const ChildList, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) void {
+        const parent = self.parent;
+        if (self.detached) |engine| return handled(engine);
+        const styled = self.styled orelse return;
+        if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
+        styled.features.noteSerial(parent);
+        if (!inserted) styled.features.noteRemoved(node);
+        if (childListInvalidation(styled.features, parent, self.of_parent, node, previous, next, inserted)) handled(styled.engine);
+    }
+};
+
+/// What a change among `parent`'s children reaches, whichever child it is.
+const OfParent = union(enum) {
+    /// Every style of the document, by one of the reasons at `childListChanged`.
+    document_wide,
+    /// A use element's instance tree, whole.
+    use_tree,
+    /// The styles that `childListInvalidation` finds, and who reads the text and the elements under the parent.
+    readers: TextReaders,
+
+    /// `asked_by`: a Debug check of the answer is no question of a change's (work_counts).
+    fn of(features: *const Features, document: *const NodeBase, parent: *NodeBase, comptime asked_by: enum { change, audit }) OfParent {
+        // Document-wide, by what the change reaches (each a reason above):
+        // a :has() whose argument can match above its anchor;
+        if (features.has_opaque) return .document_wide;
+        // a Document's children (a shadow root's are handled below, with every
+        // structural relation taken as read), and a use element's instances,
+        // which match another tree's sheets;
+        const shadow_root = isShadowRootOfHost(parent);
+        if (parent.node_type != NodeBase.ELEMENT_NODE and !shadow_root) return .document_wide;
+        // a use element's instances match another tree's sheets: its
+        // instance tree, whole (invalidateUseTree);
+        if (inUseShadowTreeOf(parent, document)) return .use_tree;
+        if (parent.registeredInstance() == null) return .document_wide;
+        // a slot's children are its fallback content, shown or not by its
+        // assignment; a select's, an optgroup's, an option's or a datalist's
+        // are the options and the button whose states and inheritance
+        // (engine.isSelectButton) follow their order;
+        if (!shadow_root and documentWideParent(parent)) return .document_wide;
+        // what reads the text and the elements under the parent: a dir=auto
+        // element's direction, a textarea's value; a host's light tree, a
+        // select's contents.
+        const readers = if (asked_by == .change) textReaders(parent) else textReadersByName(parent);
+        return if (readers == .document_wide) .document_wide else .{ .readers = readers };
+    }
+};
+
+fn isShadowRootOfHost(parent: *NodeBase) bool {
+    return parent.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE and shadowHostOf(parent) != null;
+}
+
+fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfParent, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) bool {
+    const readers = switch (of_parent) {
+        .document_wide => return false,
+        .use_tree => return invalidateUseTree(parent),
+        .readers => |readers| readers,
+    };
+    const shadow_root = isShadowRootOfHost(parent);
+    // Document-wide too: the elements whose insertion or removal reaches a
+    // style outside the selectors (`DocumentWide`);
     if (node.node_type == NodeBase.ELEMENT_NODE and subtreeIsDocumentWide(features, node)) return false;
-    // what reads the text and the elements under the parent: a dir=auto
-    // element's direction, a textarea's value; a host's light tree, a
-    // select's contents.
-    const readers = textReaders(parent);
-    if (readers == .document_wide) return false;
     // A parent whose style was never resolved records no structure (the
     // matcher records it while it matches the parent's children:
     // selector_matching.recordStructure), and no cached style under it can

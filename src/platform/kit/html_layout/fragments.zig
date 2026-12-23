@@ -114,7 +114,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         .flags = .{
             .scroll_container = scroll_container,
             .fixed_position = box.style.position == .fixed,
-            .inline_box = box.kind == .inline_box or box.kind == .text,
+            .inline_box = isInline(box),
         },
         .scroll_left_max = if (scroll_container) @max(0, scroll_width - client.width) else 0,
         .scroll_top_max = if (scroll_container) @max(0, scroll_height - client.height) else 0,
@@ -123,10 +123,34 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
 
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
 /// answers for offset width and height - the border box's - and its client
-/// box, with nothing else `metrics` reads.
+/// box, with nothing else `metrics` reads - and its content box, placed in its
+/// padding box.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const box = tree.get(index);
-    return .{ .offset = .{ .width = box.width, .height = box.height }, .client = clientBox(tree, frame, index) };
+    const inline_box = isInline(box);
+    return .{
+        .offset = .{ .width = box.width, .height = box.height },
+        .client = clientBox(tree, frame, index),
+        .content = if (inline_box) .{} else contentBox(box),
+        .inline_box = inline_box,
+    };
+}
+
+/// Whether the box is a non-replaced inline element's or a text's
+/// (`BoxFlags.inline_box`).
+fn isInline(box: *const Box) bool {
+    return box.kind == .inline_box or box.kind == .text;
+}
+
+fn contentBox(box: *const Box) Rect {
+    const border = box.border();
+    const padding = box.padding;
+    return .{
+        .x = padding[left],
+        .y = padding[top],
+        .width = @max(0, box.width - border[left] - border[right] - padding[left] - padding[right]),
+        .height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom]),
+    };
 }
 
 /// The node's client box (CSSOM View 6, `metrics`' client*): the padding
@@ -137,7 +161,7 @@ fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
     const box = tree.get(index);
     const viewport_client = (box.html_role == .root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
     if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
-    if (box.kind == .inline_box or box.kind == .text) return .{};
+    if (isInline(box)) return .{};
     const border = box.border();
     return .{
         .x = border[left],

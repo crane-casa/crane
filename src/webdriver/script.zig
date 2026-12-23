@@ -405,13 +405,49 @@ pub const Clone = struct {
                     },
                     .normal => |held| {
                         defer held.release(self.remote.allocator);
-                        return self.value(held.value);
+                        return self.returned(held.value);
                     },
                 }
             }
             to_json.release();
         }
         try self.cloneAnObject(v);
+    }
+
+    /// "Success with the value returned" by a toJSON: the command's data as it is,
+    /// no clone of it, and the response's JSON.stringify writes it. That calls a
+    /// toJSON the value has, and none of what that one returns (ECMA-262
+    /// SerializeJSONProperty, step 2), so a page cannot keep it at it.
+    ///
+    /// WebKit leaves the value to JSON.stringify too (WebAutomationScriptValues.cpp),
+    /// and Chrome the object with the toJSON (chromedriver's call_function.js).
+    /// Firefox clones what is returned, to the end of its stack
+    /// (remote/marionette/json.sys.mjs).
+    fn returned(self: *Clone, v: JSValue) Error!void {
+        const Stringified = struct {
+            realm: runtime.Context,
+            value: JSValue,
+            allocator: std.mem.Allocator,
+            text: ?[]u8 = null,
+
+            fn run(data: ?*anyopaque) engine.Error!void {
+                const self_: *@This() = @ptrCast(@alignCast(data.?));
+                self_.text = engine.serializeJsonToBytes(self_.realm, self_.value, self_.allocator) catch |err| switch (err) {
+                    // Undefined, a function or a symbol: the response has no
+                    // value, which a local end reads as null.
+                    error.TypeError => return,
+                    else => |other| return other,
+                };
+            }
+        };
+        const allocator = self.remote.allocator;
+        var stringified: Stringified = .{ .realm = self.realm, .value = v, .allocator = allocator };
+        defer if (stringified.text) |text| allocator.free(text);
+        if (engine.completionOf(self.realm, Stringified.run, &stringified) catch return error.JavascriptError) |thrown| {
+            thrown.release();
+            return error.JavascriptError;
+        }
+        try self.out.writeAll(stringified.text orelse "null");
     }
 
     /// "Clone an object" with internal JSON clone as the clone algorithm.

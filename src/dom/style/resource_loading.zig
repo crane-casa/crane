@@ -14,6 +14,7 @@ const interfaces = @import("interfaces");
 const css = @import("css");
 const platform = @import("platform");
 const hooks = @import("hooks.zig");
+const StyleEngine = @import("engine.zig").StyleEngine;
 const window_documents = @import("../window_documents.zig");
 const document_activity = @import("../document_activity.zig");
 const instance_bridge = @import("../instance_bridge.zig");
@@ -558,16 +559,91 @@ pub fn backgroundChanged(element: *runtime.Instance) void {
 /// document is `document_node`: invalidate, never resolve style or fetch.
 /// `carries`: the attribute is in no namespace and `canCarryResource`.
 pub fn attributeChanged(element: *runtime.Instance, document_node: *NodeBase, local_name: []const u8, value: ?[]const u8, carries: bool) void {
-    const document = document_node.registeredInstance() orelse return;
-    const engine = hooks.engineOf(document) orelse return;
+    const engine, const document = uninterested(document_node) orelse return;
+    if (!carries or !attributeMayIntroduce(local_name, value)) return;
+    if (std.mem.eql(u8, local_name, "background") and !isBackgroundHintElement(element)) return;
+    noteInterestOf(engine, document);
+}
+
+/// `attributeChanged` for the style attribute of a connected `element` when
+/// CSSOM changed its declarations and nobody has read the text: they say
+/// whether it may name a resource.
+pub fn inlineStyleChanged(element: *runtime.Instance, document_node: *NodeBase) void {
+    const engine, const document = uninterested(document_node) orelse return;
+    if (inlineMayHaveResources(element)) noteInterestOf(engine, document);
+}
+
+/// `inlineStyleChanged` for a write of CSSOM's to the element of `write`:
+/// `plain` when what it wrote names no resource. Whatever else its block
+/// declares was asked when it was written, or when the element came into the
+/// document (`insertionSteps`).
+pub fn inlineStyleWritten(engine: *StyleEngine, write: *const @import("../element_attributes.zig").StyleWrite, plain: bool) void {
     if (engine.resourceState()) |state| {
         state.invalidate();
         if (state.css_interested) return;
     }
-    if (!carries or !attributeMayIntroduce(local_name, value)) return;
-    if (std.mem.eql(u8, local_name, "background") and !isBackgroundHintElement(element)) return;
+    if (plain or !inlineMayHaveResources(write.element)) return;
+    noteInterestOf(engine, write.document.registeredInstance() orelse return);
+}
+
+/// An attribute of a connected element of `document_node` changed: what the
+/// document found is stale. Its engine and itself, when nothing has said yet
+/// that its styles may use a resource.
+fn uninterested(document_node: *NodeBase) ?struct { *StyleEngine, *runtime.Instance } {
+    const document = document_node.registeredInstance() orelse return null;
+    const engine = hooks.engineOf(document) orelse return null;
+    if (engine.resourceState()) |state| {
+        state.invalidate();
+        if (state.css_interested) return null;
+    }
+    return .{ engine, document };
+}
+
+fn noteInterestOf(engine: *StyleEngine, document: *runtime.Instance) void {
     const state = engine.ensureResourceState(document) catch return;
     state.noteInterest();
+}
+
+/// `mayHaveResources` of the text of `element`'s inline block, asked of its
+/// declarations one by one: a word, a number or a colour names no resource,
+/// and any other value's own text says.
+pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
+    const state = @import("element_style.zig").existingOf(element) orelse return false;
+    const block = if (state.inline_block) |*b| b else return false;
+    for (block.entries.items) |*entry| {
+        switch (entry.*) {
+            .typed => |declaration| switch (declaration.value) {
+                .css_wide => continue,
+                .value => |value| switch (value) {
+                    .keyword, .length, .number, .integer, .color, .display => continue,
+                    // var() and the rest: what one brings resolves against
+                    // this declaration's base.
+                    .pending => return true,
+                    else => {},
+                },
+            },
+            .unparsed => |unparsed| {
+                if (mayHaveResources(unparsed.value)) return true;
+                continue;
+            },
+            .custom => |custom| switch (custom.value) {
+                .css_wide => continue,
+                .text => |text| {
+                    if (mayHaveResources(text.bytes)) return true;
+                    continue;
+                },
+                .pending => |pending| {
+                    if (mayHaveResources(pending.text)) return true;
+                    continue;
+                },
+            },
+        }
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(block.allocator);
+        css.properties.serializeAssigned(entry.typed.longhand, entry.typed.value, &text, block.allocator) catch return true;
+        if (mayHaveResources(text.items)) return true;
+    }
+    return false;
 }
 
 /// An inserted subtree can bring resource-bearing inline/presentation
@@ -586,6 +662,13 @@ pub fn insertionSteps(node: *NodeBase) bool {
         // A name in no namespace, by its id: nothing decoded for the others.
         const entry = data.data.storedAt(index) orelse break;
         if (!resource_names.has(entry.name)) continue;
+        // A style attribute CSSOM set and nobody has read: its declarations
+        // say it, and no text is made to ask (dom.element_attributes.styleSet).
+        if (entry.value == .unwritten) {
+            if (!inlineMayHaveResources(element)) continue;
+            inlineStyleChanged(element, node.getNodeDocument() orelse return true);
+            return true;
+        }
         const attribute = data.attributeAt(index) orelse break;
         if (!attributeMayIntroduce(attribute.local_name, attribute.value)) continue;
         if (std.mem.eql(u8, attribute.local_name, "background") and !isBackgroundHintElement(element)) continue;

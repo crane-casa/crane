@@ -475,6 +475,8 @@ pub const HTMLFormElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "accept-charset" });
     }
 
+    pub const direct_acceptCharset = if (@hasDecl(HTMLFormElementImpl, "direct_acceptCharset")) HTMLFormElementImpl.direct_acceptCharset else if (@hasDecl(HTMLFormElementImpl, "get_acceptCharset")) {} else reflection.Direct(runtime.DOMString, .{ .name = "accept-charset" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="accept-charset"]
     pub fn set_acceptCharset(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -571,6 +573,8 @@ pub const HTMLFormElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLFormElementImpl, "direct_name")) HTMLFormElementImpl.direct_name else if (@hasDecl(HTMLFormElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -586,6 +590,8 @@ pub const HTMLFormElement = struct {
         if (comptime @hasDecl(HTMLFormElementImpl, "get_noValidate")) return try HTMLFormElementImpl.get_noValidate(instance);
         return try reflection.get(bool, instance, .{ .name = "novalidate" });
     }
+
+    pub const direct_noValidate = if (@hasDecl(HTMLFormElementImpl, "direct_noValidate")) HTMLFormElementImpl.direct_noValidate else if (@hasDecl(HTMLFormElementImpl, "get_noValidate")) {} else reflection.Direct(bool, .{ .name = "novalidate" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_noValidate(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -603,6 +609,8 @@ pub const HTMLFormElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "target" });
     }
 
+    pub const direct_target = if (@hasDecl(HTMLFormElementImpl, "direct_target")) HTMLFormElementImpl.direct_target else if (@hasDecl(HTMLFormElementImpl, "get_target")) {} else reflection.Direct(runtime.DOMString, .{ .name = "target" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_target(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -618,6 +626,8 @@ pub const HTMLFormElement = struct {
         if (comptime @hasDecl(HTMLFormElementImpl, "get_rel")) return try HTMLFormElementImpl.get_rel(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rel" });
     }
+
+    pub const direct_rel = if (@hasDecl(HTMLFormElementImpl, "direct_rel")) HTMLFormElementImpl.direct_rel else if (@hasDecl(HTMLFormElementImpl, "get_rel")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rel" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -658,14 +668,15 @@ pub const HTMLFormElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_elements = if (@hasDecl(HTMLFormElementImpl, "kept_elements")) HTMLFormElementImpl.kept_elements else {};
+
     pub fn get_elements(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_elements) @compileError("HTMLFormElementImpl declares no get_elements: HTMLFormElement.elements is not implemented");
         return try HTMLFormElementImpl.get_elements(instance);
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("HTMLFormElementImpl declares no get_length: HTMLFormElement.length is not implemented");
-        return try HTMLFormElementImpl.get_length(instance);
+        return if (comptime @hasDecl(HTMLFormElementImpl, "get_length")) try HTMLFormElementImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn call_getter(instance: *runtime.Instance, index: u32) anyerror!*runtime.Instance {
@@ -721,6 +732,15 @@ pub const HTMLFormElement = struct {
     pub const direct_getter = HTMLFormElementImpl.direct_getter;
     pub const direct_getter__1 = HTMLFormElementImpl.direct_getter__1;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_acceptCharset = reflection.directSetter(runtime.DOMString, .{ .name = "accept-charset" }, @hasDecl(HTMLFormElementImpl, "set_acceptCharset"));
+    pub const direct_set_action = reflection.directSetter(runtime.USVString, .{ .name = "action" }, @hasDecl(HTMLFormElementImpl, "set_action"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLFormElementImpl, "set_name"));
+    pub const direct_set_noValidate = reflection.directSetter(bool, .{ .name = "novalidate" }, @hasDecl(HTMLFormElementImpl, "set_noValidate"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(HTMLFormElementImpl, "set_target"));
+    pub const direct_set_rel = reflection.directSetter(runtime.DOMString, .{ .name = "rel" }, @hasDecl(HTMLFormElementImpl, "set_rel"));
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -775,7 +795,7 @@ pub const HTMLFormElement = struct {
         .get_relList = true,
         .set_relList = true,
         .get_elements = @hasDecl(HTMLFormElementImpl, "get_elements"),
-        .get_length = @hasDecl(HTMLFormElementImpl, "get_length"),
+        .get_length = true,
         .call_reset = @hasDecl(HTMLFormElementImpl, "call_reset"),
         .call_submit = @hasDecl(HTMLFormElementImpl, "call_submit"),
         .call_reportValidity = @hasDecl(HTMLFormElementImpl, "call_reportValidity"),

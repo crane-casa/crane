@@ -629,6 +629,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "accept" });
     }
 
+    pub const direct_accept = if (@hasDecl(HTMLInputElementImpl, "direct_accept")) HTMLInputElementImpl.direct_accept else if (@hasDecl(HTMLInputElementImpl, "get_accept")) {} else reflection.Direct(runtime.DOMString, .{ .name = "accept" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_accept(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -645,6 +647,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(bool, instance, .{ .name = "alpha" });
     }
 
+    pub const direct_alpha = if (@hasDecl(HTMLInputElementImpl, "direct_alpha")) HTMLInputElementImpl.direct_alpha else if (@hasDecl(HTMLInputElementImpl, "get_alpha")) {} else reflection.Direct(bool, .{ .name = "alpha" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_alpha(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -660,6 +664,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_alt")) return try HTMLInputElementImpl.get_alt(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "alt" });
     }
+
+    pub const direct_alt = if (@hasDecl(HTMLInputElementImpl, "direct_alt")) HTMLInputElementImpl.direct_alt else if (@hasDecl(HTMLInputElementImpl, "get_alt")) {} else reflection.Direct(runtime.DOMString, .{ .name = "alt" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_alt(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -693,6 +699,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(bool, instance, .{ .name = "checked" });
     }
 
+    pub const direct_defaultChecked = if (@hasDecl(HTMLInputElementImpl, "direct_defaultChecked")) HTMLInputElementImpl.direct_defaultChecked else if (@hasDecl(HTMLInputElementImpl, "get_defaultChecked")) {} else reflection.Direct(bool, .{ .name = "checked" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="checked"]
     pub fn set_defaultChecked(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -704,8 +712,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_checked(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_checked) @compileError("HTMLInputElementImpl declares no get_checked: HTMLInputElement.checked is not implemented");
-        return try HTMLInputElementImpl.get_checked(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_checked")) try HTMLInputElementImpl.get_checked(instance) else try @import("dom").direct_getter.value(bool, instance, direct_checked);
     }
 
     pub fn set_checked(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -735,6 +742,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "dirname" });
     }
 
+    pub const direct_dirName = if (@hasDecl(HTMLInputElementImpl, "direct_dirName")) HTMLInputElementImpl.direct_dirName else if (@hasDecl(HTMLInputElementImpl, "get_dirName")) {} else reflection.Direct(runtime.DOMString, .{ .name = "dirname" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_dirName(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -751,6 +760,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLInputElementImpl, "direct_disabled")) HTMLInputElementImpl.direct_disabled else if (@hasDecl(HTMLInputElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -762,8 +773,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLInputElementImpl declares no get_form: HTMLInputElement.form is not implemented");
-        return try HTMLInputElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_form")) try HTMLInputElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     pub fn get_files(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -830,6 +840,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(bool, instance, .{ .name = "formnovalidate" });
     }
 
+    pub const direct_formNoValidate = if (@hasDecl(HTMLInputElementImpl, "direct_formNoValidate")) HTMLInputElementImpl.direct_formNoValidate else if (@hasDecl(HTMLInputElementImpl, "get_formNoValidate")) {} else reflection.Direct(bool, .{ .name = "formnovalidate" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_formNoValidate(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -845,6 +857,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_formTarget")) return try HTMLInputElementImpl.get_formTarget(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "formtarget" });
     }
+
+    pub const direct_formTarget = if (@hasDecl(HTMLInputElementImpl, "direct_formTarget")) HTMLInputElementImpl.direct_formTarget else if (@hasDecl(HTMLInputElementImpl, "get_formTarget")) {} else reflection.Direct(runtime.DOMString, .{ .name = "formtarget" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_formTarget(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -873,8 +887,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_indeterminate(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_indeterminate) @compileError("HTMLInputElementImpl declares no get_indeterminate: HTMLInputElement.indeterminate is not implemented");
-        return try HTMLInputElementImpl.get_indeterminate(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_indeterminate")) try HTMLInputElementImpl.get_indeterminate(instance) else try @import("dom").direct_getter.value(bool, instance, direct_indeterminate);
     }
 
     pub fn set_indeterminate(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -893,6 +906,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "max" });
     }
 
+    pub const direct_max = if (@hasDecl(HTMLInputElementImpl, "direct_max")) HTMLInputElementImpl.direct_max else if (@hasDecl(HTMLInputElementImpl, "get_max")) {} else reflection.Direct(runtime.DOMString, .{ .name = "max" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_max(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -908,6 +923,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_maxLength")) return try HTMLInputElementImpl.get_maxLength(instance);
         return try reflection.get(i32, instance, .{ .name = "maxlength", .limit = .non_negative });
     }
+
+    pub const direct_maxLength = if (@hasDecl(HTMLInputElementImpl, "direct_maxLength")) HTMLInputElementImpl.direct_maxLength else if (@hasDecl(HTMLInputElementImpl, "get_maxLength")) {} else reflection.Direct(i32, .{ .name = "maxlength", .limit = .non_negative }).read;
 
     /// Extended attributes: [CEReactions], [ReflectNonNegative]
     pub fn set_maxLength(instance: *runtime.Instance, value: i32) anyerror!void {
@@ -925,6 +942,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "min" });
     }
 
+    pub const direct_min = if (@hasDecl(HTMLInputElementImpl, "direct_min")) HTMLInputElementImpl.direct_min else if (@hasDecl(HTMLInputElementImpl, "get_min")) {} else reflection.Direct(runtime.DOMString, .{ .name = "min" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_min(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -940,6 +959,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_minLength")) return try HTMLInputElementImpl.get_minLength(instance);
         return try reflection.get(i32, instance, .{ .name = "minlength", .limit = .non_negative });
     }
+
+    pub const direct_minLength = if (@hasDecl(HTMLInputElementImpl, "direct_minLength")) HTMLInputElementImpl.direct_minLength else if (@hasDecl(HTMLInputElementImpl, "get_minLength")) {} else reflection.Direct(i32, .{ .name = "minlength", .limit = .non_negative }).read;
 
     /// Extended attributes: [CEReactions], [ReflectNonNegative]
     pub fn set_minLength(instance: *runtime.Instance, value: i32) anyerror!void {
@@ -957,6 +978,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(bool, instance, .{ .name = "multiple" });
     }
 
+    pub const direct_multiple = if (@hasDecl(HTMLInputElementImpl, "direct_multiple")) HTMLInputElementImpl.direct_multiple else if (@hasDecl(HTMLInputElementImpl, "get_multiple")) {} else reflection.Direct(bool, .{ .name = "multiple" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_multiple(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -972,6 +995,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_name")) return try HTMLInputElementImpl.get_name(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
+
+    pub const direct_name = if (@hasDecl(HTMLInputElementImpl, "direct_name")) HTMLInputElementImpl.direct_name else if (@hasDecl(HTMLInputElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -989,6 +1014,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "pattern" });
     }
 
+    pub const direct_pattern = if (@hasDecl(HTMLInputElementImpl, "direct_pattern")) HTMLInputElementImpl.direct_pattern else if (@hasDecl(HTMLInputElementImpl, "get_pattern")) {} else reflection.Direct(runtime.DOMString, .{ .name = "pattern" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_pattern(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1004,6 +1031,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_placeholder")) return try HTMLInputElementImpl.get_placeholder(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "placeholder" });
     }
+
+    pub const direct_placeholder = if (@hasDecl(HTMLInputElementImpl, "direct_placeholder")) HTMLInputElementImpl.direct_placeholder else if (@hasDecl(HTMLInputElementImpl, "get_placeholder")) {} else reflection.Direct(runtime.DOMString, .{ .name = "placeholder" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_placeholder(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -1021,6 +1050,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(bool, instance, .{ .name = "readonly" });
     }
 
+    pub const direct_readOnly = if (@hasDecl(HTMLInputElementImpl, "direct_readOnly")) HTMLInputElementImpl.direct_readOnly else if (@hasDecl(HTMLInputElementImpl, "get_readOnly")) {} else reflection.Direct(bool, .{ .name = "readonly" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_readOnly(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1036,6 +1067,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_required")) return try HTMLInputElementImpl.get_required(instance);
         return try reflection.get(bool, instance, .{ .name = "required" });
     }
+
+    pub const direct_required = if (@hasDecl(HTMLInputElementImpl, "direct_required")) HTMLInputElementImpl.direct_required else if (@hasDecl(HTMLInputElementImpl, "get_required")) {} else reflection.Direct(bool, .{ .name = "required" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_required(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -1053,6 +1086,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(u32, instance, .{ .name = "size" });
     }
 
+    pub const direct_size = if (@hasDecl(HTMLInputElementImpl, "direct_size")) HTMLInputElementImpl.direct_size else if (@hasDecl(HTMLInputElementImpl, "get_size")) {} else reflection.Direct(u32, .{ .name = "size" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1068,6 +1103,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_src")) return try HTMLInputElementImpl.get_src(instance);
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
+
+    pub const direct_src = if (@hasDecl(HTMLInputElementImpl, "direct_src")) HTMLInputElementImpl.direct_src else if (@hasDecl(HTMLInputElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -1085,6 +1122,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "step" });
     }
 
+    pub const direct_step = if (@hasDecl(HTMLInputElementImpl, "direct_step")) HTMLInputElementImpl.direct_step else if (@hasDecl(HTMLInputElementImpl, "get_step")) {} else reflection.Direct(runtime.DOMString, .{ .name = "step" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_step(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1097,8 +1136,7 @@ pub const HTMLInputElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("HTMLInputElementImpl declares no get_type: HTMLInputElement.type is not implemented");
-        return try HTMLInputElementImpl.get_type(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_type")) try HTMLInputElementImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     /// Extended attributes: [CEReactions]
@@ -1117,6 +1155,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "value" });
     }
 
+    pub const direct_defaultValue = if (@hasDecl(HTMLInputElementImpl, "direct_defaultValue")) HTMLInputElementImpl.direct_defaultValue else if (@hasDecl(HTMLInputElementImpl, "get_defaultValue")) {} else reflection.Direct(runtime.DOMString, .{ .name = "value" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="value"]
     pub fn set_defaultValue(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1129,8 +1169,7 @@ pub const HTMLInputElement = struct {
 
     /// Extended attributes: [CEReactions], [LegacyNullToEmptyString]
     pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_value) @compileError("HTMLInputElementImpl declares no get_value: HTMLInputElement.value is not implemented");
-        return try HTMLInputElementImpl.get_value(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_value")) try HTMLInputElementImpl.get_value(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_value);
     }
 
     /// Extended attributes: [CEReactions], [LegacyNullToEmptyString]
@@ -1200,8 +1239,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_selectionStart(instance: *runtime.Instance) anyerror!?u32 {
-        if (comptime !implemented.get_selectionStart) @compileError("HTMLInputElementImpl declares no get_selectionStart: HTMLInputElement.selectionStart is not implemented");
-        return try HTMLInputElementImpl.get_selectionStart(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_selectionStart")) try HTMLInputElementImpl.get_selectionStart(instance) else try @import("dom").direct_getter.value(?u32, instance, direct_selectionStart);
     }
 
     pub fn set_selectionStart(instance: *runtime.Instance, value: ?u32) anyerror!void {
@@ -1210,8 +1248,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_selectionEnd(instance: *runtime.Instance) anyerror!?u32 {
-        if (comptime !implemented.get_selectionEnd) @compileError("HTMLInputElementImpl declares no get_selectionEnd: HTMLInputElement.selectionEnd is not implemented");
-        return try HTMLInputElementImpl.get_selectionEnd(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_selectionEnd")) try HTMLInputElementImpl.get_selectionEnd(instance) else try @import("dom").direct_getter.value(?u32, instance, direct_selectionEnd);
     }
 
     pub fn set_selectionEnd(instance: *runtime.Instance, value: ?u32) anyerror!void {
@@ -1266,6 +1303,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLInputElementImpl, "direct_align")) HTMLInputElementImpl.direct_align else if (@hasDecl(HTMLInputElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1281,6 +1320,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_useMap")) return try HTMLInputElementImpl.get_useMap(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "usemap" });
     }
+
+    pub const direct_useMap = if (@hasDecl(HTMLInputElementImpl, "direct_useMap")) HTMLInputElementImpl.direct_useMap else if (@hasDecl(HTMLInputElementImpl, "get_useMap")) {} else reflection.Direct(runtime.DOMString, .{ .name = "usemap" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_useMap(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -1298,6 +1339,8 @@ pub const HTMLInputElement = struct {
         return try reflection.get(u32, instance, .{ .name = "hspace" });
     }
 
+    pub const direct_hspace = if (@hasDecl(HTMLInputElementImpl, "direct_hspace")) HTMLInputElementImpl.direct_hspace else if (@hasDecl(HTMLInputElementImpl, "get_hspace")) {} else reflection.Direct(u32, .{ .name = "hspace" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_hspace(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1313,6 +1356,8 @@ pub const HTMLInputElement = struct {
         if (comptime @hasDecl(HTMLInputElementImpl, "get_vspace")) return try HTMLInputElementImpl.get_vspace(instance);
         return try reflection.get(u32, instance, .{ .name = "vspace" });
     }
+
+    pub const direct_vspace = if (@hasDecl(HTMLInputElementImpl, "direct_vspace")) HTMLInputElementImpl.direct_vspace else if (@hasDecl(HTMLInputElementImpl, "get_vspace")) {} else reflection.Direct(u32, .{ .name = "vspace" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_vspace(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -1401,6 +1446,50 @@ pub const HTMLInputElement = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_checked = HTMLInputElementImpl.direct_checked;
+    pub const direct_set_checked = HTMLInputElementImpl.direct_set_checked;
+    pub const direct_form = HTMLInputElementImpl.direct_form;
+    pub const direct_indeterminate = HTMLInputElementImpl.direct_indeterminate;
+    pub const direct_type = HTMLInputElementImpl.direct_type;
+    pub const direct_value = HTMLInputElementImpl.direct_value;
+    pub const direct_selectionStart = HTMLInputElementImpl.direct_selectionStart;
+    pub const direct_selectionEnd = HTMLInputElementImpl.direct_selectionEnd;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_accept = reflection.directSetter(runtime.DOMString, .{ .name = "accept" }, @hasDecl(HTMLInputElementImpl, "set_accept"));
+    pub const direct_set_alpha = reflection.directSetter(bool, .{ .name = "alpha" }, @hasDecl(HTMLInputElementImpl, "set_alpha"));
+    pub const direct_set_alt = reflection.directSetter(runtime.DOMString, .{ .name = "alt" }, @hasDecl(HTMLInputElementImpl, "set_alt"));
+    pub const direct_set_autocomplete = reflection.directSetter(runtime.DOMString, .{ .name = "autocomplete" }, @hasDecl(HTMLInputElementImpl, "set_autocomplete"));
+    pub const direct_set_defaultChecked = reflection.directSetter(bool, .{ .name = "checked" }, @hasDecl(HTMLInputElementImpl, "set_defaultChecked"));
+    pub const direct_set_dirName = reflection.directSetter(runtime.DOMString, .{ .name = "dirname" }, @hasDecl(HTMLInputElementImpl, "set_dirName"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLInputElementImpl, "set_disabled"));
+    pub const direct_set_formAction = reflection.directSetter(runtime.USVString, .{ .name = "formaction" }, @hasDecl(HTMLInputElementImpl, "set_formAction"));
+    pub const direct_set_formNoValidate = reflection.directSetter(bool, .{ .name = "formnovalidate" }, @hasDecl(HTMLInputElementImpl, "set_formNoValidate"));
+    pub const direct_set_formTarget = reflection.directSetter(runtime.DOMString, .{ .name = "formtarget" }, @hasDecl(HTMLInputElementImpl, "set_formTarget"));
+    pub const direct_set_height = reflection.directSetter(u32, .{ .name = "height" }, @hasDecl(HTMLInputElementImpl, "set_height"));
+    pub const direct_set_max = reflection.directSetter(runtime.DOMString, .{ .name = "max" }, @hasDecl(HTMLInputElementImpl, "set_max"));
+    pub const direct_set_maxLength = reflection.directSetter(i32, .{ .name = "maxlength", .limit = .non_negative }, @hasDecl(HTMLInputElementImpl, "set_maxLength"));
+    pub const direct_set_min = reflection.directSetter(runtime.DOMString, .{ .name = "min" }, @hasDecl(HTMLInputElementImpl, "set_min"));
+    pub const direct_set_minLength = reflection.directSetter(i32, .{ .name = "minlength", .limit = .non_negative }, @hasDecl(HTMLInputElementImpl, "set_minLength"));
+    pub const direct_set_multiple = reflection.directSetter(bool, .{ .name = "multiple" }, @hasDecl(HTMLInputElementImpl, "set_multiple"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLInputElementImpl, "set_name"));
+    pub const direct_set_pattern = reflection.directSetter(runtime.DOMString, .{ .name = "pattern" }, @hasDecl(HTMLInputElementImpl, "set_pattern"));
+    pub const direct_set_placeholder = reflection.directSetter(runtime.DOMString, .{ .name = "placeholder" }, @hasDecl(HTMLInputElementImpl, "set_placeholder"));
+    pub const direct_set_readOnly = reflection.directSetter(bool, .{ .name = "readonly" }, @hasDecl(HTMLInputElementImpl, "set_readOnly"));
+    pub const direct_set_required = reflection.directSetter(bool, .{ .name = "required" }, @hasDecl(HTMLInputElementImpl, "set_required"));
+    pub const direct_set_size = reflection.directSetter(u32, .{ .name = "size" }, @hasDecl(HTMLInputElementImpl, "set_size"));
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLInputElementImpl, "set_src"));
+    pub const direct_set_step = reflection.directSetter(runtime.DOMString, .{ .name = "step" }, @hasDecl(HTMLInputElementImpl, "set_step"));
+    pub const direct_set_defaultValue = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLInputElementImpl, "set_defaultValue"));
+    pub const direct_set_width = reflection.directSetter(u32, .{ .name = "width" }, @hasDecl(HTMLInputElementImpl, "set_width"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLInputElementImpl, "set_align"));
+    pub const direct_set_useMap = reflection.directSetter(runtime.DOMString, .{ .name = "usemap" }, @hasDecl(HTMLInputElementImpl, "set_useMap"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLInputElementImpl, "set_hspace"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLInputElementImpl, "set_vspace"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{
@@ -1476,7 +1565,7 @@ pub const HTMLInputElement = struct {
         .set_autocomplete = true,
         .get_defaultChecked = true,
         .set_defaultChecked = true,
-        .get_checked = @hasDecl(HTMLInputElementImpl, "get_checked"),
+        .get_checked = true,
         .set_checked = @hasDecl(HTMLInputElementImpl, "set_checked"),
         .get_colorSpace = @hasDecl(HTMLInputElementImpl, "get_colorSpace"),
         .set_colorSpace = @hasDecl(HTMLInputElementImpl, "set_colorSpace"),
@@ -1484,7 +1573,7 @@ pub const HTMLInputElement = struct {
         .set_dirName = true,
         .get_disabled = true,
         .set_disabled = true,
-        .get_form = @hasDecl(HTMLInputElementImpl, "get_form"),
+        .get_form = true,
         .get_files = @hasDecl(HTMLInputElementImpl, "get_files"),
         .set_files = @hasDecl(HTMLInputElementImpl, "set_files"),
         .get_formAction = @hasDecl(HTMLInputElementImpl, "get_formAction"),
@@ -1499,7 +1588,7 @@ pub const HTMLInputElement = struct {
         .set_formTarget = true,
         .get_height = @hasDecl(HTMLInputElementImpl, "get_height"),
         .set_height = true,
-        .get_indeterminate = @hasDecl(HTMLInputElementImpl, "get_indeterminate"),
+        .get_indeterminate = true,
         .set_indeterminate = @hasDecl(HTMLInputElementImpl, "set_indeterminate"),
         .get_list = @hasDecl(HTMLInputElementImpl, "get_list"),
         .get_max = true,
@@ -1528,11 +1617,11 @@ pub const HTMLInputElement = struct {
         .set_src = true,
         .get_step = true,
         .set_step = true,
-        .get_type = @hasDecl(HTMLInputElementImpl, "get_type"),
+        .get_type = true,
         .set_type = @hasDecl(HTMLInputElementImpl, "set_type"),
         .get_defaultValue = true,
         .set_defaultValue = true,
-        .get_value = @hasDecl(HTMLInputElementImpl, "get_value"),
+        .get_value = true,
         .set_value = @hasDecl(HTMLInputElementImpl, "set_value"),
         .get_valueAsDate = @hasDecl(HTMLInputElementImpl, "get_valueAsDate"),
         .set_valueAsDate = @hasDecl(HTMLInputElementImpl, "set_valueAsDate"),
@@ -1544,9 +1633,9 @@ pub const HTMLInputElement = struct {
         .get_validity = @hasDecl(HTMLInputElementImpl, "get_validity"),
         .get_validationMessage = @hasDecl(HTMLInputElementImpl, "get_validationMessage"),
         .get_labels = @hasDecl(HTMLInputElementImpl, "get_labels"),
-        .get_selectionStart = @hasDecl(HTMLInputElementImpl, "get_selectionStart"),
+        .get_selectionStart = true,
         .set_selectionStart = @hasDecl(HTMLInputElementImpl, "set_selectionStart"),
-        .get_selectionEnd = @hasDecl(HTMLInputElementImpl, "get_selectionEnd"),
+        .get_selectionEnd = true,
         .set_selectionEnd = @hasDecl(HTMLInputElementImpl, "set_selectionEnd"),
         .get_selectionDirection = @hasDecl(HTMLInputElementImpl, "get_selectionDirection"),
         .set_selectionDirection = @hasDecl(HTMLInputElementImpl, "set_selectionDirection"),

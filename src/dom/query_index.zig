@@ -525,7 +525,9 @@ pub const Index = struct {
         const reader = element_data.NodeReader.of(self.scope) orelse return false;
         const data = reader.viewOf(attribute.element);
         const name = @backingInt(attribute.name);
-        const new: ?ValueId = if (data.indexOfNameId(attribute.name)) |index| data.valueIdAt(index).? else null;
+        // As the list has it: of a style attribute that nobody has read, only whether it is there is asked, and no text
+        // is made for that (ValueId.unwritten).
+        const new: ?ValueId = if (data.data.storedAt(data.indexOfNameId(attribute.name) orelse data.getAttributeCount())) |entry| entry.value else null;
         const is_class = attribute.name == comptime attribute_names.comptimeLocalId("class");
         const table = attribute_values.classTable(self.scope);
         if (!self.isInTree(attribute.element)) return true;
