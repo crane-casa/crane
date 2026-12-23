@@ -598,6 +598,8 @@ pub const Slice = struct {
     /// its own node, which may have waited for them.
     lone: u32 = 0,
     document_node: ?*NodeBase = null,
+    /// The document that had its turn before this one: a template and what is in it are of two, and go by turns.
+    before: Turn = .{},
     /// Whether each node freed was a tree no queue ever had (`beginLone`).
     whole_trees: bool = false,
     /// Where the lone nodes of the last document and type leave their storage (dom.prepared_elements), null for the heap.
@@ -617,6 +619,28 @@ pub const Slice = struct {
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
+
+    /// What the slice knows of a document while another has its turn, and how many of its nodes it has freed that the document was
+    /// not told of.
+    const Turn = struct {
+        document: u64 = 0,
+        counts: ?*refcount.DocumentCounts = null,
+        nodes: usize = 0,
+        lone: u32 = 0,
+        document_node: ?*NodeBase = null,
+        kept_type: ?*const runtime.VTable = null,
+        kept_in: ?*runtime.DeadStorage = null,
+
+        fn tell(self: *Turn) void {
+            // A document freed before its nodes took its counts with it.
+            if (self.counts) |counts| if (self.nodes != 0) {
+                refcount.nodesFreed(counts, @intCast(self.nodes));
+                if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
+            };
+            self.nodes = 0;
+            self.lone = 0;
+        }
+    };
 
     /// For a walk below `root`, a node that stands.
     pub fn begin(root: *const NodeBase) Slice {
@@ -987,19 +1011,39 @@ pub const Slice = struct {
 
     /// Of a node of another document than the last one's.
     noinline fn changeDocument(self: *Slice, node: *const NodeBase) void {
-        self.leaveDocument();
-        self.document = node.document_generation;
-        self.counts = documentCountsOf(node);
-        self.document_node = node.documentBase();
-        self.kept_type = null;
+        var next = self.before;
+        self.before = self.turn();
+        if (next.document != node.document_generation) {
+            next.tell();
+            next = .{ .document = node.document_generation, .counts = documentCountsOf(node), .document_node = node.documentBase() };
+        }
+        self.document = next.document;
+        self.counts = next.counts;
+        self.left = self.plain - next.nodes;
+        self.lone = next.lone;
+        self.document_node = next.document_node;
+        self.kept_type = next.kept_type;
+        self.kept_in = next.kept_in;
     }
 
-    fn leaveDocument(self: *Slice) void {
-        // A document freed before its nodes took its counts with it.
-        if (self.counts) |counts| {
-            refcount.nodesFreed(counts, @intCast(self.plain - self.left));
-            if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
-        }
+    /// The one that has its turn.
+    inline fn turn(self: *const Slice) Turn {
+        return .{
+            .document = self.document,
+            .counts = self.counts,
+            .nodes = self.plain - self.left,
+            .lone = self.lone,
+            .document_node = self.document_node,
+            .kept_type = self.kept_type,
+            .kept_in = self.kept_in,
+        };
+    }
+
+    /// Both are told of all.
+    fn leaveDocuments(self: *Slice) void {
+        self.before.tell();
+        var now = self.turn();
+        now.tell();
         self.left = self.plain;
         self.lone = 0;
     }
@@ -1012,7 +1056,7 @@ pub const Slice = struct {
         self.freeStorage();
         // The figure before the document, whose own tree may be dead with these.
         if (self.whole_trees) instance_bridge.loneNodesFreed(self.scope, nodes, self.bytes) else instance_bridge.nodesFreed(self.scope, nodes, self.bytes);
-        self.leaveDocument();
+        self.leaveDocuments();
         self.settled = self.plain;
         self.bytes = 0;
     }
@@ -1022,6 +1066,7 @@ pub const Slice = struct {
     pub fn chainRan(self: *Slice) void {
         self.document = 0;
         self.counts = null;
+        self.before = .{};
         self.allowed = allowed();
     }
 };

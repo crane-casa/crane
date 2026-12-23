@@ -4,6 +4,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const process_start = @import("process_start.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
 const refcount = @import("refcount.zig");
 const wrapper_tracing = @import("wrapper_tracing.zig");
 const engine = @import("engine");
@@ -42,14 +43,13 @@ pub fn existingOwnerDocument(document: *runtime.Instance) ?*runtime.Instance {
     return algorithm(document);
 }
 
-pub fn setHost(fragment: *runtime.Instance, element: *runtime.Instance) !void {
+/// `contents`, a fragment that is nobody's, is what `template` has from here on: both live.
+pub fn setHost(contents: *NodeBase, template: *NodeBase) !void {
     const algorithm = hooks.read().set_host orelse return error.InvalidStateError;
-    try algorithm(fragment, element);
+    try algorithm(contents.instance(), template.instance());
     // The contents' holds count in the template's chain from here on (the
     // host-including chain of docs/refcount-design.md 1.4).
-    if (instance_bridge.getNodeBase(fragment)) |content| {
-        if (instance_bridge.getNodeBase(element)) |template| refcount.hostAttached(content, template);
-    }
+    refcount.hostAttached(contents, template);
 }
 
 /// The template whose contents `fragment` is has gone: the fragment is no

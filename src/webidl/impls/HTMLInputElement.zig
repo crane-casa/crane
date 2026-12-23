@@ -176,7 +176,7 @@ fn setAttributeValue(instance: *runtime.Instance, comptime name: []const u8, val
 // ============================================================================
 
 const utils = @import("webidl").utils;
-const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
+const Own = runtime.OwnState(State, InternalState);
 
 /// https://html.spec.whatwg.org/multipage/input.html#concept-fe-value
 ///
@@ -197,6 +197,9 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 /// "set the value of the element to the value of the value content attribute
 /// and run the value sanitization algorithm" leaves on every attribute change.
 pub const InternalState = struct {
+    /// In the input's own State (runtime.OwnState): a page checks a box that it has just made, or gives a field its value, and a
+    /// block with a place in a table for it was a third of what the write cost.
+    pub const embedded_in_state = true;
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
@@ -209,9 +212,8 @@ pub const InternalState = struct {
     /// HTML 4.10.18.1: reset/commit state, independent of script value writes.
     user_validity: bool = false,
     labels: form_associated.LabelsCache = .{},
-    /// HTML 4.10.5.1.19: persists across leaving/re-entering Image Button.
-    image_src: ?[]u8 = null,
-    image_loader: ?*dom.style.engine.available_images.Loader = null,
+    /// It is an Image Button, or was one, and `ImageButtons` has what it keeps of its image.
+    has_image: bool = false,
     /// Owned. Non-null means the dirty value flag is set; always sanitized.
     value: ?[]u8 = null,
     /// Step 2 of the type change steps took the element's value from its
@@ -254,12 +256,6 @@ pub const InternalState = struct {
     selected_coordinate: [2]i32 = .{ 0, 0 },
 
     pub fn deinit(self: *InternalState) void {
-        if (self.image_loader) |loader| {
-            self.image_loader = null;
-            loader.destroy();
-        }
-        if (self.image_src) |src| self.allocator.free(src);
-        self.image_src = null;
         self.validation.deinit(self.allocator);
         // A labels NodeList a native read made, for an input its Browser's
         // final sweep reached with no deinit (GH #414); after the element's
@@ -290,6 +286,25 @@ pub const InternalState = struct {
     }
 };
 
+/// What an Image Button keeps of its image (HTML 4.10.5.1.19), beside its state: few inputs are one, and what ends the loads of a
+/// document or of a realm asks every one of its Browser's (`discardImageRealm`).
+const ImageButton = struct {
+    allocator: std.mem.Allocator,
+    /// Persists across leaving/re-entering Image Button. OWNED.
+    src: ?[]u8 = null,
+    loader: ?*dom.style.engine.available_images.Loader = null,
+
+    pub fn deinit(self: *ImageButton) void {
+        if (self.loader) |loader| {
+            self.loader = null;
+            loader.destroy();
+        }
+        if (self.src) |src| self.allocator.free(src);
+        self.src = null;
+    }
+};
+const ImageButtons = runtime.InstanceRegistry(.html_input_element, ImageButton);
+
 /// A radio button remembered across a dispatch, by generation.
 const SavedRadio = struct {
     element: *runtime.Instance,
@@ -304,10 +319,18 @@ const SavedRadio = struct {
 /// Its allocator is nobody's to use: a reader takes the element's realm's.
 const untouched: InternalState = .{ .allocator = .failing };
 
-/// The state of `instance`, or null while nothing made it, and for what is no input. Read from the input's own State: an
-/// entry of the registry at its address may be a dead input's.
+/// The state of `instance`, or null while nothing made it, and for what is no input.
 fn madeState(instance: *const runtime.Instance) ?*InternalState {
-    return (instance.stateAs(State) orelse return null).own._internal;
+    return Own.get(instance);
+}
+
+/// What `instance`, an input, keeps of its image, or null: it never was an Image Button.
+fn imageOf(instance: *const runtime.Instance) ?*ImageButton {
+    return if (stateOf(instance).has_image) ImageButtons.get(instance) else null;
+}
+
+fn loaderOf(instance: *const runtime.Instance) ?*dom.style.engine.available_images.Loader {
+    return (imageOf(instance) orelse return null).loader;
 }
 
 /// `madeState` for a reader.
@@ -317,16 +340,12 @@ fn stateOf(instance: *const runtime.Instance) *const InternalState {
 
 /// The state of the input `instance` for a writer: made now where it has none. Null for what is no input, and without memory.
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal orelse makeState(instance, state);
+    return Own.get(instance) orelse makeState(instance);
 }
 
-noinline fn makeState(instance: *runtime.Instance, state: *State) ?*InternalState {
-    // createIn: the registry owns the block and returns it to the arena on remove, and frees and reports a dead input's that is
-    // at this address.
-    const internal = Registry.createIn(instance, runtime.arenaOf(instance)) catch return null;
+noinline fn makeState(instance: *runtime.Instance) ?*InternalState {
+    const internal = Own.create(instance) catch return null;
     internal.* = .{ .allocator = instance.ctx.allocator };
-    state.own._internal = internal;
     return internal;
 }
 
@@ -554,7 +573,8 @@ pub fn installHooks() void {
     // value, editor text and custom validity at their Browser's end
     // (dom.orphan_states, lane orphanleak). Its validity object, made only
     // where an engine traces it, is the collector's.
-    dom.orphan_states.installRegistrySweep(Registry);
+    dom.orphan_states.installRegistrySweep(Own);
+    dom.orphan_states.installRegistrySweep(ImageButtons);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 
@@ -597,16 +617,19 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     dropFiles(instance, internal);
     internal.labels.deinit(instance);
     if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
+    if (imageOf(instance)) |image| {
+        image.deinit();
+        ImageButtons.remove(instance);
+    }
     internal.deinit();
-    instance.getState(State).own._internal = null;
-    Registry.remove(instance);
+    Own.remove(instance);
 }
 
 /// `deinitOwn`, where nobody but the heap hears of it: what is there is texts and truths, no object that script was given
 /// (dom.plain_teardown.Level.ended_by). False, and nothing done, otherwise.
 fn endState(instance: *runtime.Instance) bool {
     const internal = madeState(instance) orelse return true;
-    if (internal.selected_files != null or internal.files_traced or internal.labels.list != null or internal.labels.traced or internal.validation.validity_traced or internal.image_loader != null) return false;
+    if (internal.selected_files != null or internal.files_traced or internal.labels.list != null or internal.labels.traced or internal.validation.validity_traced or internal.has_image) return false;
     deinitOwn(instance);
     return true;
 }
@@ -806,7 +829,7 @@ fn insertionStepsCallback(node: *NodeBase) bool {
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     if (!isInput(instance)) return false;
     var acted = false;
-    if (typeOf(instance) == .image and stateOf(instance).image_loader == null) {
+    if (typeOf(instance) == .image and loaderOf(instance) == null) {
         updateImageResource(instance, borrowedAttribute(instance, "src"), false);
         acted = true;
     }
@@ -820,45 +843,57 @@ fn insertionStepsCallback(node: *NodeBase) bool {
 /// src differs from the value when it was last an Image Button. Removal
 /// records absence but is not itself a fetch trigger.
 fn updateImageResource(instance: *runtime.Instance, source: ?[]const u8, force: bool) void {
-    if (source == null and madeState(instance) == null) return;
-    const internal = getInternal(instance) orelse return;
-    if (!force) if (source) |src| if (internal.image_src) |previous| {
+    // Nothing is recorded of one that has no source and never had.
+    if (source == null and imageOf(instance) == null) return;
+    const image = imageOf(instance) orelse madeImage(instance) orelse return;
+    if (!force) if (source) |src| if (image.src) |previous| {
         if (std.mem.eql(u8, previous, src)) return;
     };
-    const copy = if (source) |src| internal.allocator.dupe(u8, src) catch return else null;
-    if (internal.image_src) |previous| internal.allocator.free(previous);
-    internal.image_src = copy;
+    const copy = if (source) |src| image.allocator.dupe(u8, src) catch return else null;
+    if (image.src) |previous| image.allocator.free(previous);
+    image.src = copy;
     const src = copy orelse return;
     if (src.len == 0) return;
-    if (internal.image_loader == null)
-        internal.image_loader = dom.style.engine.available_images.Loader.create(instance) catch return;
-    internal.image_loader.?.start(src, .{ .initiator = .input }) catch {};
+    if (image.loader == null)
+        image.loader = dom.style.engine.available_images.Loader.create(instance) catch return;
+    image.loader.?.start(src, .{ .initiator = .input }) catch {};
+}
+
+/// The record of `instance`'s image, made now; null without memory.
+fn madeImage(instance: *runtime.Instance) ?*ImageButton {
+    const internal = getInternal(instance) orelse return null;
+    // createIn: the registry owns the block and returns it to the arena on remove, and frees and reports a dead input's that is at
+    // this address.
+    const image = ImageButtons.createIn(instance, runtime.arenaOf(instance)) catch return null;
+    image.* = .{ .allocator = instance.ctx.allocator };
+    internal.has_image = true;
+    return image;
 }
 
 fn imageAdoptingSteps(instance: *runtime.Instance, _: ?*runtime.Instance) void {
-    if (stateOf(instance).image_loader) |loader| loader.cancel();
+    if (loaderOf(instance)) |loader| loader.cancel();
     if (typeOf(instance) == .image) updateImageResource(instance, borrowedAttribute(instance, "src"), true);
 }
 
 fn discardImageRealm(realm: runtime.Context) void {
-    var iterator = Registry.iterator(realm.browserScope() orelse return) orelse return;
-    while (iterator.next()) |entry| if (entry.internal.image_loader) |loader| {
+    var iterator = ImageButtons.iterator(realm.browserScope() orelse return) orelse return;
+    while (iterator.next()) |entry| if (entry.internal.loader) |loader| {
         if (loader.realm == realm) loader.cancel();
     };
 }
 
 fn prepareImageAbort(document: *runtime.Instance) bool {
-    var iterator = Registry.iterator(runtime.BrowserScope.ofInstance(document)) orelse return false;
+    var iterator = ImageButtons.iterator(runtime.BrowserScope.ofInstance(document)) orelse return false;
     var marked = false;
-    while (iterator.next()) |entry| if (entry.internal.image_loader) |loader| {
+    while (iterator.next()) |entry| if (entry.internal.loader) |loader| {
         marked = loader.markAbort(document) or marked;
     };
     return marked;
 }
 
 fn abortImageDocument(document: *runtime.Instance) void {
-    var iterator = Registry.iterator(runtime.BrowserScope.ofInstance(document)) orelse return;
-    while (iterator.next()) |entry| if (entry.internal.image_loader) |loader| loader.abortMarked(document);
+    var iterator = ImageButtons.iterator(runtime.BrowserScope.ofInstance(document)) orelse return;
+    while (iterator.next()) |entry| if (entry.internal.loader) |loader| loader.abortMarked(document);
 }
 
 // ============================================================================
