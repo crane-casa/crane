@@ -15153,6 +15153,61 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(!reportHas(&r5, "MISSING A/B attribution", ""));
 }
 
+test "mg944: a loss that a member's own diff writes down in docs/deviations.md is that member's, with no run at any member's tree" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var policy = train_policy;
+    policy.ab_dirs = train2_map;
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, train2_attrib_bug));
+    const rows = "| DOM | step 1 | what Crane does | css/other.html |\n";
+    // The row names the page that the test's file is served as, among other words.
+    const row = "| HTML | step 6 | what Crane does | html/z.html, \"q\", fails, as in all three browsers |\n";
+    const Case = struct { base: []const u8, one: []const u8, two: []const u8 };
+    const repo = struct {
+        fn make(a: Allocator, c: Case) !*FakeGit {
+            const g = try a.create(FakeGit);
+            g.* = .{};
+            try trainRepo(a, g);
+            try train2Lane2(a, g);
+            try g.put(a, "show " ++ sha_n ++ ":docs/deviations.md", c.base);
+            try g.put(a, "show " ++ sha_b ++ ":docs/deviations.md", c.one);
+            try g.put(a, "show " ++ sha_c ++ ":docs/deviations.md", c.two);
+            return g;
+        }
+    }.make;
+    // lane2's diff adds the row: its gate asks for the ruling, lane1's says whose it is.
+    {
+        const g = try repo(ar, .{ .base = rows, .one = rows, .two = rows ++ row });
+        const theirs = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, policy);
+        try testing.expect(reportHas(&theirs, "NOTE A/B loss in no member's WPT area; written down in docs/deviations.md by lane2, not by lane1", "html/z.html: OK 3 -> OK 2"));
+        try testing.expect(!reportHas(&theirs, "REFUSED A/B loss without a ruling", "html/z.html"));
+        // The NEW difference of the checked build is no departure: it still asks for its runs.
+        try testing.expect(reportHas(&theirs, "MISSING A/B attribution: 1 finding(s)", "--files=<a list holding: html/k.html>"));
+        const own = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files), held_text, policy);
+        try testing.expect(reportHas(&own, "NOTE A/B loss in no member's WPT area; written down in docs/deviations.md by lane2", "html/z.html: OK 3 -> OK 2"));
+        try testing.expect(reportHas(&own, "REFUSED A/B loss without a ruling: ", "html/z.html: OK 3 -> OK 2"));
+    }
+    // Both members' diffs hold it (one stands on the other): each rules it.
+    {
+        const g = try repo(ar, .{ .base = rows, .one = rows ++ row, .two = rows ++ row });
+        for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+            const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+            try testing.expect(reportHas(&r, "REFUSED A/B loss without a ruling: ", "html/z.html: OK 3 -> OK 2"));
+        }
+    }
+    // A row that main has already, one that names another file, one whose name only begins with the file's.
+    for ([_]Case{
+        .{ .base = rows ++ row, .one = rows ++ row, .two = rows ++ row },
+        .{ .base = rows, .one = rows, .two = rows ++ "| HTML | step 6 | what Crane does | html/y.html |\n" },
+        .{ .base = rows, .one = rows, .two = rows ++ "| HTML | step 6 | what Crane does | html/z.html.headers and x/html/z.html |\n" },
+    }) |case| {
+        const g = try repo(ar, case);
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, policy);
+        try testing.expect(reportHas(&r, "MISSING A/B attribution: 3 finding(s)", "html/z.html, html/k.html"));
+    }
+}
+
 /// One file's record in a re-run's journal.jsonl, as the production runner writes it.
 fn rerunRecord(comptime path: []const u8, comptime status: []const u8, comptime passed: []const u8, comptime failed: []const u8, comptime build: []const u8) []const u8 {
     return "{\"index\":0,\"path\":\"" ++ path ++ "\",\"context\":\"\",\"status\":\"" ++ status ++ "\",\"passed\":" ++ passed ++ ",\"failed\":" ++ failed ++ ",\"timed_out\":0,\"notrun\":0,\"duration_ms\":17,\"build\":\"" ++ build ++ "\",\"heap_rung\":\"full\"}\n";
@@ -17303,6 +17358,57 @@ test "mg852: a verify at the earlier tree that failed by tests of files correcte
         Log.of(sha_t, dom_pass ++ css_fail ++ summary),
     }, 0..) |log, i| {
         const red = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{log}))), held_text, train_policy);
+        if (!reportHas(&red, "MISSING test-verify (plain) on macos", "train-earlier/verify-all.log")) {
+            reportPrint(&red);
+            std.debug.print("case {d}\n", .{i});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg944: a verify at the earlier tree in which a program did not compile stands for the files of the programs that ran" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const Log = struct {
+        /// A verify of both members' files at `tree` on macOS, newer than the gate's own.
+        fn of(comptime tree: []const u8, comptime out: []const u8) EvidenceFile {
+            return .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T210000", "tree " ++ tree ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ train2_tests ++ " --summary line", out, "1") };
+        }
+    };
+    const dom_pass = "VERIFY PASS a_test.test.x: batched 10/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 1 of 1 tests PASS, 0 FAIL; 6 processes\n";
+    const dom_fail = "VERIFY FAIL a_test.test.x: batched 9/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 0 of 1 tests PASS, 1 FAIL; 6 processes\ntest-verify\n+- test-verify tests-dom failure\n";
+    const css_unbuilt = "test-verify\n+- test-verify tests-css\n   +- compile test tests-css debug native 1 errors\ntests/css/c_test.zig:650:44: error: expected type 'c_test.plain', found '@TypeOf(null)'\nerror: 1 compilation errors\n";
+    const one = "Build Summary: 58/60 steps succeeded (1 failed)\n";
+    const two = "Build Summary: 57/60 steps succeeded (2 failed)\n";
+    // tests/css did not compile there; its one test file is another now, with a run of its own.
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    const unbuilt = Log.of(sha_e, dom_pass ++ css_unbuilt ++ one);
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{unbuilt}))), held_text, train_policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+    }
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{unbuilt}))), held_text, train_policy);
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "the program of tests/css/ did not compile there, and says nothing of its files"));
+    // The corrected file without a run of its own: missing for its member, as before.
+    const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{unbuilt})), held_text, train_policy);
+    try testing.expect(reportHas(&without, "MISSING test-verify (plain) on macos", "tests/css/c_test.zig changed since"));
+    // A test that failed beside it, of a file that did not change; a failed step that is neither; a program that is no
+    // directory's; no test file of the directory changed since; at the train's own tree.
+    var same: FakeGit = .{};
+    try earlierRepo(ar, &same, "docs/lessons/l.md\x00", "");
+    for ([_]struct { git: *FakeGit, log: EvidenceFile }{
+        .{ .git = &g, .log = Log.of(sha_e, dom_fail ++ css_unbuilt ++ two) },
+        .{ .git = &g, .log = Log.of(sha_e, dom_pass ++ css_unbuilt ++ two) },
+        .{ .git = &g, .log = Log.of(sha_e, dom_pass ++ "test-verify\n+- test-verify tools-merge_gate\n   +- compile test tools-merge_gate debug native 1 errors\n" ++ one) },
+        .{ .git = &same, .log = unbuilt },
+        .{ .git = &g, .log = Log.of(sha_t, dom_pass ++ css_unbuilt ++ one) },
+    }, 0..) |case, i| {
+        const red = try check(ar, case.git.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{case.log}))), held_text, train_policy);
         if (!reportHas(&red, "MISSING test-verify (plain) on macos", "train-earlier/verify-all.log")) {
             reportPrint(&red);
             std.debug.print("case {d}\n", .{i});
