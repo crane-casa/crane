@@ -97,6 +97,10 @@ const refcount = @import("refcount.zig");
 /// kept one's rooted anchor): a lone `target` names nothing again.
 pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
     const node: *NodeBase = @ptrCast(@alignCast(target));
+    // Its document is its root and says so (`traceHeld` asks the same): asked
+    // for every wrapper of a page, a climb was the page's wrapped nodes times
+    // its depth.
+    if (connectedDocument(node)) |document| return walkTree(document, node, node, tracer);
     const tree_root = rootOf(node);
     walkTree(tree_root, node, node, tracer);
     walkDocument(node, tree_root, tracer);
