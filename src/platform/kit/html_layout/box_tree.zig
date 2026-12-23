@@ -219,6 +219,7 @@ pub const Flags = packed struct(u16) {
     /// above it, so that box counts there (fragments.escaped). Known while
     /// `overflow_valid`.
     escapes: bool = false,
+    unused: u1 = 0,
 };
 
 pub const Box = struct {
