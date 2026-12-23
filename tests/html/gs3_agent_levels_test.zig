@@ -12,6 +12,7 @@
 //! one's timer callback and unload handler.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -83,8 +84,8 @@ fn timerLevelIsTheAgents() !void {
     // A timer set from a task that is not a timer's: its nesting level is 1,
     // and while its callback runs that is its agent's level - only its.
     try testing.expect(try truthy(a, "setTimeout(() => { probe(); }, 0) > 0"));
-    var turns: usize = 0;
-    while (probe.calls == 0 and turns < 200) : (turns += 1) _ = try a.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (probe.calls == 0 and waiting.on("a call of the probe")) _ = try a.runEventLoopBlocking(10);
     try testing.expectEqual(@as(usize, 1), probe.calls);
     try testing.expectEqual(@as(u32, 1), probe.first_timer);
     try testing.expectEqual(@as(u32, 0), probe.second_timer);

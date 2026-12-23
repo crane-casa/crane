@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -48,13 +49,12 @@ test "removing an <object> whose fetch is in flight leaves nothing of the fetch 
         \\</script>
     , .{ .base_url = host_url });
     // The element's processing starts its fetch from a task.
-    var turns: usize = 0;
-    while (turns < 100 and server.count("/slow.html") == 0) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (server.count("/slow.html") == 0 and waiting.on("a request for /slow.html")) _ = try browser.runEventLoopBlocking(10);
     try testing.expectEqual(@as(u32, 1), server.count("/slow.html"));
     // Removed while the response is still on its way: the fetch is
     // terminated.
     try page.runScript("object.remove();");
-    turns = 0;
-    while (turns < 50) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    for (0..50) |_| _ = try browser.runEventLoopBlocking(10);
     // browser.deinit (deferred): testing.allocator reports what is not freed.
 }

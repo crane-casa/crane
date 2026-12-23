@@ -543,6 +543,7 @@ const Machine = struct {
     /// looks 20 ms apart: an ABSENCE window, counted - a stalled host only
     /// sees less of it, it never fails a run that made nothing.
     fn appearsWithin(m: *Machine, name: []const u8, looks: u32) bool {
+        // counted wait: an absence, which a stalled host only sees less of.
         for (0..looks) |_| {
             if (m.exists(name)) return true;
             platform.sleepThread(20 * std.time.ns_per_ms);

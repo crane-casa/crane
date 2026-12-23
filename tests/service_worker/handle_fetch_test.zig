@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const fetch = @import("fetch");
 const sw = @import("service_worker");
@@ -30,10 +31,10 @@ const Harness = struct {
         return @fieldParentPtr("manager", manager);
     }
 
-    /// The next dispatch the host was handed, waiting up to `budget_ms`.
-    fn nextDispatch(self: *Harness, budget_ms: u64) !Kept {
-        var waited: u64 = 0;
-        while (waited < budget_ms) : (waited += 5) {
+    /// The next dispatch the host was handed.
+    fn nextDispatch(self: *Harness) !Kept {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("a dispatch")) {
             {
                 std.Io.Threaded.mutexLockUncancelable(&self.mutex);
                 defer std.Io.Threaded.mutexUnlock(&self.mutex);
@@ -185,8 +186,8 @@ fn activate(manager: *Manager, sink: *runtime.TaskSink, allocator: std.mem.Alloc
         .client = .{ .environment = page_environment, .promise = 1 },
         .referrer = "https://example.com/page.html",
     });
-    var waited: u64 = 0;
-    while (waited < 10_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the worker to be activated")) {
         sink.waitForWork(10 * std.time.ns_per_ms);
         try runPosted(sink, allocator);
         var match = (try manager.match(allocator, "https://example.com", "https://example.com/page.html")) orelse continue;
@@ -286,7 +287,7 @@ test "a controlled client's subresource request goes to its service worker, and 
     const call = started.call;
     defer call.release();
 
-    const kept = try fixture.harness.nextDispatch(10_000);
+    const kept = try fixture.harness.nextDispatch();
     try testing.expectEqualStrings("https://example.com/data.txt", kept.dispatch.request.currentUrl());
     try testing.expectEqualStrings(&manager.clientIdOf(fixture.page_environment).?, &kept.dispatch.client_id.?);
     try testing.expect(kept.dispatch.resulting_client_id == null);
@@ -324,7 +325,7 @@ test "a navigation's reserved client is made and controlled by Handle Fetch, the
     const started = try route.handle(route.context, request, 0);
     const call = started.call;
     defer call.release();
-    const kept = try fixture.harness.nextDispatch(10_000);
+    const kept = try fixture.harness.nextDispatch();
     const resulting = kept.dispatch.resulting_client_id.?;
     // A navigation's fetch event names no client (as every browser does).
     try testing.expect(kept.dispatch.client_id == null);
@@ -365,9 +366,9 @@ test "a navigation's reserved client is made and controlled by Handle Fetch, the
     // get() now: its window data is read on its loop (the page's), then the
     // worker's realm hears the client at its final URL.
     try manager.getClient(fixture.sw_environment, fixture.worker_id, &resulting, 8);
-    var waited: u64 = 0;
-    while (!fixture.worker_realm.heard("client https://example.com/frame.html?final")) : (waited += 10) {
-        if (waited > 10_000) return error.Timeout;
+    const waiting: give_up.Deadline = .default();
+    while (!fixture.worker_realm.heard("client https://example.com/frame.html?final")) {
+        if (!waiting.on("the client's page")) return error.Timeout;
         try runPosted(fixture.sink, a);
         fixture.sw_sink.waitForWork(10 * std.time.ns_per_ms);
         try runPosted(fixture.sw_sink, a);
@@ -394,7 +395,7 @@ test "a reserved client the document is not of its origin, or that no document c
         request.reserved_client = reserved;
         const call = (try route.handle(route.context, request, 0)).call;
         defer call.release();
-        const kept = try fixture.harness.nextDispatch(10_000);
+        const kept = try fixture.harness.nextDispatch();
         const resulting = kept.dispatch.resulting_client_id.?;
         // A message to the reserved client waits - and goes with it.
         manager.postToClient(reserved.environment, fixture.worker_id, try clientMessage(a));
@@ -475,13 +476,13 @@ test "a thread blocked in a synchronous fetch still has its window clients' data
     // before - are answered, then the fetch is.
     const Worker = struct {
         fn run(f: *Fixture, m: *Manager) void {
-            const kept = f.harness.nextDispatch(10_000) catch return;
-            var waited: u64 = 0;
-            while (f.page.read_now.load(.seq_cst) == 0 and waited < 10_000) : (waited += 5) sleepMs(5);
+            const kept = f.harness.nextDispatch() catch return;
+            const reading: give_up.Deadline = .default();
+            while (f.page.read_now.load(.seq_cst) == 0 and reading.on("the page to read")) sleepMs(5);
             m.matchAll(f.sw_environment, f.worker_id, true, .window, 12) catch {};
             var heard: u32 = 0;
-            waited = 0;
-            while (heard < 2 and waited < 10_000) : (waited += 10) {
+            const hearing: give_up.Deadline = .default();
+            while (heard < 2 and hearing.on("both answers")) {
                 f.sw_sink.waitForWork(10 * std.time.ns_per_ms);
                 runPosted(f.sw_sink, f.allocator()) catch {};
                 heard = 0;
@@ -577,7 +578,7 @@ test "Handle Fetch step 15: a GET navigation of a registration with navigation p
         const route = manager.routeOfReserved();
         const call = (try route.handle(route.context, request, 0)).call;
         defer call.release();
-        const kept = try fixture.harness.nextDispatch(10_000);
+        const kept = try fixture.harness.nextDispatch();
         if (case.expect) |value| {
             try testing.expectEqualStrings(value, kept.dispatch.preload_header.?);
         } else {
@@ -596,7 +597,7 @@ test "Handle Fetch step 15: a GET navigation of a registration with navigation p
     defer request.deinit();
     const call = (try route.handle(route.context, request, route.client)).call;
     defer call.release();
-    const kept = try fixture.harness.nextDispatch(10_000);
+    const kept = try fixture.harness.nextDispatch();
     try testing.expect(kept.dispatch.preload_header == null);
     kept.dispatch.call.answer(.fallback);
     kept.dispatch.destroy();
@@ -692,7 +693,7 @@ test "Handle Fetch step 13: a matching rule's network source goes to the network
         other.mode = mode;
         const event_call = (try route.handle(route.context, other, route.client)).call;
         defer event_call.release();
-        const kept = try fixture.harness.nextDispatch(10_000);
+        const kept = try fixture.harness.nextDispatch();
         kept.dispatch.call.answer(.fallback);
         kept.dispatch.destroy();
         fixture.harness.done(kept);
@@ -769,7 +770,7 @@ test "Handle Fetch step 13.3.4: a race-network-and-fetch-handler rule's GET is h
         else => return error.TestExpectedRace,
     };
     defer call.release();
-    const kept = try fixture.harness.nextDispatch(10_000);
+    const kept = try fixture.harness.nextDispatch();
     // 13.3.4.6: no navigation preload for a raced request.
     try testing.expect(kept.dispatch.preload_header == null);
     kept.dispatch.call.answer(.fallback);
@@ -787,7 +788,7 @@ test "Handle Fetch step 13.3.4: a race-network-and-fetch-handler rule's GET is h
         else => return error.TestExpectedCall,
     };
     defer event_call.release();
-    const posted_kept = try fixture.harness.nextDispatch(10_000);
+    const posted_kept = try fixture.harness.nextDispatch();
     posted_kept.dispatch.call.answer(.fallback);
     posted_kept.dispatch.destroy();
     fixture.harness.done(posted_kept);

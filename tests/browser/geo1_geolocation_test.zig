@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 
@@ -15,7 +16,8 @@ fn evaluateString(browser: *Browser, script: []const u8) ![]u8 {
 
 /// Spin the event loop until `condition_js` evaluates to `"true"` (up to 5 s).
 fn spinUntil(browser: *Browser, condition_js: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("done")) {
         _ = try browser.runEventLoopBlocking(10);
         const done = try evaluateString(browser, condition_js);
         defer testing.allocator.free(done);

@@ -38,6 +38,7 @@ fn queueOf(page: h.Page) *runtime.gc.DeferredTeardown {
 /// Everything goes that nothing holds.
 fn settle(page: h.Page) !void {
     const deadline = give_up.Deadline.default();
+    // counted wait: three rounds, each until nothing is left to go.
     for (0..3) |_| {
         try page.run("TestUtils.gc(); TestUtils.gc();");
         while (true) {

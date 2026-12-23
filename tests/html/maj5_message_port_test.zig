@@ -4,6 +4,7 @@
 //! webmessaging/message-channels/historical.any.js.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -51,8 +52,8 @@ fn expectTrue(browser: *browser_mod.Browser, source: []const u8) !void {
 
 /// Run the event loop until `condition` holds, or about a second has passed.
 fn waitFor(browser: *browser_mod.Browser, condition: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 50) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const held = try browser.evaluateScript(condition);
         defer held.release();
         if (engine.toBoolean(browser.getRealm().?, held.borrow())) return;

@@ -217,6 +217,7 @@ fn sweep(rounds: usize) !void {
     // abandoned before its Window had a document: the frame's
     // IFrameIntegration counts both in realm_replacements_failed.
     var replacements_failed: usize = 0;
+    // counted wait: a round for each allocation that fails.
     while (round < rounds) : (round += 1) {
         // "Allowed to perform a navigation or history update" (200 per 10 s)
         // would stop the rounds otherwise: not this test's.

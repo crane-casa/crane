@@ -10,6 +10,7 @@
 //! depends on it.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
 const v8 = @import("v8");
@@ -3023,12 +3024,12 @@ test "protocol: notifyMemoryPressure moderate starts a collection the loop's nex
     try std.testing.expectEqual(before, fullCollections());
 
     // The loop turns: V8's own tasks run, as the event loop runs them.
-    var turns: usize = 0;
-    while (fullCollections() == before and turns < 2_000_000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (fullCollections() == before and waiting.on("a full collection")) {
         if (!ffi.v8_Platform_PumpMessageLoop(isolate)) std.Thread.yield() catch {};
     }
     if (fullCollections() == before) {
-        std.debug.print("no full collection {d} loop turns after a moderate memory-pressure notice\n", .{turns});
+        std.debug.print("no full collection after a moderate memory-pressure notice\n", .{});
         return error.ModeratePressureStartedNoCollection;
     }
 }
@@ -3532,8 +3533,8 @@ test "protocol: a page that ends does not abort another page's WebAssembly compi
     protocol.destroyWindowRealm(old, .global_detached);
 
     // The loop turns: V8's tasks, then the microtask checkpoint.
-    var turns: usize = 0;
-    while (turns < 200_000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the compilation's outcome")) {
         while (ffi.v8_Platform_PumpMessageLoop(test_isolate.?)) {}
         try protocol.performMicrotaskCheckpoint(agent);
         const outcome = try evalString(live, "outcome");

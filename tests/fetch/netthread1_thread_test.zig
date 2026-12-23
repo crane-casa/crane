@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const clock = @import("clock");
 const fetch = @import("fetch");
 const network = fetch.network;
@@ -79,8 +80,8 @@ const Server = struct {
         self.listener.stop();
         if (self.accept_thread) |t| t.join();
         self.listener.close();
-        var waited: usize = 0;
-        while (self.live.load(.acquire) != 0 and waited < 20_000) : (waited += 1) clock.sleep(std.time.ns_per_ms / 2);
+        const waiting: give_up.Deadline = .default();
+        while (self.live.load(.acquire) != 0 and waiting.on("self.live to be 0")) clock.sleep(std.time.ns_per_ms / 2);
     }
 
     fn url(self: *Server, buf: []u8, path: []const u8) ![]const u8 {
@@ -440,8 +441,8 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     const thread = context.networkThread().?;
     // Settled: what the end set off (a turn for the last news) is over.
     var before = thread.turns.load(.acquire);
-    var settled: usize = 0;
-    while (settled < 100) : (settled += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("now == before")) {
         clock.sleep(std.time.ns_per_ms);
         const now = thread.turns.load(.acquire);
         if (now == before) break;
@@ -480,6 +481,7 @@ test "an agent that ends with bodies arriving, then its Browser's network, leave
     // 0 - bodies arriving, the agent having taken some;
     // 1 - bodies arriving, the agent having taken none (all published);
     // 2 - the thread stopped at the bound, the agent taking nothing.
+    // counted wait: a round for each place the transfers can be at.
     for (0..3) |point| {
         var context = network.NetworkContext.init(testing.allocator);
         var scheduler = NetworkScheduler.init(testing.allocator);

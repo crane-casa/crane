@@ -12,6 +12,7 @@
 //! next free one of the table's) and answers nothing: a socket to it must fail
 //! with no connection accepted.
 const std = @import("std");
+const give_up = @import("give_up");
 const io = std.testing.io;
 const Browser = @import("browser").Browser;
 const engine = @import("engine");
@@ -96,7 +97,8 @@ fn blockedBeforeConnecting() !void {
     , .{listener.port}));
     held.release();
     var closed = false;
-    for (0..300) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("events.some(e => e.startsWith('close'))")) {
         if (try evaluate(browser, "events.some(e => e.startsWith('close'))")) {
             closed = true;
             break;

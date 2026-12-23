@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const sw = @import("service_worker");
@@ -56,8 +57,8 @@ fn run(browser: *browser_mod.Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -104,9 +105,9 @@ test "a task queued before controllerchange's still sees the old controller, tho
     );
     // The registry has the page controlled: controllerchange's task is
     // queued behind T1 (the page's loop has not run since).
-    var waited: usize = 0;
-    while (true) : (waited += 1) {
-        if (waited > 10_000) return error.NeverClaimed;
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        if (!waiting.on("the claim")) return error.NeverClaimed;
         var info = (try manager.controllerOf(testing.allocator, environment_id)) orelse {
             sleepMs(1);
             continue;

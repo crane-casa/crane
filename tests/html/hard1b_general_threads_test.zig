@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 const page_html = "<!doctype html><body></body>";
@@ -84,10 +85,10 @@ test "B6: the window and four workers make and free general blocks across thread
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
     const page = try open(browser, comptime pageScript(200));
-    var waited: usize = 0;
-    while (try readNumber(page, "String(globalThis.pending)") != 0) : (waited += 50) {
+    const waiting: give_up.Deadline = .default();
+    while (try readNumber(page, "String(globalThis.pending)") != 0) {
         _ = try browser.runEventLoopBlocking(50);
-        if (waited >= 60_000) return error.WorkersNeverReported;
+        if (!waiting.on("the workers to report")) return error.WorkersNeverReported;
     }
     try failure(page);
     // Every worker sent, and the page answered: blocks crossed both ways.
@@ -100,10 +101,10 @@ test "B6: a Browser that ends while four workers still send and free ends cleanl
     defer if (!ended) browser.deinit();
     // Long enough that every worker still sends when the Browser ends.
     const page = try open(browser, comptime pageScript(10_000));
-    var waited: usize = 0;
-    while (try readNumber(page, "String(globalThis.sent)") < 400) : (waited += 20) {
+    const waiting: give_up.Deadline = .default();
+    while (try readNumber(page, "String(globalThis.sent)") < 400) {
         _ = try browser.runEventLoopBlocking(20);
-        if (waited >= 60_000) return error.WorkersNeverSent;
+        if (!waiting.on("the workers to send")) return error.WorkersNeverSent;
     }
     try failure(page);
     // The end: each worker's agent ends (and, from B1, flushes its cache)

@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const fetch = @import("fetch");
@@ -24,9 +25,9 @@ const Shared = struct {
 
     fn meet(self: *Shared, point: u32) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var spins: usize = 0;
-        while (self.arrived.load(.acquire) < 2 * point) : (spins += 1) {
-            if (spins > 20_000_000) return error.TheOtherBrowserNeverArrived;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < 2 * point) {
+            if (!waiting.on("the other Browser")) return error.TheOtherBrowserNeverArrived;
             std.Thread.yield() catch {};
         }
     }
@@ -92,8 +93,8 @@ const Side = struct {
         try page.runScript("globalThis.r = new XMLHttpRequest(); r.open('GET', '" ++ refused_url ++ "'); r.send();");
         try testing.expectEqual(before + 1, fetches.inFlight());
         try shared.meet(2);
-        var turns: usize = 0;
-        while (fetches.inFlight() != before and turns < 200) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (fetches.inFlight() != before and waiting.on("the page's fetches to end")) {
             _ = try browser.runEventLoopBlocking(10);
         }
         try testing.expectEqual(before, fetches.inFlight());

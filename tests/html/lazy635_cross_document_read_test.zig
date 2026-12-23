@@ -14,6 +14,7 @@
 //! srcdoc frame and the resize steps lay the page out.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
 const Browser = browser_mod.Browser;
@@ -52,8 +53,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn until(browser: *Browser, condition: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const got = try evaluate(browser, condition);
         defer testing.allocator.free(got);
         if (std.mem.eql(u8, got, "true")) return;

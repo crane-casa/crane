@@ -89,8 +89,8 @@ const Fixture = struct {
 
     /// Wait for the collection the condition asserts, at most 20 s.
     fn waitCollected(self: Fixture, allocator: std.mem.Allocator) !void {
-        var tries: usize = 0;
-        while (tries < 400) : (tries += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("a collection")) {
             if (try self.collected(allocator)) return;
             std.Io.sleep(testing.io, .fromMilliseconds(50), .awake) catch {};
         }

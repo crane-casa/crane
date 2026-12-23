@@ -1,5 +1,6 @@
 //! Popover stack removal, document teardown and independent Browser state.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -163,10 +164,10 @@ test "two Browsers on two threads keep independent popover stacks" {
             defer browser.deinit();
             try expectScript(browser, "document.getElementById('popover').showPopover(); document.getElementById('popover').matches(':popover-open')");
             _ = self.shared.arrived.fetchAdd(1, .acq_rel);
-            var spins: usize = 0;
-            while (self.shared.arrived.load(.acquire) < 2) : (spins += 1) {
+            const waiting: give_up.Deadline = .default();
+            while (self.shared.arrived.load(.acquire) < 2) {
                 if (self.shared.failed.load(.acquire)) return error.OtherBrowserFailed;
-                if (spins == 20_000_000) return error.OtherBrowserTimedOut;
+                if (!waiting.on("the other Browser")) return error.OtherBrowserTimedOut;
                 std.Thread.yield() catch {};
             }
             try expectScript(browser,

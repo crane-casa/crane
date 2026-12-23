@@ -8,6 +8,7 @@
 //! shared std.testing.allocator makes two Browsers take turns), which still
 //! fails the test on a leak - the server's included.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 const page_url = "http://ids.test/page.html";
@@ -18,7 +19,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 }
 
 fn waitForAnswer(browser: *Browser) ![]u8 {
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("globalThis.answer")) {
         const answer = try evaluate(browser, "globalThis.answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         browser.allocator.free(answer);

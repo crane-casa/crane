@@ -36,6 +36,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 fn onFreshThread(comptime body: fn () anyerror!void) !void {
@@ -63,8 +64,8 @@ fn expectEval(page: *browser_mod.Context, source: []const u8, expected: []const 
 /// Runs the loop until `condition` evaluates to "true": the work it waits for
 /// is the page's own (a rendering update, its callbacks), never a fixed time.
 fn runUntil(browser: *browser_mod.Browser, page: *browser_mod.Context, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 10_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const value = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(value);
         if (std.mem.eql(u8, value, "true")) return;

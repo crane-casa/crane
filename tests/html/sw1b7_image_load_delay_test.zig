@@ -11,6 +11,7 @@
 //! 300 ms late, and is no image at all, so its event is `error` - which
 //! delays the load event as `load` does.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -32,7 +33,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 
 /// The page's events, once both have fired.
 fn orderOf(browser: *Browser) ![]u8 {
-    for (0..300) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("order.length >= 2 ? order.join(',') : 'pending'")) {
         const order = try evaluate(browser, "order.length >= 2 ? order.join(',') : 'pending'");
         if (!std.mem.eql(u8, order, "pending")) return order;
         browser.allocator.free(order);
