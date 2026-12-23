@@ -603,6 +603,10 @@ pub const DeferredTeardown = struct {
         /// began); 0: none. `leaveCallback` owes a fresh run again when the
         /// callback script returns into is at or before it.
         waiting: u32 = 0,
+        /// The fresh run `owed` is owed for what waits alone (`leaveCallback`),
+        /// for the callback that script may be back in. Another that begins
+        /// first made none of it, and takes the run back (`enterCallback`).
+        owed_to_outer: bool = false,
         /// The innermost invocation's entry generation: its Browser slab's
         /// next generation when it began (SlabAllocator.generationNow, read
         /// by the adapter at the invocation). An object whose slab
@@ -914,6 +918,16 @@ pub const DeferredTeardown = struct {
         self.callback.entry_slab = entry.slab;
         if (outer.active == 0) self.callback.outermost_entry = entry;
         self.fresh_scan_spent = false;
+        // Script is not back in the callback below: the native algorithm there
+        // goes on with this one, and all that waits was made before it. Its
+        // own look, for nothing, was one for each callback of a loop at
+        // everything the loop's callbacks had dropped. `leaveCallback` owes it
+        // again. What a collection found since the last look is looked at here
+        // (`Owed.batch`).
+        if (self.callback.owed_to_outer) {
+            self.callback.owed_to_outer = false;
+            if (!self.owed.batch) self.owed.fresh = false;
+        }
         if (self.callback.serial != std.math.maxInt(u32)) self.callback.serial += 1;
         self.callback.active = self.callback.serial;
         self.callback.depth = self.algorithm_depth;
@@ -939,8 +953,10 @@ pub const DeferredTeardown = struct {
             // else, at depth zero or the pump.
             self.callback.outermost = 0;
             self.callback.waiting = 0;
+            self.callback.owed_to_outer = false;
             self.callback.outermost_entry = .{};
         } else if (self.callback.waiting >= outer.active) {
+            if (!self.owed.fresh) self.callback.owed_to_outer = true;
             self.owed.fresh = true;
         }
     }
@@ -1096,6 +1112,7 @@ pub const DeferredTeardown = struct {
         }
         self.owed.fresh = false;
         self.owed.batch = false;
+        self.callback.owed_to_outer = false;
         const steps = self.finalizer_steps orelse return;
         const result = steps.run_fresh(steps.data, self, self.callback.active, self.callback.outermost);
         self.finalizer_skip = result.skip;
