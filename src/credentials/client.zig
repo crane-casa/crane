@@ -1274,6 +1274,69 @@ fn failureOf(rejection: extensions.Rejection) Failure {
 // navigator.credentials.get() - Credential Management 2.5.1
 // ============================================================================
 
+/// The credential type registry (Credential Management 2.1.2), in its order.
+const CredentialType = enum {
+    digital_credential,
+    federated,
+    identity,
+    otp,
+    password,
+    public_key,
+
+    /// [[type]].
+    fn name(comptime self: CredentialType) []const u8 {
+        return switch (self) {
+            .digital_credential => "digital-credential",
+            .public_key => "public-key",
+            else => @tagName(self),
+        };
+    }
+
+    /// "Types allowed in the same get() request".
+    fn allowed(comptime self: CredentialType) std.EnumSet(CredentialType) {
+        return switch (self) {
+            .federated => .initOne(.password),
+            .password => .initOne(.federated),
+            .digital_credential, .identity, .otp, .public_key => .empty,
+        };
+    }
+
+    /// Whether [[implicitMediation]] is "required" (Digital Credentials API,
+    /// "The DigitalCredential interface"). Every other type's is null.
+    fn requiresMediation(comptime self: CredentialType) bool {
+        return self == .digital_credential;
+    }
+};
+
+/// The "relevant credential interface objects" of `options`, by their types:
+/// also of one that Crane has no interface for, as Chrome and WebKit count.
+fn requestedTypes(options: dictionaries.CredentialRequestOptions) std.EnumSet(CredentialType) {
+    return .init(.{
+        .digital_credential = options.digital != null,
+        .federated = options.federated != null,
+        .identity = options.identity != null,
+        .otp = options.otp != null,
+        // `password: false` asks for none, in Chrome and WebKit.
+        .password = options.password orelse false,
+        .public_key = options.publicKey != null,
+    });
+}
+
+/// "Request a Credential" step 8: what the NotSupportedError says when two of
+/// `types` are not allowed in one request, else null.
+fn mixedTypes(types: std.EnumSet(CredentialType)) ?[]const u8 {
+    inline for (comptime std.enums.values(CredentialType)) |one| if (types.contains(one)) {
+        inline for (comptime std.enums.values(CredentialType)) |other| if (one != other and types.contains(other)) {
+            // 8.2.3.
+            if (comptime !one.allowed().contains(other))
+                return comptime "Credentials of the types '" ++ one.name() ++ "' and '" ++ other.name() ++ "' cannot be requested together.";
+            // 8.2.4 finds nothing that 8.2.3 let by.
+            if (comptime one.requiresMediation() != other.requiresMediation()) @compileError("types with another [[implicitMediation]] go together: write step 8.2.4");
+        };
+    };
+    return null;
+}
+
 /// CredentialsContainer.get(options): "Request a Credential".
 pub fn get(container: *Instance, options: dictionaries.CredentialRequestOptions) !JSValue {
     const window = currentWindow(container) orelse {
@@ -1287,16 +1350,10 @@ pub fn get(container: *Instance, options: dictionaries.CredentialRequestOptions)
         if (try interfaces.AbortSignal.get_aborted(signal)) return rejected(realm, try abortReason(signal));
     }
     // 6-7. The relevant credential interface objects.
-    var count: usize = 0;
-    if (options.publicKey != null) count += 1;
-    if (options.password orelse false) count += 1;
-    if (options.federated != null) count += 1;
-    if (options.digital != null) count += 1;
-    if (options.identity != null) count += 1;
-    if (options.otp != null) count += 1;
-    if (count == 0) return rejected(realm, domFailure("NotSupportedError", "No supported credential type was requested."));
-    // 8. "public-key"'s types allowed in the same get() request are none.
-    if (count > 1) return rejected(realm, domFailure("NotSupportedError", "Public key credentials cannot be requested with other credential types."));
+    const types = requestedTypes(options);
+    if (types.count() == 0) return rejected(realm, domFailure("NotSupportedError", "No supported credential type was requested."));
+    // 8.
+    if (mixedTypes(types)) |message| return rejected(realm, domFailure("NotSupportedError", message));
     const pk_options = options.publicKey orelse return rejected(realm, domFailure("NotSupportedError", "This credential type is not supported."));
     const mediation = options.mediation orelse ._optional_;
     // 12.1. PublicKeyCredential supports conditional mediation.
@@ -1559,7 +1616,7 @@ pub const ParseError = options_json.Error || error{NotAllowedError};
 pub fn parseConverter(instance: *Instance) ParseError!options_json.Converter {
     const realm = engine.currentRealm() orelse instance.ctx;
     const registry = ceremoniesOf(realm) orelse return error.NotAllowedError;
-    return .{ .a = registry.parseArena() };
+    return .{ .a = registry.parseArena(), .realm = realm };
 }
 
 pub const parseCreationOptions = options_json.creationOptions;
