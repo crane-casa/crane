@@ -5,6 +5,8 @@
 //! the FormData that is its value under that one's own end in 13 of 960 runs of a test. What waits for its end is told in one row
 //! since a collection's dead go together, so what came first most of the time may come last now. Here is an owner of each kind with
 //! what hangs from it, dropped together and one after the other, and every collection's dead end in an order that a number draws.
+//! (A custom element is constructed by the browser, which is not here: its internals have tests/html/internals_form_data_end_test.zig,
+//! with enough of them for either order.)
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -14,10 +16,6 @@ const ffi = @import("v8").ffi;
 
 /// Each makes an owner, and answers it with what it made or was given.
 const pairs =
-    \\customElements.define('x-field', class extends HTMLElement {
-    \\  static formAssociated = true;
-    \\  constructor() { super(); this.internals = this.attachInternals(); }
-    \\});
     \\globalThis.at = '';
     \\globalThis.data = () => { at = 'a FormData'; const data = new FormData(); data.append('name', 'value'); at = 'a File'; const file = new File(['text'], 'name.txt'); at = 'an entry'; data.append('file', file); return data; };
     \\globalThis.pairs = {
@@ -32,8 +30,6 @@ const pairs =
     \\  channel() { const c = new MessageChannel(); return [c, c.port1, c.port2]; },
     \\  quad() { const q = new DOMQuad({ x: 1 }, { x: 2 }, { x: 3 }, { x: 4 }); return [q, q.p1, q.p3, q.getBounds()]; },
     \\  transfer() { const t = new DataTransfer(); t.items.add('text', 'text/plain'); return [t, t.items, t.files, t.items[0]]; },
-    \\  internals() { const e = document.createElement('x-field'); const d = data(); at = 'the value'; e.internals.setFormValue(d, d); at = 'states'; const states = e.internals.states; at = 'validity'; const validity = e.internals.validity; at = 'labels'; return [e, e.internals, states, validity, e.internals.labels, d]; },
-    \\  'internals of two values'() { const e = document.createElement('x-field'); const d = data(); e.internals.setFormValue(d); e.internals.setFormValue(data(), d); return [e.internals, d]; },
     \\  'mutation observer'() { const e = document.createElement('p'); const m = new MutationObserver(() => 0); m.observe(e, { attributes: true, childList: true }); e.title = 't'; e.append('x'); return [m, e, ...m.takeRecords()]; },
     \\  'resize observer'() { const e = document.createElement('p'); const r = new ResizeObserver(() => 0); r.observe(e); return [r, e]; },
     \\  'readable stream'() { const s = new ReadableStream({ start(c) { c.enqueue('x'); globalThis.kept = c; } }); const c = kept; kept = null; const r = s.getReader(); return [s, c, r]; },
