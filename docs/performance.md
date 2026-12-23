@@ -371,6 +371,8 @@ has to end right before the samples.)
 | `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
 | `events.target-new-event` | a `new CustomEvent` with a detail made for each dispatch, at an EventTarget with one listener | |
 | `events.window-new-event` | the same at the window | |
+| `events.click` | `click()` of a button that nobody listens to: the browser makes the event (GitHub #665) | |
+| `events.click-heard` | the same with one listener | |
 | `events.target-add-remove` | a listener added to an EventTarget that has none, and removed | |
 | `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
 | `events.add-remove-once` | the same listener added and removed | |
