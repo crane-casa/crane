@@ -128,7 +128,7 @@ pub const GroupEffect = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GroupEffectImpl, "init") and @hasDecl(GroupEffectImpl, "initOwn")) @compileError("GroupEffectImpl defines both init and initOwn");
         if (comptime @hasDecl(GroupEffectImpl, "init")) return GroupEffectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GroupEffectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

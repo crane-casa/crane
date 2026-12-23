@@ -298,7 +298,7 @@ pub const DOMException = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DOMExceptionImpl, "init") and @hasDecl(DOMExceptionImpl, "initOwn")) @compileError("DOMExceptionImpl defines both init and initOwn");
         if (comptime @hasDecl(DOMExceptionImpl, "init")) return DOMExceptionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DOMExceptionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

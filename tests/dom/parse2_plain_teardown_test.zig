@@ -211,7 +211,9 @@ test "the types that are plain, and the ones that are not" {
         "HTMLMenuElement",         "HTMLModElement",       "HTMLOListElement",        "HTMLParagraphElement", "HTMLPictureElement",
         "HTMLPreElement",          "HTMLQuoteElement",     "HTMLSpanElement",         "HTMLTableElement",     "HTMLTableRowElement",
         "HTMLTableColElement",     "HTMLTableCellElement", "HTMLTableSectionElement", "HTMLTimeElement",      "HTMLUListElement",
-        "HTMLTableCaptionElement", "HTMLButtonElement",    "HTMLSelectElement",
+        "HTMLTableCaptionElement", "HTMLButtonElement",    "HTMLSelectElement",       "HTMLSlotElement",      "DocumentFragment",
+        // With its host alone: ins653_dead_hosts_test (tests/html).
+        "ShadowRoot",
     };
     inline for (plain) |name| {
         if (@field(interfaces, name).vtable.plain_teardown == null) {
@@ -222,12 +224,11 @@ test "the types that are plain, and the ones that are not" {
     // Each owns something of its own, or nobody has said that it does not. The last is no node at all, though its level is
     // one of a node's.
     const chained = .{
-        "Document",            "DocumentFragment", "ShadowRoot",       "Attr",                  "DocumentType",
-        "CDATASection",        "SVGElement",       "MathMLElement",    "ProcessingInstruction", "HTMLTemplateElement",
-        "HTMLSlotElement",     "HTMLInputElement", "HTMLFormElement",  "HTMLOptionElement",     "HTMLImageElement",
-        "HTMLScriptElement",   "HTMLStyleElement", "HTMLLinkElement",  "HTMLIFrameElement",     "HTMLCanvasElement",
-        "HTMLTextAreaElement", "HTMLVideoElement", "HTMLAudioElement", "HTMLDialogElement",     "HTMLDetailsElement",
-        "HTMLObjectElement",   "EventTarget",
+        "Document",          "Attr",               "DocumentType",          "HTMLInputElement",    "CDATASection",
+        "SVGElement",        "MathMLElement",      "ProcessingInstruction", "HTMLTemplateElement", "HTMLFormElement",
+        "HTMLOptionElement", "HTMLImageElement",   "HTMLScriptElement",     "HTMLStyleElement",    "HTMLLinkElement",
+        "HTMLIFrameElement", "HTMLCanvasElement",  "HTMLTextAreaElement",   "HTMLVideoElement",    "HTMLAudioElement",
+        "HTMLDialogElement", "HTMLDetailsElement", "HTMLObjectElement",     "EventTarget",
     };
     inline for (chained) |name| {
         if (@field(interfaces, name).vtable.plain_teardown != null) {

@@ -129,7 +129,7 @@ pub const EncodedVideoChunk = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EncodedVideoChunkImpl, "init") and @hasDecl(EncodedVideoChunkImpl, "initOwn")) @compileError("EncodedVideoChunkImpl defines both init and initOwn");
         if (comptime @hasDecl(EncodedVideoChunkImpl, "init")) return EncodedVideoChunkImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EncodedVideoChunkImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

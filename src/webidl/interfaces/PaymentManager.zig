@@ -120,7 +120,7 @@ pub const PaymentManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PaymentManagerImpl, "init") and @hasDecl(PaymentManagerImpl, "initOwn")) @compileError("PaymentManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(PaymentManagerImpl, "init")) return PaymentManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PaymentManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

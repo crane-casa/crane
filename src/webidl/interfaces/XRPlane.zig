@@ -138,7 +138,7 @@ pub const XRPlane = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRPlaneImpl, "init") and @hasDecl(XRPlaneImpl, "initOwn")) @compileError("XRPlaneImpl defines both init and initOwn");
         if (comptime @hasDecl(XRPlaneImpl, "init")) return XRPlaneImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRPlaneImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

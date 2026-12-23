@@ -135,7 +135,7 @@ pub const Attribution = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AttributionImpl, "init") and @hasDecl(AttributionImpl, "initOwn")) @compileError("AttributionImpl defines both init and initOwn");
         if (comptime @hasDecl(AttributionImpl, "init")) return AttributionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AttributionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

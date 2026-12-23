@@ -130,7 +130,7 @@ pub const DataTransferItem = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DataTransferItemImpl, "init") and @hasDecl(DataTransferItemImpl, "initOwn")) @compileError("DataTransferItemImpl defines both init and initOwn");
         if (comptime @hasDecl(DataTransferItemImpl, "init")) return DataTransferItemImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DataTransferItemImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

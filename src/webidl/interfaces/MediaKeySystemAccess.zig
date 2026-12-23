@@ -120,7 +120,7 @@ pub const MediaKeySystemAccess = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaKeySystemAccessImpl, "init") and @hasDecl(MediaKeySystemAccessImpl, "initOwn")) @compileError("MediaKeySystemAccessImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaKeySystemAccessImpl, "init")) return MediaKeySystemAccessImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaKeySystemAccessImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

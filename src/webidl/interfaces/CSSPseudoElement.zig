@@ -148,7 +148,7 @@ pub const CSSPseudoElement = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CSSPseudoElementImpl, "init") and @hasDecl(CSSPseudoElementImpl, "initOwn")) @compileError("CSSPseudoElementImpl defines both init and initOwn");
         if (comptime @hasDecl(CSSPseudoElementImpl, "init")) return CSSPseudoElementImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CSSPseudoElementImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

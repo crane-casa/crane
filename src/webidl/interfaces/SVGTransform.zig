@@ -201,7 +201,7 @@ pub const SVGTransform = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGTransformImpl, "init") and @hasDecl(SVGTransformImpl, "initOwn")) @compileError("SVGTransformImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGTransformImpl, "init")) return SVGTransformImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGTransformImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

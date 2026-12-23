@@ -122,7 +122,7 @@ pub const SVGAnimatedNumberList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedNumberListImpl, "init") and @hasDecl(SVGAnimatedNumberListImpl, "initOwn")) @compileError("SVGAnimatedNumberListImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedNumberListImpl, "init")) return SVGAnimatedNumberListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedNumberListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

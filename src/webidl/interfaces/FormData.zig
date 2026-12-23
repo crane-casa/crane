@@ -136,7 +136,7 @@ pub const FormData = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FormDataImpl, "init") and @hasDecl(FormDataImpl, "initOwn")) @compileError("FormDataImpl defines both init and initOwn");
         if (comptime @hasDecl(FormDataImpl, "init")) return FormDataImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FormDataImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

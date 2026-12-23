@@ -110,7 +110,7 @@ pub const IntrinsicSizes = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(IntrinsicSizesImpl, "init") and @hasDecl(IntrinsicSizesImpl, "initOwn")) @compileError("IntrinsicSizesImpl defines both init and initOwn");
         if (comptime @hasDecl(IntrinsicSizesImpl, "init")) return IntrinsicSizesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(IntrinsicSizesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -167,7 +167,7 @@ pub const RTCIceCandidate = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCIceCandidateImpl, "init") and @hasDecl(RTCIceCandidateImpl, "initOwn")) @compileError("RTCIceCandidateImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCIceCandidateImpl, "init")) return RTCIceCandidateImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCIceCandidateImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

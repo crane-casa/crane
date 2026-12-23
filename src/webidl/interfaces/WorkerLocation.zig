@@ -136,7 +136,7 @@ pub const WorkerLocation = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WorkerLocationImpl, "init") and @hasDecl(WorkerLocationImpl, "initOwn")) @compileError("WorkerLocationImpl defines both init and initOwn");
         if (comptime @hasDecl(WorkerLocationImpl, "init")) return WorkerLocationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WorkerLocationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

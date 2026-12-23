@@ -119,7 +119,7 @@ pub const MediaKeys = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaKeysImpl, "init") and @hasDecl(MediaKeysImpl, "initOwn")) @compileError("MediaKeysImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaKeysImpl, "init")) return MediaKeysImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaKeysImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -132,7 +132,7 @@ pub const GPU = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUImpl, "init") and @hasDecl(GPUImpl, "initOwn")) @compileError("GPUImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUImpl, "init")) return GPUImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

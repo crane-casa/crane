@@ -133,7 +133,7 @@ pub const StorageManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(StorageManagerImpl, "init") and @hasDecl(StorageManagerImpl, "initOwn")) @compileError("StorageManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(StorageManagerImpl, "init")) return StorageManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(StorageManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

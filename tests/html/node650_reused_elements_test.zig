@@ -7,8 +7,8 @@
 //! - the storage goes to an element of the same interface of the same document and to nothing else;
 //! - an element made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory: neither the DOM's figure nor the count of live objects has it;
-//! - it goes: at the next safe point that frees dead elements if nobody took it, when the event loop is idle, at a
-//!   critical memory-pressure event, and with the document.
+//! - it goes: at the next safe point that frees many others if nobody took it (a few leave it: ins653_reused_copies_test.zig),
+//!   when the event loop is idle, at a critical memory-pressure event, and with the document.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -51,14 +51,19 @@ fn engages() !void {
     defer page.close();
     const scope = try scopeOf(page);
     try testing.expect(try askedOf(scope, page, round("document", "div")) >= round_size);
-    for (0..3) |_| {
+    var most_asked: usize = 0;
+    for (0..4) |i| {
         try page.run("TestUtils.gc();");
         const resting = prepared_elements.resting(scope);
-        // The last few a loop made may be named by a register still.
-        try testing.expect(resting >= round_size - 100 and resting <= round_size + 100);
+        // The last few a loop made may be named by a register still. The newest thousand of the period before wait on, beside
+        // these, once a loop took all that it could.
+        errdefer std.debug.print("round {d}: {d} wait, and at most {d} were asked for before\n", .{ i, resting, most_asked });
+        try testing.expect(resting >= round_size - 100 and resting <= round_size + 100 + 1040);
         const asked = try askedOf(scope, page, round("document", "div"));
-        // All but the newest thousand were written into dead ones.
-        try testing.expect(asked >= 512 and asked <= 1200);
+        most_asked = @max(most_asked, asked);
+        // All but the newest thousand of the first period were written into dead ones; and once those are old enough, all.
+        try testing.expect(asked <= 1200);
+        if (i == 3) try testing.expect(asked <= 200);
     }
 }
 
@@ -156,11 +161,11 @@ fn goes() !void {
     hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
     loop.memory_gate = .{ .hold = &hold };
 
-    // The next safe point that frees dead elements, whichever they are.
+    // The next safe point that frees as many of others, which no storage waits for.
     try page.run(round("document", "div"));
     try page.run("TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
-    try page.run("for (let i = 0; i < 10; i++) document.createElement('span'); TestUtils.gc();");
+    try page.run("document.body.innerHTML = '<b></b>'.repeat(5000); for (const e of document.body.children) e.nodeType; document.body.textContent = ''; TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
 
     // An idle event loop.

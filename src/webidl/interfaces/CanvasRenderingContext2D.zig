@@ -415,7 +415,7 @@ pub const CanvasRenderingContext2D = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CanvasRenderingContext2DImpl, "init") and @hasDecl(CanvasRenderingContext2DImpl, "initOwn")) @compileError("CanvasRenderingContext2DImpl defines both init and initOwn");
         if (comptime @hasDecl(CanvasRenderingContext2DImpl, "init")) return CanvasRenderingContext2DImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CanvasRenderingContext2DImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

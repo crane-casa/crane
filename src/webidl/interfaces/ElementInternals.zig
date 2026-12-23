@@ -426,7 +426,7 @@ pub const ElementInternals = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ElementInternalsImpl, "init") and @hasDecl(ElementInternalsImpl, "initOwn")) @compileError("ElementInternalsImpl defines both init and initOwn");
         if (comptime @hasDecl(ElementInternalsImpl, "init")) return ElementInternalsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ElementInternalsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -264,7 +264,7 @@ pub const WEBGL_shader_pixel_local_storage = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_shader_pixel_local_storageImpl, "init") and @hasDecl(WEBGL_shader_pixel_local_storageImpl, "initOwn")) @compileError("WEBGL_shader_pixel_local_storageImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_shader_pixel_local_storageImpl, "init")) return WEBGL_shader_pixel_local_storageImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_shader_pixel_local_storageImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

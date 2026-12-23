@@ -115,7 +115,7 @@ pub const PushSubscriptionOptions = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PushSubscriptionOptionsImpl, "init") and @hasDecl(PushSubscriptionOptionsImpl, "initOwn")) @compileError("PushSubscriptionOptionsImpl defines both init and initOwn");
         if (comptime @hasDecl(PushSubscriptionOptionsImpl, "init")) return PushSubscriptionOptionsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PushSubscriptionOptionsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

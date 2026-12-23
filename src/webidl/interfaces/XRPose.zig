@@ -133,7 +133,7 @@ pub const XRPose = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRPoseImpl, "init") and @hasDecl(XRPoseImpl, "initOwn")) @compileError("XRPoseImpl defines both init and initOwn");
         if (comptime @hasDecl(XRPoseImpl, "init")) return XRPoseImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRPoseImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -106,7 +106,7 @@ pub const BluetoothManufacturerDataMap = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BluetoothManufacturerDataMapImpl, "init") and @hasDecl(BluetoothManufacturerDataMapImpl, "initOwn")) @compileError("BluetoothManufacturerDataMapImpl defines both init and initOwn");
         if (comptime @hasDecl(BluetoothManufacturerDataMapImpl, "init")) return BluetoothManufacturerDataMapImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BluetoothManufacturerDataMapImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

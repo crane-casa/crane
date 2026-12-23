@@ -117,7 +117,7 @@ pub const GPUTextureView = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUTextureViewImpl, "init") and @hasDecl(GPUTextureViewImpl, "initOwn")) @compileError("GPUTextureViewImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUTextureViewImpl, "init")) return GPUTextureViewImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUTextureViewImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

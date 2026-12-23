@@ -136,7 +136,7 @@ pub const MLTensor = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MLTensorImpl, "init") and @hasDecl(MLTensorImpl, "initOwn")) @compileError("MLTensorImpl defines both init and initOwn");
         if (comptime @hasDecl(MLTensorImpl, "init")) return MLTensorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MLTensorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -136,7 +136,7 @@ pub const OES_shader_multisample_interpolation = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_shader_multisample_interpolationImpl, "init") and @hasDecl(OES_shader_multisample_interpolationImpl, "initOwn")) @compileError("OES_shader_multisample_interpolationImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_shader_multisample_interpolationImpl, "init")) return OES_shader_multisample_interpolationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_shader_multisample_interpolationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

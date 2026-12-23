@@ -145,7 +145,7 @@ pub const NamedNodeMap = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NamedNodeMapImpl, "init") and @hasDecl(NamedNodeMapImpl, "initOwn")) @compileError("NamedNodeMapImpl defines both init and initOwn");
         if (comptime @hasDecl(NamedNodeMapImpl, "init")) return NamedNodeMapImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NamedNodeMapImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

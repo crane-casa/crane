@@ -133,7 +133,7 @@ pub const Cache = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CacheImpl, "init") and @hasDecl(CacheImpl, "initOwn")) @compileError("CacheImpl defines both init and initOwn");
         if (comptime @hasDecl(CacheImpl, "init")) return CacheImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CacheImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
