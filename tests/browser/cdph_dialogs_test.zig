@@ -366,6 +366,8 @@ test "an address that the host gives while a Back asks whether to leave comes be
         \\  const f = document.createElement('iframe');
         \\  const loaded = () => new Promise((resolve) => { f.onload = resolve; });
         \\  f.srcdoc = '<p>1</p>'; const first = loaded(); document.body.append(f); await first;
+        \\  // Past its load event: a navigation inside it takes the entry's place.
+        \\  await new Promise((resolve) => setTimeout(resolve));
         \\  const second = loaded(); f.contentWindow.location.href = 'about:blank#2'; await second;
         \\  f.contentWindow.addEventListener('beforeunload', (e) => e.preventDefault());
         \\  return history.length;
