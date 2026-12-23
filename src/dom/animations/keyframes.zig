@@ -197,7 +197,9 @@ pub fn process(realm: runtime.Context, allocator: Allocator, object: ?JSValue) E
     const input = object orelse return .{};
     if (isNullish(realm, input)) return .{};
     // 2.
-    var processed: Builder = .{ .allocator = allocator, .realm = realm };
+    var room: [256]u8 = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(&room, allocator);
+    var processed: Builder = .{ .allocator = allocator, .here = few.allocator(), .realm = realm };
     errdefer processed.deinit();
     // 3-5.
     const iterated = try engine.iterate(realm, input, Builder.eachKeyframe, &processed);
@@ -267,6 +269,8 @@ pub fn computeMissingOffsets(frames: []Keyframe) void {
 /// 6.6.3 step 8 parses after every property has been read.
 const Builder = struct {
     allocator: Allocator,
+    /// For what ends with the steps: the easing strings.
+    here: Allocator,
     realm: runtime.Context,
     frames: std.ArrayListUnmanaged(Keyframe) = .empty,
     easing_texts: std.ArrayListUnmanaged([]u8) = .empty,
@@ -279,10 +283,10 @@ const Builder = struct {
     }
 
     fn freeTexts(self: *Builder) void {
-        for (self.easing_texts.items) |text| self.allocator.free(text);
-        self.easing_texts.deinit(self.allocator);
-        for (self.unused_easings.items) |text| self.allocator.free(text);
-        self.unused_easings.deinit(self.allocator);
+        for (self.easing_texts.items) |text| self.here.free(text);
+        self.easing_texts.deinit(self.here);
+        for (self.unused_easings.items) |text| self.here.free(text);
+        self.unused_easings.deinit(self.here);
         self.easing_texts = .empty;
         self.unused_easings = .empty;
     }
@@ -315,12 +319,14 @@ const Builder = struct {
         const held = try self.convert(dictionaries.BaseKeyframe, input);
         defer held.release(self.allocator);
         if (held.value.composite) |c| frame.composite = compositeFromEnum(c);
-        const easing_text = if (held.value.easing) |e| try self.allocator.dupe(u8, e.asSlice()) else try self.allocator.dupe(u8, "linear");
-        errdefer self.allocator.free(easing_text);
+        const easing_text = try self.here.dupe(u8, if (held.value.easing) |e| e.asSlice() else "linear");
+        errdefer self.here.free(easing_text);
         frame.offset = held.value.offset;
         // 2-8.
         if (!isNullish(self.realm, input)) try self.readProperties(input, &frame, false);
-        try self.easing_texts.ensureUnusedCapacity(self.allocator, 1);
+        try self.easing_texts.ensureUnusedCapacity(self.here, 1);
+        // Nearly every animation goes from one keyframe to another.
+        if (self.frames.capacity == 0) try self.frames.ensureTotalCapacityPrecise(self.allocator, 2);
         try self.frames.append(self.allocator, frame);
         self.easing_texts.appendAssumeCapacity(easing_text);
     }
@@ -422,12 +428,12 @@ const Builder = struct {
         }
         // 7-11. Easings, repeated; the excess kept as unused.
         if (easings.items.len == 0) try easings.append(self.allocator, try self.allocator.dupe(u8, "linear"));
-        try self.easing_texts.ensureUnusedCapacity(self.allocator, merged.items.len);
+        try self.easing_texts.ensureUnusedCapacity(self.here, merged.items.len);
         for (merged.items, 0..) |_, i| {
-            self.easing_texts.appendAssumeCapacity(try self.allocator.dupe(u8, easings.items[i % easings.items.len]));
+            self.easing_texts.appendAssumeCapacity(try self.here.dupe(u8, easings.items[i % easings.items.len]));
         }
         if (easings.items.len > merged.items.len) {
-            for (easings.items[merged.items.len..]) |text| try self.unused_easings.append(self.allocator, try self.allocator.dupe(u8, text));
+            for (easings.items[merged.items.len..]) |text| try self.unused_easings.append(self.here, try self.here.dupe(u8, text));
         }
         // 12. Composites, repeated; auto leaves the keyframe's unset.
         if (composites.items.len != 0) {
