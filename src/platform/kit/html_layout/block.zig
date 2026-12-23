@@ -597,9 +597,12 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const shares = !bfc and available.floats != null;
     const floats_before = if (shares) available.floats.?.count else 0;
     const definite_height = if (specified_height orelse ratio_height) |h| style_mod.clamp(h, style.min_height, style.max_height, height_basis, extra_v) else null;
+    // An anonymous box is ignored by a percentage in it, as an inline box
+    // around a block is (CSS 2 9.2.1.1): it is of what they are in.
+    const ignored = box.kind == .anonymous_block or box.flags.promoted;
     const child_available: Available = .{
         .width = content_width,
-        .height = definite_height,
+        .height = if (ignored) available.height else definite_height,
         .floats = if (shares) available.floats else &own_floats,
         .bfc_x = if (shares) available.bfc_x + box.margin[left] + border[left] + box.padding[left] else 0,
         .bfc_y = if (shares) available.bfc_y + border[top] + box.padding[top] else 0,
