@@ -1039,33 +1039,27 @@ pub const Element = struct {
     }
 
     pub fn get_scrollWidth(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_scrollWidth) @compileError("ElementImpl declares no get_scrollWidth: Element.scrollWidth is not implemented");
-        return try ElementImpl.get_scrollWidth(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_scrollWidth")) try ElementImpl.get_scrollWidth(instance) else try @import("dom").direct_getter.value(i32, instance, direct_scrollWidth);
     }
 
     pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_scrollHeight) @compileError("ElementImpl declares no get_scrollHeight: Element.scrollHeight is not implemented");
-        return try ElementImpl.get_scrollHeight(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_scrollHeight")) try ElementImpl.get_scrollHeight(instance) else try @import("dom").direct_getter.value(i32, instance, direct_scrollHeight);
     }
 
     pub fn get_clientTop(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_clientTop) @compileError("ElementImpl declares no get_clientTop: Element.clientTop is not implemented");
-        return try ElementImpl.get_clientTop(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_clientTop")) try ElementImpl.get_clientTop(instance) else try @import("dom").direct_getter.value(i32, instance, direct_clientTop);
     }
 
     pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_clientLeft) @compileError("ElementImpl declares no get_clientLeft: Element.clientLeft is not implemented");
-        return try ElementImpl.get_clientLeft(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_clientLeft")) try ElementImpl.get_clientLeft(instance) else try @import("dom").direct_getter.value(i32, instance, direct_clientLeft);
     }
 
     pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_clientWidth) @compileError("ElementImpl declares no get_clientWidth: Element.clientWidth is not implemented");
-        return try ElementImpl.get_clientWidth(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_clientWidth")) try ElementImpl.get_clientWidth(instance) else try @import("dom").direct_getter.value(i32, instance, direct_clientWidth);
     }
 
     pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_clientHeight) @compileError("ElementImpl declares no get_clientHeight: Element.clientHeight is not implemented");
-        return try ElementImpl.get_clientHeight(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_clientHeight")) try ElementImpl.get_clientHeight(instance) else try @import("dom").direct_getter.value(i32, instance, direct_clientHeight);
     }
 
     pub fn get_currentCSSZoom(instance: *runtime.Instance) anyerror!f64 {
@@ -2008,6 +2002,12 @@ pub const Element = struct {
     pub const direct_slot = ElementImpl.direct_slot;
     pub const direct_set_slot = ElementImpl.direct_set_slot;
     pub const direct_shadowRoot = ElementImpl.direct_shadowRoot;
+    pub const direct_scrollWidth = ElementImpl.direct_scrollWidth;
+    pub const direct_scrollHeight = ElementImpl.direct_scrollHeight;
+    pub const direct_clientTop = ElementImpl.direct_clientTop;
+    pub const direct_clientLeft = ElementImpl.direct_clientLeft;
+    pub const direct_clientWidth = ElementImpl.direct_clientWidth;
+    pub const direct_clientHeight = ElementImpl.direct_clientHeight;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
@@ -2027,6 +2027,8 @@ pub const Element = struct {
     pub const direct_getElementsByTagName = ElementImpl.direct_getElementsByTagName;
     pub const direct_getElementsByClassName = ElementImpl.direct_getElementsByClassName;
     pub const direct_insertAdjacentText = ElementImpl.direct_insertAdjacentText;
+    pub const direct_getClientRects = ElementImpl.direct_getClientRects;
+    pub const direct_getBoundingClientRect = ElementImpl.direct_getBoundingClientRect;
     pub const direct_prepend = mixins.ParentNode.direct_prepend;
     pub const direct_append = mixins.ParentNode.direct_append;
     pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
@@ -2287,12 +2289,12 @@ pub const Element = struct {
         .set_scrollTop = @hasDecl(ElementImpl, "set_scrollTop"),
         .get_scrollLeft = @hasDecl(ElementImpl, "get_scrollLeft"),
         .set_scrollLeft = @hasDecl(ElementImpl, "set_scrollLeft"),
-        .get_scrollWidth = @hasDecl(ElementImpl, "get_scrollWidth"),
-        .get_scrollHeight = @hasDecl(ElementImpl, "get_scrollHeight"),
-        .get_clientTop = @hasDecl(ElementImpl, "get_clientTop"),
-        .get_clientLeft = @hasDecl(ElementImpl, "get_clientLeft"),
-        .get_clientWidth = @hasDecl(ElementImpl, "get_clientWidth"),
-        .get_clientHeight = @hasDecl(ElementImpl, "get_clientHeight"),
+        .get_scrollWidth = true,
+        .get_scrollHeight = true,
+        .get_clientTop = true,
+        .get_clientLeft = true,
+        .get_clientWidth = true,
+        .get_clientHeight = true,
         .get_currentCSSZoom = @hasDecl(ElementImpl, "get_currentCSSZoom"),
         .get_elementTiming = true,
         .set_elementTiming = true,

@@ -22,6 +22,7 @@ const webidl = @import("webidl");
 const infra = @import("infra");
 const dom = @import("dom");
 const same_object = @import("dom").same_object;
+const measured = @import("html").layout_reads.measured;
 const Element = interfaces.Element;
 
 // Import related impls
@@ -1412,16 +1413,14 @@ pub fn get_scrollLeft(instance: *runtime.Instance) anyerror!f64 {
 pub fn get_scrollWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.scroll_width);
+    return scrollLength(instance, .width);
 }
 
 /// Getter for scrollHeight (CSSOM View 6): as scrollWidth, for the height.
 pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.scroll_height);
+    return scrollLength(instance, .height);
 }
 
 /// Getter for clientTop (CSSOM View 6): the top border's width (and a
@@ -1430,18 +1429,14 @@ pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.y);
+    return clientLength(instance, .y);
 }
 
 /// Getter for clientLeft (CSSOM View 6): as clientTop, for the left border.
 pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.x);
+    return clientLength(instance, .x);
 }
 
 /// Getter for clientWidth
@@ -1454,9 +1449,7 @@ pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.width);
+    return clientLength(instance, .width);
 }
 
 /// Getter for clientHeight
@@ -1464,15 +1457,46 @@ pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.height);
+    return clientLength(instance, .height);
 }
 
-/// The element's layout box, if the platform lays out and gives it one: the
-/// renderer's read (html.layout_reads), shared with ResizeObserver.
-fn clientBox(instance: *runtime.Instance) ?@import("platform").BoxMetrics {
-    return @import("html").layout_reads.layoutBox(instance);
+/// A length of the element's client box, the renderer's; 0 with no box. Its
+/// sizes alone: no position or scroll extent (GitHub #585).
+fn clientLength(instance: *runtime.Instance, comptime length: enum { x, y, width, height }) i32 {
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(@field(size.client, @tagName(length)));
+}
+
+/// A length of the element's scrolling area, the renderer's; 0 with no box.
+fn scrollLength(instance: *runtime.Instance, comptime length: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
+    return roundedLength(@field(box, "scroll_" ++ @tagName(length)));
+}
+
+// The same as direct members (codegen/direct_members.zig).
+
+pub fn direct_scrollWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return scrollLength(try measured(element), .width);
+}
+
+pub fn direct_scrollHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return scrollLength(try measured(element), .height);
+}
+
+pub fn direct_clientTop(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .y);
+}
+
+pub fn direct_clientLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .x);
+}
+
+pub fn direct_clientWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .width);
+}
+
+pub fn direct_clientHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .height);
 }
 
 fn roundedLength(value: f64) i32 {
@@ -2760,30 +2784,34 @@ pub fn call_getClientRects(instance: *runtime.Instance) anyerror!*runtime.Instan
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const allocator = instance.ctx.allocator;
-    const rects = try clientRectsOf(instance, allocator);
-    defer allocator.free(rects);
+    return clientRectList(instance);
+}
+
+/// `getClientRects()`, a direct member that makes its object (codegen/direct_members.zig).
+pub fn direct_getClientRects(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    return clientRectList(try measured(element)) catch error.AskGeneric;
+}
+
+/// The list of steps 1-3, of an element whose style is up to date.
+fn clientRectList(instance: *runtime.Instance) !*runtime.Instance {
+    // Nearly every element has a rect or two.
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const rects = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(rects);
     // Step 1: no associated box.
     if (rects.len == 0) return interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
     // Steps 2-3: a DOMRect per rect the renderer gave, in content order,
-    // the list keeping each (dom.rect_lists: traced entries, GitHub #309).
+    // which the list makes when it is asked for (dom.rect_lists).
     if (@import("platform").capabilities.layout == .unsupported) {
         invariant.fail(@src(), "an element has client rects only with a renderer");
     } else {
         const list = interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
-        for (rects) |r| {
-            const rect = interfaces.DOMRect.call_constructor(
-                instance.ctx,
-                webidl.Opt(f64).passed(r.x),
-                webidl.Opt(f64).passed(r.y),
-                webidl.Opt(f64).passed(r.width),
-                webidl.Opt(f64).passed(r.height),
-            ) catch return error.OutOfMemory;
-            dom.rect_lists.append(list, rect) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.InvalidStateError,
-            };
-        }
+        errdefer runtime.gc.releaseOwned(list);
+        dom.rect_lists.fill(list, rects) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidStateError,
+        };
         return list;
     }
 }
@@ -4255,10 +4283,21 @@ pub fn call_getBoundingClientRect(instance: *runtime.Instance) anyerror!*runtime
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
+    return boundingClientRect(instance);
+}
+
+/// `getBoundingClientRect()`, a direct member that makes its object (codegen/direct_members.zig).
+pub fn direct_getBoundingClientRect(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    return boundingClientRect(try measured(element)) catch error.AskGeneric;
+}
+
+/// The rect of steps 1-4, of an element whose style is up to date.
+fn boundingClientRect(instance: *runtime.Instance) !*runtime.Instance {
     // Step 1: the list's rects, the DOMRectList object itself never made.
-    const allocator = instance.ctx.allocator;
-    const list = try clientRectsOf(instance, allocator);
-    defer allocator.free(list);
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const list = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(list);
     // Steps 2-4.
     const rect = dom.client_rects.boundingRect(list);
     return interfaces.DOMRect.call_constructor(

@@ -533,6 +533,21 @@ pub fn iterate(realm: Context, value: JSValue, each: engine.IterateSteps, data: 
     defer entered.leave();
     const object = try support.ownGlobal(entered, value);
     defer ffi.v8_Global_Dispose(object);
+    // An Array that iterates as it was made to is read by index, which is what its iterator does (webidl_conversions.zig
+    // defaultArrayItems; GitHub #659, #968): its length before each item, and one [[Get]] of it. An iterator takes its
+    // `next` before the first item, so what `each` does to the iteration of Arrays is no matter here.
+    if (ffi.v8_Sequence_IteratesByDefault(object)) {
+        var index: u32 = 0;
+        while (index < ffi.v8_Sequence_ArrayLength(object)) : (index += 1) {
+            var threw = false;
+            const item = ffi.v8_Sequence_ArrayItemCatching(entered.context(), object, index, &threw);
+            if (threw) return support.rethrow(entered.isolate, item);
+            const next = item orelse return error.OperationFailed;
+            defer ffi.v8_Global_Dispose(next);
+            try each(data, support.borrowed(next));
+        }
+        return true;
+    }
     const method = (try sequenceMethod(entered, object)) orelse return false;
     defer ffi.v8_Global_Dispose(method);
 

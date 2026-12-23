@@ -9,8 +9,8 @@
 //! Loop. It
 //! holds every animation, timeline and document as a BORROWED,
 //! generation-checked Link: an object script dropped is collected and leaves
-//! at the next retire pass. What it owns are the queued events (each an
-//! engine.Owned, released when dispatched, dropped, or at the page's end).
+//! at the next retire pass. What it owns are the queued events (each let go
+//! when it is dispatched, dropped, or at the page's end).
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#update-animations-and-send-events
 const std = @import("std");
@@ -24,6 +24,8 @@ const model = @import("model.zig");
 const hooks = @import("hooks.zig");
 const update_the_rendering = @import("../update_the_rendering.zig");
 const fire_event = @import("../fire_event.zig");
+const event_path = @import("../event_path.zig");
+const event_construction = @import("../event_construction.zig");
 const document_activity = @import("../document_activity.zig");
 const performance_timeline = @import("../performance_timeline.zig");
 
@@ -33,10 +35,14 @@ const Link = model.Link;
 /// An event queued for dispatch at an animation's document for timing
 /// (4.5.18), or in a task (`EventTask`).
 pub const QueuedEvent = struct {
-    /// The event, made when it was queued (lesson: create an event before
-    /// queuing its dispatch). OWNED.
-    event: engine.Owned,
-    event_instance: *runtime.Instance,
+    event: union(enum) {
+        /// Made when it was queued (lesson: create an event before queuing its
+        /// dispatch). OWNED.
+        made: struct { value: engine.Owned, instance: *runtime.Instance },
+        /// What an AnimationPlaybackEvent is made of, when it is sent and
+        /// somebody hears it (GitHub #968).
+        playback: Playback,
+    },
     /// The target: the animation, or a CSS animation's owning element.
     target: Link,
     /// The animation it reports on, whose `queued_events` counts it.
@@ -55,10 +61,43 @@ pub const QueuedEvent = struct {
     order: u64,
 
     fn release(self: *QueuedEvent) void {
-        self.event.release();
+        self.dropEvent();
         if (self.animation.get()) |instance| if (hooks.animationOf(instance)) |animation| {
             animation.queued_events -|= 1;
         };
+    }
+
+    fn dropEvent(self: *QueuedEvent) void {
+        if (self.event == .made) self.event.made.value.release();
+    }
+};
+
+/// An AnimationPlaybackEvent that waits: everything it is made of was known when
+/// it was queued. Most have no listener - each cancel() and each end of an
+/// animation queues one - and an event, its wrapper and a hold of it were made
+/// for the frame that sends it. Blink makes one only for an animation that has a
+/// listener when it is queued (Animation::QueueFinishedEvent); a page that adds
+/// its listener after cancel() hears it here, as the specification says.
+const Playback = struct {
+    event_type: []const u8,
+    current_time: ?f64,
+    timeline_time: ?f64,
+    /// Its timeStamp: "inner event creation steps" ran when it was queued.
+    /// Null for a global with no Performance.
+    moment: ?performance_timeline.Moment,
+
+    fn make(self: *const Playback, realm: runtime.Context) ?*runtime.Instance {
+        const event = interfaces.AnimationPlaybackEvent.call_constructor(
+            realm,
+            runtime.DOMString.initInterned(self.event_type),
+            webidl.Opt(dictionaries.AnimationPlaybackEventInit).passed(.{
+                .base = .{},
+                .currentTime = if (self.current_time) |t| .{ .double = t } else null,
+                .timelineTime = if (self.timeline_time) |t| .{ .double = t } else null,
+            }),
+        ) catch return null;
+        if (self.moment) |moment| event_construction.setTimeStamp(event, moment);
+        return event;
     }
 };
 
@@ -129,7 +168,7 @@ pub const Registry = struct {
     /// never dispatched.
     pub fn endPage(self: *Registry) void {
         for (self.documents.items) |*entry| {
-            for (entry.events.items) |*queued| queued.event.release();
+            for (entry.events.items) |*queued| queued.dropEvent();
             entry.events.deinit(self.allocator);
         }
         self.documents.clearAndFree(self.allocator);
@@ -318,36 +357,35 @@ pub fn needsFrames(document: *runtime.Instance) bool {
 // Animation events (4.5.18)
 // ============================================================================
 
-/// Make an AnimationPlaybackEvent `event_type` for `animation` and queue it
-/// at its document for timing, or - with none - in a task (4.5.12 step 5.1.7,
-/// 4.5.14 step 1.10, 5.5.2 step 6).
+/// Queue an AnimationPlaybackEvent `event_type` of `animation` at its document
+/// for timing, or - with none - in a task (4.5.12 step 5.1.7, 4.5.14 step 1.10,
+/// 5.5.2 step 6).
 pub fn queuePlaybackEvent(animation: *model.Animation, event_type: []const u8, current_time: ?f64, timeline_time: ?f64, scheduled: ?f64) void {
     const realm = animation.instance.ctx;
     if (!realm.hasEngine()) return;
-    const event = interfaces.AnimationPlaybackEvent.call_constructor(
-        realm,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.AnimationPlaybackEventInit).passed(.{
-            .base = .{},
-            .currentTime = if (current_time) |t| .{ .double = t } else null,
-            .timelineTime = if (timeline_time) |t| .{ .double = t } else null,
-        }),
-    ) catch return;
-    queueEvent(animation, event, animation.instance, scheduled);
+    queue(animation, .{ .playback = .{
+        .event_type = event_type,
+        .current_time = current_time,
+        .timeline_time = timeline_time,
+        .moment = performance_timeline.momentNow(realm),
+    } }, animation.instance, scheduled);
 }
 
 /// Queue `event` (just made, unwrapped) for `target`, reporting on
 /// `animation`.
 pub fn queueEvent(animation: *model.Animation, event: *runtime.Instance, target: *runtime.Instance, scheduled: ?f64) void {
-    const realm = animation.instance.ctx;
     const generation = runtime.SlabAllocator.generationOf(event);
-    const owned = engine.retainValue(realm, .{ .instance = event }) catch {
+    const owned = engine.retainValue(animation.instance.ctx, .{ .instance = event }) catch {
         event.releaseIfUnwrapped(generation);
         return;
     };
+    queue(animation, .{ .made = .{ .value = owned, .instance = event } }, target, scheduled);
+}
+
+fn queue(animation: *model.Animation, event: @FieldType(QueuedEvent, "event"), target: *runtime.Instance, scheduled: ?f64) void {
+    const realm = animation.instance.ctx;
     var queued: QueuedEvent = .{
-        .event = owned,
-        .event_instance = event,
+        .event = event,
         .target = Link.to(target),
         .animation = Link.to(animation.instance),
         .scheduled = if (scheduled) |time| atTimePrecision(time) else null,
@@ -366,12 +404,12 @@ pub fn queueEvent(animation: *model.Animation, event: *runtime.Instance, target:
                 return;
             } else |_| {}
         } else |_| {};
-        owned.release();
+        queued.dropEvent();
         return;
     }
     // "Otherwise, queue a task to dispatch the event at animation", on the
     // DOM manipulation task source.
-    EventTask.queue(animation, queued) catch owned.release();
+    EventTask.queue(animation, queued) catch queued.dropEvent();
 }
 
 /// A scheduled event time at the precision of time values (Web Animations 1
@@ -438,7 +476,16 @@ fn dispatch(queued: *QueuedEvent) void {
         if (animation_instance) |instance| if (hooks.animationOf(instance)) |animation| animation.settle();
     }
     const target = queued.target.get() orelse return;
-    _ = fire_event.dispatchTrusted(target, queued.event_instance) catch {};
+    switch (queued.event) {
+        .made => |made| _ = fire_event.dispatchTrusted(target, made.instance) catch {},
+        .playback => |*playback| {
+            if (!event_path.mayBeHeard(target, playback.event_type)) return;
+            const event = playback.make(target.ctx) orelse return;
+            const generation = runtime.SlabAllocator.generationOf(event);
+            defer event.releaseIfUnwrapped(generation);
+            _ = fire_event.dispatchTrusted(target, event) catch {};
+        },
+    }
 }
 
 // ============================================================================

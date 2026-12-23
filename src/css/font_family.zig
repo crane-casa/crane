@@ -5,6 +5,7 @@ const invariant = @import("invariant");
 const properties = @import("properties.zig");
 const values = @import("style_values.zig");
 const tokenizer = @import("tokenizer.zig");
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Value = values.Value;
 pub const TreeScopeRef = @FieldType(@import("cascade.zig").Source, "tree_scope");
@@ -60,8 +61,10 @@ pub const FamilyRef = union(enum) {
 /// behind it, and behind those the value's text and each name (GitHub #918).
 pub const Families = struct {
     refs: std.atomic.Value(u32) = .init(1),
-    /// The bytes of the text and the names.
-    bytes: u32,
+    /// How many bytes stand behind this in its one block of memory: the families, the
+    /// text and the names that are not a part of it. One that was written over may need
+    /// fewer (`writeOver`).
+    room: u32,
     allocator: Allocator,
     items: []const FamilyRef,
     /// What CSSOM serializes.
@@ -71,34 +74,97 @@ pub const Families = struct {
         std.debug.assert(@alignOf(FamilyRef) <= @alignOf(Families) and @sizeOf(Families) % @alignOf(FamilyRef) == 0);
     }
 
-    fn bytesFor(count: usize, bytes: usize) usize {
-        return @sizeOf(Families) + count * @sizeOf(FamilyRef) + bytes;
-    }
-
     /// Copies every borrowed name. The caller's input is never consumed.
     pub fn create(allocator: Allocator, items: []const FamilyRef) Allocator.Error!*Families {
         invariant.assert(items.len > 0, @src());
-        var room: [256]u8 = undefined;
-        var room_first: std.heap.BufferFirstAllocator = .init(&room, allocator);
-        const scratch = room_first.allocator();
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(scratch);
-        var names: usize = 0;
-        for (items, 0..) |item, i| {
-            if (i != 0) try out.appendSlice(scratch, ", ");
+        var length: usize = 0;
+        for (items) |item| length += writtenLength(item) orelse return createEscaped(allocator, items);
+        return createOf(allocator, items, length + 2 * (items.len - 1));
+    }
+
+    /// `create` of families whose text has `length` bytes, none of them escaped.
+    fn createOf(allocator: Allocator, items: []const FamilyRef, length: usize) Allocator.Error!*Families {
+        const self = try inRoom(allocator, items.len * @sizeOf(FamilyRef) + length);
+        self.place(items, length);
+        return self;
+    }
+
+    /// Memory for a value with `room` bytes behind it, of which the families are to be placed.
+    fn inRoom(allocator: Allocator, room: usize) Allocator.Error!*Families {
+        const bytes = std.math.cast(u32, room) orelse return error.OutOfMemory;
+        // std's `alloc` fills what it gives, in every safe build.
+        const memory = allocator.rawAlloc(@sizeOf(Families) + room, .of(Families), @returnAddress()) orelse return error.OutOfMemory;
+        const self: *Families = @ptrCast(@alignCast(memory));
+        self.* = .{ .room = bytes, .allocator = allocator, .items = &.{}, .text = "" };
+        return self;
+    }
+
+    /// The families and their text of `length` bytes, in this value's room. A name is the
+    /// part of the text that says it.
+    fn place(self: *Families, items: []const FamilyRef, length: usize) void {
+        const memory = @as([*]u8, @ptrCast(self)) + @sizeOf(Families);
+        const own: []FamilyRef = @as([*]FamilyRef, @ptrCast(@alignCast(memory)))[0..items.len];
+        const text = memory[items.len * @sizeOf(FamilyRef) ..][0..length];
+        var at: usize = 0;
+        for (own, items, 0..) |*family, item, i| {
+            if (i != 0) {
+                text[at..][0..2].* = ", ".*;
+                at += 2;
+            }
             switch (item) {
-                .generic => |g| try out.appendSlice(scratch, g.name()),
+                .generic => |g| {
+                    @memcpy(text[at..][0..g.name().len], g.name());
+                    at += g.name().len;
+                    family.* = item;
+                },
                 .named => |n| {
-                    names += n.name.len;
-                    if (canUnquote(n.name)) try out.appendSlice(scratch, n.name) else try values.appendString(n.name, &out, scratch);
+                    const quotes = @intFromBool(!canUnquote(n.name));
+                    if (quotes != 0) text[at] = '"';
+                    const name = text[at + quotes ..][0..n.name.len];
+                    @memcpy(name, n.name);
+                    at += quotes + name.len;
+                    if (quotes != 0) text[at] = '"';
+                    at += quotes;
+                    family.* = .{ .named = .{ .name = name, .scope = n.scope } };
                 },
             }
         }
-        const bytes = std.math.cast(u32, out.items.len + names) orelse return error.OutOfMemory;
-        // std's `alloc` fills what it gives, in every safe build.
-        const memory = allocator.rawAlloc(bytesFor(items.len, bytes), .of(Families), @returnAddress()) orelse return error.OutOfMemory;
-        const own: []FamilyRef = @as([*]FamilyRef, @ptrCast(@alignCast(memory + @sizeOf(Families))))[0..items.len];
-        var left = (memory + bytesFor(items.len, 0))[0..bytes];
+        invariant.assert(at == length, @src());
+        self.items = own;
+        self.text = text;
+    }
+
+    /// `items`, which borrow nothing of this value and whose text has `length` bytes, over
+    /// its own where nobody else has it and they have room: whether it says something else
+    /// now. Null, and nothing is done, otherwise.
+    fn writeOver(self: *Families, items: []const FamilyRef, length: usize) ?bool {
+        if (self.refs.load(.acquire) != 1 or items.len * @sizeOf(FamilyRef) + length > self.room) return null;
+        if (self.items.len == items.len) {
+            for (self.items, items) |a, b| if (!a.eql(b)) break else return false;
+        }
+        self.place(items, length);
+        return true;
+    }
+
+    /// `create` of families one of whose names has a byte that its text escapes.
+    fn createEscaped(allocator: Allocator, items: []const FamilyRef) Allocator.Error!*Families {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        var names: usize = 0;
+        for (items, 0..) |item, i| {
+            if (i != 0) try out.appendSlice(allocator, ", ");
+            switch (item) {
+                .generic => |g| try out.appendSlice(allocator, g.name()),
+                .named => |n| {
+                    names += n.name.len;
+                    if (canUnquote(n.name)) try out.appendSlice(allocator, n.name) else try values.appendString(n.name, &out, allocator);
+                },
+            }
+        }
+        const self = try inRoom(allocator, items.len * @sizeOf(FamilyRef) + out.items.len + names);
+        const memory = @as([*]u8, @ptrCast(self)) + @sizeOf(Families);
+        const own: []FamilyRef = @as([*]FamilyRef, @ptrCast(@alignCast(memory)))[0..items.len];
+        var left = memory[items.len * @sizeOf(FamilyRef) ..][0 .. out.items.len + names];
         const text = left[0..out.items.len];
         @memcpy(text, out.items);
         left = left[text.len..];
@@ -111,8 +177,8 @@ pub const Families = struct {
                 break :named .{ .named = .{ .name = name, .scope = n.scope } };
             },
         };
-        const self: *Families = @ptrCast(@alignCast(memory));
-        self.* = .{ .bytes = bytes, .allocator = allocator, .items = own, .text = text };
+        self.items = own;
+        self.text = text;
         return self;
     }
 
@@ -123,7 +189,7 @@ pub const Families = struct {
     pub fn unref(self: *Families) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         const memory: [*]u8 = @ptrCast(self);
-        self.allocator.rawFree(memory[0..bytesFor(self.items.len, self.bytes)], .of(Families), @returnAddress());
+        self.allocator.rawFree(memory[0 .. @sizeOf(Families) + self.room], .of(Families), @returnAddress());
     }
 
     pub fn eql(self: *const Families, other: *const Families) bool {
@@ -176,12 +242,27 @@ fn canUnquote(name: []const u8) bool {
     return !first;
 }
 
+/// How many bytes a family takes in a text (`Families.place`); null for a name with a
+/// byte that values.appendString escapes.
+fn writtenLength(item: FamilyRef) ?usize {
+    const name = switch (item) {
+        .generic => |g| return g.name().len,
+        .named => |n| n.name,
+    };
+    if (canUnquote(name)) return name.len;
+    for (name) |c| if (c < ' ' or c == '"' or c == '\\' or c == 0x7f) return null;
+    return name.len + 2;
+}
+
 /// The families `text` names, when each is written as nearly every one is: words of
 /// ASCII letters, digits, `-` and `_` with one space between them, or a string of
 /// ASCII with no escape. Null for any other text, and for one that names none,
 /// which `parse` reads (GitHub #918).
-pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?*Families {
-    var items: [12]FamilyRef = undefined;
+///
+/// `was` is the value that the declaration has now, if it has one.
+pub fn readPlain(allocator: Allocator, text: []const u8, was: ?*Families) Allocator.Error!?owned_room.Over(Families) {
+    var room = owned_room.unfilled([12]FamilyRef);
+    const items = &room;
     var count: usize = 0;
     var at: usize = 0;
     while (true) : (at += 1) {
@@ -217,7 +298,12 @@ pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?*Famil
         }
         count += 1;
         while (at < text.len and text[at] == ' ') at += 1;
-        if (at == text.len) return try Families.create(allocator, items[0..count]);
+        if (at == text.len) {
+            var length = 2 * (count - 1);
+            for (items[0..count]) |item| length += writtenLength(item) orelse return .{ .new = try Families.createEscaped(allocator, items[0..count]) };
+            if (was) |families| if (families.writeOver(items[0..count], length)) |changed| return if (changed) .written else .same;
+            return .{ .new = try Families.createOf(allocator, items[0..count], length) };
+        }
         if (text[at] != ',') return null;
     }
 }

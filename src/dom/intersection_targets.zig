@@ -23,6 +23,7 @@
 const hook = @import("hook.zig");
 
 const runtime = @import("runtime");
+const Link = @import("same_object.zig").Link;
 
 pub const Implementation = struct {
     target_destroyed: *const fn (node: *runtime.Instance) void,
@@ -44,11 +45,22 @@ pub fn install(impl: Implementation) void {
     list.append(impl);
 }
 
-/// An observer observes `target` from here on: the node says so itself, for a
+/// One observer more observes `target` from here on: the node says so itself, for a
 /// teardown that would not tell them otherwise (dom.plain_teardown).
 pub fn noteObserved(target: *runtime.Instance) void {
     const node = @import("node_base.zig").ofLiveNode(target) orelse return;
-    node.traces_held.observed = true;
+    node.traces_held.observed +|= 1;
+}
+
+/// The observation of `target` that `noteObserved` was told of has ended: `unobserve()`,
+/// `disconnect()`. The last one leaves a node that ends as any other does. One told of as
+/// many as it can count goes on saying that it is observed: its teardown asks them all, and
+/// nobody misses anything.
+pub fn noteUnobserved(target: Link) void {
+    if (!target.isLive()) return;
+    const node = @import("node_base.zig").ofLiveNode(target.instance) orelse return;
+    const count = &node.traces_held.observed;
+    if (count.* != @import("std").math.maxInt(@TypeOf(count.*))) count.* -= 1;
 }
 
 /// Whether any observer observes `node`: what its teardown would tell them. A
