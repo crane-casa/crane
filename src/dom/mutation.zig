@@ -3900,7 +3900,7 @@ fn insertionSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around)
     }
     // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
     // component somewhere.
-    if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
+    if (!shadow_dom_algorithms.slotStepsMayApply(node, parent)) return;
     shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent, around.stylesHear()) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
@@ -3914,7 +3914,7 @@ fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) 
     }
     // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
     // component somewhere.
-    if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
+    if (!shadow_dom_algorithms.slotStepsMayApply(node, parent)) return;
     shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent, around.stylesHear()) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };

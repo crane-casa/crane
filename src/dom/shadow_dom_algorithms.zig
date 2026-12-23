@@ -544,9 +544,10 @@ fn childChanged(shadow: *NodeBase, tree: SlotTree, node: *NodeBase, name: ValueI
 
 const Change = enum { came, went };
 
-/// Every child of `host` whose name is `name` came to `slot`, or went from it.
-fn allChanged(slot: *NodeBase, state: *SlotState, host: *NodeBase, change: Change) void {
-    tellStylesOfChildren(slot, host, state.name, change);
+/// Every child of `host` whose name is that of `slot` came to it, or went from it. `hears` as `stylesHear` says of their
+/// document.
+fn allChanged(slot: *NodeBase, state: *SlotState, host: *NodeBase, change: Change, hears: bool) void {
+    if (hears) tellStylesOfChildren(slot, host, state.name, change);
     nodesChanged(slot, state);
 }
 
@@ -566,18 +567,21 @@ const Others = struct {
         self.count += 1;
     }
 
-    fn tell(self: *const Others, shadow: *NodeBase, host: *NodeBase) void {
+    fn tell(self: *const Others, shadow: *NodeBase, host: *NodeBase, hears: bool) void {
         const one = self.one orelse return;
-        if (self.count == 1) return tellIfOwed(one, host);
+        if (self.count == 1) return tellIfOwed(one, host, hears);
         var current = nextInTree(shadow, shadow);
-        while (current) |node| : (current = nextInTree(node, shadow)) tellIfOwed(node, host);
+        while (current) |node| : (current = nextInTree(node, shadow)) tellIfOwed(node, host, hears);
     }
 
-    fn tellIfOwed(slot: *NodeBase, host: *NodeBase) void {
+    fn tellIfOwed(slot: *NodeBase, host: *NodeBase, hears: bool) void {
         const state = slot_helpers.ownSlotState(slot) orelse return;
-        if (!state.owed) return;
+        if (state.owed) tellOwed(slot, state, host, hears);
+    }
+
+    fn tellOwed(slot: *NodeBase, state: *SlotState, host: *NodeBase, hears: bool) void {
         state.owed = false;
-        allChanged(slot, state, host, if (state.first) .came else .went);
+        allChanged(slot, state, host, if (state.first) .came else .went, hears);
     }
 };
 
@@ -624,12 +628,13 @@ fn oneFewerNamed(slots: *RootSlots, name: ValueId) error{Unknown}!void {
 /// just inserted into the tree of `shadow`, whose slot assignment is "named",
 /// for the slots among its inclusive descendants: each that is the first of its
 /// name now has the host's children of that name, and the one that was has none.
-fn slotsCame(shadow: *NodeBase, tree: SlotTree, node: *NodeBase) void {
-    arrive(shadow, tree, node) catch startOver(shadow, tree, null);
+/// `hears` as `stylesHearIn` says of their document.
+fn slotsCame(shadow: *NodeBase, tree: SlotTree, node: *NodeBase, hears: bool) void {
+    arrive(shadow, tree, node, hears) catch startOver(shadow, tree, null);
     if (audits) auditNamedTree(shadow);
 }
 
-fn arrive(shadow: *NodeBase, tree: SlotTree, node: *NodeBase) error{Unknown}!void {
+fn arrive(shadow: *NodeBase, tree: SlotTree, node: *NodeBase, hears: bool) error{Unknown}!void {
     const host = hostIn(tree);
     var others: Others = .{};
     var current: ?*NodeBase = node;
@@ -638,30 +643,31 @@ fn arrive(shadow: *NodeBase, tree: SlotTree, node: *NodeBase) error{Unknown}!voi
         const displaced = try takeName(tree.slots, at, state);
         const parent = host orelse continue;
         if (!state.first or !hasChildNamed(parent, state.name)) continue;
-        allChanged(at, state, parent, .came);
+        allChanged(at, state, parent, .came, hears);
         if (displaced) |other| others.add(other);
     }
-    if (host) |parent| others.tell(shadow, parent);
+    if (host) |parent| others.tell(shadow, parent, hears);
 }
 
 /// DOM remove step 10, "assign slottables for a tree" with the root of the tree
 /// of `shadow`, whose slot assignment is "named", and then with `node`, just
 /// removed from it, for the slots among node's inclusive descendants: none has
 /// an assigned node any more, and the next slot of the name of each that was
-/// the first has them.
-fn slotsWent(shadow: *NodeBase, tree: SlotTree, node: *NodeBase) void {
-    depart(shadow, tree, node) catch startOver(shadow, tree, node);
+/// the first has them. `hears` as `stylesHearIn` says of their document.
+fn slotsWent(shadow: *NodeBase, tree: SlotTree, node: *NodeBase, hears: bool) void {
+    depart(shadow, tree, node, hears) catch startOver(shadow, tree, node);
     if (audits) auditNamedTree(shadow);
 }
 
-fn depart(shadow: *NodeBase, tree: SlotTree, node: *NodeBase) error{Unknown}!void {
+fn depart(shadow: *NodeBase, tree: SlotTree, node: *NodeBase, hears: bool) error{Unknown}!void {
     const slots = tree.slots;
     const host = hostIn(tree);
     // Who is left of each name, before any of them has a new first.
     var current: ?*NodeBase = node;
     while (current) |at| : (current = nextInTree(at, node)) {
         const state = slot_helpers.ownSlotState(at) orelse continue;
-        try oneFewerNamed(slots, state.name);
+        // The first of the name counts itself.
+        if (state.first) state.named -= 1 else try oneFewerNamed(slots, state.name);
     }
     // Step 10.1.
     var others: Others = .{};
@@ -672,13 +678,13 @@ fn depart(shadow: *NodeBase, tree: SlotTree, node: *NodeBase) error{Unknown}!voi
         state.owed = if (host) |parent| hasChildNamed(parent, state.name) else false;
         if (try giveUpName(shadow, slots, at, state, state.named)) |next| if (state.owed) others.add(next);
     }
-    if (host) |parent| others.tell(shadow, parent);
+    if (host) |parent| others.tell(shadow, parent, hears);
     // Step 10.2.
     current = node;
     while (current) |at| : (current = nextInTree(at, node)) {
-        if (host) |parent| Others.tellIfOwed(at, parent);
-        // Its list is empty now: the next tree it is in may keep one the other way.
         const state = slot_helpers.ownSlotState(at) orelse continue;
+        if (state.owed) if (host) |parent| Others.tellOwed(at, state, parent, hears);
+        // Its list is empty now: the next tree it is in may keep one the other way.
         state.assigned_nodes.clearRetainingCapacity();
         state.stale = false;
     }
@@ -715,10 +721,11 @@ fn rename(shadow: *NodeBase, tree: SlotTree, slot: *NodeBase, state: *SlotState,
     const has = state.first and if (host) |parent| hasChildNamed(parent, name) else false;
     if (has) if (displaced) |other| others.add(other);
     if (!had and !has) return;
-    if (had) tellStylesOfChildren(slot, host.?, old_name, .went);
-    if (has) tellStylesOfChildren(slot, host.?, name, .came);
+    const hears = stylesHear(slot);
+    if (had and hears) tellStylesOfChildren(slot, host.?, old_name, .went);
+    if (has and hears) tellStylesOfChildren(slot, host.?, name, .came);
     nodesChanged(slot, state);
-    others.tell(shadow, host.?);
+    others.tell(shadow, host.?, hears);
 }
 
 /// The index named a slot that was freed and had not left its tree, which no
@@ -730,6 +737,7 @@ fn startOver(shadow: *NodeBase, tree: SlotTree, gone: ?*NodeBase) void {
     const slots = tree.slots;
     if (audits and !slots.isUnmade()) invariant.fail(@src(), "a slot kept with a shadow root as the first of its name was freed in its tree");
     slots.clear();
+    const hears = stylesHear(shadow);
     const parts = [_]?*NodeBase{ gone, shadow };
     for (parts) |part| {
         const top = part orelse continue;
@@ -749,7 +757,7 @@ fn startOver(shadow: *NodeBase, tree: SlotTree, gone: ?*NodeBase) void {
                 break :walked null;
             };
             const host = hostIn(tree) orelse continue;
-            if (hasChildNamed(host, state.name)) allChanged(at, state, host, if (state.first) .came else .went);
+            if (hasChildNamed(host, state.name)) allChanged(at, state, host, if (state.first) .came else .went, hears);
         }
     }
 }
@@ -772,9 +780,10 @@ pub fn stylesHearIn(document: *NodeBase) bool {
 /// is in no document: a node that is out of one resolves no style, and the
 /// insertion that brings it into one marks what it brings
 /// (style/invalidation.zig markInserted). So a page builds a component, whose
-/// host comes to the document last, with no word to the styles.
+/// host comes to the document last, with no word to the styles. The caller has
+/// asked `stylesHear`.
 fn tellStylesOfChildren(slot: *NodeBase, host: *NodeBase, name: ValueId, change: Change) void {
-    if (!host.is_connected or !stylesHear(slot)) return;
+    if (!host.is_connected) return;
     var refs: [16]NodeRef = undefined;
     var from = host.firstChild();
     while (true) {
@@ -917,6 +926,12 @@ pub fn slotStepsApply(node: *NodeBase, parent: *NodeBase) bool {
     return isShadowRoot(rootOf(parent));
 }
 
+/// `slotStepsApply` without the climb to the root, for a caller that runs the steps then: they climb by themselves, and end
+/// there where the root is no shadow root.
+pub inline fn slotStepsMayApply(node: *NodeBase, parent: *NodeBase) bool {
+    return parent.is_shadow_host or node.firstChild() != null or slot_helpers.isSlot(node) or slot_helpers.isSlot(parent);
+}
+
 /// Whether the steps below, for a leaf `node` that comes to `parent` or goes from it, write down who has whom, which can
 /// want memory that is not there: in a tree whose slot assignment is "manual". A "named" one's only signal.
 pub fn slotStepsWrite(node: *NodeBase, parent: *NodeBase) bool {
@@ -987,7 +1002,7 @@ pub fn runInsertionSlotSteps(allocator: Allocator, node: *NodeBase, parent: *Nod
     // slot node brings can change an assignment here: a slot's assigned nodes
     // depend on the slots of its shadow tree and the children of its host.
     if (leaf_brings_slot == false) return;
-    if (!tree.manual) return slotsCame(root, tree, node);
+    if (!tree.manual) return slotsCame(root, tree, node, hears);
     if (hasInclusiveDescendantSlot(node)) try assignSlottablesForTree(allocator, root);
 }
 
@@ -1029,7 +1044,7 @@ pub fn runRemovingSlotSteps(allocator: Allocator, node: *NodeBase, parent: *Node
     // Step 10: "If node has an inclusive descendant that is a slot":
     if (leaf_takes_slot == false) return;
     // Steps 10.1 and 10.2.
-    if (!tree.manual) return slotsWent(root, tree, node);
+    if (!tree.manual) return slotsWent(root, tree, node, hears);
     if (hasInclusiveDescendantSlot(node)) {
         // Step 10.1: "Run assign slottables for a tree with parent's root."
         const of_root = assignSlottablesForTree(allocator, root);
