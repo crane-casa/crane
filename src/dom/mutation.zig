@@ -2843,8 +2843,10 @@ pub fn convertNodesIntoNode(nodes: anytype, document: *runtime.Instance) !*runti
 /// out, it is empty and parentless, and nothing but its creator ever named
 /// it - so it goes now, its born reference with it (refcount step 7's
 /// prerequisite (a), lane refcount8: 38 such fragments were freed only at
-/// their realm's end, still holding their creator's reference). One an
-/// error left children in keeps them: only its creator's reference ends.
+/// their realm's end, still holding their creator's reference), unless a live
+/// range was in one of the nodes: the range is in the fragment now, and holds
+/// it. One an error left children in keeps them: only its creator's reference
+/// ends.
 /// One node is the caller's own, or a Text node its insertion took over.
 pub fn dropConvertedNode(node: *runtime.Instance, count: usize) void {
     if (count == 1) return;

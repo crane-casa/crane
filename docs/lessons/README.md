@@ -848,6 +848,7 @@ A lane brief now carries the lessons chosen for its batch.
 - [Ask the host when a value needs the answer, not before every message](architecture-ask-the-host-when-a-value-needs-the-answer-not-before-every-message.md) - An option that is a value is worked out before every call: where only a rare input needs it, pass who to ask.
 - [Say what the caller reads of a result, not only its type](architecture-say-what-the-caller-reads-of-a-result-not-only-its-type.md) - A result of type any is kept for a caller that may keep it: let the caller say what it looks at, and the call answers that alone.
 - [Take the form of a library that the browser takes](architecture-take-the-form-of-a-library-that-the-browser-takes.md) - Before you use a library's convenient form, look at what the browser uses, and read what the convenient one does past its limits in a release build.
+- [A node script never saw can still be asked for](architecture-a-node-script-never-saw-can-still-be-asked-for.md) - "No wrapper" is not "nothing leads to it": a live range holds the fragment an algorithm made and means to drop; free what nothing else holds.
 
 ### Spec Compliance
 - [A th computes text-align center, so computed style cannot tell an author's center from the default](spec-compliance-a-th-computes-text-align-center-so-computed-style-cannot-tell-an-authors-center.md) - **A computed value equal to the user agent's default for that element is no evidence of an author's choice: before reading intent from computed style, check what html.css gives the element.**
