@@ -209,10 +209,11 @@ test "a kept object's view has the direct members of its interface where its imp
     errdefer std.debug.print("{s}\n", .{buffer.written()});
     for ([_][]const u8{
         "pub const direct_length = if (@hasDecl(DOMTokenListImpl, \"kept_direct_length\")) DOMTokenListImpl.kept_direct_length else {};",
+        "pub const direct_value = if (@hasDecl(DOMTokenListImpl, \"kept_direct_value\")) DOMTokenListImpl.kept_direct_value else {};",
         "pub const direct_add = if (@hasDecl(DOMTokenListImpl, \"kept_direct_add\")) DOMTokenListImpl.kept_direct_add else {};",
     }) |wanted| try testing.expect(std.mem.indexOf(u8, buffer.written(), wanted) != null);
-    // `value` and `supports` have no direct member on any object.
-    try testing.expect(std.mem.indexOf(u8, buffer.written(), "direct_value") == null and std.mem.indexOf(u8, buffer.written(), "direct_supports") == null);
+    // `supports` has no direct member on any object.
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "direct_supports") == null);
 }
 
 /// Tabs of a page, and of a page's side: one interface, which reads another thing of the page for each.
