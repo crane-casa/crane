@@ -45,7 +45,7 @@ pub const Site = struct {
     thread: ?std.Thread = null,
     active: std.atomic.Value(u32) = .init(0),
 
-    fn start(allocator: Allocator, pages: []const Page) !*Site {
+    pub fn start(allocator: Allocator, pages: []const Page) !*Site {
         const self = try allocator.create(Site);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .pages = pages, .listener = try LoopbackListener.open(.{}) };
@@ -54,7 +54,7 @@ pub const Site = struct {
         return self;
     }
 
-    fn stop(self: *Site) void {
+    pub fn stop(self: *Site) void {
         self.letGo();
         self.listener.stop();
         self.thread.?.join();
