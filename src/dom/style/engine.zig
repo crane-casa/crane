@@ -6582,7 +6582,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     // (dimension_hints.zig; GitHub #522).
     const dimension_eligible = pseudo == null and is_html and dimension_hints.eligible(local);
     var dimension_attributes: dimension_hints.Attributes = .{};
-    var has_href = false;
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
         if (entry.namespace_uri == null) {
@@ -6594,7 +6593,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
                 if (dimension_eligible) dimension_attributes.take(entry.local_name, value);
                 if (background_eligible and std.mem.eql(u8, entry.local_name, "background")) background = value;
             }
-            if (std.mem.eql(u8, entry.local_name, "href")) has_href = true;
         }
         if (entry.namespace_uri != null or !all_attribute_names) continue;
         if (name_count == names_storage.len) {
@@ -6616,8 +6614,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         name_count += 1;
     }
     const is_root = pseudo == null and node.parent_node != null and node.parent_node.?.node_type == NodeBase.DOCUMENT_NODE;
-    const is_link = pseudo == null and has_href and ((is_html and (std.mem.eql(u8, local, "a") or std.mem.eql(u8, local, "area"))) or
-        (data.name.namespace == .mathml and std.mem.eql(u8, local, "a")));
     // The element's class tokens, split once for every sheet and every
     // generated-content request of this resolution: its class value's token
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
@@ -6655,7 +6651,8 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(quirks, local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
-        .is_link = is_link,
+        // The link bucket's rules, by what matches :link and :any-link.
+        .is_link = pseudo == null and element_data.isHyperlink(data),
         // The :autofill bucket's rules (lane smalls3 item 1c): read through
         // the predicate selector matching answers :autofill with, which
         // matches HTML elements only.

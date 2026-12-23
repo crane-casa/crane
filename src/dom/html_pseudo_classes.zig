@@ -5,7 +5,6 @@ const runtime = @import("runtime");
 const Hook = @import("hook.zig").Hook;
 
 pub const Kind = union(enum) {
-    any_link,
     visited,
     enabled,
     disabled,

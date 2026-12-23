@@ -1403,6 +1403,27 @@ pub fn hasAttribute(data: View, local_name: []const u8) bool {
     return data.indexOfAttribute(null, local_name) != null;
 }
 
+/// Whether the element is the source anchor of a hyperlink, which :any-link
+/// and :link match (Selectors 4 8.1):
+/// - HTML's a and area with an href (HTML 4.16.3 names these two alone);
+/// - MathML's a with one (MathML Core 3.6): Firefox 160 and Safari 27.2 match
+///   it, and Chrome 157 links no MathML a (wpt.fyi stable 24ddf405a0,
+///   2026-11-11: mathml/relations/html5-tree/anchor-visited-privacy.html
+///   F 1/1, S 1/1, C 0/1);
+/// - SVG's a with an href or, as legacy, an xlink:href (SVG 2 16.2): Blink's
+///   SVGAElement::SvgAttributeChanged and WebKit's svgAttributeChanged set the
+///   element's link state from either, and Gecko's SVGAElement asks for both
+///   (GitHub #403). Elsewhere an xlink:href is an attribute like any other.
+pub inline fn isHyperlink(data: View) bool {
+    const links = data.name.styling.links;
+    return links != .nothing and hasLink(data, links);
+}
+
+noinline fn hasLink(data: View, links: @import("element_name.zig").Styling.Links) bool {
+    if (hasAttribute(data, "href")) return true;
+    return links == .href_or_xlink and data.indexOfAttribute("http://www.w3.org/1999/xlink", "href") != null;
+}
+
 /// The classes getElementsByClassName looks for - DOM 4.2.6 "the list of
 /// elements with class names classNames": classNames run through the
 /// ordered set parser - as ids of one Browser's attribute values, read once

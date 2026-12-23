@@ -4561,10 +4561,7 @@ const Matcher = struct {
         }
         // Quirks Mode 4.1: in quirks mode such a compound "must not match
         // elements that would not also match the :any-link selector".
-        if (compound.active_hover_quirk and self.quirks) {
-            const element = instanceOf(subject.node) orelse return false;
-            return html_pseudo_classes.matches(element, .any_link);
-        }
+        if (compound.active_hover_quirk and self.quirks) return element_data.isHyperlink(data);
         return true;
     }
 
@@ -4908,7 +4905,7 @@ const Matcher = struct {
             .Defined => custom_elements.isDefined(element),
             // Selectors 4 8.2 / HTML: the document's target element.
             .Target => forced(element, .target) or if (self.document) |document| target_element.get(document) == element else false,
-            .AnyLink, .Link => html_pseudo_classes.matches(element, .any_link),
+            .AnyLink, .Link => element_data.isHyperlink(data),
             .Visited => forced(element, .visited) or html_pseudo_classes.matches(element, .visited),
             .Enabled => forced(element, .enabled) or html_pseudo_classes.matches(element, .enabled),
             .Disabled => forced(element, .disabled) or html_pseudo_classes.matches(element, .disabled),
