@@ -62,6 +62,10 @@
 //! (dom.mutation insertDirectly). Its arguments are nodes to write too, `*NodeBase`, and the `*NodeBase` it answers with is
 //! its first argument: the call's result is the value that was passed, so nothing after the write can say no.
 //!
+//! And an object that is no node may be MOVED (lane sel667, GitHub #785): `walker.nextNode()` changes the walker, whose State it
+//! is given to change, `*State`. It holds itself to the rules of a write, and lets nothing go that would be freed for it, so it
+//! owes the bracket's exit nothing.
+//!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
 //! wrapper is the call's result when it is tied to this owner already.
@@ -113,13 +117,16 @@ inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *con
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
     const writes = comptime function.param_types[0].? == *NodeBase;
+    const moves = comptime !writes and !@typeInfo(function.param_types[0].?).pointer.attrs.@"const";
     // A test gives every write to the generic callback, to compare with what that does.
-    if (comptime writes) if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    if (comptime writes or moves) if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const teardown = if (comptime writes) teardownQueue(isolate) orelse return error.AskGeneric else {};
     const receiver = if (comptime writes)
         @constCast(try nodeReceiver(Interface, isolate, info))
     else if (comptime function.param_types[0].? == *const NodeBase)
         try nodeReceiver(Interface, isolate, info)
+    else if (comptime moves)
+        @constCast(try objectReceiver(Interface, isolate, info, returnsWrapper(function.return_type.?)))
     else
         try objectReceiver(Interface, isolate, info, returnsWrapper(function.return_type.?));
     const queued = if (comptime checks and writes) teardown.queued_total else {};

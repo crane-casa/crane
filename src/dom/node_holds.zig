@@ -243,6 +243,26 @@ pub const NodeMemberHold = struct {
         before.unlink();
     }
 
+    /// `set` for a step that frees nothing and asks the engine nothing (a
+    /// direct member): hold `node` in place of what this holds. False, with
+    /// nothing done, where the node this holds would go with it, and on an
+    /// engine that keeps node edges.
+    pub inline fn moveTo(self: *NodeMemberHold, node: *NodeBase) bool {
+        if (keeps_node_edges) return false;
+        const before = self.treeNode() orelse return false;
+        if (before == node) return true;
+        if (!refcount.isHeldBesides(before)) return false;
+        const next = node.registeredInstance() orelse return false;
+        self.hold.link(next, node);
+        refcount.holderDeref(before);
+        return true;
+    }
+
+    /// The member's tree node while it stands; null otherwise.
+    pub inline fn treeNode(self: *const NodeMemberHold) ?*NodeBase {
+        return Hold.treeNodeOf(self.hold.get() orelse return null);
+    }
+
     /// `take` for an owner native code may have made, which script has not
     /// seen yet - an event it will fire: the collector asks an owner with no
     /// wrapper too, until it has one (engine.noteUnwrappedTracedOwner), so

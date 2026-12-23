@@ -34,6 +34,12 @@
 //! nothing was done, and the generic callback does all of it. A String is the one value whose conversion to a text runs no
 //! script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first half too).
 //!
+//! An object that is no node may be MOVED by its member (lane sel667, GitHub #785), which takes its State to change:
+//!
+//!     fn (state: *State) error{AskGeneric}!T                                      an operation with no argument
+//!
+//! `walker.nextNode()` goes to another node. It is held to a writer's rules.
+//!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
@@ -146,6 +152,13 @@ pub const entries = [_]Entry{
     .{ .definer = "MutationRecord", .member = "target" },
     .{ .definer = "TreeWalker", .member = "root" },
     .{ .definer = "TreeWalker", .member = "currentNode" },
+    .{ .definer = "TreeWalker", .member = "parentNode" },
+    .{ .definer = "TreeWalker", .member = "firstChild" },
+    .{ .definer = "TreeWalker", .member = "lastChild" },
+    .{ .definer = "TreeWalker", .member = "previousSibling" },
+    .{ .definer = "TreeWalker", .member = "nextSibling" },
+    .{ .definer = "TreeWalker", .member = "previousNode" },
+    .{ .definer = "TreeWalker", .member = "nextNode" },
     .{ .definer = "NodeIterator", .member = "root" },
     .{ .definer = "NodeIterator", .member = "referenceNode" },
     .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },
