@@ -13,6 +13,7 @@ const Path = forms.Path;
 const Predicate = forms.Predicate;
 const Step = forms.Step;
 const Test = forms.Test;
+const work_counts = @import("../work_counts.zig");
 
 /// Who says which namespace a prefix stands for (an XPathNSResolver). What it answers is `allocator`'s.
 pub const Resolver = struct {
@@ -30,6 +31,7 @@ pub const Compiled = struct {
     /// `source` compiled: error.SyntaxError, error.NamespaceError for a prefix that nobody or nothing is behind, or what the
     /// resolver throws. The text is copied.
     pub fn parse(allocator: Allocator, source: []const u8, resolver: ?Resolver) anyerror!Compiled {
+        work_counts.add(.xpath_compiles);
         var arena: std.heap.ArenaAllocator = .init(allocator);
         errdefer arena.deinit();
         const memory = arena.allocator();
