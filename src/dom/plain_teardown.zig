@@ -507,7 +507,7 @@ pub const Slice = struct {
     /// now. Null, and nothing changed, when the node has to go through its chain.
     pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) ?*NodeBase {
         if (!self.allowed) return null;
-        const plain = plainOf(node, instance, flags_mask) orelse {
+        const plain = plainOf(node, instance, flags_mask) orelse self.withoutItsLists(node, instance, flags_mask) orelse {
             if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
             return null;
         };
@@ -529,7 +529,7 @@ pub const Slice = struct {
         // The rest is asked of the node with that reference gone.
         const holds = countsOf(node);
         setCounts(node, 0);
-        const plain = plainOf(node, instance, root_mask) orelse {
+        const plain = plainOf(node, instance, root_mask) orelse self.withoutItsLists(node, instance, root_mask) orelse {
             setCounts(node, holds);
             return false;
         };
@@ -549,6 +549,13 @@ pub const Slice = struct {
         self.alike = false;
         self.freeNode(instance);
         return true;
+    }
+
+    /// `plainOf` of `node`, which it refused, once the block goes that lists of its children made and that is there for none any
+    /// more (node_rare_data.dropListsBlock): script read `childNodes` of a copy that it dropped.
+    noinline fn withoutItsLists(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
+        if (!rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare)) return null;
+        return plainOf(node, instance, mask);
     }
 
     /// Free the shadow root of `host`, whose light children and whose shadow tree have gone, the plain way: the last of what goes
@@ -593,7 +600,7 @@ pub const Slice = struct {
     pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
         if (!self.allowed) return false;
         const instance = root.registeredInstance() orelse return false;
-        if (if (root.is_shadow_host) !isPlainHost(root, instance) else plainOf(root, instance, root_mask) == null) return false;
+        if (if (root.is_shadow_host) !isPlainHost(root, instance) else plainOf(root, instance, root_mask) == null and self.withoutItsLists(root, instance, root_mask) == null) return false;
         var left: usize = @min(most_of_a_tree, self.below);
         var at = root;
         while (true) {
