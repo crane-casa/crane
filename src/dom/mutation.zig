@@ -309,6 +309,11 @@ const Around = struct {
         return hears;
     }
 
+    /// The document, where `stylesHear` is true of it.
+    inline fn styled(self: *const Around) ?*NodeBase {
+        return if (self.stylesHear()) self.document else null;
+    }
+
     /// Debug: no step changed what this says and returned that it did not act.
     fn stands(self: *const Around) void {
         if (!node_steps.auditingNow()) return;
@@ -3901,7 +3906,7 @@ fn insertionSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around)
     // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
     // component somewhere.
     if (!shadow_dom_algorithms.slotStepsMayApply(node, parent)) return;
-    shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent, around.stylesHear()) catch |err| {
+    shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent, around.styled()) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
 }
@@ -3915,7 +3920,7 @@ fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) 
     // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
     // component somewhere.
     if (!shadow_dom_algorithms.slotStepsMayApply(node, parent)) return;
-    shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent, around.stylesHear()) catch |err| {
+    shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent, around.styled()) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
 }
