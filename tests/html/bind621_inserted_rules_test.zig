@@ -55,6 +55,57 @@ test "a plain rule that a page inserts asks the heap for what it is made of" {
     }
 }
 
+test "a plain rule is one block of the heap, and its selector's text another" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.sheet = document.head.appendChild(document.createElement('style')).sheet; 'ok'");
+    for ([_][]const u8{
+        ".a { color: red }",
+        "#id{COLOR:Red;}",
+        "a.b > c:hover { top: 0; left: 0 !important; z-index: 3 }",
+        ".a,\\n.b .c + *{color:red}",
+        ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: #fff; opacity: .5 }",
+    }) |rule| {
+        var source: [500]u8 = undefined;
+        const loop = try std.fmt.bufPrint(&source, "for (let i = 0; i < 200; i++) {{ sheet.insertRule('{s}', 0); sheet.deleteRule(0); }} sheet.cssRules.length === 0 ? 'ok' : 'no'", .{rule});
+        try fixture.expectOk(loop);
+        const asked = try Asked.of(&fixture, loop);
+        errdefer std.debug.print("{d} blocks for 200 of {s}\n", .{ asked, rule });
+        try testing.expect(asked < 200 * 2 + 100);
+    }
+}
+
+test "what is written over a rule's selector and declarations is the rule's, in its sheet and out of it" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const sheet = document.head.appendChild(document.createElement('style')).sheet, bad = [], is = (what, got, wanted) => { if (got !== wanted) bad.push(what + ': ' + got + ', not ' + wanted); };
+        \\  const make = (text) => { sheet.insertRule(text, 0); return sheet.cssRules[0]; };
+        \\  globalThis.held = [];
+        \\  for (let i = 0; i < 50; i++) {
+        \\    const r = make('.a > .b, .c { color: red; top: 1px }'), selector = '.x' + i + ', .y:hover';
+        \\    held.push(r);
+        \\    if (i % 2) sheet.deleteRule(0);
+        \\    is('as written', r.cssText, '.a > .b, .c { color: red; top: 1px; }');
+        \\    switch (i % 5) {
+        \\      case 0: r.selectorText = selector; is('another selector', r.selectorText, selector); break;
+        \\      case 1: r.style.color = 'blue'; is('another value', r.style.cssText, 'color: blue; top: 1px;'); break;
+        \\      case 2: for (let k = 0; k < 20; k++) r.style.setProperty('--p' + k, k); is('more declarations', r.style.length, 22); break;
+        \\      case 3: r.style.removeProperty('color'); r.style.left = '2px'; is('one gone and one more', r.style.cssText, 'top: 1px; left: 2px;'); break;
+        \\      case 4: r.style.cssText = ''; is('none', r.cssText, '.a > .b, .c { }'); r.style.margin = '3px'; is('four of one', r.style.cssText, 'margin: 3px;'); break;
+        \\    }
+        \\    r.selectorText = '.z'; r.selectorText = 'no(' ; is('the last that is valid', r.selectorText, '.z');
+        \\    try { r.insertRule('& b { top: 0 }', 0); is('a rule in it', r.cssRules[0].cssText, '& b { top: 0px; }'); r.deleteRule(0); } catch (e) { bad.push(e.name); }
+        \\  }
+        \\  while (sheet.cssRules.length) sheet.deleteRule(0);
+        \\  return bad.length ? bad.slice(0, 5).join('; ') : 'ok';
+        \\})()
+    );
+    try fixture.collect();
+    try fixture.expectOk("held.every((r) => r.parentStyleSheet === null && r.selectorText === '.z') ? 'ok' : 'no'");
+}
+
 test "a rule is what its text says, whichever way it is read" {
     var fixture = try Fixture.start();
     defer fixture.stop();
