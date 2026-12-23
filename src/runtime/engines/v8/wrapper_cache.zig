@@ -2240,9 +2240,16 @@ pub const WrapperCache = struct {
     /// a keep, an edge - or it is to be tied to the wrapper the object has in another world. `setConstructed` does each. Not
     /// asked: whether it holds nodes or values for script, which its wrapper traces by being there (`tracedByWrapper`).
     pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
-        return self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance) or
-            self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance) or
+        return waitsIn(&self.pending_before_wrap, instance) or waitsIn(&self.edges_before_wrap, instance) or
             protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    /// Whether `map`, whose keys are objects with no wrapper yet, has an entry for `instance`: one that an object freed
+    /// unwrapped left at the same address is not its own.
+    inline fn waitsIn(map: anytype, instance: *runtime.Instance) bool {
+        if (map.count() == 0) return false;
+        const waiting = map.getPtr(instance) orelse return false;
+        return waiting.generation == runtime.SlabAllocator.generationOf(instance);
     }
 
     /// `wrapWaits` of an object a constructor just made, or whether that constructor's steps wrapped it already.
