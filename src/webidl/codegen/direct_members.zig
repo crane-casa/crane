@@ -261,7 +261,7 @@ pub const entries = [_]Entry{
     of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio", "location", "parent", "top", "length", "history", "navigation", "customElements", "event", "getSelection" }) ++
     of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus", "defaultView", "getSelection" }) ++
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
-    of("History", &.{"length"}) ++
+    of("History", &.{ "length", "state" }) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
     of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
