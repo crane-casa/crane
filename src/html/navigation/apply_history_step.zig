@@ -185,6 +185,8 @@ pub const ApplyItem = struct {
     /// Asked for by the user (the browser's own back, forward or reload), not
     /// by a document.
     browser_ui: bool = false,
+    /// `.traverse` and `.reload`: when it was asked for (`timeOf`).
+    asked_at: f64 = 0,
     /// `.reload` made by a declarative refresh (`ReloadCause.declarative_refresh`):
     /// once beforeunload let it go on, the reloaded navigable's active
     /// document and its descendants are aborted, as the navigate the refresh
@@ -203,8 +205,8 @@ pub const ApplyItem = struct {
     commit_id: u64 = 0,
     commit_ran: bool = false,
 
-    /// The browser's own side has navigated the traversable while this one's
-    /// beforeunload handlers ran (`giveWay`): it ends as they return.
+    /// It has given way while its beforeunload handlers ran (`giveWay`): it ends
+    /// as they return.
     gave_way: bool = false,
 
     // What the run decided, for the later phases.
@@ -684,6 +686,25 @@ pub const ApplyItem = struct {
         return false;
     }
 
+    /// Whether this traversal, running or still to run, takes `navigable` to
+    /// another document that is not there yet.
+    fn takesElsewhere(self: *ApplyItem, navigable: *BrowsingContext) bool {
+        if (self.kind != .traverse or self.gave_way) return false;
+        if (self.phase == .start) {
+            const history = navigable.getTop().joint_history orelse return false;
+            const step = switch (self.target) {
+                .delta => |delta| switch (history.predictedStepByDelta(delta) orelse return false) {
+                    .listed => |step| step,
+                    .pushed => return false,
+                },
+                .step => |step| step,
+            };
+            return showsAnotherDocument(navigable, history, step);
+        }
+        const change = self.changeOf(navigable.id) orelse return false;
+        return !change.same_document and !change.given_up and !self.mustWait(navigable.id);
+    }
+
     /// The change of `navigable`, if this apply changes it.
     fn changeOf(self: *ApplyItem, navigable: u64) ?*Change {
         for (self.changes.items) |*c| {
@@ -929,7 +950,16 @@ pub fn traverse(top: *BrowsingContext, allocator: Allocator, target: Target, opt
     self.cross_document_delta = options.cross_document_delta;
     self.delta_navigable = options.delta_navigable;
     self.browser_ui = options.browser_ui;
+    self.asked_at = timeOf(top);
     append(top, self);
+}
+
+/// Now, on the clock of `navigable`'s Browser that the user's activations are
+/// timed by, in milliseconds.
+pub fn timeOf(navigable: *BrowsingContext) f64 {
+    const state = dom.user_activation_state;
+    const window: *anyopaque = navigable.getActiveWindow() orelse return state.sharedCurrentTime();
+    return state.currentTime(@ptrCast(@alignCast(window)));
 }
 
 /// What asked for a reload: script (location.reload(), navigation.reload()),
@@ -969,11 +999,13 @@ pub const ReloadCause = union(enum) {
 /// it by FrameLoader::StartNavigation, Gecko's nsDocShell::ReloadNavigable by
 /// InternalLoad, and WebKit's NavigationScheduler holds one navigation, a
 /// reload or another (Chrome 160, Firefox 162 and Safari 27.3, asked for every
-/// pair: wpt-results/lanes/str652/942-evidence/).
+/// pair: wpt-results/lanes/str652/942-evidence/). What stays ahead of a reload
+/// is its caller's to ask (`staysOnItsWay`).
 pub fn reload(navigable: *BrowsingContext, allocator: Allocator, entry_id: u64, cause: ReloadCause) void {
     const top = navigable.getTop();
     const self = ApplyItem.make(top, allocator, .reload) orelse return;
-    self.ended_navigation = replaceReloads(navigable, if (cause == .browser_ui) .user else .page).ended_navigation;
+    self.asked_at = timeOf(top);
+    self.ended_navigation = replaceReloads(navigable, .user).ended_navigation;
     dom.form_submission.cancelPlannedNavigationsTo(navigable);
     if (dom.navigables.endNavigationForReload(@ptrCast(navigable))) self.ended_navigation = true;
     self.reload_navigable = navigable.id;
@@ -1241,30 +1273,86 @@ pub fn coalesceDelta(top: *BrowsingContext, pending: *ApplyItem, delta: i32) voi
     TraversalQueue.completeById(pending.navigables, top.id, pending.item.token);
 }
 
-/// The browser's own side navigates `navigable`: a traversal or a reload of it
-/// that was asked for before and has not shown its page yet gives way (the
-/// stated deviation at HTMLIFrameElement's navigate, [ruling str652-61]; GitHub
-/// #933). Of a tab, those that wait in the queue are not run. The one that runs
-/// ends, its page's load with it, and the history stays at its step - unless it
-/// changes other navigables too, which go on, as each frame's history
-/// navigation does in Chrome (content/browser/renderer_host/
+/// Who asks for what may take the place of a traversal or a reload that is on its
+/// way.
+///
+/// STATED DEVIATION ([rulings str652-61, str652-65]; docs/deviations.md; GitHub
+/// #933, #975, #985): what is on its way gives way to what the user has asked for
+/// since it was asked for, and to nothing else. HTML knows of no user here:
+/// "navigate" ignores whatever is asked for while its navigable traverses (step
+/// 19), a click on a link as well, and otherwise lets the last one win, a timer
+/// of the page that the user is leaving as well. In Chrome 160 what a page asks
+/// for without a user activation is dropped while a traversal or a navigation of
+/// the browser's own side is on its way (content/browser/renderer_host/
+/// navigator.cc, Navigator::ShouldIgnoreIncomingRendererRequest), and any
+/// activation of the last five seconds wins; in Firefox 162 the last one asked for
+/// wins. Both lose a Back to what a page does late for a press that came before
+/// it - `history.back(); setTimeout(() => { location.href = '/' }, 400)`, the usual
+/// way out for a page with nothing behind it, on a slow line.
+pub const Asker = union(enum) {
+    /// The user, by the browser's own side.
+    user,
+    /// A page: with null on its own, or because the user acted on it at this time
+    /// (`timeOf`), by an activation that lasts still.
+    page: ?f64,
+
+    /// Whether the user has asked for it after `time`.
+    pub fn askedSince(self: Asker, time: f64) bool {
+        return switch (self) {
+            .user => true,
+            .page => |acted| (acted orelse return false) > time,
+        };
+    }
+};
+
+/// Something is asked for that takes the place of the traversals and the reloads
+/// of `navigable` that have not shown their page yet: those that the user has
+/// asked for it since give way (`Asker`). Of a tab, those that wait in the queue
+/// are not run. The one that runs ends, its page's load with it, and the history
+/// stays at its step - unless it changes other navigables too, which go on, as
+/// each frame's history navigation does in Chrome (content/browser/renderer_host/
 /// navigation_controller_impl.cc, NavigateToExistingPendingEntry: a request for
 /// each frame): then this navigable alone stays on the entry it displays.
-pub fn giveWay(navigable: *BrowsingContext) void {
+pub fn giveWay(navigable: *BrowsingContext, asker: Asker) void {
     const top = navigable.getTop();
     const queue = top.traversal_queue orelse return;
     if (navigable == top) {
         var i: usize = 0;
         while (i < queue.items.items.len) {
             const item = queue.items.items[i];
-            if (leavesThePage(item)) {
+            if (givesWay(item, asker)) {
                 _ = queue.items.orderedRemove(i);
                 replace(item);
             } else i += 1;
         }
     }
     const item = queue.running orelse return;
-    if (leavesThePage(item)) giveUp(queue, navigable, item);
+    if (givesWay(item, asker)) giveUp(queue, navigable, item);
+}
+
+/// Whether `item` is a traversal or a reload that gives way to what `asker` asks
+/// for.
+fn givesWay(item: *Item, asker: Asker) bool {
+    if (item.run != &ApplyItem.run) return false;
+    const apply: *ApplyItem = @fieldParentPtr("item", item);
+    return (apply.kind == .traverse or apply.kind == .reload) and asker.askedSince(apply.asked_at);
+}
+
+/// Whether `navigable` is on its way, by a traversal to another document or by the
+/// user's own reload, and does not give way to what `asker` asks for: that is
+/// ignored.
+pub fn staysOnItsWay(navigable: *BrowsingContext, asker: Asker) bool {
+    const queue = navigable.getTop().traversal_queue orelse return false;
+    if (queue.running) |item| if (holdsAgainst(item, navigable, asker)) return true;
+    for (queue.items.items) |item| if (holdsAgainst(item, navigable, asker)) return true;
+    return false;
+}
+
+fn holdsAgainst(item: *Item, navigable: *BrowsingContext, asker: Asker) bool {
+    if (item.run != &ApplyItem.run or givesWay(item, asker)) return false;
+    const apply: *ApplyItem = @fieldParentPtr("item", item);
+    if (isReloadOf(item, navigable.id)) return apply.browser_ui and !(apply.phase != .start and apply.mustWait(navigable.id));
+    return apply.takesElsewhere(navigable);
 }
 
 /// The running traversal or reload `item` leaves `navigable` on the entry it
@@ -1306,10 +1394,6 @@ fn replace(item: *Item) void {
     item.destroy(item);
 }
 
-/// Who asks for what takes a reload's place: the user, or a page on its own. A
-/// reload that the user has asked for stays ahead of what a page does.
-pub const Asker = enum { user, page };
-
 /// What `replaceReloads` has done: whether there was a reload, and whether one
 /// had ended a navigation that was on its way.
 pub const Replaced = struct { any: bool = false, ended_navigation: bool = false };
@@ -1318,7 +1402,8 @@ pub const Replaced = struct { any: bool = false, ended_navigation: bool = false 
 /// that is asked for after them takes their place (`reload` states the
 /// deviation): those that wait for their turn are not run, and the one that runs
 /// is given up. One whose page is on its way is the navigable's ongoing
-/// navigation, which the caller replaces.
+/// navigation, which the caller replaces. A page's own reload gives way to
+/// whatever is asked for; the user's, as `Asker` says.
 pub fn replaceReloads(navigable: *BrowsingContext, asker: Asker) Replaced {
     var replaced: Replaced = .{};
     const top = navigable.getTop();
@@ -1344,14 +1429,7 @@ pub fn replaceReloads(navigable: *BrowsingContext, asker: Asker) Replaced {
 fn givesWayTo(item: *Item, navigable: u64, asker: Asker) ?*ApplyItem {
     if (!isReloadOf(item, navigable)) return null;
     const apply: *ApplyItem = @fieldParentPtr("item", item);
-    return if (apply.browser_ui and asker == .page) null else apply;
-}
-
-/// Whether `item` is a traversal or a reload.
-fn leavesThePage(item: *Item) bool {
-    if (item.run != &ApplyItem.run) return false;
-    const apply: *ApplyItem = @fieldParentPtr("item", item);
-    return apply.kind == .traverse or apply.kind == .reload;
+    return if (apply.browser_ui and !asker.askedSince(apply.asked_at)) null else apply;
 }
 
 /// The reload rule (b) in History: a history.go(0) reload of `top`'s own
@@ -1477,15 +1555,17 @@ pub fn changesDocument(top: *BrowsingContext, history: *JointHistory, step: u32)
     var tree: std.ArrayListUnmanaged(*BrowsingContext) = .empty;
     defer tree.deinit(top.allocator);
     top.collectDescendants(top.allocator, &tree) catch return false;
-    for (tree.items) |bc| {
-        const current = history.listedCurrentEntry(bc.id) orelse continue;
-        const target_entry = history.entryAt(bc.id, step) orelse continue;
-        if (current == target_entry) continue;
-        const same_document = current.document_state == target_entry.document_state and
-            target_entry.document != null and target_entry.document == bc.getActiveDocument();
-        if (!same_document) return true;
-    }
+    for (tree.items) |bc| if (showsAnotherDocument(bc, history, step)) return true;
     return false;
+}
+
+/// `changesDocument`, of the navigable `bc` alone.
+fn showsAnotherDocument(bc: *BrowsingContext, history: *JointHistory, step: u32) bool {
+    const current = history.listedCurrentEntry(bc.id) orelse return false;
+    const target_entry = history.entryAt(bc.id, step) orelse return false;
+    if (current == target_entry) return false;
+    return current.document_state != target_entry.document_state or
+        target_entry.document == null or target_entry.document != bc.getActiveDocument();
 }
 
 // =============================================================================

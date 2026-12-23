@@ -235,7 +235,7 @@ pub fn installHooks() void {
         .resume_held_navigations = &resumeHeldNavigations,
         .end_navigation_for_reload = &endNavigationForReload,
         .reload_ended = &reloadEnded,
-        .browser_address_on_its_way = &browserAddressOnItsWay,
+        .stays_on_its_way = &staysOnItsWayHook,
     });
     // The states no deinit reached, at their Browser's end.
     States.installSweep();
@@ -916,6 +916,7 @@ fn updateIframeLocation(realm_ptr: ?*anyopaque, url: []const u8, same_document: 
 // realm, and handlers on its window persist into the next document.
 
 const navigate_steps = html_core.navigation.navigate_steps;
+const Asker = html_core.navigation.apply_history_step.Asker;
 /// The Browser's navigation observer (src/html/navigation/observer.zig).
 const observer = html_core.navigation.observer;
 const navigation_fetch = html_core.navigation.fetch_integration;
@@ -1166,6 +1167,9 @@ const Navigation = struct {
     /// The user navigated from the browser's UI (userInvolvement "browser
     /// UI"), which no self-referential URL bound applies to.
     browser_initiated: bool = false,
+    /// Who asked for it, and when the browser's own side did.
+    asker: Asker = .{ .page = null },
+    asked_at: f64 = 0,
     /// The page transition a host named for the navigation
     /// (NavigateOptions.page_transition).
     page_transition: ?html_core.navigation.joint_history.NavigationEntryRecord.Transition = null,
@@ -1625,15 +1629,25 @@ fn reloadEnded(browsing_context_ptr: *anyopaque, ended_navigation: bool) void {
     if (ended_navigation) if (integration.navigables) |list| observer.notify(list, .{ .navigable_id = bc.id, .event = .stopped_loading });
 }
 
-/// dom.navigables: the navigation on its way is the browser's own.
-fn browserAddressOnItsWay(browsing_context_ptr: *anyopaque) bool {
-    const integration = integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false;
-    const id = switch (navigationOnItsWay(integration)) {
-        .id => |id| id,
-        else => return false,
-    };
-    const record = navigationById(integration.navigables, id).?;
-    return record.browser_initiated and record.traversal_entry == 0;
+/// dom.navigables: whether the navigable is on its way, and what `asker` asks for
+/// is ignored.
+fn staysOnItsWayHook(browsing_context_ptr: *anyopaque, asker: Asker) bool {
+    return staysOnItsWay(integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false, asker);
+}
+
+/// Whether what `asker` asks of `integration`'s navigable is ignored (`Asker`
+/// states the deviation): it is on its way by an address that the browser's own
+/// side has given - the user's, or a tool's - by a traversal, or by the user's own
+/// reload, and the user has asked for nothing since.
+fn staysOnItsWay(integration: *IFrameIntegration, asker: Asker) bool {
+    switch (navigationOnItsWay(integration)) {
+        .id => |id| {
+            const record = navigationById(integration.navigables, id).?;
+            if (record.traversal_entry == 0) return record.browser_initiated and !asker.askedSince(record.asked_at);
+        },
+        else => {},
+    }
+    return html_core.navigation.apply_history_step.staysOnItsWay(integration.browsing_context orelse return false, asker);
 }
 
 /// End navigation `id`: aborted, superseded, or its navigable gone.
@@ -2043,6 +2057,10 @@ pub const SourceSnapshot = struct {
     csp_reporter: ?dom_module.csp_violations.GuardedReporter = null,
     /// Step 2's has transient activation.
     has_transient_activation: bool = false,
+    /// When the user acted on sourceDocument's page for this navigation
+    /// (`Asker`): the time of the activation that lasts still, or this moment for
+    /// one that a step before has consumed. Null when the page asks on its own.
+    acted_at: ?f64 = null,
     /// Mixed Content 4.3's "prohibits mixed security contexts" of the fetch
     /// client; null when its settings have no answer.
     prohibits_mixed_security_contexts: ?bool = null,
@@ -2082,6 +2100,8 @@ pub const SourceSnapshot = struct {
 const SnapshotOptions = struct {
     /// NavigateOptions.has_transient_activation: the caller's own snapshot.
     has_transient_activation: ?bool = null,
+    /// The user's own act navigates: userInvolvement is "activation".
+    by_activation: bool = false,
     /// The navigation's resource is srcdoc markup.
     srcdoc: bool = false,
     /// A traversal restores its document state's about base URL: none read.
@@ -2115,11 +2135,12 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
     // no other navigation reads it, and none pays for it.
     if (target.parent == null and isLocalScheme(navigate_steps.schemeOf(url))) snapshot.opener_policy = topLevelOpenerPolicyFor(source);
     snapshot.csp_reporter = dom_module.csp_violations.GuardedReporter.forRealm(source.ctx);
-    if (options.has_transient_activation) |activated| {
-        snapshot.has_transient_activation = activated;
-    } else if (interfaces.Document.get_defaultView(source) catch null) |source_window| {
-        snapshot.has_transient_activation = html_module.user_activation.hasTransientActivation(source_window);
+    if (interfaces.Document.get_defaultView(source) catch null) |source_window| {
+        snapshot.acted_at = html_module.user_activation.transientActivationTime(source_window);
+        snapshot.has_transient_activation = snapshot.acted_at != null;
+        if ((options.has_transient_activation orelse false or options.by_activation) and snapshot.acted_at == null) snapshot.acted_at = dom_module.user_activation_state.currentTime(source_window);
     }
+    if (options.has_transient_activation) |activated| snapshot.has_transient_activation = activated;
     if (windowOfRealm(source.ctx)) |global| {
         if (dom_module.global_settings.of(global)) |settings| {
             if (settings.prohibits_mixed_security_contexts) |prohibits| snapshot.prohibits_mixed_security_contexts = try prohibits(global);
@@ -2175,6 +2196,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     if (options.source_snapshot == null) if (options.source_document) |source_document| {
         own_source = takeSourceSnapshot(source_document, browsing_context, url, .{
             .has_transient_activation = options.has_transient_activation,
+            .by_activation = options.user_involvement == .activation,
             .srcdoc = options.srcdoc != null,
             .about_base_url = options.about_base_url != null,
         }, allocator);
@@ -2208,17 +2230,6 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     if (active) |doc| {
         if (document_lifecycle.isUnloading(doc)) return;
     }
-
-    // STATED DEVIATION from step 18 below ([ruling str652-61];
-    // docs/deviations.md; GitHub #933): an address that the browser's own side
-    // gives, the user's or a tool's, comes before a traversal of the navigable
-    // that has not shown its page yet. HTML ignores every navigation of a
-    // navigable that is traversing; Chrome 160 and Firefox 162 give the
-    // traversal up, and the address's entry comes after the one that is shown
-    // (WebKit too, by its code: FrameLoader::loadWithDocumentLoader). Here,
-    // before anything reads the history, of which the documents read what the
-    // traversal was to show.
-    if (options.user_involvement == .browser_ui and options.traversal_entry == 0 and !navigate_steps.isJavascript(url)) html_core.navigation.apply_history_step.giveWay(browsing_context);
 
     // Steps 10-11: "Let container be navigable's container. If container is
     // an iframe element and will lazy load element steps given container
@@ -2261,12 +2272,29 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         .is_initial_about_blank = if (active) |doc| document_lifecycle.isInitialAboutBlank(doc) else false,
     }, initiatorSameOrigin(source, active_url), options.post_resource != null);
 
-    // Step 14: a fragment navigation commits now, in the same document. (A
-    // traversal's navigation repopulates a document, and is never one.)
-    // A navigation with a response the embedder supplied (`markup`, navigate's
-    // `response`) is never one: step 14 asks for a null documentResource and
-    // a null response.
-    if (options.traversal_entry == 0 and navigate_steps.isFragmentNavigation(url, active_url, options.srcdoc != null or options.post_resource != null or options.markup != null)) {
+    // Step 14's condition. (A traversal's navigation repopulates a document, and
+    // is never a fragment navigation.) A navigation with a response the embedder
+    // supplied (`markup`, navigate's `response`) is never one: step 14 asks for a
+    // null documentResource and a null response.
+    const in_the_document = options.traversal_entry == 0 and navigate_steps.isFragmentNavigation(url, active_url, options.srcdoc != null or options.post_resource != null or options.markup != null);
+
+    // STATED DEVIATION from steps 18 and 19 below (`Asker`; [rulings str652-61,
+    // str652-65]; docs/deviations.md; GitHub #933, #975, #985): a traversal that
+    // has not shown its page yet ends if the user has asked for this navigation
+    // since, and else this one is ignored, as step 18 has it; and so it is while an
+    // address of the browser's own side is on its way. A step inside the page
+    // leaves a Back alone, as in the browsers, unless it is an address that the
+    // user gives. A script's address runs, and is asked once more when it has given
+    // a text (`javascriptNavigationInRealm`). Here, before anything reads the
+    // history, of which the documents read what the traversal was to show.
+    const asker: Asker = if (options.user_involvement == .browser_ui) .user else .{ .page = if (source) |snapshot| snapshot.acted_at else null };
+    if (options.traversal_entry == 0 and !navigate_steps.isJavascript(url) and (!in_the_document or asker == .user)) {
+        html_core.navigation.apply_history_step.giveWay(browsing_context, asker);
+        if (staysOnItsWay(integration, asker)) return;
+    }
+
+    // Step 14: a fragment navigation commits now, in the same document.
+    if (in_the_document) {
         if (options.outcome) |out| out.* = .same_document;
         navigateToFragment(integration, url, active_url, history_handling, options);
         return;
@@ -2308,7 +2336,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // beside the navigation (`runJavascriptNavigation`), which goes on, and
     // delays the container's load as before. Not beside one that is mature: that
     // one commits all the same, and the script comes after it.
-    const beside: navigate_steps.OngoingNavigation = if (navigate_steps.isJavascript(url)) navigationStillLoading(integration) else .none;
+    const beside: navigate_steps.OngoingNavigation = if (!navigate_steps.isJavascript(url)) .none else if (integration.ongoing_navigation == .traversal) .traversal else navigationStillLoading(integration);
     const delays_from_commit = integration.iframe_element != null and beside == .none and replacesDelayingNavigation(integration, options);
     if (integration.iframe_element != null and beside == .none and !delays_from_commit) {
         if (document_lifecycle.load_delay_traced) traceFrameDelay(integration, "delays from navigate (step 16)", url);
@@ -2318,17 +2346,16 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // Step 18: "If navigable's ongoing navigation is "traversal", then ...
     // return" - a navigable that is traversing ("apply the history step"
     // step 8.4, until its target document unloads the old one) ignores
-    // navigations. Not the traversal's own population, and not the browser's
-    // own (above).
-    if (options.traversal_entry == 0 and integration.ongoing_navigation == .traversal) return;
+    // navigations. Not the traversal's own population, nor what the user has
+    // asked for since (above), nor a script's address, which runs beside it.
+    if (options.traversal_entry == 0 and integration.ongoing_navigation == .traversal and beside == .none) return;
 
     // STATED DEVIATION ([ruling str652-63]; docs/deviations.md; GitHub #955): a
     // reload that was asked for before this navigation, and has not begun to
     // load its page, ends (html_core.navigation.apply_history_step.reload says
-    // why); one that has is the ongoing navigation, which step 19 ends. The
-    // user's own reload stays ahead of what a page does on its own.
+    // why); one that has is the ongoing navigation, which step 19 ends.
     if (options.traversal_entry == 0 and !navigate_steps.isJavascript(url)) {
-        _ = html_core.navigation.apply_history_step.replaceReloads(browsing_context, if (options.user_involvement == .none) .page else .user);
+        _ = html_core.navigation.apply_history_step.replaceReloads(browsing_context, asker);
     }
 
     // Not a spec step ([ruling blank1-1], GH #212): whether this is the
@@ -2388,6 +2415,8 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         .traversal_from = options.traversal_from,
         .traversal_wait = TraversalWait.of(integration, options.traversal_waiter),
         .browser_initiated = options.user_involvement == .browser_ui,
+        .asker = asker,
+        .asked_at = if (asker == .user) html_core.navigation.apply_history_step.timeOf(browsing_context) else 0,
         .page_transition = if (options.user_involvement == .browser_ui) options.page_transition else null,
         .navigation_start = navigation_start,
         .csp_navigation_type = options.csp_navigation_type,
@@ -7599,6 +7628,10 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     };
     defer integration.allocator.free(html);
     if (integration.state == .discarded or integration.browsing_context == null) return;
+    // Navigate step 18's deviation, for the text: a traversal that the user has
+    // asked for nothing since goes on, and the text makes no document.
+    html_core.navigation.apply_history_step.giveWay(integration.browsing_context.?, record.asker);
+    if (staysOnItsWay(integration, record.asker)) return;
     // The text makes the navigable's next document, and was asked for last: the
     // navigation it was asked for beside ends now (navigate step 19's
     // deviation), as in Firefox; Chrome goes on with it, and shows its page
@@ -7611,7 +7644,7 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     endMatureNavigationsBefore(integration, record.id);
     // So does a reload that waits since before the address.
     if (record.after_reload != 0 and html_core.navigation.apply_history_step.pendingReload(integration.browsing_context.?) == record.after_reload) {
-        _ = html_core.navigation.apply_history_step.replaceReloads(integration.browsing_context.?, .page);
+        _ = html_core.navigation.apply_history_step.replaceReloads(integration.browsing_context.?, record.asker);
     }
     // Not in the spec, stated: a navigation the script itself started
     // (`javascript:location.href='...'`, whose value is a String) keeps
@@ -7968,8 +8001,12 @@ fn stopLoadingDocument(document: *runtime.Instance) void {
 /// page, which is a navigation too ([ruling str652-63]; html_core.navigation
 /// .apply_history_step.reload). Chrome 160 and Firefox 162 reload nothing after
 /// `location.reload(); stop()`; Safari's stop() leaves whatever its scheduler
-/// holds, a navigation just asked for too.
+/// holds, a navigation just asked for too. What the user has on its way is not
+/// the page's to stop, unless the user has acted on it since (`Asker`): a page
+/// that called stop() from a timer kept its user.
 fn stopNavigation(integration: *IFrameIntegration) void {
+    const window: ?*runtime.Instance = if (integration.browsing_context) |bc| if (bc.getActiveWindow()) |active| @ptrCast(@alignCast(active)) else null else null;
+    if (staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null })) return;
     const stopped: html_core.navigation.apply_history_step.Replaced = if (integration.browsing_context) |bc| html_core.navigation.apply_history_step.replaceReloads(bc, .user) else .{};
     switch (integration.ongoing_navigation) {
         .id => {
