@@ -170,7 +170,7 @@ fn endReadsIn(realm: runtime.Context) void {
         internal.state = .done;
         op.terminate();
     }
-    readers.clearRetainingCapacity();
+    realm.forgetObjects(.file_reader_reads);
 }
 
 /// fr's read is over - it finished, failed, was aborted, or its realm's

@@ -39,6 +39,7 @@ const host_bridge = @import("host_bridge.zig");
 const page_domains = @import("domains/page_domains.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_observer = @import("fetch_observer.zig");
+const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
 const page_domain = @import("domains/page.zig");
 const fetch_interception = @import("fetch_interception.zig");
@@ -272,6 +273,9 @@ pub const BrowserSide = struct {
     /// end (held_commands.zig; Chrome's RenderFrameDevToolsAgentHost::
     /// navigation_requests_). domains/page.zig onBrowserMilestone keeps it.
     navigations: held_commands.InFlight = .{},
+    /// Browser thread only: which navigables load now (domains/page.zig
+    /// keeps it).
+    loading: page_domain.Loading = .{},
     /// Browser thread only: the sessions whose DOM domain is enabled, which
     /// the DOM's probes reach through the Browser's sink (dom_events.zig).
     dom_agents: dom_events.Agents = .{},
@@ -371,8 +375,9 @@ pub const BrowserSide = struct {
             self.postNavigated(t.id, t.url, true);
             if (t.title.len > 0) self.postTitle(t.id, t.title);
         }
-        // And their realms are the inspector's from now on (contexts.onServed).
-        @import("contexts.zig").onServed(self);
+        // And their realms are the inspector's from now on.
+        contexts.onServed(self);
+        page_domain.onServed(self);
     }
 
     /// Browser thread: the Browser crashed and ends right after this (GH
@@ -412,6 +417,7 @@ pub const BrowserSide = struct {
         self.log_storage.deinit(self.allocator);
         // No session is left to hold for a navigation still in flight.
         self.navigations.deinit(self.allocator);
+        self.loading.deinit(self.allocator);
     }
 
     fn listener(self: *BrowserSide) host_bridge.Listener {
@@ -497,8 +503,11 @@ pub const BrowserSide = struct {
             // <title>, for Target.getTargets (Chrome's WebContents title;
             // no event tells it). The parser's pop of the title element
             // reports it sooner (dom.inspector_probes.titleMayHaveChanged).
+            // Of a document that is shown again, at the entry it is shown at
+            // (GitHub #567).
             .dom_content_loaded => |d| self.postTitleOf(milestone.navigable_id, d.document),
             .load => |d| self.postTitleOf(milestone.navigable_id, d.document),
+            .reactivated => |d| self.postTitleOf(milestone.navigable_id, d.document),
             else => {},
         }
         // A handler may detach its session (a tab's close); walk a copy.
@@ -515,8 +524,10 @@ pub const BrowserSide = struct {
         switch (milestone.event) {
             .committed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
             .same_document => |c| self.postNavigated(milestone.navigable_id, c.url, false),
+            .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
             else => {},
         }
+        page_domain.onBrowserMilestoneTold(self, milestone);
     }
 
     fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, cross_document: bool) void {

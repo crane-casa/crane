@@ -37,6 +37,7 @@ const Origin = @import("window_proxy.zig").Origin;
 /// (html_core imports no runtime).
 const TabScope = @import("dom").browser_state.TabScope;
 const IFrameIntegration = @import("iframe_integration.zig").IFrameIntegration;
+const document_start = @import("../navigation/document_start.zig");
 
 /// Opaque type for runtime.Instance pointer storage.
 /// We use *anyopaque instead of importing runtime to avoid module conflicts.
@@ -204,7 +205,7 @@ pub const Navigables = struct {
     /// document_start.zig): run as each new document's Window realm is set
     /// up, before its parser runs a script. Unlike the observer, it may run
     /// script.
-    document_start: ?@import("../navigation/document_start.zig").Hook = null,
+    document_start: ?document_start.Hook = null,
     /// The Browser's user prompt hook (navigation/user_prompts.zig): told as
     /// each simple dialog opens and closes (WebDriver BiDi's user prompt
     /// opened and closed). One slot, which the Browser sets to its own
@@ -633,6 +634,14 @@ pub const BrowsingContext = struct {
     /// a named frame, window.open by its name - announces it
     /// (`touchedByScript`).
     inspector_pending: bool = false,
+    /// What a host's document-start scripts are to be told of a child
+    /// navigable's initial about:blank, while they wait for a script to reach
+    /// its Window or for its load to end there: most frames are on their way
+    /// to a page, and that about:blank is a document nobody sees
+    /// (navigation/document_start.zig; GitHub #887). `touchedByScript` runs
+    /// them, and the element that keeps the frame at it (HTMLIFrameElement
+    /// InitialAboutBlank); the document that takes its place drops them.
+    waiting_start: ?document_start.Start = null,
     /// A host's overrides of the platform's other answers for this tab -
     /// media, touch points, user agent (host_overrides.zig: CDP Emulation,
     /// WebDriver BiDi emulation). A top-level traversable's; read through
@@ -1240,15 +1249,26 @@ pub const BrowsingContext = struct {
     /// The system visibility state of this navigable's traversable navigable
     /// (HTML 6.2): what "set the initial visibility state" gives a document
     /// it makes active.
-    /// Script reached this navigable's Window: one load unless a host waits
+    /// Script reached this navigable's Window: two loads unless a host waits
     /// to announce its context (`inspector_pending`), then the Browser's
-    /// `frame_touched` hook, once.
+    /// `frame_touched` hook, once, or to run its scripts in it
+    /// (`waiting_start`), which come after it: Blink makes the main world's
+    /// context then, tells the inspector of it, and runs them.
     pub fn touchedByScript(self: *BrowsingContext) void {
-        if (!self.inspector_pending) return;
-        self.inspector_pending = false;
-        const list = self.navigables orelse return;
-        const hook = list.frame_touched orelse return;
-        hook.touched(hook.context, self.id);
+        if (self.inspector_pending) {
+            self.inspector_pending = false;
+            if (self.navigables) |list| if (list.frame_touched) |hook| hook.touched(hook.context, self.id);
+        }
+        self.startWaitingDocument();
+    }
+
+    /// Run the host's document-start scripts that wait for the initial
+    /// about:blank this navigable shows (`waiting_start`), once.
+    pub fn startWaitingDocument(self: *BrowsingContext) void {
+        const start = self.waiting_start orelse return;
+        self.waiting_start = null;
+        if (self.is_closed or self.active_document != start.document.document) return;
+        document_start.run(self.navigables, start);
     }
 
     /// HTML 7.3.1.1: the system visibility state of this navigable's
@@ -1323,6 +1343,7 @@ pub const BrowsingContext = struct {
         if (self.active_document != doc) {
             self.parser_frames = 0;
             self.parser_embeds = 0;
+            self.waiting_start = null;
         }
         self.active_document = doc;
         self.setActiveWindow(window);
@@ -1476,9 +1497,9 @@ pub const BrowsingContext = struct {
         // destroyed before ("close a top-level traversable" -> "destroy a
         // top-level traversable"), so the Browser's navigation observer
         // hears it is gone now, once. (A child navigable's end is told by
-        // "destroy a child navigable", dom.navigables.)
+        // "destroy a child navigable", dom.navigables.reportDestroyed.)
         if (self.parent == null and !self.is_closed) {
-            @import("../navigation/observer.zig").notify(self.navigables, .{ .navigable_id = self.id, .event = .navigable_destroyed });
+            @import("../navigation/observer.zig").notify(self.navigables, .{ .navigable_id = self.id, .event = .{ .navigable_destroyed = .{} } });
         }
         self.is_closed = true;
         self.activityChanged();

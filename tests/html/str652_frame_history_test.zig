@@ -318,9 +318,9 @@ test "frames at about:blank, with and without a src, and of a srcdoc's markup co
     const fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.open("/blank", "/blank [about:blank /g1] 1");
-    // The first frame leaves its first about:blank: no step, and in the same
-    // Window.
-    try fixture.step("w[0].location.href = '/f2'", "/blank* [/f2* /g1*] 1");
+    // The first frame leaves its first about:blank: no step, and a new Window,
+    // as in Chrome and Firefox (GitHub #889).
+    try fixture.step("w[0].location.href = '/f2'", "/blank* [/f2 /g1*] 1");
     try fixture.step("w.document.querySelectorAll('iframe')[1].src = 'about:blank'", "/blank* [/f2* about:blank] 2");
     try fixture.step("w.location.href = '/other'", "/other 3");
     try fixture.back("/blank [/f2 about:blank] 3");
@@ -352,7 +352,7 @@ test "an object's and an embed's frame come back where their steps left them, an
     try fixture.back("/embed* [/f1] 4");
 
     try fixture.step("w.location.href = '/emptyobject'", "/emptyobject [about:blank] 3");
-    try fixture.step("w[0].location.href = '/f2'", "/emptyobject* [/f2*] 3");
+    try fixture.step("w[0].location.href = '/f2'", "/emptyobject* [/f2] 3");
     try fixture.step("w.location.href = '/other'", "/other 4");
     try fixture.back("/emptyobject [/f2] 4");
 }

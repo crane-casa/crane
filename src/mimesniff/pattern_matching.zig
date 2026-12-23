@@ -329,12 +329,38 @@ pub const AUDIO_VIDEO_PATTERNS = [_]Pattern{
         .ignored = &[_]u8{},
         .mime_type = &mime_constants.AUDIO_WAVE,
     },
+
+    // FLAC: "fLaC" (whatwg/mimesniff#219)
+    .{
+        .pattern = "fLaC",
+        .mask = &[_]u8{ 0xFF, 0xFF, 0xFF, 0xFF },
+        .ignored = &[_]u8{},
+        .mime_type = &mime_constants.AUDIO_FLAC,
+    },
+
+    // An HLS playlist: "#EXTM3U" (whatwg/mimesniff#219)
+    .{
+        .pattern = "#EXTM3U",
+        .mask = &[_]u8{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
+        .ignored = &[_]u8{},
+        .mime_type = &mime_constants.APPLICATION_VND_APPLE_MPEGURL,
+    },
 };
 
 /// Match audio or video type pattern
 ///
-/// Note: MP4, WebM, and MP3 (without ID3) require special algorithms
-/// and are not included in this simple pattern table.
+/// Note: MP4, WebM, Matroska, MP3 (without ID3), AAC in ADTS and MPEG-TS
+/// require special algorithms and are not included in this simple pattern
+/// table.
+///
+/// STATED DEVIATION (docs/deviations.md; GitHub #577): with the signatures of
+/// whatwg/mimesniff#219 (open, read at 8e3b99092a, 2026-12-22), which the
+/// opaque-response check relies on (fetch/algorithms/orb.zig step 8): FLAC,
+/// HLS playlists, Matroska, AAC in ADTS, MPEG-TS, and the brands of an MP4 that
+/// has none of "mp4". Gecko has them (toolkit/components/mediasniffer/
+/// nsMediaSniffer.cpp); Chromium's check lets a response through whose bytes it
+/// does not know, and WebKit has no such check. By the standard's text alone a
+/// cross-origin video/mp4 as MP4Box writes it is blocked.
 ///
 /// Spec: https://mimesniff.spec.whatwg.org/#matching-an-audio-or-video-type-pattern
 pub fn matchAudioOrVideoTypePattern(input: []const u8) ?MimeType {
@@ -347,8 +373,11 @@ pub fn matchAudioOrVideoTypePattern(input: []const u8) ?MimeType {
 
     // Check complex signatures (per spec §4.2)
     if (matchesMp4Signature(input)) return mime_constants.VIDEO_MP4;
-    if (matchesWebmSignature(input)) return mime_constants.VIDEO_WEBM;
+    if (matchesEbmlSignature(input, webm_doc_type)) return mime_constants.VIDEO_WEBM;
+    if (matchesEbmlSignature(input, matroska_doc_type)) return mime_constants.VIDEO_MATROSKA;
     if (matchesMp3Signature(input)) return mime_constants.AUDIO_MPEG;
+    if (matchesAdtsSignature(input)) return mime_constants.AUDIO_AAC;
+    if (matchesTsSignature(input)) return mime_constants.VIDEO_MP2T;
 
     return null;
 }
@@ -360,9 +389,11 @@ pub fn matchAudioOrVideoTypePattern(input: []const u8) ?MimeType {
 /// Matches the signature for MP4 (WHATWG MIME Sniffing §4.2.1)
 ///
 /// MP4 files have an ftyp box at the start with a "major brand" and
-/// "compatible brands" list. We check if "mp4" appears in either.
+/// "compatible brands" list. We check if an MP4 brand (`isMp4Brand`) appears
+/// in either.
 ///
-/// Spec: https://mimesniff.spec.whatwg.org/#signature-for-mp4
+/// Spec: https://mimesniff.spec.whatwg.org/#signature-for-mp4, as
+/// whatwg/mimesniff#219 has it
 fn matchesMp4Signature(sequence: []const u8) bool {
     // 1. Let sequence be the byte sequence to be matched
     // 2. Let length be the number of bytes in sequence
@@ -386,36 +417,56 @@ fn matchesMp4Signature(sequence: []const u8) bool {
         return false;
 
     // 7. If the three bytes from sequence[8] to sequence[10] are equal to
-    //    0x6D 0x70 0x34 ("mp4"), return true
-    if (std.mem.eql(u8, sequence[8..11], "mp4"))
+    //    0x63 0x72 0x78 ("crx"), return false. (Canon's CR3, a raw picture,
+    //    which also lists the "isom" brand.)
+    if (std.mem.eql(u8, sequence[8..11], "crx"))
+        return false;
+
+    // 8. If the four bytes from sequence[8] to sequence[11] are one of the
+    //    MP4 brands, return true
+    if (isMp4Brand(sequence[8..12]))
         return true;
 
-    // 8. Let bytes-read be 16
+    // 9. Let bytes-read be 16
     //    (This ignores the four bytes that correspond to the version number of the "major brand")
     var bytes_read: usize = 16;
 
-    // 9. While bytes-read is less than box-size
+    // 10. While bytes-read is less than box-size (a multiple of 4, and no
+    //     more than length)
     while (bytes_read < box_size) {
-        // 9.1. If the three bytes from sequence[bytes-read] to sequence[bytes-read + 2]
-        //      are equal to 0x6D 0x70 0x34 ("mp4"), return true
-        if (bytes_read + 3 <= sequence.len and std.mem.eql(u8, sequence[bytes_read..][0..3], "mp4"))
+        // 10.1. If the four bytes from sequence[bytes-read] to
+        //       sequence[bytes-read + 3] are one of the MP4 brands, return true
+        if (isMp4Brand(sequence[bytes_read..][0..4]))
             return true;
 
-        // 9.2. Increment bytes-read by 4
+        // 10.2. Increment bytes-read by 4
         bytes_read += 4;
     }
 
-    // 10. Return false
+    // 11. Return false
     return false;
 }
 
-/// Matches the signature for WebM (WHATWG MIME Sniffing §4.2.2)
+/// "One of the MP4 brands" (whatwg/mimesniff#219): its first bytes say.
+fn isMp4Brand(brand: *const [4]u8) bool {
+    inline for (.{ "3gp", "avc", "iso", "M4A", "M4P", "M4V", "mmp4", "mp4", "qt" }) |start| {
+        if (std.mem.startsWith(u8, brand, start)) return true;
+    }
+    return false;
+}
+
+const webm_doc_type = "webm";
+const matroska_doc_type = "matroska";
+
+/// Matches the EBML signature given `doc_type` (WHATWG MIME Sniffing §4.2.2,
+/// as whatwg/mimesniff#219 has it: the signature for WebM, and the one for
+/// Matroska)
 ///
-/// WebM files start with an EBML header, then have a DocType element
-/// that should contain "webm".
+/// WebM and Matroska files start with an EBML header, then have a DocType
+/// element that contains "webm" or "matroska".
 ///
 /// Spec: https://mimesniff.spec.whatwg.org/#signature-for-webm
-fn matchesWebmSignature(sequence: []const u8) bool {
+fn matchesEbmlSignature(sequence: []const u8, doc_type: []const u8) bool {
     // 1. Let sequence be the byte sequence to be matched
     // 2. Let length be the number of bytes in sequence
     const length = sequence.len;
@@ -451,16 +502,16 @@ fn matchesWebmSignature(sequence: []const u8) bool {
             // 6.1.4. Increment iter by number_size
             iter += number_size;
 
-            // 6.1.5. If iter is greater than or equal to length - 4, abort these steps
-            if (iter >= length - 4)
-                break;
+            // 6.1.5. If iter is greater than or equal to length - docType's
+            //        length, return false
+            if (iter + doc_type.len >= length)
+                return false;
 
             // 6.1.6. Let matched be the result of matching a padded sequence
-            //        0x77 0x65 0x62 0x6D ("webm") on sequence at offset iter
-            const webm_pattern = [_]u8{ 0x77, 0x65, 0x62, 0x6D };
-            const matched = matchPaddedSequence(sequence, &webm_pattern, iter, iter + 4);
+            //        docType on sequence at offset iter
+            const matched = matchPaddedSequence(sequence, doc_type, iter, iter + doc_type.len);
 
-            // 6.1.7. If matched is true, abort these steps and return true
+            // 6.1.7. If matched is true, return true
             if (matched)
                 return true;
         }
@@ -605,6 +656,55 @@ fn matchesMp3Signature(sequence: []const u8) bool {
 
     // 9. If the result of the operation match mp3 header is false, return false, else return true
     return matchMp3Header(sequence, length, s);
+}
+
+/// Matches the signature for AAC in ADTS (whatwg/mimesniff#219)
+///
+/// Two sync words, a frame apart. The frame's length is a 13-bit field, so this
+/// needs at most 8193 bytes.
+fn matchesAdtsSignature(sequence: []const u8) bool {
+    // 1. Let length be sequence's length.
+    // 2. If length is less than 7, then return false.
+    if (sequence.len < 7) return false;
+    // 3. If sequence does not start with an ADTS sync word at offset 0, then
+    //    return false.
+    if (!startsWithAdtsSyncWord(sequence, 0)) return false;
+    // 4. If (sequence[2] & 0x3C) >> 2 is greater than 12, then return false.
+    //    (The sampling frequency index.)
+    if ((sequence[2] & 0x3C) >> 2 > 12) return false;
+    // 5. Let frameLength be (sequence[3] & 0x03) << 11 | sequence[4] << 3 |
+    //    (sequence[5] & 0xE0) >> 5.
+    const frame_length = adtsFrameLength(sequence);
+    // 6. If frameLength is less than 7, or frameLength + 2 is greater than
+    //    length, then return false.
+    if (frame_length < 7 or frame_length + 2 > sequence.len) return false;
+    // 7. Return true if sequence starts with an ADTS sync word at offset
+    //    frameLength; otherwise false.
+    return startsWithAdtsSyncWord(sequence, frame_length);
+}
+
+/// "Starts with an ADTS sync word at offset `offset`", two bytes that are there.
+fn startsWithAdtsSyncWord(sequence: []const u8, offset: usize) bool {
+    return sequence[offset] == 0xFF and sequence[offset + 1] & 0xF6 == 0xF0;
+}
+
+fn adtsFrameLength(sequence: []const u8) usize {
+    return @as(usize, sequence[3] & 0x03) << 11 | @as(usize, sequence[4]) << 3 | (sequence[5] & 0xE0) >> 5;
+}
+
+/// Where the signature for MPEG-TS looks for the sync byte 0x47: the starts of
+/// the first five packets of 188 bytes.
+const ts_sync_offsets = [_]usize{ 0, 188, 376, 564, 752 };
+
+/// Matches the signature for MPEG-TS (whatwg/mimesniff#219)
+fn matchesTsSignature(sequence: []const u8) bool {
+    // 1. If sequence's length is less than 753, then return false.
+    if (sequence.len < 753) return false;
+    // 2. For each i of « 0, 188, 376, 564, 752 »: if sequence[i] is not 0x47,
+    //    then return false.
+    for (ts_sync_offsets) |i| if (sequence[i] != 0x47) return false;
+    // 3. Return true.
+    return true;
 }
 
 /// MP3 frame information
@@ -906,16 +1006,19 @@ pub fn matchImageTypePatternPrefix(prefix: []const u8, limit: usize) PrefixMatch
 }
 
 /// `matchAudioOrVideoTypePattern` on `prefix`, the first bytes of a sequence
-/// of at most `limit` bytes: its table, then MP4, WebM and MP3 without ID3,
-/// in its order.
+/// of at most `limit` bytes: its table, then MP4, WebM, Matroska, MP3 without
+/// ID3, AAC in ADTS and MPEG-TS, in its order.
 pub fn matchAudioOrVideoTypePatternPrefix(prefix: []const u8, limit: usize) PrefixMatch {
     if (prefix.len >= limit) return exactly(matchAudioOrVideoTypePattern(prefix[0..limit]));
     const table = tablePrefix(prefix, &AUDIO_VIDEO_PATTERNS, &AUDIO_VIDEO_INDICES);
     if (table != .no_match) return table;
     const signatures = [_]struct { Tri, *const MimeType }{
         .{ mp4Prefix(prefix, limit), &mime_constants.VIDEO_MP4 },
-        .{ webmPrefix(prefix), &mime_constants.VIDEO_WEBM },
+        .{ ebmlPrefix(prefix, webm_doc_type), &mime_constants.VIDEO_WEBM },
+        .{ ebmlPrefix(prefix, matroska_doc_type), &mime_constants.VIDEO_MATROSKA },
         .{ mp3Prefix(prefix, limit), &mime_constants.AUDIO_MPEG },
+        .{ adtsPrefix(prefix, limit), &mime_constants.AUDIO_AAC },
+        .{ tsPrefix(prefix, limit), &mime_constants.VIDEO_MP2T },
     };
     for (signatures) |signature| {
         switch (signature[0]) {
@@ -953,12 +1056,12 @@ fn mp4Prefix(prefix: []const u8, limit: usize) Tri {
     return .need_more;
 }
 
-/// "Matches the signature for WebM" on a prefix. It reads the EBML magic
-/// (bytes 0-3), then looks for the DocType element before offset 38, reading
-/// at most 8 bytes of its size and the 4 after it: never past byte 51, so a
-/// prefix of 64 bytes is its whole input.
-fn webmPrefix(prefix: []const u8) Tri {
-    if (matchesWebmSignature(prefix)) return .match;
+/// "Matches the EBML signature" given `doc_type` on a prefix. It reads the EBML
+/// magic (bytes 0-3), then looks for the DocType element before offset 38,
+/// reading at most 8 bytes of its size and `doc_type`'s, 8 at most, after it:
+/// never past byte 55, so a prefix of 64 bytes is its whole input.
+fn ebmlPrefix(prefix: []const u8, doc_type: []const u8) Tri {
+    if (matchesEbmlSignature(prefix, doc_type)) return .match;
     if (prefix.len < 4) return .need_more;
     if (!std.mem.eql(u8, prefix[0..4], &[_]u8{ 0x1A, 0x45, 0xDF, 0xA3 })) return .no_match;
     return if (prefix.len >= 64) .no_match else .need_more;
@@ -975,6 +1078,29 @@ fn mp3Prefix(prefix: []const u8, limit: usize) Tri {
     // Its own bound (skipped-bytes + 4 must stay under the length).
     if (skipped_bytes < 4 or skipped_bytes + 4 >= limit) return .no_match;
     if (prefix.len > skipped_bytes + 4) return .no_match;
+    return .need_more;
+}
+
+/// "Matches the signature for AAC in ADTS" on a prefix. It reads the first
+/// frame's head (bytes 0-5, of 7 that must be there) and the sync word after the
+/// frame - past the sequence when the frame is longer than `limit` allows.
+fn adtsPrefix(prefix: []const u8, limit: usize) Tri {
+    if (matchesAdtsSignature(prefix)) return .match;
+    if (prefix.len >= 1 and prefix[0] != 0xFF) return .no_match;
+    if (prefix.len >= 2 and !startsWithAdtsSyncWord(prefix, 0)) return .no_match;
+    if (prefix.len >= 3 and (prefix[2] & 0x3C) >> 2 > 12) return .no_match;
+    if (prefix.len < 7) return .need_more;
+    const frame_length = adtsFrameLength(prefix);
+    if (frame_length < 7 or frame_length + 2 > limit) return .no_match;
+    return if (prefix.len >= frame_length + 2) .no_match else .need_more;
+}
+
+/// "Matches the signature for MPEG-TS" on a prefix: each sync byte that is there
+/// must be one.
+fn tsPrefix(prefix: []const u8, limit: usize) Tri {
+    if (matchesTsSignature(prefix)) return .match;
+    if (limit < 753) return .no_match;
+    for (ts_sync_offsets) |i| if (i < prefix.len and prefix[i] != 0x47) return .no_match;
     return .need_more;
 }
 

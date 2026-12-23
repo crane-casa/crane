@@ -201,7 +201,7 @@ pub const CaptureActionEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_action = false, // CaptureActionEventImpl.get_action is a NotImplemented stub
+        .get_action = @hasDecl(CaptureActionEventImpl, "get_action"),
         .call_constructor = @hasDecl(CaptureActionEventImpl, "call_constructor"),
     };
 };

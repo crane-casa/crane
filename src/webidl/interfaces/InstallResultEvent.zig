@@ -201,7 +201,7 @@ pub const InstallResultEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_result = false, // InstallResultEventImpl.get_result is a NotImplemented stub
+        .get_result = @hasDecl(InstallResultEventImpl, "get_result"),
         .call_constructor = @hasDecl(InstallResultEventImpl, "call_constructor"),
     };
 };

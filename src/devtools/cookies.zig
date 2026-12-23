@@ -537,10 +537,7 @@ fn parseUrl(arena: Allocator, input: []const u8) !?ParsedUrl {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
-    const host: []const u8 = if (record.host) |h| url.host_serializer.serializeHost(arena, h) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
-    } else "";
+    const host: []const u8 = if (record.host) |h| try url.host_serializer.serializeHost(arena, h) else "";
     var path: std.ArrayList(u8) = .empty;
     switch (record.path) {
         .opaque_path => |p| try path.appendSlice(arena, p),

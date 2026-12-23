@@ -49,6 +49,8 @@ import puppeteer from "puppeteer-core";
 const browser = await puppeteer.connect({ browserURL: "http://127.0.0.1:9222" });
 ```
 
+Going back works over such a connection with the back/forward cache on: when Crane shows a page that it kept, it tells the client of the page's frames and that the page has loaded, so Playwright's `page.goBack()` and `page.goForward()` resolve at once and `page.frames()` is complete. (Over a connection to Chrome they wait until their timeout; Playwright turns the cache off in the Chrome it starts itself.)
+
 Or launch Crane as the browser executable. `executablePath` is the binary - the installer's link, or `bin/crane` in an extracted archive:
 
 ```js

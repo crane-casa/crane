@@ -25,138 +25,15 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const geometry = @import("css").geometry;
+const svg_transforms = @import("css").svg_transforms;
 
-/// CSS whitespace (CSS Syntax 4.2: space, tab, newline; the preprocessed
-/// CR and FF are newlines).
-pub const whitespace = " \t\n\r\x0c";
-
-fn isWhitespace(c: u8) bool {
-    return std.mem.indexOfScalar(u8, whitespace, c) != null;
-}
-
-fn isDigit(c: u8) bool {
-    return c >= '0' and c <= '9';
-}
-
-fn isNameStart(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_' or c >= 0x80;
-}
-
-/// A cursor over attribute text.
-pub const Scanner = struct {
-    text: []const u8,
-    pos: usize = 0,
-
-    pub fn init(text: []const u8) Scanner {
-        return .{ .text = text };
-    }
-
-    pub fn atEnd(self: *const Scanner) bool {
-        return self.pos >= self.text.len;
-    }
-
-    pub fn peek(self: *const Scanner) ?u8 {
-        return if (self.atEnd()) null else self.text[self.pos];
-    }
-
-    pub fn skipWhitespace(self: *Scanner) void {
-        while (self.peek()) |c| {
-            if (!isWhitespace(c)) break;
-            self.pos += 1;
-        }
-    }
-
-    /// SVG's comma-wsp between list items: whitespace, or whitespace, one
-    /// comma and whitespace. Whether one was there.
-    pub fn skipCommaWhitespace(self: *Scanner) bool {
-        const start = self.pos;
-        self.skipWhitespace();
-        if (self.peek() == ',') {
-            self.pos += 1;
-            self.skipWhitespace();
-        }
-        return self.pos > start;
-    }
-
-    /// A CSS <number>'s characters at the cursor (CSS Syntax 4.3.12
-    /// "consume a number"), as a double; null, the cursor unmoved, when no
-    /// number starts here.
-    pub fn number(self: *Scanner) ?f64 {
-        const start = self.pos;
-        var i = self.pos;
-        const text = self.text;
-        if (i < text.len and (text[i] == '+' or text[i] == '-')) i += 1;
-        const int_start = i;
-        while (i < text.len and isDigit(text[i])) i += 1;
-        var digits = i - int_start;
-        if (i + 1 < text.len and text[i] == '.' and isDigit(text[i + 1])) {
-            i += 1;
-            while (i < text.len and isDigit(text[i])) i += 1;
-            digits += 1;
-        }
-        if (digits == 0) return null;
-        // An exponent only when digits follow the e and its sign (4.3.12
-        // step 5); "1e" is the number 1 and an identifier.
-        if (i < text.len and (text[i] == 'e' or text[i] == 'E')) {
-            var j = i + 1;
-            if (j < text.len and (text[j] == '+' or text[j] == '-')) j += 1;
-            if (j < text.len and isDigit(text[j])) {
-                while (j < text.len and isDigit(text[j])) j += 1;
-                i = j;
-            }
-        }
-        const value = std.fmt.parseFloat(f64, text[start..i]) catch return null;
-        self.pos = i;
-        return value;
-    }
-
-    /// A float at the cursor that is a whole number token: a <number> not
-    /// followed by a unit or a percent sign (which would make it a dimension
-    /// or a percentage token).
-    pub fn plainNumber(self: *Scanner) ?f32 {
-        const start = self.pos;
-        const value = self.number() orelse return null;
-        if (self.peek()) |c| {
-            if (c == '%' or isNameStart(c) or c == '\\' or c == '-' or c == '.' or isDigit(c)) {
-                self.pos = start;
-                return null;
-            }
-        }
-        return toFloat(value) orelse {
-            self.pos = start;
-            return null;
-        };
-    }
-
-    /// An ASCII identifier (unit) at the cursor: letters only.
-    pub fn letters(self: *Scanner) []const u8 {
-        const start = self.pos;
-        while (self.peek()) |c| {
-            if (!((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z'))) break;
-            self.pos += 1;
-        }
-        return self.text[start..self.pos];
-    }
-
-    /// The rest of the text is whitespace (the cursor moves past it).
-    pub fn onlyWhitespaceLeft(self: *Scanner) bool {
-        self.skipWhitespace();
-        return self.atEnd();
-    }
-};
-
-/// The smallest double that rounds to float infinity: halfway between the
-/// largest float and the next power of two (2^128 - 2^103).
-const float_overflow: f64 = 3.4028235677973366e38;
-
-/// `value` rounded to the nearest float, or null when that is infinite: a
-/// value outside float's range. Rounding first, so the shortest text of the
-/// largest float ("3.4028235e38", above it as a double) reads back.
-pub fn toFloat(value: f64) ?f32 {
-    if (!std.math.isFinite(value)) return null;
-    if (value >= float_overflow or value <= -float_overflow) return null;
-    return @floatCast(value);
-}
+// The attributes' tokens are read with css's cursor, which reads the transform attribute too.
+const svg_scanner = @import("css").svg_scanner;
+pub const Scanner = svg_scanner.Scanner;
+pub const whitespace = svg_scanner.whitespace;
+pub const toFloat = svg_scanner.toFloat;
+const isDigit = svg_scanner.isDigit;
+const isNameStart = svg_scanner.isNameStart;
 
 /// A <number> attribute (types.html 4.2): one number, with CSS whitespace
 /// around it.
@@ -835,98 +712,26 @@ pub const Transform = struct {
 
 const Matrix = geometry.Matrix;
 
-/// A transform function's name (case-sensitive, CSS Transforms 1 6.2's
-/// literals) and how many numbers it takes: the required count and the
-/// count with its optional ones.
-fn transformFunction(name: []const u8) ?struct { TransformType, usize, usize } {
-    const table = [_]struct { []const u8, TransformType, usize, usize }{
-        .{ "matrix", .matrix, 6, 6 },
-        .{ "translate", .translate, 1, 2 },
-        .{ "scale", .scale, 1, 2 },
-        .{ "rotate", .rotate, 1, 3 },
-        .{ "skewX", .skew_x, 1, 1 },
-        .{ "skewY", .skew_y, 1, 1 },
-    };
-    for (table) |entry| {
-        if (std.mem.eql(u8, name, entry[0])) return .{ entry[1], entry[2], entry[3] };
-    }
-    return null;
-}
-
-/// One transform function at the cursor (CSS Transforms 1 6.2: name wsp*
-/// "(" wsp* number (comma-wsp? number)* wsp* ")"), null on any error.
-fn transformAt(s: *Scanner) ?Transform {
-    const kind, const required, const most = transformFunction(s.letters()) orelse return null;
-    s.skipWhitespace();
-    if (s.peek() != '(') return null;
-    s.pos += 1;
-    s.skipWhitespace();
-    var arguments: [6]f32 = undefined;
-    var count: usize = 0;
-    while (count < most) {
-        arguments[count] = toFloat(s.number() orelse break) orelse return null;
-        count += 1;
-        if (count == most) break;
-        // comma-wsp? between arguments; a comma must be followed by an
-        // argument (Blink's ParseTransformArgumentsForType: a "trailing
-        // delimiter" is an error).
-        s.skipWhitespace();
-        if (s.peek() == ',') {
-            s.pos += 1;
-            s.skipWhitespace();
-            const at = s.pos;
-            if (s.number() == null) return null;
-            s.pos = at;
-        }
-    }
-    if (count != required and count != most) return null;
-    s.skipWhitespace();
-    if (s.peek() != ')') return null;
-    s.pos += 1;
-    const a = arguments;
-    return switch (kind) {
-        .matrix => Transform.fromMatrix(Transform.affine(a[0], a[1], a[2], a[3], a[4], a[5])),
-        // "If <ty> is not provided, ty has zero as a value."
-        .translate => Transform.translate(a[0], if (count == 2) a[1] else 0),
-        // "If <sy> is not provided, sy is equal to sx."
-        .scale => Transform.scale(a[0], if (count == 2) a[1] else a[0]),
-        .rotate => if (count == 3) Transform.rotate(a[0], a[1], a[2]) else Transform.rotate(a[0], 0, 0),
-        .skew_x => Transform.skewX(a[0]),
-        .skew_y => Transform.skewY(a[0]),
-        .unknown => invariant.fail(@src(), "an unknown transform function fails to parse before this"),
-    };
-}
-
-/// A transform, gradientTransform or patternTransform attribute (CSS
-/// Transforms 1 6.2: transform-list = wsp* transforms? wsp*, the
-/// functions separated by comma-wsp?). Only the six SVG functions parse:
-/// translateX(), scale3d() and the rest of the CSS property's are "not
-/// supported by the transform ... attributes". Any error makes the value
-/// invalid: null, the empty list (Blink SVGTransformList::SetValueAsString
-/// clears it; Gecko SVGTransformListParser::Parse fails whole). Empty or
+/// A transform, gradientTransform or patternTransform attribute (css.svg_transforms). Any error makes the value invalid: null, the
+/// empty list (Blink SVGTransformList::SetValueAsString clears it; Gecko SVGTransformListParser::Parse fails whole). Empty or
 /// whitespace-only text is the empty list.
 pub fn parseTransformList(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?[]Transform {
     var out: std.ArrayList(Transform) = .empty;
     errdefer out.deinit(allocator);
-    var s = Scanner.init(text);
-    s.skipWhitespace();
-    while (!s.atEnd()) {
-        const transform = transformAt(&s) orelse {
-            out.deinit(allocator);
-            return null;
-        };
-        try out.append(allocator, transform);
-        s.skipWhitespace();
-        if (s.peek() == ',') {
-            s.pos += 1;
-            s.skipWhitespace();
-            // "transforms: transform comma-wsp? transforms": a comma is
-            // followed by a function.
-            if (s.atEnd()) {
-                out.deinit(allocator);
-                return null;
-            }
-        }
+    var functions: svg_transforms.Reader = .init(text);
+    while (functions.next() catch {
+        out.deinit(allocator);
+        return null;
+    }) |function| {
+        const a = function.numbers;
+        try out.append(allocator, switch (function.kind) {
+            .matrix => .fromMatrix(Transform.affine(a[0], a[1], a[2], a[3], a[4], a[5])),
+            .translate => .translate(a[0], a[1]),
+            .scale => .scale(a[0], a[1]),
+            .rotate => .rotate(a[0], a[1], a[2]),
+            .skewX => .skewX(a[0]),
+            .skewY => .skewY(a[0]),
+        });
     }
     return try out.toOwnedSlice(allocator);
 }

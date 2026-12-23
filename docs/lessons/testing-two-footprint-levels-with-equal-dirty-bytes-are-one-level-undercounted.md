@@ -2,6 +2,8 @@
 
 **Status (2026-11-16, lane ab1)**: the under-count is as written and is fixed by Crane's own in-sandbox allocator. One sentence below needs care: the two levels do NOT hold the same blocks. With every allocation logged, the high-level launches of `fetch.loopback-gzip` held 36 of the row's bodies and the low-level ones 39 plus up to 41 of the stream row's pieces (40-44 MiB against 36); the dirty totals are close because the rest of the process is the same. See testing-footprint-levels-of-uncollected-garbage-hold-different-live-sets.md.
 
+**Status (2026-12-23, lane bst598)**: libmalloc does it as well, for the pages of small blocks (macOS 27.3), and then two builds can each stand on one of the levels in every launch, where no share of launches says so: testing-a-pair-over-the-memory-bar-in-every-launch-may-be-one-build-undercounted.md.
+
 **Date**: 2026-11-16
 **Lesson**: When a row's footprint reads two levels and `vmmap` shows the same dirty bytes in both, nothing is held in one and released in the other: the lower level leaves out pages that were given up with `MADV_FREE_REUSABLE` and then written again without `MADV_FREE_REUSE`.
 

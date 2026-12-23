@@ -203,8 +203,10 @@ const Probe = struct {
     }
 };
 
-/// The steps; each history recorded.
-fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay.Site, settle_ms: u32) !void {
+/// The steps; each history recorded. `shown_again`: the browser shows the kept
+/// page again where Chrome 157 loads a new one (in the last three histories
+/// that have it).
+fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay.Site, settle_ms: u32, shown_again: bool) !void {
     var buffer: [96]u8 = undefined;
     const origin = try arena.dupe(u8, try s.url(&buffer, ""));
     var probe: Probe = .{ .arena = arena, .rec = replay.Recorder.init(allocator, client), .origin = origin, .settle_ms = settle_ms };
@@ -240,6 +242,9 @@ fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay
     // 162 keeps the left URL there). Chrome 157 loads a new document at e1
     // ("ConflictingBrowsingInstance"; lane bfh1's probe,
     // wpt-results/lanes/bfh1/evidence/cdp-restore-probe/result-entries-chrome-1.txt).
+    // So e1 has the title of the page that is shown there from then on: the
+    // new document's "replay" in Chrome, and "Changed" here, which the kept
+    // one was given before it was left (GitHub #449; `shown_again`).
     try testing.expectEqualStrings("/ /", try probe.value("location.pathname + location.hash + ' ' + new URL(document.URL).pathname + new URL(document.URL).hash"));
     const back_far = try probe.history("navigateToHistoryEntry 0");
     try probe.go(3, false);
@@ -253,7 +258,18 @@ fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay
     // The record, compared as one text.
     const all = try std.mem.join(arena, "\n-- ", &.{ start, first, subframe, pushed, fragment, titled, second, linked, submitted, reloaded, back_far, forward_same, unknown, page_back, reset, after_reset });
     progress("ALL\n{s}", .{all});
-    try testing.expectEqualStrings(try std.mem.join(arena, "\n", &chrome_157), all);
+    var expected = chrome_157;
+    if (shown_again) {
+        var i = expected.len;
+        var left: usize = 3;
+        while (left > 0) {
+            i -= 1;
+            if (!std.mem.startsWith(u8, expected[i], "e1 ")) continue;
+            expected[i] = "e1 typed {site}/ typed={site}/ title=Changed";
+            left -= 1;
+        }
+    }
+    try testing.expectEqualStrings(try std.mem.join(arena, "\n", &expected), all);
 }
 
 /// What Chrome for Testing 157.0.8103.78 answered (recorded on chat2 with
@@ -356,7 +372,7 @@ test "Page.getNavigationHistory, navigateToHistoryEntry and resetNavigationHisto
         const client = try cdp.Client.openWebSocket(allocator, port, path, null);
         defer client.close();
         if (client.upgrade_status != 101) return error.UpgradeRefused;
-        return check(allocator, arena_state.allocator(), client, site, 1000);
+        return check(allocator, arena_state.allocator(), client, site, 1000, false);
     }
 
     const host = try browser_mod.BrowserHost.start(allocator, .{});
@@ -367,5 +383,5 @@ test "Page.getNavigationHistory, navigateToHistoryEntry and resetNavigationHisto
     defer allocator.free(path);
     const client = try cdp.Client.openWebSocket(allocator, server.port, path, null);
     defer client.close();
-    try check(allocator, arena_state.allocator(), client, site, 300);
+    try check(allocator, arena_state.allocator(), client, site, 300, true);
 }

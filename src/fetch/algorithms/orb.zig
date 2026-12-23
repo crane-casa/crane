@@ -237,9 +237,8 @@ fn sniffExactly(found: bool) Sniff {
 fn firstBytesSteps(allocator: Allocator, request: *const InternalRequest, response: *const InternalResponse, first: []const u8, open: bool) Allocator.Error!?Next {
     const sniffing = mimesniff.pattern_matching;
     // 8. If the audio or video type pattern matching algorithm given bytes
-    //    does not return undefined, then: (Today's MIME Sniffing signatures:
-    //    whatwg/mimesniff#219's FLAC, Matroska, ADTS, MPEG-TS and HLS ones,
-    //    which this step relies on, are GH #577.)
+    //    does not return undefined, then: (With the signatures that this step
+    //    relies on, whatwg/mimesniff#219's: mimesniff/pattern_matching.zig.)
     const media = if (open) sniffOf(sniffing.matchAudioOrVideoTypePatternPrefix(first, first_bytes_limit)) else sniffExactly(sniffing.matchAudioOrVideoTypePattern(first) != null);
     if (media == .need_more) return null;
     if (media == .match) {

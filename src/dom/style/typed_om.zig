@@ -1013,28 +1013,41 @@ pub fn mapGetAll(instance: *runtime.Instance, name: []const u8) !Reified {
                 try result.appendNew(try reifyCustom(instance.ctx, value.value));
             }
         },
-        .ordinary => |ordinary| {
-            var storage: [properties.max_assignments]properties.Assignment = undefined;
-            // A computed map's values stay held while they are reified.
-            const held = if (map.kind == .computed) try map.heldStyle() else null;
-            defer if (held) |h| h.release();
-            const assignments = try readAssignments(map, if (held) |h| h.style else null, ordinary, &storage) orelse return result;
-            try reifyAssignments(&result, ordinary, assignments, map.kind == .computed);
-        },
+        .ordinary => |ordinary| if (ordinary == .shorthand and ordinary.shorthand == .all)
+            try reifyOrdinary(properties.max_assignments, map, ordinary, &result)
+        else
+            try reifyOrdinary(properties.max_non_all_assignments, map, ordinary, &result),
     }
     return result;
+}
+
+/// `mapGetAll` of `property`, with room for `room` longhands. A safe build fills
+/// the room before anything is put in it, and `all` alone needs 20 KiB.
+noinline fn reifyOrdinary(comptime room: usize, map: *const PropertyMap, property: properties.Property, result: *Reified) !void {
+    var storage: [room]properties.Assignment = undefined;
+    // A computed map's values stay held while they are reified.
+    const held = if (map.kind == .computed) try map.heldStyle() else null;
+    defer if (held) |h| h.release();
+    const assignments = try readAssignments(map, if (held) |h| h.style else null, property, &storage) orelse return;
+    try reifyAssignments(result, property, assignments, map.kind == .computed);
+}
+
+/// Whether `map` has `property` (`reifyOrdinary`'s room).
+noinline fn hasOrdinary(comptime room: usize, map: *const PropertyMap, property: properties.Property) !bool {
+    var storage: [room]properties.Assignment = undefined;
+    const held = if (map.kind == .computed) try map.heldStyle() else null;
+    defer if (held) |h| h.release();
+    return try readAssignments(map, if (held) |h| h.style else null, property, &storage) != null;
 }
 
 pub fn mapHas(instance: *runtime.Instance, name: []const u8) !bool {
     const property = try propertyName(name);
     const map = try mapOf(instance);
     return switch (property) {
-        .ordinary => |ordinary| blk: {
-            var storage: [properties.max_assignments]properties.Assignment = undefined;
-            const held = if (map.kind == .computed) try map.heldStyle() else null;
-            defer if (held) |h| h.release();
-            break :blk try readAssignments(map, if (held) |h| h.style else null, ordinary, &storage) != null;
-        },
+        .ordinary => |ordinary| if (ordinary == .shorthand and ordinary.shorthand == .all)
+            try hasOrdinary(properties.max_assignments, map, ordinary)
+        else
+            try hasOrdinary(properties.max_non_all_assignments, map, ordinary),
         .custom => |custom_name| blk: {
             if (map.kind == .computed) {
                 const computed_hold = try map.heldStyle() orelse return false;

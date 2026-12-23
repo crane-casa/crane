@@ -788,9 +788,24 @@ pub fn replaceLoneSurrogatesWtf8(bytes: []u8) void {
 /// `stripAndCollapseAsciiWhitespace` of a UTF-8 or WTF-8 `text` that has none to collapse, as most have: the part of it between
 /// the whitespace around it, borrowed. Null when two of its words are apart by anything but one space.
 pub fn strippedAndCollapsed(text: []const u8) ?[]const u8 {
-    const stripped = std.mem.trim(u8, text, " \t\n\r\x0C");
+    var start: usize = 0;
+    while (start < text.len and isAsciiWhitespace(text[start])) start += 1;
+    var end = text.len;
+    while (end > start and isAsciiWhitespace(text[end - 1])) end -= 1;
+    const stripped = text[start..end];
+    // Sixteen bytes and those behind each of them at once: no tab or line end (nor the vertical tab between them, which is none), and no
+    // space with a space behind it. The loop below tells the rest.
+    const Block = @Vector(16, u8);
+    const space: Block = @splat(' ');
+    var at: usize = 0;
+    while (at + 17 <= stripped.len) : (at += 16) {
+        const block: Block = stripped[at..][0..16].*;
+        const behind: Block = stripped[at + 1 ..][0..16].*;
+        if (@reduce(.Or, block -% @as(Block, @splat('\t')) < @as(Block, @splat('\r' - '\t' + 1)))) break;
+        if (@reduce(.Or, @select(u8, block == space, behind, block) == space)) break;
+    }
     var after_space = false;
-    for (stripped) |c| {
+    for (stripped[at..]) |c| {
         if (c != ' ') {
             if (isAsciiWhitespace(c)) return null;
         } else if (after_space) return null;

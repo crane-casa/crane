@@ -489,7 +489,7 @@ pub const ActiveDispatch = struct {
     /// dispatchEvent leaves it `.unasked`, for inner invoke to answer before
     /// the dispatch's first listener: a dispatch no listener hears - most of a
     /// component library's own events - asks nothing.
-    event_kept: enum { no, unasked, yes } = .no,
+    event_kept: EventKept = .no,
     /// The callback of the `once` listener being called (DOM inner invoke
     /// steps 2.5 to 2.15); empty for none. Step 2.5 took the listener out of
     /// its target's list, which is what names a callback to the collector,
@@ -510,6 +510,8 @@ pub const ActiveDispatch = struct {
     once_callback: engine.TracedHold = .{},
     /// The queue the root is on, while it is: `begin` to `end`.
     queue: ?*runtime.gc.DeferredTeardown = null,
+
+    pub const EventKept = enum { no, unasked, yes };
 
     /// The dispatch at `target` begins: on its agent's stack roots. An
     /// agent with no queue (an engine-less test's) has no collector to ask.

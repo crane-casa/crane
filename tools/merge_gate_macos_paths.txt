@@ -55,7 +55,6 @@ src/runtime/engines/v8/build/archives.zig	the macOS V8 archives: Chromium's libc
 tools/crash_handler.zig	the Mach-O image walk in the signal handler, posix_spawn on darwin; linked into the product
 tools/perf_bench/proc_darwin.zig	the darwin process clock and counters
 tools/perf_bench/toolchain.zig	xcrun and the linker's version on macOS
-tools/gc_bench.zig	the dyld slide
 # Tests with a macOS-only path: a test skipped off macOS (Linux's sanitizer run
 # verifies nothing of it), or a darwin branch that calls the OS.
 tests/cli/cli3_crash_report_test.zig	runs on macOS only
@@ -81,6 +80,7 @@ tests/v8/worker_thread_state_test.zig	mach_vm regions
 @V8_OS_	an OS branch (V8's macros)
 @linkFramework	an Apple framework linked
 @-framework	an Apple framework linked
+@_dyld_get_image	the dyld slide (tools/gc_bench.zig: the rest of that file is no macOS code)
 @std.macho	Mach-O at run time
 @malloc_zone	darwin malloc zones
 @mach_task	a Mach call

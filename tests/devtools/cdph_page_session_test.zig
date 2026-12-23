@@ -24,6 +24,7 @@ const outbound = devtools.outbound;
 /// Lane cdpr's loopback site: "/" (a page with a frame and a script),
 /// "/frame.html", and 404 for any other path.
 const Site = @import("cdpr_replay.zig").Site;
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 /// A Browser on its own thread with one page session on a tab, and the
 /// messages the session sends.
@@ -291,7 +292,20 @@ test "a fragment navigation answers at once with no loaderId and reports navigat
     try testing.expect(answer_index.? < event_index);
 }
 
-test "an iframe's initial about:blank: frameAttached and lifecycle init, no frameNavigated, no executionContextCreated" {
+/// Insert a frame named `name` that is on its way: `silent` takes the
+/// connection for its page and never answers, so the frame stays at the
+/// about:blank before it. (A frame with no address goes to about:blank and is
+/// told so: str652_frame_events_test.zig.)
+fn insertOnItsWay(h: *Harness, silent: *LoopbackListener, name: []const u8) !void {
+    // A block: each call's `f` is its own (a second top-level `const f`
+    // would be a redeclaration, a SyntaxError).
+    const make = try std.fmt.allocPrint(h.allocator, "{{ const f = document.createElement('iframe'); f.name = '{s}'; f.id = '{s}'; f.src = 'http://127.0.0.1:{d}/'; document.body.append(f); }} 1", .{ name, name, silent.port() });
+    defer h.allocator.free(make);
+    const made = try h.host.evaluate(h.allocator, h.tab, make, .{}, give_up.hostCall(give_up.default_ms));
+    made.deinit(h.allocator);
+}
+
+test "the initial about:blank of an iframe on its way: frameAttached and lifecycle init, no frameNavigated, no executionContextCreated" {
     var h: Harness = undefined;
     try h.init(testing.allocator);
     defer h.deinit();
@@ -299,9 +313,10 @@ test "an iframe's initial about:blank: frameAttached and lifecycle init, no fram
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
     _ = try h.call("Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
+    var silent: LoopbackListener = try .open(.{});
+    defer silent.close();
     const from = h.seen.items.len;
-    const made = try h.host.evaluate(h.allocator, h.tab, "document.body.append(document.createElement('iframe')); 1", .{}, give_up.hostCall(give_up.default_ms));
-    defer made.deinit(h.allocator);
+    try insertOnItsWay(&h, &silent, "one");
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
     const init_index = try h.waitEvent("Page.lifecycleEvent", attached);
@@ -651,17 +666,13 @@ test "a javascript: URL's document keeps the page's Log entries: only a regular 
     try testing.expectEqual(@as(usize, 0), try reenableLog(&h));
 }
 
-/// A fresh iframe named `name` on its initial about:blank, then `touch` run
-/// in the page: its main world context is announced only then (Blink's lazy
-/// LocalWindowProxy::Initialize), carrying its frameId.
-fn expectContextOnTouch(h: *Harness, name: []const u8, touch: []const u8) !void {
+/// A fresh iframe named `name` on its way from its initial about:blank
+/// (`insertOnItsWay`), then `touch` run in the page: its main world context is
+/// announced only then (Blink's lazy LocalWindowProxy::Initialize), carrying
+/// its frameId.
+fn expectContextOnTouch(h: *Harness, silent: *LoopbackListener, name: []const u8, touch: []const u8) !void {
     const from = h.seen.items.len;
-    // A block: each call's `f` is its own (a second top-level `const f`
-    // would be a redeclaration, a SyntaxError).
-    const make = try std.fmt.allocPrint(h.allocator, "{{ const f = document.createElement('iframe'); f.name = '{s}'; f.id = '{s}'; document.body.append(f); }} 1", .{ name, name });
-    defer h.allocator.free(make);
-    const made = try h.host.evaluate(h.allocator, h.tab, make, .{}, give_up.hostCall(give_up.default_ms));
-    defer made.deinit(h.allocator);
+    try insertOnItsWay(h, silent, name);
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
     const before_touch = h.seen.items.len;
@@ -690,12 +701,14 @@ test "a fresh iframe's main world context is announced when script first reaches
 
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
-    try expectContextOnTouch(&h, "a", "void document.getElementById('a').contentWindow; 1");
-    try expectContextOnTouch(&h, "b", "void document.getElementById('b').contentDocument; 1");
-    try expectContextOnTouch(&h, "c", "void window[window.length - 1]; 1");
-    try expectContextOnTouch(&h, "d", "void window.frames[window.length - 1]; 1");
-    try expectContextOnTouch(&h, "e", "void window.e; 1");
-    try expectContextOnTouch(&h, "g", "void window.open('', 'g'); 1");
+    var silent: LoopbackListener = try .open(.{});
+    defer silent.close();
+    try expectContextOnTouch(&h, &silent, "a", "void document.getElementById('a').contentWindow; 1");
+    try expectContextOnTouch(&h, &silent, "b", "void document.getElementById('b').contentDocument; 1");
+    try expectContextOnTouch(&h, &silent, "c", "void window[window.length - 1]; 1");
+    try expectContextOnTouch(&h, &silent, "d", "void window.frames[window.length - 1]; 1");
+    try expectContextOnTouch(&h, &silent, "e", "void window.e; 1");
+    try expectContextOnTouch(&h, &silent, "g", "void window.open('', 'g'); 1");
 }
 
 test "a session targeting a fresh iframe (Page.createIsolatedWorld) announces its main world first" {
@@ -705,9 +718,10 @@ test "a session targeting a fresh iframe (Page.createIsolatedWorld) announces it
 
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
+    var silent: LoopbackListener = try .open(.{});
+    defer silent.close();
     const from = h.seen.items.len;
-    const made = try h.host.evaluate(h.allocator, h.tab, "document.body.append(document.createElement('iframe')); 1", .{}, give_up.hostCall(give_up.default_ms));
-    defer made.deinit(h.allocator);
+    try insertOnItsWay(&h, &silent, "one");
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
     const params = try std.fmt.allocPrint(h.allocator, "{{\"frameId\":\"{s}\",\"worldName\":\"util\"}}", .{frame_id});
@@ -982,4 +996,126 @@ test "a new-document script's world has universal access, as EnsureDOMWrapperWor
     var check: Check = .{};
     try h.host.call(&check, Check.run);
     try testing.expect(check.found and check.universal);
+}
+
+// ---------------------------------------------------------------------------
+// GitHub #887, #154 (lane parse2): new-document scripts in frames
+// ---------------------------------------------------------------------------
+
+/// What `expression`, a promise or not, comes to in the page, as JSON text.
+fn expectPage(h: *Harness, expression: []const u8, expected: []const u8) !void {
+    const got = try h.host.evaluate(h.allocator, h.tab, expression, .{ .await_promise = true }, give_up.hostCall(give_up.default_ms));
+    defer got.deinit(h.allocator);
+    errdefer std.debug.print("{s}\n", .{expression});
+    try testing.expectEqualStrings(expected, got.json);
+}
+
+fn addScript(h: *Harness, source: []const u8) !void {
+    const params = try std.json.Stringify.valueAlloc(h.allocator, .{ .source = source }, .{});
+    defer h.allocator.free(params);
+    _ = try h.call("Page.addScriptToEvaluateOnNewDocument", params);
+}
+
+fn expectNoException(h: *Harness) !void {
+    h.drain();
+    for (h.seen.items) |parsed| {
+        const method = (parsed.value.object.get("method") orelse continue).string;
+        if (std.mem.eql(u8, method, "Runtime.exceptionThrown")) return error.ScriptThrew;
+    }
+}
+
+/// The site's page in the tab. A frame there may lend its Window: the tab's own about:blank has an opaque origin.
+fn goToSite(h: *Harness, site: *Site) !void {
+    var url_buffer: [64]u8 = undefined;
+    const params = try std.json.Stringify.valueAlloc(h.allocator, .{ .url = try site.url(&url_buffer, "/frame.html") }, .{});
+    defer h.allocator.free(params);
+    const from = h.seen.items.len;
+    _ = try h.call("Page.navigate", params);
+    _ = try h.waitEvent("Page.loadEventFired", from);
+}
+
+/// Every Window's list of the documents that a script ran in; its `const` can be declared once.
+const once_script = "const once = document.URL; (globalThis.ran ??= []).push(once);";
+
+test "a new-document script runs once in a frame's Window: in the page that takes the unseen about:blank's over" {
+    const site = try Site.start(testing.allocator);
+    defer site.stop();
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+
+    _ = try h.call("Page.enable", "{}");
+    _ = try h.call("Runtime.enable", "{}");
+    try goToSite(&h, site);
+    try addScript(&h, once_script);
+    try expectPage(&h, "new Promise((done) => { const f = document.createElement('iframe'); f.srcdoc = '<p>x</p>'; f.onload = () => { try { done(f.contentWindow.eval('once + \" \" + ran.length')); } catch (e) { done(String(e)); } }; document.body.append(f); })", "{\"type\":\"string\",\"value\":\"about:srcdoc 1\"}");
+    try expectNoException(&h);
+}
+
+test "a new-document script runs in the about:blank of a frame whose Window script reaches first, and not again in the page that takes it over" {
+    const site = try Site.start(testing.allocator);
+    defer site.stop();
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+
+    _ = try h.call("Page.enable", "{}");
+    _ = try h.call("Runtime.enable", "{}");
+    try goToSite(&h, site);
+    try addScript(&h, once_script);
+    try expectPage(&h, "new Promise((done) => { const f = document.createElement('iframe'); f.srcdoc = '<p>x</p>'; f.onload = () => { try { done(f.contentWindow.eval('once + \" \" + ran.length + \" \" + mark')); } catch (e) { done(String(e)); } }; document.body.append(f); f.contentWindow.mark = 'seen'; })", "{\"type\":\"string\",\"value\":\"about:blank 1 seen\"}");
+    try expectNoException(&h);
+}
+
+test "a new-document script added after a frame's about:blank was seen runs in the page that takes its Window over" {
+    const site = try Site.start(testing.allocator);
+    defer site.stop();
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+
+    _ = try h.call("Page.enable", "{}");
+    _ = try h.call("Runtime.enable", "{}");
+    try goToSite(&h, site);
+    try addScript(&h, once_script);
+    // The frame waits for its page: the page's own script answers for it, once the second script is there.
+    try expectPage(&h, "globalThis.f = document.createElement('iframe'); f.src = 'javascript:void 0'; document.body.append(f); f.contentWindow.mark = 'seen'; f.contentWindow.ran.join()", "{\"type\":\"string\",\"value\":\"about:blank\"}");
+    try addScript(&h, "globalThis.late = (globalThis.late ?? 0) + 1;");
+    try expectPage(&h, "new Promise((done) => { f.onload = () => done([f.contentWindow.mark, f.contentWindow.late, f.contentWindow.ran].join()); f.srcdoc = '<p>x</p>'; })", "{\"type\":\"string\",\"value\":\"seen,1,about:blank\"}");
+    try expectNoException(&h);
+}
+
+test "in a frame that stays at about:blank a new-document script runs once and hears DOMContentLoaded and load, and the session is told of both" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+
+    _ = try h.call("Page.enable", "{}");
+    _ = try h.call("Runtime.enable", "{}");
+    _ = try h.call("Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
+    try addScript(&h, "const heard = ['ran']; document.addEventListener('DOMContentLoaded', () => heard.push('DOMContentLoaded')); addEventListener('load', () => heard.push('load')); addEventListener('pageshow', () => heard.push('pageshow'));");
+    h.drain();
+    const from = h.seen.items.len;
+    try expectPage(&h, "{ const f = document.createElement('iframe'); f.onload = () => f.contentWindow.eval('heard').push('the element'); document.body.append(f); f.contentWindow.eval('heard').join() }", "{\"type\":\"string\",\"value\":\"ran,DOMContentLoaded,load,the element,pageshow\"}");
+    try expectNoException(&h);
+    // Of the frame, in Chrome's order.
+    const attached = try h.waitEvent("Page.frameAttached", from);
+    const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
+    _ = try h.waitEvent("Page.frameStoppedLoading", attached);
+    var said: std.ArrayList(u8) = .empty;
+    defer said.deinit(h.allocator);
+    for (h.seen.items[attached..]) |parsed| {
+        const method = (parsed.value.object.get("method") orelse continue).string;
+        const params = parsed.value.object.get("params").?.object;
+        if (std.mem.eql(u8, method, "Page.lifecycleEvent")) {
+            if (!std.mem.eql(u8, params.get("frameId").?.string, frame_id)) continue;
+            const name = params.get("name").?.string;
+            // The network's quiet comes later, by a timer.
+            if (std.mem.startsWith(u8, name, "network")) continue;
+            try said.print(h.allocator, "{s} ", .{name});
+        } else if (std.mem.eql(u8, method, "Page.frameStoppedLoading") or std.mem.eql(u8, method, "Runtime.executionContextCreated")) {
+            try said.print(h.allocator, "{s} ", .{method});
+        }
+    }
+    try testing.expectEqualStrings("init init Runtime.executionContextCreated DOMContentLoaded load Page.frameStoppedLoading ", said.items);
 }

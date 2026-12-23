@@ -417,13 +417,13 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // dictionary, "ShadowRoot innerHTML", this's node document's type, and
     // false."
     const allocator = instance.ctx.allocator;
-    var compliant = try @import("html").parser_options.legacyCompliantInput(allocator, instance, @import("dom").trusted_types.inputFrom(value), "ShadowRoot innerHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(allocator, instance, @import("dom").trusted_types.inputFrom(value), "ShadowRoot innerHTML");
     defer compliant.deinit(allocator);
     // Step 2: filter and set HTML given this, compliantString,
     // compliantOptions and Legacy - parse with this registry and the host's
     // tokenizer context, then replace all as a single DOM mutation.
     const dom = @import("dom");
-    const fragment = try @import("html").html_insertion.legacyParse(instance, compliant.html, if (compliant.options) |*options| options else null);
+    const fragment = try @import("html").html_insertion.legacyParse(instance, compliant.html, compliant.options);
     const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
     defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;

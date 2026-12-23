@@ -275,8 +275,7 @@ static void forgetCountedHandle(Global<T>* handle);
 // again starts at 0 (tests/v8/perf3_dispose_marks_test.zig). Nothing else in
 // Crane assigns wrapper class ids. The low byte is the ledger's KIND (a counted
 // object or string handle, below); the top two bits say whether either of the
-// process-wide maps a release consults holds an entry for the handle, and the
-// third is a wrapper cache record's own (kCellArmedFlag):
+// process-wide maps a release consults holds an entry for the handle:
 //
 // - kArmedFlag: `armedWeakData` (a weak arm, or the record a `handle_survives`
 //   detach leaves): set by armWeakData in the critical section that inserts the
@@ -293,14 +292,6 @@ static void forgetCountedHandle(Global<T>* handle);
 static constexpr uint16_t kHandleKindMask = 0x00FF;
 static constexpr uint16_t kArmedFlag = 0x8000;
 static constexpr uint16_t kRealmTaggedFlag = 0x4000;
-/// On the in-place weak v8::Global of a wrapper cache record
-/// (v8_WrapperCell_ArmWeak): the handle is armed with its wrapper's anchor as
-/// the parameter. `armedWeakData` holds nothing for it and no generic release
-/// ever sees it; the flag is how the record's own functions tell a handle V8
-/// has found dead - no longer weak, its first pass queued, its node not to be
-/// read - from one the cache holds strongly, which is not weak either
-/// (v8_WrapperCell_Detach, v8_WrapperCell_Disarm). V8 clears it with the node.
-static constexpr uint16_t kCellArmedFlag = 0x2000;
 /// `IsolateData::retained_tags`: a realm-tagged handle a detached realm's
 /// weakening kept by an edge from the realm's retained store
 /// (v8_Object_WeakenTaggedHandles), set with the insert and cleared by every
@@ -663,9 +654,9 @@ struct WeakCallbackData {
     // (`queueFinalizer`). Null for a first-pass-only arm.
     ZigWeakCallbackFn finalize = nullptr;
 };
-// 40 bytes a weak arm (48 until lane wrap2: it carried the anchor of a wrapper
-// cache record's wrapper, whose arm has no record of this kind any more -
-// `platformAnchorFirstPass`).
+// 40 bytes a weak arm. (A wrapper cache record's weak handle has none: V8
+// empties it, and the record says so at the collection's end -
+// `v8_Isolate_QueueResetWrappers`.)
 static_assert(sizeof(WeakCallbackData) == 5 * sizeof(void*), "a weak arm's callback record is five words");
 
 /// Values of a few words, first in, first out, in one block whose size is a
@@ -4119,6 +4110,8 @@ struct CraneWrapperCell {
     TracedReference<Object> wrapper;
     void* instance;
     uint64_t generation;
+    /// wrapper_cache.zig `Cell.fresh`; or the wrapper's anchor, while
+    /// kWrapperCellNamesAnchor says so (`anchorNamedBy`).
     uint32_t fresh;
     uint32_t bits;
     /// The owner instance v8_Object_LinkSameObject last tied this wrapper to
@@ -4146,6 +4139,13 @@ struct CraneWrapperCell {
     /// Until lane bind621 it was the anchor's: a read that had the record had
     /// to go by way of the wrapper, its map, the isolate's pointer table and
     /// the anchor to ask, 22 to 36 instructions for this one compare.
+    ///
+    /// Or, once the record named its wrapper's anchor in the place of its stamp
+    /// (nameAnchor), that stamp, doubled and one more, which is no instance's
+    /// address: the object a script-called constructor made is nobody's
+    /// [SameObject] child then. One that becomes one loses the stamp, and is
+    /// asked for by its generation, as every object no constructor made
+    /// (wrapper_cache.zig `freshStampOf`).
     void* same_object_owner;
 };
 /// `bits`: a full collection's marking reached the record's anchor
@@ -4157,15 +4157,14 @@ static constexpr uint32_t kWrapperCellMarked = 1u << 31;
 /// `wrapper` (the same one word, the same borrowed handle) and not by a
 /// traced reference - the wrappers V8 will not drop in a young collection
 /// (wrapper_cache.zig `heldByWeakHandle`). Nothing here traces such a
-/// record's word, and its death comes through the Global's first pass.
+/// record's word. V8 empties it in the collection that finds the wrapper dead,
+/// and the caches look for the empty ones at that collection's end
+/// (v8_Isolate_QueueResetWrappers).
 static constexpr uint32_t kWrapperCellWeakHandle = 1u << 29;
-/// `bits`: the cache holds the wrapper strongly now (wrapper_cache.zig
-/// `Bits.strong`, written there alone). Read in one place: a weak-handle
-/// record the cache made strong AFTER V8 found its wrapper dead and before
-/// that Global's first pass - V8 cannot take the death back - is left with
-/// its cache, its handle empty, as the callback record the arm had until lane
-/// wrap2 left it (`platformAnchorFirstPass`).
-static constexpr uint32_t kWrapperCellStrong = 1u << 22;
+/// `bits`: the record, one of the weak-handle kind, names its wrapper's anchor
+/// where another keeps its stamp: whoever finds its handle empty has no other
+/// way to the anchor (`nameAnchor`). Written here alone.
+static constexpr uint32_t kWrapperCellNamesAnchor = 1u << 17;
 /// `generation`: the slab generation of the record's instance is its low 56
 /// bits (runtime.SlabAllocator stamps no more); the top byte is the cache's
 /// own - what the instance holds, for the collector's schedule
@@ -4253,19 +4252,43 @@ class AddressTable {
 };
 }  // extern "C++"
 
+/// What the objects of one V8 map give of a dictionary type's members ("WHAT AN
+/// OPTIONS OBJECT GIVES"), known until the next collection, which may free a
+/// map and give its place to another.
+struct DictionaryShape {
+    /// The map, as a compressed field has it; 0 for none.
+    uint32_t map = 0;
+    /// IsolateData::collection_serial when it was learned.
+    uint32_t collection = 0;
+    /// A bit a member, at its index: the objects have a data property of their
+    /// own by its name, or an accessor.
+    uint64_t data = 0;
+    uint64_t accessors = 0;
+    /// Their prototype, which has none of the names as long as its own map is
+    /// this one, compressed too; 0 for objects with none.
+    uint32_t prototype = 0;
+    uint32_t prototype_map = 0;
+};
+
 /// What an isolate keeps for a dictionary type it converts, from the type's
 /// first conversion to the isolate's end.
 struct DictionaryType {
     /// The member keys, one a member in the order the members are read: each an
     /// internalized String.
     std::unique_ptr<Eternal<String>[]> keys;
-    /// The members its conversions asked an ordinary object for one by one that
-    /// the object had not: what a reader would have saved (dictionaryReader).
-    uint32_t absent = 0;
-    /// No reader can be made of it (dictionaryReader).
-    bool no_reader = false;
-    /// Its reader, once it is converted often ("DICTIONARY READERS").
-    Eternal<Function> reader;
+    /// A bit for each required member. A type of more than 64 members has none,
+    /// and no shapes.
+    uint64_t required = 0;
+    /// The shapes of the objects converted lately, each at a place its map says.
+    static constexpr size_t kShapes = 4;
+    DictionaryShape shapes[kShapes];
+    /// The map last seen by a type of few members (learnShape).
+    uint32_t seen = 0;
+    uint32_t seen_collection = 0;
+    /// The prototype last asked for all the names, which had none, and its map.
+    uint32_t nameless = 0;
+    uint32_t nameless_map = 0;
+    uint32_t nameless_collection = 0;
 };
 
 /// The dictionary types an isolate has converted, each found by its address -
@@ -4287,6 +4310,7 @@ class DictionaryTypes {
             Local<String> key;
             if (!String::NewFromUtf8(isolate, member.name, NewStringType::kInternalized, member.length).ToLocal(&key)) return nullptr;
             type->keys[static_cast<size_t>(i)].Set(isolate, key);
+            if (member.required && i < 64) type->required |= uint64_t{1} << i;
             keys_made_++;
         }
         return table_.put(dictionary, std::move(type))->get();
@@ -4299,8 +4323,6 @@ class DictionaryTypes {
     AddressTable<std::unique_ptr<DictionaryType>> table_;
     uint64_t keys_made_ = 0;
 };
-
-struct GivenMembers;
 
 /// ffi.MemberFunction, field for field: a function the binding installs on
 /// each realm's objects - an operation, an attribute's getter or setter - by
@@ -4504,9 +4526,9 @@ class PlatformAnchor : public CraneWrappable {
     /// native stack conservatively, and a word that holds this anchor's
     /// address keeps it and calls this Trace (15.7.112.43
     /// src/heap/cppgc-internal/marker.cc:507 IteratePointersUntilMarker,
-    /// visitor.cc:96-130 ConservativeTracingVisitor). The wrapper's first
-    /// pass severs the anchor whichever collection it runs in
-    /// (`platformAnchorFirstPass`): the record is freed at the agent's safe
+    /// visitor.cc:96-130 ConservativeTracingVisitor). The anchor is severed at
+    /// that collection's end (v8_Isolate_QueueResetWrappers): the record is
+    /// freed at the agent's safe
     /// point, and an anchor that still named it would read freed memory here
     /// in the next collection. The record is marked all the same: the
     /// cache's weak processing reads it for the figure of what live
@@ -4892,6 +4914,25 @@ bool v8_ResultStrings_Keep(CraneResultStrings* kept, int slot, const FunctionCal
 }
 bool v8_ResultStrings_KeepProperty(CraneResultStrings* kept, int slot, const PropertyCallbackInfo<Value>* info) {
     return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
+}
+
+/// The String of a text's bytes: one for each of its code units with `ascii`,
+/// else UTF-8.
+static MaybeLocal<String> stringOfText(Isolate* isolate, const char* bytes, int length, bool ascii) {
+    if (ascii) return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, length);
+    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+}
+
+bool v8_ResultStrings_KeepText(CraneResultStrings* kept, int slot, Isolate* isolate, const char* bytes, int length, bool ascii) {
+    if (slot < 0 || slot >= 256) return false;
+    HandleScope handle_scope(isolate);
+    Local<String> string;
+    if (!stringOfText(isolate, bytes, length, ascii).ToLocal(&string)) {
+        kept->strings[slot].Reset();
+        return false;
+    }
+    kept->strings[slot].Reset(isolate, string);
+    return true;
 }
 
 /// Whether `value`, what a call returns, is a String of `length` bytes of WTF-8. Debug comparisons only.
@@ -5779,16 +5820,6 @@ struct IsolateData {
     /// Those wrappers' anchors, and the non-node platform objects' ones V8
     /// dropped the same way, until the next wraps take them (SpareAnchors).
     SpareAnchors spare_anchors;
-    /// Wrapper cache records the cache let go of while V8 had the first pass
-    /// of their weak Global queued (v8_WrapperCell_Detach on a handle found
-    /// dead): that pass compares its anchor's record with these and reads
-    /// nothing of a record listed here - it may be freed - then takes it off
-    /// the list (`platformAnchorFirstPass`). Addresses only, never read
-    /// through. Empty but inside one collection's first passes: no code of
-    /// the adapter's lets go of a record between a collection's weak
-    /// processing and its first passes today, and the next collection's
-    /// prologue forgets what is left (gcPausePrologue, gcMinorPrologue).
-    std::vector<const CraneWrapperCell*> cancelled_weak_cells;
     /// The wrapper caches' two steps inside a collection (wrapper_cache.zig,
     /// set once per isolate by v8_Isolate_SetPlatformWrapperHooks with
     /// `platform_wrappers`, the isolate itself, as their data): the weak
@@ -5820,26 +5851,14 @@ struct IsolateData {
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
     /// Each dictionary type's member keys, made at its first conversion, and
-    /// its reader (readDictionary; node650, GitHub #650, #843). The isolate's
-    /// thread only.
+    /// the shapes of the objects it is converted from (readDictionary;
+    /// node650, GitHub #650, #843). The isolate's thread only.
     DictionaryTypes dictionary_types;
-    /// What the readers share, made with the first of them (dictionaryReader):
-    /// the function that hands over a member an object gives.
-    Eternal<Function> dictionary_given;
-    /// The conversion a reader is reading for, on the C++ stack
-    /// (readTogether); null outside one.
-    GivenMembers* given_members = nullptr;
-    /// The sum of every type's DictionaryType::absent, and the readers made
-    /// (v8_Debug_DictionaryReadersMade).
-    uint64_t dictionary_absent = 0;
-    uint64_t dictionary_readers_made = 0;
-    /// A client enabled the debugger in this agent (CraneInspectorSession): it
-    /// steps through script, and no function of the adapter's own may be
-    /// called where it would step into it (dictionaryReader). Kept until the
-    /// isolate ends.
-    bool debugged = false;
-    /// The adapter's own context (utilityContext), made on first use.
-    Eternal<Context> utility_context;
+    /// The shapes learned (v8_Debug_DictionaryShapesLearned, for tests).
+    uint64_t dictionary_shapes_learned = 0;
+    /// Whether this V8 keeps two facts of a map where the adapter reads them
+    /// (readsMapFacts): asked of three objects once.
+    enum class MapFacts : uint8_t { kNotAsked, kRead, kElsewhere } map_facts = MapFacts::kNotAsked;
     /// The reads readDictionary made: the tests' proof that a dictionary's
     /// members are read in one call (v8_Debug_DictionaryReads).
     uint64_t dictionary_reads = 0;
@@ -5892,6 +5911,10 @@ struct IsolateData {
     /// begin on `unjudged_finalizers` (waitsForTheOthers).
     size_t dropped_cells = 0;
     size_t dropped_cells_from = 0;
+    /// A collection is at its end, a full one or not: the caches look for the
+    /// records of the weak-handle kind it emptied, a young one among those it
+    /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
+    void (*platform_wrappers_reset)(void* data, bool full) = nullptr;
     /// The finalizer of a record whose wrapper died (wrapper_cache.zig
     /// `finalizeCollected`).
     ZigWeakCallbackFn platform_finalize = nullptr;
@@ -5953,6 +5976,10 @@ struct IsolateData {
     /// full collection's weak processing ("What the instances behind non-node
     /// wrappers hold", WHEN V8 is told).
     size_t instance_bytes_dead = 0;
+    /// Of instance_bytes_live, what instances wrapped since the last
+    /// collection put in: V8 hears of what the next one leaves of it
+    /// ("What the instances behind non-node wrappers hold", WHAT V8 IS TOLD).
+    size_t instance_bytes_young = 0;
 #ifndef NDEBUG
     /// Debug: the v8_wrapper.cpp frames holding a NodeAnchor* now
     /// (NODE_ANCHOR_IN_FRAME) - none may be live across a requested
@@ -6344,16 +6371,6 @@ static void releaseRetainedTag(const void* handle) {
     if (!empty) noteRetainedTagMiss(handle);
 }
 
-/// A collection begins: every first pass of the collections before it has run
-/// (V8 runs them inside the collection that queued them: 15.7.112.43
-/// src/heap/heap.cc:2344), so no pass is left to find a record on
-/// IsolateData::cancelled_weak_cells - and an address left there could be a
-/// new record's by the next one.
-static inline void forgetCancelledWeakCells(Isolate* isolate) {
-    IsolateData* record = isolateData(isolate);
-    if (record && !record->cancelled_weak_cells.empty()) record->cancelled_weak_cells.clear();
-}
-
 static void noteNodeWrappersCollected(IsolateData* record);
 
 /// A collection begins (its GC prologue): the epoch what its first pass
@@ -6401,7 +6418,6 @@ bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
 /// the prologue starts a pause, the matching epilogue records it.
 static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
-    forgetCancelledWeakCells(isolate);
     noteCollectionBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
 }
@@ -6410,30 +6426,41 @@ static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
 static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
     pauses->minor_count += 1;
-    forgetCancelledWeakCells(isolate);
     noteCollectionBegins(isolate, false);
     if (IsolateData* record = isolateData(isolate)) record->open_slots = record->dropped_slots;
 }
 
 static void droppedCellsDied(IsolateData* record);
+static void wrappedInstancesSurvived(IsolateData* record);
 
 /// The young-generation collection is over, and no script has run since its
 /// prologue: the nodes whose wrappers it dropped are asked together
 /// (node_wrappers.zig `judgeDropped`), and so are its other objects
-/// (`droppedCellsDied`). Zig bookkeeping only: no V8 call.
+/// (`droppedCellsDied`), and the ones whose weak handle it emptied are looked
+/// for (`platform_wrappers_reset`). Zig bookkeeping only: no V8 call.
 static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     IsolateData* record = isolateData(isolate);
-    if (!record || !record->open_slots) return;
-    const CraneDroppedSlots* open = record->open_slots;
-    record->open_slots = nullptr;
-    if (open->next != open->first) {
-        record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
-        record->dropped_slots_judge(record->node_wrappers);
+    if (!record) return;
+    if (const CraneDroppedSlots* open = record->open_slots) {
+        record->open_slots = nullptr;
+        if (open->next != open->first) {
+            record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
+            record->dropped_slots_judge(record->node_wrappers);
+        }
+        if (record->dropped_cells != 0) droppedCellsDied(record);
     }
-    if (record->dropped_cells != 0) droppedCellsDied(record);
+    // After them: they join the queue behind those.
+    if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
+    wrappedInstancesSurvived(record);
 }
 
-static void gcPauseEpilogue(Isolate*, GCType, GCCallbackFlags, void* data) {
+/// A full collection is over: the caches look for the records whose weak
+/// handle it emptied, and its pause is recorded.
+static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+    if (IsolateData* record = isolateData(isolate)) {
+        if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, true);
+        wrappedInstancesSurvived(record);
+    }
     GCPauses* pauses = static_cast<GCPauses*>(data);
     // An epilogue with no prologue of ours: a collection already running
     // when the callbacks were added.
@@ -7904,9 +7931,9 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     // written empty (raw: V8 frees the unmarked TracedNode itself in this
     // pause, TracedHandles::ResetDeadNodes), it leaves its cache's map and
     // its finalizer joins the agent's queue (v8_Isolate_QueueDeadWrapper). The
-    // dead anchors go with the sweep; nothing here reads one. A weak-handle
-    // record's wrapper is judged by its Global's first pass, after this
-    // pause and before that sweep (`platformAnchorFirstPass`).
+    // dead anchors go with the sweep, and a weak-handle record whose anchor is
+    // dead names it no more: V8 says itself which wrappers died, and the record
+    // is looked at when the collection ends (`platform_wrappers_reset`).
     if (record->platform_wrappers_weak) record->platform_wrappers_weak(record->platform_wrappers);
     // What the instances behind the wrappers this collection found dead
     // hold left the figure in that sweep, and what died since the collection
@@ -8392,9 +8419,9 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // (wrapper_cache.zig `instanceHeldBytes`: ONE function of the instance) - for
 // a wrapper of every shape. The map slot, the holds and what V8 keeps joined
 // with node650 (GitHub #650): a MutationObserver held about 420 bytes and V8
-// was told 360. The table entry is told while the wrapper lives and, like all
-// of a record's share, until the full collection that takes the entry back;
-// a node wrapper's has the account above. The record keeps the amount in a
+// was told 360. The table entry is told while the wrapper lives; of a wrapper
+// a short collection dropped, by the account above, as a node wrapper's. The
+// record keeps the amount in a
 // byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so what leaves the
 // figure for it is exactly what entered, and nothing of the instance is read
 // when it leaves. NOT COUNTED - so the figure is a floor: what V8's handle
@@ -8403,48 +8430,60 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // it spills, a Response's body, a stream's queue); a state frees the storage
 // of what it empties (MutationObserver's disconnect()).
 //
-// WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: an add, no V8
+// WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: two adds, no V8
 // call). WHEN it falls: where a collection FINDS THE WRAPPER DEAD
 // (v8_Isolate_NoteWrapperDead, from wrapper_cache.zig `takeHeld`) -
 // - a full collection's weak processing, in its atomic pause
 //   (NodeWrapperRegistry::ProcessWeak -> the caches' sweep): every record
 //   whose anchor the marking did not reach;
-// - a young collection that dropped the wrapper (resetPlatformRoot, or a
-//   weak-handle record's first pass);
-// - a first pass of a full collection, for the rare record whose anchor a
-//   scan of the stack kept while its wrapper died, and for a record with no
-//   anchor (a realm's global);
+// - a young collection that took the wrapper, at its end (droppedCellsDied,
+//   platform_wrappers_reset);
+// - a full collection's end, for the rare record whose anchor a scan of the
+//   stack kept while its wrapper died, and a first pass of one, for a record
+//   with no anchor (a realm's global);
 // and where a record is freed with its wrapper not found dead
 // (v8_Isolate_NoteInstanceGone: a remove, its realm's end). Never at the
 // instance's free: that is the finalizer's, after the collection.
 //
-// WHAT V8 IS TOLD is the figure PLUS what died since the last full
-// collection (instance_bytes_dead): the share of every record whose wrapper
-// a YOUNG collection found dead stays in V8's count until the next full
-// collection's weak processing, which forgets it. The user's ruling of
-// 2026-11-15, after the first form of this change - the share leaves V8's
-// count at the young drop - was measured: that form is the truer account of
-// Crane's memory (the instance is freed at the next safe point), and it is
-// not what V8 sees of a browser. In Blink a young collection that drops a
-// wrapper only clears the reference to it (BlinkRootsHandler::ResetRoot,
-// third_party/blink/renderer/platform/heap/thread_state.cc:38-66, Chromium
-// 157): the object stays on the C++ heap, counted in V8's global size
-// (cpp-heap.cc ReportBufferedAllocationSizeIfPossible), until a full
-// collection finds it dead - so a loop of short-lived objects asks V8 for
-// full collections at the rate of what it allocates, and each one sweeps
-// what the dropped wrappers left in V8 itself. Told the truer figure, V8 ran
-// 4 full collections on the perf suite's attributes page where it had run
-// 18 to 21, the dropped wrappers' pointer-table entries (8 bytes each, swept
-// only by a full collection: src/heap/mark-compact.cc:3419; "The pointer
-// table's account of dropped wrappers", above) waited for V8's own limit,
-// and four rows settled 11% to 19% higher for 3% to 8% less CPU (chat.local,
-// 2026-11-15: dom.event-ctor 68.4 MB against 61.6, the three rows after it
-// 73.4 against 61.6; lesson architecture-an-account-that-was-wrong-in-the-
-// useful-direction-was-also-doing-another-accounts-work.md). The user chose
-// the browsers' rate.
+// WHAT V8 IS TOLD is the figure, less what is as young as V8's own young
+// objects, and what died since the last full collection.
 //
-// WHEN V8 is told. Growth: at the agent's drain once 128 KB wait (V8's own
-// step, kExternalAllocationLimitForInterrupt) - a report of growth may start
+// The young part (instance_bytes_young, node650, GitHub #837's rule for nodes):
+// the shares of the instances wrapped since the last collection, a short or a
+// full one, wait until the next has said which of them live. Script that makes
+// and drops objects leaves almost none, and they are gone, storage and all, at
+// the safe point after the short collection that took their wrappers. No more
+// than 32 MB wait (runtime.gc.ExternalMemory.untold_most says why so many):
+// past that they are told as they are made, until the next collection.
+//
+// The dead part (instance_bytes_dead): the share of a wrapper that V8 was told
+// of and a short collection then found dead stays in V8's count until the next
+// full collection's weak processing, which forgets it. In Blink a short
+// collection that drops a wrapper only clears the reference to it
+// (BlinkRootsHandler::ResetRoot, third_party/blink/renderer/platform/heap/
+// thread_state.cc:38-66, Chromium 157), and its object stays counted on the C++
+// heap until a full collection finds it dead.
+//
+// Until December 2026 there was no young part: every share was told at the
+// wrap and stayed to the next full collection, whoever died first. That was
+// meant as the browsers' rate (the user's ruling of 2026-11-15, on four rows
+// that settled 11% to 19% higher without it), and the counts say it was not: a
+// page that made and dropped 1.2 million events had 24 full collections, and 2
+// in Chrome 160. Each marks what the page keeps, to free what a short one had
+// freed already. The user decided for this account on 2026-12-23, 12:39 AM ET
+// ([ruling node650-61]): new Event('x') with its end went from 2,663 cycles to
+// 902 (Chrome 1,057), 1.2 million events from 38 MB at the peak to 44 and
+// 600,000 custom events with a detail from 42 to 68, where Chrome's renderer
+// holds 153 and 180 (Linux; lesson architecture-an-account-that-was-wrong-in-
+// the-useful-direction-was-also-doing-another-accounts-work.md).
+//
+// What only a full collection gives back is V8's: a dropped wrapper's entry in
+// its pointer table, eight bytes. It is told of those by themselves ("The
+// pointer table's account of dropped wrappers", above).
+//
+// WHEN V8 is told. Growth, which is what lived through a collection: at the
+// agent's drain once 128 KB wait (V8's own step,
+// kExternalAllocationLimitForInterrupt) - a report of growth may start
 // a collection, so it is made at a safe point. What a FULL collection found
 // dead, and everything that died since the collection before it: with one
 // ExternalMemoryAccounter::Decrease in that collection, at the end of its
@@ -8470,17 +8509,26 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 /// What the adapter waits for before it tells V8 (ExternalMemory.report_step).
 static constexpr size_t kWrappedInstanceReportStep = 128 * 1024;
 
-/// What V8 should hold: the figure, and what died since the last full
-/// collection.
+/// The most of instance_bytes_young that waits: runtime.gc.ExternalMemory.
+/// untold_most, the DOM's.
+static constexpr size_t kWrappedInstancesUntoldMost = 32 * 1024 * 1024;
+
+/// What V8 should hold: the figure, less what waits for the next collection,
+/// and what died since the last full one.
 static size_t wrappedInstancesTold(const IsolateData* record) {
-    return record->instance_bytes_live + record->instance_bytes_dead;
+    const size_t young = record->instance_bytes_young;
+    const size_t waits = young < kWrappedInstancesUntoldMost ? young : kWrappedInstancesUntoldMost;
+    return record->instance_bytes_live - waits + record->instance_bytes_dead;
 }
 
 /// The realm's cache took a wrapper whose instance holds `bytes`: they join
-/// the figure, and the report is owed to the agent's next safe point once a
-/// step's worth waits. One add and a compare; no V8 call.
+/// the figure, and its young part. What V8 is told moves only once more than
+/// may wait is young; the report is then owed to the agent's next safe point
+/// when a step's worth of it waits. Two adds and a compare; no V8 call.
 V8_INLINE static void noteWrappedInstance(IsolateData* record, size_t bytes) {
     record->instance_bytes_live += bytes;
+    record->instance_bytes_young += bytes;
+    if (record->instance_bytes_young <= kWrappedInstancesUntoldMost) [[likely]] return;
     if (wrappedInstancesTold(record) >= record->instance_bytes_reported + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
 }
 extern "C" void v8_Isolate_NoteWrappedInstance(Isolate* isolate, size_t bytes) {
@@ -8499,6 +8547,14 @@ static void settleWrappedInstances(IsolateData* record, Isolate* isolate) {
     record->instance_accounter.Decrease(isolate, fell);
 }
 
+/// A collection is over, a short one or a full one, and what it found dead has
+/// left the figure: the rest of the young part lives, and is owed to V8 like
+/// the rest. In the collection's epilogue callback: no V8 call.
+static void wrappedInstancesSurvived(IsolateData* record) {
+    record->instance_bytes_young = 0;
+    if (wrappedInstancesTold(record) >= record->instance_bytes_reported + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
+}
+
 /// A full collection's weak processing is done (the caches' sweep took its
 /// dead out of the figure): what died since the collection before it is
 /// forgotten with them, and V8 is told once, before it computes its limits.
@@ -8508,19 +8564,22 @@ static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate) {
 }
 
 /// A collection found dead the wrapper of a record that put `bytes` into the
-/// figure (wrapper_cache.zig `takeHeld`): they leave the figure. Found by a
-/// YOUNG collection - no mark-compact is between its prologue and its
-/// epilogue (GCPauses::depth: `platformAnchorFirstPass` tells the two apart
-/// the same way) - they stay in what V8 is told, as dead, until the next full
-/// collection (the user's ruling, above). A subtraction, an add and a
+/// figure (wrapper_cache.zig `takeHeld`): they leave the figure. V8 was never
+/// told of the young ones, and those a collection finds dead are taken for
+/// young as far as there are any: which record's bytes had been told, nothing
+/// says. What a SHORT collection - no mark-compact is between its prologue and
+/// its epilogue (GCPauses::depth) - finds dead beyond them stays in what V8 is
+/// told, as dead, until the next full collection. Subtractions, an add and a
 /// compare, no V8 call: it runs in a collection's weak processing, in a
-/// young collection's roots handler and in first-pass weak callbacks, where
+/// collection's epilogue callback and in first-pass weak callbacks, where
 /// no V8 API may be called (v8-weak-callback-info.h).
 static inline void noteWrapperDead(IsolateData* record, size_t bytes) {
     const size_t taken = bytes < record->instance_bytes_live ? bytes : record->instance_bytes_live;
     record->instance_bytes_live -= taken;
+    const size_t untold = taken < record->instance_bytes_young ? taken : record->instance_bytes_young;
+    record->instance_bytes_young -= untold;
     if (record->gc_pauses.depth == 0) {
-        record->instance_bytes_dead += taken;
+        record->instance_bytes_dead += taken - untold;
     } else if (record->instance_bytes_reported >= wrappedInstancesTold(record) + kWrappedInstanceReportStep) {
         noteNodeWrappersCollected(record);
     }
@@ -8570,6 +8629,8 @@ extern "C" void v8_Isolate_NoteInstanceGone(Isolate* isolate, size_t bytes) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     record->instance_bytes_live -= bytes < record->instance_bytes_live ? bytes : record->instance_bytes_live;
+    // Whether they were young is not known: what is left is no more than lives.
+    if (record->instance_bytes_young > record->instance_bytes_live) record->instance_bytes_young = record->instance_bytes_live;
     if (record->instance_bytes_reported >= wrappedInstancesTold(record) + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
 }
 
@@ -8600,6 +8661,7 @@ static void endWrappedInstances(IsolateData* record, Isolate* isolate) {
     record->instance_bytes_reported = 0;
     record->instance_bytes_live = 0;
     record->instance_bytes_dead = 0;
+    record->instance_bytes_young = 0;
     if (back) record->instance_accounter.Decrease(isolate, back);
 }
 
@@ -8890,6 +8952,36 @@ static Global<Object>* weakHandleOf(CraneWrapperCell* cell) {
     return reinterpret_cast<Global<Object>*>(&cell->wrapper);
 }
 
+/// The anchor `cell` names (kWrapperCellNamesAnchor), or null: a member of the
+/// C++ heap in its own four bytes, which nothing traces. The wrapper keeps the
+/// anchor as long as it lives; past that it can be read at the end of a young
+/// collection, which frees nothing of the C++ heap. A full one's weak
+/// processing has a record whose anchor is dead name it no more, before the
+/// sweep takes it (wrapper_cache.zig `sweepUnmarked`).
+static PlatformAnchor* anchorNamedBy(const CraneWrapperCell* cell) {
+    static_assert(sizeof(cppgc::UntracedMember<PlatformAnchor>) == sizeof cell->fresh,
+                  "a record names its wrapper's anchor in four bytes: the C++ heap's pointers are compressed (v8-gn.h)");
+    if (!(cell->bits & kWrapperCellNamesAnchor)) return nullptr;
+    return reinterpret_cast<const cppgc::UntracedMember<PlatformAnchor>*>(&cell->fresh)->Get();
+}
+
+/// `cell`, whose word is a weak handle of the wrapper `anchor` is of, names it
+/// from here. Its stamp waits in the word of an owner it has not
+/// (CraneWrapperCell::same_object_owner).
+V8_INLINE static void nameAnchor(CraneWrapperCell* cell, PlatformAnchor* anchor) {
+    if (cell->fresh != 0 && !cell->same_object_owner) {
+        cell->same_object_owner = reinterpret_cast<void*>((uintptr_t{cell->fresh} << 1) | 1);
+    }
+    new (static_cast<void*>(&cell->fresh)) cppgc::UntracedMember<PlatformAnchor>(anchor);
+    cell->bits |= kWrapperCellNamesAnchor;
+}
+
+/// `cell` names its anchor no more (wrapper_cache.zig `Cell.leaveAnchor` too).
+V8_INLINE static void leaveAnchor(CraneWrapperCell* cell) {
+    cell->fresh = 0;
+    cell->bits &= ~kWrapperCellNamesAnchor;
+}
+
 /// The cache lets go of the wrapper `cell` holds, outside a collection: the
 /// record is about to be freed (its realm's end, a replaced or removed
 /// entry). The wrapper's anchor stops naming the record - it reaches the
@@ -8900,24 +8992,20 @@ static Global<Object>* weakHandleOf(CraneWrapperCell* cell) {
 /// Nothing for a record whose handle is empty already (a collection took the
 /// wrapper, and severed or swept its anchor). On `isolate`'s thread; it is
 /// entered for the call if it is not current (v8_NodeWrapper_End's rule).
-///
-/// A weak Global V8 has found dead and not yet passed to its first pass
-/// (armed, no longer weak: kCellArmedFlag) holds no object to read - its
-/// node holds V8's zap value - and its pass WILL run, with the anchor that
-/// still names this record: the record is listed for that pass
-/// (IsolateData::cancelled_weak_cells), which then reads nothing of it, and
-/// the node is Reset here, which is all V8 asks of the first pass
-/// (v8-weak-callback-info.h). Nothing of the adapter's lets go of a record
-/// in that window today; the branch is the answer if something ever does.
+/// An in-place weak Global a collection emptied is no handle any more, and
+/// what the record was to be told of it has been said at that collection's end.
 extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, bool keep_link) {
     const bool weak = (cell->bits & kWrapperCellWeakHandle) != 0;
     if (weak) {
         Global<Object>* handle = weakHandleOf(cell);
         if (handle->IsEmpty()) return;
-        if (handle->IsWeak()) {
-            handle->ClearWeak<void>();
-        } else if (handleHasFlag(handle, kCellArmedFlag)) {
-            if (IsolateData* record = isolateData(isolate)) record->cancelled_weak_cells.push_back(cell);
+        if (PlatformAnchor* anchor = anchorNamedBy(cell)) {
+            leaveAnchor(cell);
+            if (keep_link) {
+                anchor->link_ = reinterpret_cast<uintptr_t>(cell->instance);
+            } else {
+                anchor->sever();
+            }
             handle->Reset();
             return;
         }
@@ -8984,9 +9072,32 @@ extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, 
 // when a record changes kind. The record keeps its anchor's link, so the
 // binding's reads and a holder's trace are the same for both kinds. A wrapper
 // script changes (an expando) is not known to the cache and waits for a full
-// collection, as in Blink. The Global's weak arm costs nothing of its own
-// (lane wrap2): its parameter is the wrapper's anchor
-// (`platformAnchorFirstPass`).
+// collection, as in Blink.
+//
+// HOW SUCH A DEATH IS HEARD OF (node650, GitHub #650). The handle is weak with
+// no callback (`Global::SetWeak()`): the collection that finds the wrapper dead
+// writes null into the record's word and frees the handle's node
+// (15.7.112.43 src/handles/global-handles.cc ResetPhantomHandle), and that is
+// all it does for it. When the collection is over the caches look for the
+// records whose word went: a young one among those of the chunks that had a
+// record made since the third collection before, for an object that lives
+// through two is old, and a full one everywhere
+// (wrapper_cache.zig `sweepReset`). Until then each had a callback, with its
+// wrapper's anchor as the parameter: V8 kept a list of the dead, called for one
+// after another, and the call read the anchor, and through it the record, of an
+// object last touched tens of thousands of objects ago: 400 of the 3,000
+// instructions of `new Event('x')` with its end, and a third of its cycles. A
+// record lies beside thirty others.
+//
+// What the callback found through its parameter the record finds by itself: it
+// names the anchor, in the four bytes of its stamp, which waits elsewhere in the
+// record (`nameAnchor`). The anchor of a wrapper a young collection took is the
+// next wrap's (SpareAnchors). A full collection's marking says which anchors are
+// dead, and their records forget them before its sweep; one that a scan of the
+// stack kept while its wrapper died is severed at the collection's end.
+//
+// Blink's young collection lets go of a wrapper the same way, one store in
+// BlinkRootsHandler::ResetRoot, and leaves the rest to the sweep of its heap.
 //
 // A V8 upgrade re-reads the two citations before this compiles again: the
 // rule the cache's choice rests on is V8's, and tests/v8/
@@ -8995,124 +9106,16 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
               "which wrappers V8 drops in a young collection was read from 15.7.112.43 "
               "(js-objects.cc IsUnmodifiedApiObject, api-natives.cc InstantiateObject): re-read both before upgrading");
 
-/// The first pass of a wrapper cache record's weak v8::Global
-/// (v8_WrapperCell_ArmWeak): the wrapper died. The parameter is the wrapper's
-/// ANCHOR, which names the record - so the arm needs no record of its own:
-/// until lane wrap2 it was a 48-byte callback record from malloc and a node
-/// in the process-wide armed-handle map, taken under that map's mutex at
-/// every arm and every death. Node arms a weak object the same way, the
-/// owner itself the parameter (nodejs/node src/base_object.cc
-/// BaseObject::MakeWeak, 2fb168f7), and V8 declares WeakCallbackInfo<T> for a
-/// T on the C++ heap (include/v8-weak-callback-info.h:
-/// cppgc::internal::ConditionalStackAllocatedBase<T>).
-///
-/// WHY THE ANCHOR CAN BE READ HERE, though its wrapper is dead:
-/// - a YOUNG-generation collection does not collect the C++ heap: the anchor
-///   is whole, as it is in ResetRoot;
-/// - a FULL collection has marked the C++ heap and has not swept it: V8 runs
-///   every first pass inside the collection that queued it and only then
-///   starts the C++ heap's sweep - 15.7.112.43 src/heap/heap.cc:2344
-///   `isolate_->global_handles()->InvokeFirstPassWeakCallbacks()`, then
-///   :2346-2355 `CppHeap::From(cpp_heap())->CompactAndSweep()`, under V8's own
-///   comment that the sweep's start "has to be called *after* all other
-///   operations that potentially touch and reset global handles". Marking
-///   itself frees nothing (src/heap/cppgc-js/cpp-heap.cc:986-1024
-///   FinishMarkingAndProcessWeakness), and the sweep of the collection
-///   before is finished before a marking starts. So a dead anchor reads as
-///   it was, exactly as a dead NodeAnchor's fields do in ProcessWeak.
-/// The static_assert below holds the reading to the V8 version it was made
-/// in; tests/v8/wrap1_platform_anchor_test.zig runs both collection kinds,
-/// with and without a stack scan that keeps the anchor.
-///
-/// What it does, in V8's first pass - so no V8 call but the Reset V8 asks
-/// for (v8-weak-callback-info.h), no allocation on either collected heap:
-/// 1. the record's Global is Reset;
-/// 2. the anchor is severed, whichever collection this is: its wrapper is
-///    gone, and an anchor a conservative scan of the stack kept past this
-///    collection must not name a record its finalizer frees (the dead
-///    anchor of a full collection is written too: it is unswept memory of
-///    the C++ heap's, and the sweep reads nothing of its fields);
-/// 3. in a YOUNG collection the anchor is the next wrap's (SpareAnchors) and
-///    its pointer-table entry counted (reportDroppedTableEntries), as
-///    resetPlatformRoot does for a traced record's. A full collection's sweep
-///    takes it. The two are told apart
-///    by the pause recorder's depth: V8 runs first passes between a
-///    mark-compact's prologue and epilogue callbacks (heap.cc:1514, :2344,
-///    :1621) and a scavenge calls neither. (A young collection nested in
-///    those callbacks reads as full and leaves its anchor to the next full
-///    collection.)
-/// 4. the record is handed to its cache (wrapper_cache.zig `dropped`: out of
-///    the map, its finalizer onto the agent's queue), a young collection's
-///    with the others it dropped, at its end, as a traced record is
-///    (waitsForTheOthers).
-static void platformAnchorFirstPass(const WeakCallbackInfo<PlatformAnchor>& info) {
-    PlatformAnchor* anchor = info.GetParameter();
-    if (!anchor) return;
-    CraneWrapperCell* cell = anchor->cell();
-    // Every path that stops an anchor naming its record Resets the record's
-    // handle with it, so there is no pass to run for it; nothing to do.
-    if (!cell) return;
-    IsolateData* record = isolateData(info.GetIsolate());
-    if (record && !record->cancelled_weak_cells.empty()) {
-        auto& cancelled = record->cancelled_weak_cells;
-        auto it = std::find(cancelled.begin(), cancelled.end(), cell);
-        if (it != cancelled.end()) {
-            // Let go of since V8 queued this pass (v8_WrapperCell_Detach):
-            // the record may be freed - not read - and its node was Reset.
-            cancelled.erase(it);
-            anchor->sever();
-            return;
-        }
-    }
-    weakHandleOf(cell)->Reset();
-    // An isolate whose disposal has begun has no record and no cache left to
-    // tell: the record's cache frees it at its own end.
-    if (!record) return anchor->sever();
-    // Made strong since V8 queued this pass (v8_WrapperCell_Disarm found the
-    // handle dead already): the cache was told its wrapper is held, and its
-    // owner ends that hold itself. The record stays the cache's, its handle
-    // empty - what a v8_Global_ClearWeak in that window has always left.
-    const bool strong = cell->bits & kWrapperCellStrong;
-    if (record->gc_pauses.depth == 0) {
-        // Which severs it.
-        record->spare_anchors.add(anchor);
-        if (!strong && waitsForTheOthers(record, cell)) [[likely]] return;
-        record->node_wrappers_dropped += 1;
-        oweDrain(record);
-    } else {
-        anchor->sever();
-    }
-    if (strong) return;
-    ++g_first_pass_depth;
-    platformWrapperDied(record, cell);
-    --g_first_pass_depth;
-}
-
-// The order `platformAnchorFirstPass` rests on - first passes, then the C++
-// heap's sweep - is V8's internal one, read in 15.7.112.43
-// (src/heap/heap.cc:2344 and :2346-2355): a V8 update re-reads
-// Heap::PerformGarbageCollection before this compiles again. If the sweep
-// ever starts first, a full collection's dead anchor is freed memory in the
-// first pass, and the record must carry its anchor instead (lane wrap1's
-// first idea: the record as the parameter, 40 bytes).
 static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "a wrapper cache record's weak callback reads its dead wrapper's anchor: V8 15.7.112.43 runs first-pass "
-              "weak callbacks before CppHeap::CompactAndSweep (heap.cc Heap::PerformGarbageCollection): re-read it "
-              "before upgrading");
-
-/// Arm the in-place Global of `cell`, a record of the weak-handle kind, with
-/// `anchor` - its wrapper's - as the parameter (`platformAnchorFirstPass`).
-/// Arming an armed handle again only writes the same parameter.
-static void armWeakCell(CraneWrapperCell* cell, PlatformAnchor* anchor) {
-    Global<Object>* handle = weakHandleOf(cell);
-    handle->SetWeak(anchor, platformAnchorFirstPass, WeakCallbackType::kParameter);
-    setHandleFlag(handle, kCellArmedFlag);
-}
+              "a record's weak handle has no callback: V8 15.7.112.43 empties it in the collection that finds the "
+              "wrapper dead (global-handles.cc ResetPhantomHandle), on the isolate's thread, before the epilogue "
+              "callbacks (heap.cc:1621), and processes the C++ heap's weakness, where an anchor is read last, before "
+              "its sweep (mark-compact.cc:543, heap.cc:2354): re-read them before upgrading");
 
 /// The realm's cache takes the wrapper in `box` by a WEAK HANDLE: `cell`'s one
-/// word becomes a v8::Global of the wrapper, made in place and armed weak at
+/// word becomes a v8::Global of the wrapper, made in place and weak at
 /// once (`box` holds the wrapper until the cache's take is done), and the
-/// wrapper's anchor names the record. False - nothing changed - under
+/// wrapper's anchor and the record name each other. False - nothing changed - under
 /// v8_WrapperCell_Attach's conditions. The caller sets the record's
 /// kWrapperCellWeakHandle bit before anything can collect (nothing here
 /// does: a global-handle node is malloc'd).
@@ -9125,9 +9128,10 @@ extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box,
     if (!wrappable->IsApiWrapper()) return false;
     PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, wrappable, crane_tags::kPlatformObjectAnchorRange);
     if (!anchor || anchor->cell() || anchor->instance() != cell->instance) return false;
-    new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+    Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
     anchor->attach(cell, main_world);
-    armWeakCell(cell, anchor);
+    handle->SetWeak();
+    nameAnchor(cell, anchor);
     return true;
 }
 
@@ -9141,8 +9145,9 @@ V8_INLINE static void holdPlatformWrapper(Isolate* isolate, Local<Object> object
     // An isolated world's cache makes none this way.
     anchor->attach(cell, true);
     if (weak) {
-        new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
-        armWeakCell(cell, anchor);
+        Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+        handle->SetWeak();
+        nameAnchor(cell, anchor);
     } else {
         TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
         traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
@@ -9191,39 +9196,49 @@ extern "C" bool v8_WrapperCell_ToWeakHandle(Isolate* isolate, CraneWrapperCell* 
     HandleScope scope(isolate);
     Local<Object> object = cell->wrapper.Get(isolate);
     cell->wrapper.Reset();
-    new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
-    if (arm) {
-        if (PlatformAnchor* anchor = platformAnchorOf(isolate, object)) armWeakCell(cell, anchor);
-    }
+    Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+    if (arm) handle->SetWeak();
+    if (PlatformAnchor* anchor = platformAnchorOf(isolate, object); anchor && anchor->cell() == cell) nameAnchor(cell, anchor);
     return true;
 }
 
-/// Arm the in-place Global of `cell` (a record of the weak-handle kind the
-/// cache held strongly until now) weak: `platformAnchorFirstPass` when its
-/// wrapper dies. Nothing for an empty handle, and nothing for one V8 has
-/// already found dead (its first pass is queued).
-extern "C" void v8_WrapperCell_ArmWeak(Isolate* isolate, CraneWrapperCell* cell) {
+/// The in-place Global of `cell`, a record of the weak-handle kind the cache
+/// held strongly until now, is weak from here. Nothing for an empty handle.
+extern "C" void v8_WrapperCell_ArmWeak(CraneWrapperCell* cell) {
     Global<Object>* handle = weakHandleOf(cell);
-    if (handle->IsEmpty()) return;
-    if (!handle->IsWeak() && handleHasFlag(handle, kCellArmedFlag)) return;
-    HandleScope scope(isolate);
-    PlatformAnchor* anchor = platformAnchorOf(isolate, handle->Get(isolate));
-    // A wrapper with no anchor is never attached; one whose anchor names
-    // another record, or none, has no pass that could find this one.
-    if (!anchor || anchor->cell() != cell) return;
-    armWeakCell(cell, anchor);
+    if (!handle->IsEmpty() && !handle->IsWeak()) handle->SetWeak();
 }
 
 /// The cache holds `cell`'s wrapper strongly from here: its in-place Global
 /// (a record of the weak-handle kind) stops being weak. Nothing for an empty
-/// handle. One V8 has already found dead stays as it is - its wrapper is
-/// gone - and its first pass leaves the record with its cache
-/// (kWrapperCellStrong, which the caller sets).
+/// handle.
 extern "C" void v8_WrapperCell_Disarm(CraneWrapperCell* cell) {
     Global<Object>* handle = weakHandleOf(cell);
-    if (handle->IsEmpty() || !handle->IsWeak()) return;
-    handle->ClearWeak<void>();
-    clearHandleFlag(handle, kCellArmedFlag);
+    if (!handle->IsEmpty() && handle->IsWeak()) handle->ClearWeak<void>();
+}
+
+/// `cells`, `n` records of the weak-handle kind that the collection now at its
+/// end emptied, a `young` one or a full one: the caches have let go of them
+/// (wrapper_cache.zig `died`), and each joins the agent's queue. An anchor one
+/// still names lives, or a young collection left it whole: severed, the next
+/// wrap's after a young one. Bookkeeping: nothing of V8's API, nothing on
+/// either collected heap.
+extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell* const* cells, size_t n, bool young) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || n == 0) return;
+    for (size_t i = 0; i < n; i++) {
+        CraneWrapperCell* cell = cells[i];
+        if (PlatformAnchor* anchor = anchorNamedBy(cell)) {
+            leaveAnchor(cell);
+            // Which severs it.
+            if (young) record->spare_anchors.add(anchor);
+            else anchor->sever();
+        }
+        record->unjudged_finalizers.push_back({nullptr, cell, record->collection_serial});
+    }
+    // Their pointer-table entries wait for a full collection's sweep.
+    if (young) record->node_wrappers_dropped += n;
+    noteQueued(record);
 }
 
 /// The binding changed `object` - a private property, its prototype, a
@@ -9276,9 +9291,10 @@ extern "C" uint64_t v8_test_WrapperCells_Strong(Isolate* isolate, uint64_t* plac
 /// (IsolateData::platform_wrappers_weak, platform_wrapper_dropped), their
 /// step when the binding changes a wrapper (platform_wrapper_changed), the
 /// finalizer of a record whose wrapper died, alone and for a run of them
-/// (platform_finalize, platform_wrappers_end), and the step at the end of a
-/// run of the queued finalizers (platform_wrappers_drained),
-/// installed once per isolate by its first cache that takes a wrapper; `data`
+/// (platform_finalize, platform_wrappers_end), the step at the end of a
+/// run of the queued finalizers (platform_wrappers_drained), and their look at
+/// each collection's end for the weak handles it emptied
+/// (platform_wrappers_reset), installed once per isolate by its first cache that takes a wrapper; `data`
 /// is handed back to each. The anchors' registry - whose weak processing calls `weak` -
 /// must exist (v8_Isolate_SetNodeWrappers): false without it, or for an
 /// isolate with no record, and then no record is ever attached there.
@@ -9289,7 +9305,8 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
                                                                          size_t),
                                                    uint64_t (*drained)(void*),
-                                                   size_t (*died)(void*, const uintptr_t*, size_t)) {
+                                                   size_t (*died)(void*, const uintptr_t*, size_t),
+                                                   void (*reset)(void*, bool)) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get()) return false;
     record->platform_wrappers = data;
@@ -9300,6 +9317,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
     record->platform_wrappers_end = end_plainly;
     record->platform_wrappers_drained = drained;
     record->platform_wrappers_died = died;
+    record->platform_wrappers_reset = reset;
     return true;
 }
 
@@ -11521,16 +11539,12 @@ size_t v8_Isolate_GetExternalMemory(Isolate* isolate) {
 
 // Native contexts alive in the heap - one per window, frame, worker and
 // ShadowRealm still reachable - and how many of them V8 counts as detached
-// (their global proxy was detached, yet something still retains them). The
-// adapter's own context (utilityContext) is none of those and is not counted.
+// (their global proxy was detached, yet something still retains them).
 void v8_Isolate_GetContextCounts(Isolate* isolate, size_t* native_contexts,
                                  size_t* detached_contexts) {
     HeapStatistics stats;
     isolate->GetHeapStatistics(&stats);
-    if (native_contexts) {
-        const IsolateData* record = isolateData(isolate);
-        *native_contexts = stats.number_of_native_contexts() - (record && !record->utility_context.IsEmpty() ? 1 : 0);
-    }
+    if (native_contexts) *native_contexts = stats.number_of_native_contexts();
     if (detached_contexts) *detached_contexts = stats.number_of_detached_contexts();
 }
 
@@ -11581,14 +11595,20 @@ enum CraneContextSlot : int {
     /// script still holds (v8_Context_KeepEndedOrigin): a String whose
     /// characters are the host's bytes, or true for every origin.
     kEndedOriginIndex,
+    /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
+    /// adaptation reads and writes (wasmRecordOf): what it is made from, until
+    /// the realm first needs it, and the originals it keeps from then on.
+    kWasmPreparationIndex,
+    kWasmIntrinsicsIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
     kPreparedObjectsIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kPreparedObjectsIndex == 6,
-              "a context's embedder-data slots are 1..5, one user each, and the prepared objects from 6");
+                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
+                  kWasmIntrinsicsIndex == 7 && kPreparedObjectsIndex == 8,
+              "a context's embedder-data slots are 1..7, one user each, and the prepared objects from 8");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -13421,6 +13441,58 @@ Global<Array>* v8_Array_FromItems(Global<Context>* context, const ListItem* item
     return list.IsEmpty() ? nullptr : trackHandle(new Global<Array>(isolate, list));
 }
 
+/// The bytes of argument `index`, an ArrayBuffer or a view of one, whose memory is this agent's alone and which script cannot resize: where
+/// they are, until V8 allocates next, or in `room`, for a small view whose bytes V8 has in its own heap. None of a detached one. Null for
+/// any other value. (dom.CallBytes; ffi.argument_bytes_room is `most`.)
+const uint8_t* v8_FunctionCallbackInfo_ArgumentBytes(const FunctionCallbackInfo<Value>* info, int index, uint8_t* room, size_t* length) {
+    constexpr size_t most = 64;
+    if (index >= info->Length()) return nullptr;
+    HandleScope handle_scope(info->GetIsolate());
+    Local<Value> value = (*info)[index];
+    *length = 0;
+    if (value->IsArrayBuffer()) {
+        Local<ArrayBuffer> buffer = value.As<ArrayBuffer>();
+        if (buffer->IsResizableByUserJavaScript()) return nullptr;
+        *length = buffer->ByteLength();
+        return *length == 0 ? room : static_cast<const uint8_t*>(buffer->Data());
+    }
+    if (!value->IsArrayBufferView()) return nullptr;
+    Local<ArrayBufferView> view = value.As<ArrayBufferView>();
+    if (view->HasBuffer()) {
+        Local<ArrayBuffer> buffer = view->Buffer();
+        if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return nullptr;
+    } else if (view->ByteLength() > most) {
+        return nullptr;
+    }
+    MemorySpan<uint8_t> bytes = view->GetContents(MemorySpan<uint8_t>(room, most));
+    *length = bytes.size();
+    return bytes.size() == 0 ? room : bytes.data();
+}
+
+/// The characters of argument `index`, a String V8 has in one byte for each: where they are, until V8 allocates next. Null for any other
+/// value. (dom.CallCharacters.) A String of parts is one whole after this, as after any reading of it.
+const uint8_t* v8_FunctionCallbackInfo_ArgumentCharacters(const FunctionCallbackInfo<Value>* info, int index, size_t* length) {
+    if (index >= info->Length()) return nullptr;
+    HandleScope handle_scope(info->GetIsolate());
+    Local<Value> value = (*info)[index];
+    if (!value->IsString()) return nullptr;
+    String::ValueView view(info->GetIsolate(), value.As<String>());
+    if (!view.is_one_byte()) return nullptr;
+    *length = view.length();
+    return view.data8();
+}
+
+/// A new Uint8Array of a copy of `bytes` as the call's result, of the function's realm. False, and nothing set, without the memory for it.
+bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<ArrayBuffer> buffer;
+    if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return false;
+    if (length != 0) memcpy(buffer->Data(), bytes, length);
+    info->GetReturnValue().Set(Uint8Array::New(buffer, 0, length));
+    return true;
+}
+
 /// `newList` as the call's result, of the function's realm. False, and nothing set, for none.
 bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* info, const ListItem* items, size_t count) {
     Isolate* isolate = info->GetIsolate();
@@ -13523,6 +13595,7 @@ struct MemberRead {
     union {
         double number;
         Global<Value>* handle;
+        uintptr_t lent;
     };
     int32_t state;
 };
@@ -13536,6 +13609,7 @@ enum MemberState : int32_t {
     kMemberRefused = 6,
     kMemberThrew = 7,
     kMemberString = 8,
+    kMemberLent = 9,
 };
 /// ffi.dictionary_is_*: the value is no object.
 static constexpr int kDictionaryIsUndefined = -1;
@@ -13559,8 +13633,8 @@ void v8_Dictionary_Layout(size_t* out) {
 enum class Taken : uint8_t {
     /// Read; the next member may be read.
     kReadOn,
-    /// Read by a reader; its conversion, still to come, runs no script but may
-    /// fail: the next member may be read if that runs none either.
+    /// Read ahead of its turn; its conversion, still to come, runs no script
+    /// but may fail: the next member may be read if that runs none either.
     kReadPast,
     /// Read; the caller converts it, or ends the conversion, before the next.
     kReadAndStop,
@@ -13568,13 +13642,13 @@ enum class Taken : uint8_t {
     kNotRead,
 };
 
-/// One member's value `got`, taken into `read` (readDictionary). With
-/// `in_reader` nothing may run the page's script: a member whose ToNumber could
-/// is left. And the read goes on past a member whose conversion is still to
+/// One member's value `got`, taken into `read` (readDictionary). `ahead` of its
+/// turn (readGiven) nothing may run the page's script: a member whose ToNumber
+/// could is left. And the read goes on past a member whose conversion is still to
 /// come and may fail, as long as it runs no script - a primitive's never does,
 /// whatever the type (WebIDL 3.2), nor does an interface's: nobody can see that
 /// the members after it were read, as far as they are data as well (kReadPast).
-static Taken takeMember(Isolate* isolate, Local<Context> context, const DictionaryMember& member, Local<Value> got, MemberRead& read, bool in_reader) {
+static Taken takeMember(Isolate* isolate, Local<Context> context, const DictionaryMember& member, Local<Value> got, MemberRead& read, bool ahead) {
     // Step 4.1.4.4: not present, or a required member's TypeError.
     if (got->IsUndefined()) {
         read.state = kMemberUndefined;
@@ -13595,7 +13669,7 @@ static Taken takeMember(Isolate* isolate, Local<Context> context, const Dictiona
             read.handle = trackHandle(new Global<Value>(isolate, got));
             read.state = is_null ? kMemberNull : kMemberValue;
             if (!member.last && !(is_callback && is_null)) return Taken::kReadOn;
-            return in_reader && (member.quiet || !got->IsObject()) ? Taken::kReadPast : Taken::kReadAndStop;
+            return ahead && (member.quiet || !got->IsObject()) ? Taken::kReadPast : Taken::kReadAndStop;
         }
         // An `any` is the value itself (3.2.1): nothing runs and nothing can
         // fail, so the next member may be read. A primitive that is plain data
@@ -13625,7 +13699,7 @@ static Taken takeMember(Isolate* isolate, Local<Context> context, const Dictiona
     } else if (got->IsSymbol() || got->IsBigInt()) {
         read.state = kMemberRefused;
         return Taken::kReadAndStop;
-    } else if (in_reader && got->IsObject()) {
+    } else if (ahead && got->IsObject()) {
         return Taken::kNotRead;
     } else if (!got->NumberValue(context).To(&read.number)) {
         read.state = kMemberThrew;
@@ -13633,7 +13707,7 @@ static Taken takeMember(Isolate* isolate, Local<Context> context, const Dictiona
     }
     read.state = kMemberNumber;
     if (!member.last) return Taken::kReadOn;
-    return in_reader ? Taken::kReadPast : Taken::kReadAndStop;
+    return ahead ? Taken::kReadPast : Taken::kReadAndStop;
 }
 
 /// WebIDL 3.2.18 step 4.1 for member `i` of `dictionary`: "? Get(jsDict, key)",
@@ -13660,7 +13734,7 @@ static bool readMember(Isolate* isolate, Local<Context> context, Local<Object> o
     return takeMember(isolate, context, member, got, read, false) == Taken::kReadOn;
 }
 
-// ---- DICTIONARY READERS (GitHub #843) ----
+// ---- WHAT AN OPTIONS OBJECT GIVES (GitHub #843) ----
 //
 // A dictionary of thirty members read from an object that gives one of them was
 // thirty property reads, each a call into V8 that looks for a name on the
@@ -13672,222 +13746,257 @@ static bool readMember(Isolate* isolate, Local<Context> context, Local<Object> o
 // Gecko's <Dict>::Init one JS_GetPropertyById, WebKit's convertDictionary<T>
 // one JSObject::get.
 //
-// V8's own code asks an object whose shape it has seen before for all the
-// names for next to nothing - its inline caches know that the shape has none of
-// them, and that no prototype has gained one - and native code reaches that in
-// one way alone, by a function of script. So a type that is converted often
-// gets a reader, a function made from its members:
+// So a plain object is asked the other way round, once: for its own names, and
+// of each that the dictionary knows whether it is a data property or an accessor
+// (ownMembers). The rest are absent, as long as its prototype has none of the
+// names either (givesNothing), which a literal's has in nearly every page.
 //
-//     (object, first) => {
-//       let end;
-//       switch (first) {
-//         case 0: if ('bubbles' in object && (end = given(object, 0, 'bubbles')) !== 0) return end;
-//         case 1: if ('cancelable' in object && (end = given(object, 1, 'cancelable')) !== 0) return end;
-//         ...
-//       }
-//       return 30;
-//     }
+// And the answer is kept. V8 gives the objects a page makes alike one map, and an
+// object whose properties are in its map - not in a dictionary of its own - has
+// the names, the kinds of property and the prototype that its map says, until it
+// gets another map. An object of a map that was seen lately is asked for the
+// members it gives and for nothing else (DictionaryShape): two loads and two
+// comparisons say that thirty others are absent. It is what V8's own compiled
+// code does where one line of script meets objects of a few shapes (U. Hoelzle,
+// C. Chambers and D. Ungar, "Optimizing Dynamically-Typed Object-Oriented
+// Languages With Polymorphic Inline Caches", ECOOP 1991), and V8 has no call by
+// which native code could use its own.
 //
 // THE ORDER is WebIDL 3.2.18's, and what script can see of it, because nothing
-// that script can see is done here:
-// - `in` asks an ordinary object, whose prototypes are ordinary (isOrdinary),
-//   which runs nothing of the page's;
-// - `given` reads the member's own property by its descriptor. For a data
-//   property that is its Get. An accessor, a property of a prototype, and a
-//   number given as an object, whose ToNumber may call the object's valueOf,
-//   are not read: the reader returns, the member is read as every member was
-//   (readMember), with all that its script does, and the reader is asked again
-//   for the members after it, which sees the object as that script left it;
-// - an object given for a text, a sequence, a dictionary or the like, whose
-//   conversion the caller makes and may run script, ends the reader too
-//   (Taken::kReadAndStop), and the members after it are asked for once it has
-//   converted. A primitive, or an object given for an interface's, is read on
-//   past (Taken::kReadPast): its conversion may still fail, but runs nothing,
-//   and that members after it were read, which are data as well, nobody can
-//   see. The first that is not data waits until it has converted.
+// that script can see is done ahead of its turn (readGiven): asking a plain object
+// for its names or for a data property runs nothing of the page's. An accessor,
+// and a number given as an object, whose ToNumber may call the object's valueOf,
+// wait until every member before them has converted - one of them may refuse its
+// value - and are read as every member was (readMember), with all that their
+// script does. The object is asked anew for the members after them: it is what
+// that script left. An object given for a text, a sequence, a dictionary or the
+// like, whose conversion the caller makes and may run script, ends the read too.
 //
-// The functions live in the adapter's utility context, whose intrinsics no
-// script can reach, so the descriptor is V8's own. Nothing of the page's runs
-// beneath one: no stack trace, incumbent realm or error of the page's has it.
-// What can fail in one is its own - the stack's end - and is dropped: the
-// members are read one by one instead, which finds the stack's end again if
-// script of the page's comes to it.
-//
-// WHAT SWITCHES IT OFF: an object that is not ordinary, or fewer members left
-// than kFewestTogether, for that read; a debugger enabled in the agent, for the
-// agent's life, since a step into the constructor would enter the reader.
+// WHAT SWITCHES IT OFF, for that conversion: an object that is not plain, or keeps
+// its properties in a dictionary; a prototype with one of the names, or with a
+// prototype of its own (an instance of a class); more than 64 names or members.
+// Those are asked member by member.
 
-/// The fewest members a reader is asked for: a call into script costs what
-/// about one read alone costs.
-static constexpr int kFewestTogether = 3;
+/// The names an object may have to be asked for them: each costs what looking for
+/// one member does.
+static constexpr uint32_t kMostNames = 64;
 
-/// A reader is worth its making once as much has been spent without it, which
-/// never costs more than twice the best choice, whatever the page does next
-/// (the rule of the ski rental: Karlin, Manasse, Rudolph and Sleator,
-/// "Competitive Snoopy Caching", Algorithmica 3, 1988). One read of a member
-/// the object has not is about 800 instructions; the utility context is 3.0
-/// million, once an agent, and a reader's compile some 400,000.
-static constexpr uint32_t kAbsentWorthReader = 512;
-static constexpr uint64_t kAbsentWorthContext = 4096;
+/// A type of so few members is asked for a new map's objects one by one the first
+/// time: learning a shape takes what reading some eight absent members does.
+static constexpr int kFewMembers = 8;
 
-/// Where a reader's `given` leaves what the object gives.
-struct GivenMembers {
-    Local<Context> context;
-    const Dictionary* dictionary;
-    MemberRead* reads;
-    GivenMembers* outer;
-    /// A member was read whose conversion, still to come, may fail (Taken::kReadPast).
-    bool one_may_fail = false;
+/// Where the map of an object keeps what the API has no call for: how many
+/// properties of the object's own it describes, and whether they are in a
+/// dictionary of the object's instead (15.7.112.43 src/objects/map.h:204-231 "Map
+/// layout" and :391-404 Bits3: bit_field3 is the word after the instance type and
+/// the two bit fields). `readsMapFacts` asks V8 itself before either is believed.
+static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h Bits3 before upgrading");
+struct MapFacts {
+    uint32_t bits;
+
+    static MapFacts of(internal::Address map) {
+        return {internal::Internals::ReadRawField<uint32_t>(map, internal::Internals::kMapInstanceTypeOffset + 4)};
+    }
+    uint32_t ownNames() const { return (bits >> 10) & 0x3FF; }
+    bool inDictionary() const { return bits & (1u << 21); }
 };
 
-/// `member(index, value)`: the value of a data property of the object's own.
-/// 0 to read on; the index after this member when it was read and the next may
-/// not be; and ~index when it was not read.
-static void memberGiven(const FunctionCallbackInfo<Value>& info) {
-    Isolate* isolate = info.GetIsolate();
-    GivenMembers& given = *isolateData(isolate)->given_members;
-    const int i = info[0].As<Int32>()->Value();
-    const Taken taken = takeMember(isolate, given.context, given.dictionary->members[i], info[1], given.reads[i], true);
-    if (taken == Taken::kReadPast) given.one_may_fail = true;
-    info.GetReturnValue().Set(taken == Taken::kReadAndStop ? i + 1 : taken == Taken::kNotRead ? ~i : 0);
+V8_INLINE static internal::Address taggedAddress(Local<Value> value) {
+    return internal::ValueHelper::ValueAsAddress(*value);
 }
 
-/// The function that `body` returns: compiled in `context`, which is entered,
-/// as a function of one parameter, `parameter`, and called with `argument`.
-static MaybeLocal<Function> functionOf(Isolate* isolate, Local<Context> context, const std::string& body, const char* parameter, Local<Value> argument) {
-    Local<String> text;
-    Local<String> name;
-    if (!String::NewFromUtf8(isolate, body.data(), NewStringType::kNormal, static_cast<int>(body.size())).ToLocal(&text)) return {};
-    if (!String::NewFromUtf8(isolate, parameter, NewStringType::kInternalized).ToLocal(&name)) return {};
-    ScriptCompiler::Source source(text);
-    Local<Function> outer;
-    if (!ScriptCompiler::CompileFunction(context, &source, 1, &name).ToLocal(&outer)) return {};
-    Local<Value> made;
-    if (!outer->Call(isolate, context, Undefined(isolate), 1, &argument).ToLocal(&made) || !made->IsFunction()) return {};
-    return made.As<Function>();
+V8_INLINE static internal::Address mapOf(internal::Address object) {
+    return internal::Internals::ReadTaggedPointerField(object, internal::Internals::kHeapObjectMapOffset);
 }
 
-/// The agent's utility context: the adapter's own, made on first use and kept
-/// to the isolate's end, a plain global whose intrinsics no script has touched
-/// or can reach. The dictionary readers and the regexps of
-/// engine.matchesPatternAttribute and URLPattern (RegExpContext) are made in it.
-/// Empty when none could be made (the heap is exhausted).
-static Local<Context> utilityContext(Isolate* isolate, IsolateData* record) {
-    if (record->utility_context.IsEmpty()) {
-        Local<Context> made = NewPlainGlobalContext(isolate);
-        if (made.IsEmpty()) return made;
-        record->utility_context.Set(isolate, made);
+/// Whether MapFacts reads this V8's maps, asked once an isolate of three objects
+/// whose facts are known: one with nothing, one with three properties, and one
+/// that V8 makes with a dictionary.
+static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
+    using Answer = IsolateData::MapFacts;
+    if (record->map_facts != Answer::kNotAsked) [[likely]] return record->map_facts == Answer::kRead;
+    const auto factsOf = [](Local<Object> object) { return MapFacts::of(mapOf(taggedAddress(object))); };
+    const MapFacts none = factsOf(Object::New(isolate));
+    Local<Object> three = Object::New(isolate);
+    for (const char* name : {"a", "b", "c"}) {
+        Local<String> key;
+        if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized).ToLocal(&key) || !three->CreateDataProperty(context, key, key).FromMaybe(false)) return false;
     }
-    return record->utility_context.Get(isolate);
+    const MapFacts dictionary = factsOf(Object::New(isolate, Null(isolate), nullptr, nullptr, 0));
+    const bool right = none.ownNames() == 0 && !none.inDictionary() && factsOf(three).ownNames() == 3 &&
+                       !factsOf(three).inDictionary() && dictionary.inDictionary();
+    record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
+    // Elsewhere, an object is asked member by member, which is right too.
+#if CRANE_FOR_TESTS
+    if (!right) {
+        fprintf(stderr, "v8_wrapper: a map's facts are not where MapFacts reads them\n");
+        abort();
+    }
+#endif
+    return right;
 }
 
-/// Makes `type`'s reader. What fails in it is V8's own (out of memory, the
-/// stack's end) and is dropped.
-static bool makeDictionaryReader(Isolate* isolate, IsolateData* record, const Dictionary* dictionary, DictionaryType* type) {
+/// The members of `dictionary` that `object` has properties of its own for: a bit
+/// each, by the kind of property. False when V8 did not say: the agent is ending.
+static bool ownMembers(Isolate* isolate, Local<Context> context, const DictionaryType& type, const Dictionary* dictionary, Local<Object> object, uint64_t* data, uint64_t* accessors) {
+    Local<Array> names;
+    if (!object->GetOwnPropertyNames(context, SKIP_SYMBOLS, KeyConversionMode::kKeepNumbers).ToLocal(&names)) return false;
+    for (uint32_t n = 0; n < names->Length(); n++) {
+        Local<Value> name;
+        if (!names->Get(context, n).ToLocal(&name)) return false;
+        if (!name->IsString()) continue;
+        for (int i = 0; i < dictionary->count; i++) {
+            // Both are internalized: one String a text.
+            if (taggedAddress(name) != taggedAddress(type.keys[static_cast<size_t>(i)].Get(isolate))) continue;
+            const Maybe<bool> accessor = object->HasRealNamedCallbackProperty(context, name.As<Name>());
+            if (accessor.IsNothing()) return false;
+            (accessor.FromJust() ? *accessors : *data) |= uint64_t{1} << i;
+            break;
+        }
+    }
+    return true;
+}
+
+/// Whether an object whose prototype is `prototype` gets none of `dictionary`'s
+/// members from above: there is nothing there, or an object with nothing above it
+/// and none of the names, as Object.prototype is in nearly every page. Asked again
+/// once that object has another map, as it gets when a property is added.
+static bool givesNothing(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Value> prototype) {
+    if (prototype->IsNull()) return true;
+    const auto as_field = [](internal::Address address) { return static_cast<uint32_t>(address); };
+    const internal::Address map = mapOf(taggedAddress(prototype));
+    if (type->nameless == as_field(taggedAddress(prototype)) && type->nameless_map == as_field(map) &&
+        type->nameless_collection == record->collection_serial) return true;
+    Local<Object> object = prototype.As<Object>();
+    // A Proxy's own prototype is asked of its handler.
+    if (MapFacts::of(map).inDictionary() || object->IsProxy() || object->IsApiWrapper() || !object->GetPrototype()->IsNull()) return false;
+    uint64_t data = 0;
+    uint64_t accessors = 0;
+    if (!ownMembers(isolate, context, *type, dictionary, object, &data, &accessors) || (data | accessors) != 0) return false;
+    // Asked for its names, which allocates: where it is now.
+    type->nameless = as_field(taggedAddress(prototype));
+    type->nameless_map = as_field(mapOf(taggedAddress(prototype)));
+    type->nameless_collection = record->collection_serial;
+    return true;
+}
+
+/// The place among `type`'s shapes of the map whose field is `map`.
+V8_INLINE static DictionaryShape& shapeAt(DictionaryType* type, uint32_t map) {
+    static_assert(DictionaryType::kShapes == 4);
+    return type->shapes[(map * 0x9E3779B1u) >> 30];
+}
+
+/// shapeOf for a map that is not known, or not since the last collection.
+static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Object> object) {
+    const internal::Address map = mapOf(taggedAddress(object));
+    // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
+    if (dictionary->count > 64 || internal::Internals::GetInstanceType(taggedAddress(object)) != internal::Internals::kJSObjectType) return nullptr;
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
-    HandleScope handle_scope(isolate);
-    TryCatch failure(isolate);
-    Local<Context> context = utilityContext(isolate, record);
-    if (context.IsEmpty()) return false;
-    Context::Scope context_scope(context);
-    if (record->dictionary_given.IsEmpty()) {
-        Local<Function> member;
-        if (!Function::New(context, memberGiven, Local<Value>(), 2, ConstructorBehavior::kThrow, SideEffectType::kHasNoSideEffect).ToLocal(&member)) return false;
-        Local<Function> given;
-        if (!functionOf(isolate, context,
-                        "'use strict';"
-                        "const describe = Object.getOwnPropertyDescriptor;"
-                        "return (object, index, name) => {"
-                        "  const found = describe(object, name);"
-                        "  return found !== undefined && 'value' in found ? member(index, found.value) : ~index;"
-                        "};",
-                        "member", member)
-                 .ToLocal(&given)) return false;
-        record->dictionary_given.Set(isolate, given);
+    if (!readsMapFacts(isolate, context, record)) return nullptr;
+    const MapFacts facts = MapFacts::of(map);
+    if (facts.inDictionary() || facts.ownNames() > kMostNames) return nullptr;
+    if (dictionary->count <= kFewMembers && (type->seen != static_cast<uint32_t>(map) || type->seen_collection != record->collection_serial)) {
+        type->seen = static_cast<uint32_t>(map);
+        type->seen_collection = record->collection_serial;
+        return nullptr;
     }
-    std::string body = "'use strict'; return (object, first) => { let end; switch (first) {";
+    Local<Value> prototype = object->GetPrototype();
+    uint64_t data = 0;
+    uint64_t accessors = 0;
+    if (!givesNothing(isolate, context, record, type, dictionary, prototype)) return nullptr;
+    if (facts.ownNames() != 0 && !ownMembers(isolate, context, *type, dictionary, object, &data, &accessors)) return nullptr;
+    // Those steps allocate: a collection may have moved each of the two.
+    const auto as_field = [](internal::Address address) { return static_cast<uint32_t>(address); };
+    const uint32_t now = as_field(mapOf(taggedAddress(object)));
+    DictionaryShape& shape = shapeAt(type, now);
+    shape = {.map = now, .collection = record->collection_serial, .data = data, .accessors = accessors};
+    if (!prototype->IsNull()) {
+        shape.prototype = as_field(taggedAddress(prototype));
+        shape.prototype_map = as_field(mapOf(taggedAddress(prototype)));
+    }
+    record->dictionary_shapes_learned++;
+    return &shape;
+}
+
+/// What `object` gives of `dictionary`'s members, known by its map; null when it
+/// is to be asked for each.
+V8_INLINE static const DictionaryShape* shapeOf(Isolate* isolate, Local<Context> context, IsolateData* record, DictionaryType* type, const Dictionary* dictionary, Local<Object> object) {
+    const internal::Address map = mapOf(taggedAddress(object));
+    const DictionaryShape& shape = shapeAt(type, static_cast<uint32_t>(map));
+    if (shape.map == static_cast<uint32_t>(map) && shape.collection == record->collection_serial) [[likely]] {
+        // A compressed field and the upper half of the address it is in.
+        const internal::Address cage = map & ~internal::Address{0xFFFFFFFF};
+        if (shape.prototype == 0 || static_cast<uint32_t>(mapOf(cage | shape.prototype)) == shape.prototype_map) [[likely]] return &shape;
+    }
+    return learnShape(isolate, context, record, type, dictionary, object);
+}
+
+#if CRANE_FOR_TESTS
+/// `object` gives what `shape` says, member by member as V8 has it: three questions
+/// a member, all that a shape saves and more, so in a build that tests Crane alone.
+static void auditShape(Isolate* isolate, Local<Context> context, const DictionaryType& type, const DictionaryShape& shape, Local<Object> object, const Dictionary* dictionary) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     for (int i = 0; i < dictionary->count; i++) {
-        const DictionaryMember& member = dictionary->members[i];
-        // An identifier of the IDL's (WebIDL 2.2): letters, digits, '_' and '-'.
-        const std::string name = "'" + std::string(member.name, static_cast<size_t>(member.length)) + "'";
-        const std::string index = std::to_string(i);
-        body += " case " + index + ": ";
-        if (member.required) body += "if (!(" + name + " in object)) return " + std::to_string(i + 1) + "; if ((end = ";
-        else body += "if (" + name + " in object && (end = ";
-        body += "given(object, " + index + ", " + name + ")) !== 0) return end;";
+        Local<String> key = type.keys[static_cast<size_t>(i)].Get(isolate);
+        const uint64_t bit = uint64_t{1} << i;
+        const Maybe<bool> has = object->Has(context, key);
+        const Maybe<bool> own = object->HasRealNamedProperty(context, key);
+        const Maybe<bool> accessor = object->HasRealNamedCallbackProperty(context, key);
+        // The agent is ending.
+        if (has.IsNothing() || own.IsNothing() || accessor.IsNothing()) return;
+        const bool given = (shape.data | shape.accessors) & bit;
+        if (has.FromJust() == given && own.FromJust() == given && accessor.FromJust() == static_cast<bool>(shape.accessors & bit)) continue;
+        fprintf(stderr, "v8_wrapper: an options object's shape says otherwise than the object of its member %s\n", dictionary->members[i].name);
+        abort();
     }
-    body += " } return " + std::to_string(dictionary->count) + "; };";
-    Local<Function> reader;
-    if (!functionOf(isolate, context, body, "given", record->dictionary_given.Get(isolate)).ToLocal(&reader)) return false;
-    type->reader.Set(isolate, reader);
-    record->dictionary_readers_made++;
-    return true;
 }
+#endif
 
-/// Whether `type` has a reader to ask now, made here when it is worth it.
-static bool dictionaryReader(Isolate* isolate, IsolateData* record, const Dictionary* dictionary, DictionaryType* type) {
-    if (record->debugged) return false;
-    if (!type->reader.IsEmpty()) [[likely]] return true;
-    if (type->absent < kAbsentWorthReader || type->no_reader) return false;
-    if (record->utility_context.IsEmpty() && record->dictionary_absent < kAbsentWorthContext) return false;
-    if (g_snapshot_mode || !makeDictionaryReader(isolate, record, dictionary, type)) {
-        type->no_reader = true;
-        return false;
-    }
-    return true;
-}
-
-/// Whether asking `object` for a name, and for its own property's descriptor,
-/// runs nothing of the page's: it and every object above it are ordinary here -
-/// no Proxy, no object of a template of the binding's (its interceptors and its
-/// access checks, a WindowProxy among them). A long chain is not looked at: an
-/// object literal has one object above it.
-static bool isOrdinary(Local<Object> object) {
-    for (int above = 0; above < 4; above++) {
-        if (object->IsApiWrapper()) return false;
-        Local<Value> prototype = object->GetPrototype();
-        // A Proxy says so too: its own is asked of its handler.
-        if (prototype->IsNull()) return !object->IsProxy();
-        object = prototype.As<Object>();
-    }
-    return false;
-}
-
-/// The members of `object` from `first` on that a reader reads: the index after
-/// the last one read, where the read ends, or, as ~i, that of a member the
-/// caller reads itself, those before it read and certain to convert.
-static int readTogether(Isolate* isolate, Local<Context> context, IsolateData* record, const DictionaryType& type, Local<Object> object, const Dictionary* dictionary, int first, MemberRead* reads) {
-    // What the reader has nothing to say of is a member that is not present.
+/// The members of `object`, of `shape`, from `first` on, each ahead of its turn as
+/// long as nothing of the page's can run: the index after the last one read, where
+/// the read ends, or, as ~i, that of a member the caller reads itself, those before
+/// it read and certain to convert.
+static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryType& type, const DictionaryShape& shape, Local<Object> object, const Dictionary* dictionary, int first, MemberRead* reads) {
+#if CRANE_FOR_TESTS
+    auditShape(isolate, context, type, shape, object, dictionary);
+#endif
+    // What is not given is a member that is not present.
     static_assert(kMemberUndefined == 0);
-    const auto rest = static_cast<size_t>(dictionary->count - first);
-    memset(static_cast<void*>(reads + first), 0, rest * sizeof(MemberRead));
-    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
-    TryCatch failure(isolate);
-    GivenMembers given{.context = context, .dictionary = dictionary, .reads = reads, .outer = record->given_members};
-    record->given_members = &given;
-    Local<Value> arguments[] = {object, Integer::New(isolate, first)};
-    Local<Value> answer;
-    const bool ended = type.reader.Get(isolate)->Call(isolate, context, Undefined(isolate), 2, arguments).ToLocal(&answer);
-    record->given_members = given.outer;
-    if (ended) [[likely]] {
-        const int end = answer.As<Int32>()->Value();
-        // What script may run for waits for the members before it that may fail:
-        // the caller converts those, and asks for the rest then.
-        return end < 0 && given.one_may_fail ? ~end : end;
+    memset(static_cast<void*>(reads + first), 0, static_cast<size_t>(dictionary->count - first) * sizeof(MemberRead));
+    const uint64_t from = ~uint64_t{0} << first;
+    // A Get may collect: `shape` is not read past here.
+    const uint64_t accessors = shape.accessors;
+    uint64_t given = (shape.data | accessors) & from;
+    // A required member that is not there fails when its turn comes.
+    const uint64_t missing = type.required & from & ~given;
+    bool one_may_fail = false;
+    while (given != 0) {
+        const int i = __builtin_ctzll(given);
+        const uint64_t bit = given & -given;
+        given ^= bit;
+        Taken taken = Taken::kNotRead;
+        if (!(accessors & bit)) {
+            Local<Value> got;
+            // A data property: only an agent that is ending has no answer.
+            if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+                reads[i].state = kMemberThrew;
+                return i + 1;
+            }
+            taken = takeMember(isolate, context, dictionary->members[i], got, reads[i], true);
+        }
+        switch (taken) {
+            case Taken::kReadOn:
+                break;
+            case Taken::kReadPast:
+                one_may_fail = true;
+                break;
+            case Taken::kReadAndStop:
+                return i + 1;
+            case Taken::kNotRead:
+                return one_may_fail || (missing & (bit - 1)) != 0 ? i : ~i;
+        }
     }
-    // The stack's end, or the agent's: what was read is let go, as the members
-    // read past a failure are.
-    for (int i = first; i < dictionary->count; i++) {
-        const uint8_t kind = dictionary->members[i].kind;
-        const int32_t state = reads[i].state;
-        const bool has_handle = state == kMemberValue || state == kMemberString ||
-                                (state == kMemberNull && (kind == kDictionaryValue || kind == kDictionaryCallback));
-        if (has_handle) v8_Value_Dispose(reads[i].handle);
-    }
-    if (!failure.HasTerminated()) return ~first;
-    failure.ReThrow();
-    reads[first].state = kMemberThrew;
-    return first + 1;
+    return dictionary->count;
 }
 
 /// WebIDL 3.2.18 step 4 (ffi.v8_Dictionary_Read): `dictionary`'s members from
@@ -13902,8 +14011,9 @@ static int readTogether(Isolate* isolate, Local<Context> context, IsolateData* r
 /// IsCallable (3.2.19 step 1), which runs nothing.
 ///
 /// The next member's Get must not run before this one has converted, so the
-/// read goes on only past a member whose conversion is already certain, and
-/// returns the index after the last one it read.
+/// read goes on only past a member whose conversion is already certain, or that
+/// nobody can see it read ahead of (readGiven), and returns the index after the
+/// last one it read.
 static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value> value, const Dictionary* dictionary, int first, MemberRead* reads) {
     IsolateData* record = isolateData(isolate);
     if (record) record->dictionary_reads++;
@@ -13914,35 +14024,20 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
     Local<Object> object = value.As<Object>();
     DictionaryType* type = record ? record->dictionary_types.of(isolate, dictionary) : nullptr;
     int at = first;
-    // With a reader (above), which leaves a member that script may run for: the
-    // script may have changed the object. One that leaves a third is of an
-    // object that a reader does not suit.
-    bool ordinary = false;
-    for (int left = 0; type && left < 3 && dictionary->count - at >= kFewestTogether; left++) {
-        ordinary = isOrdinary(object);
-        if (!ordinary || !dictionaryReader(isolate, record, dictionary, type)) break;
-        const int end = readTogether(isolate, context, record, *type, object, dictionary, at, reads);
+    while (type && at < dictionary->count) {
+        const DictionaryShape* shape = shapeOf(isolate, context, record, type, dictionary, object);
+        if (!shape) break;
+        const int end = readGiven(isolate, context, *type, *shape, object, dictionary, at, reads);
         if (end >= 0) return end;
+        // Script may run for this one, whose turn it is, and leave another object.
         at = ~end;
         if (!readMember(isolate, context, object, record, type, dictionary, at, reads)) return at + 1;
         at++;
     }
-    // One by one: the members an ordinary object has not are what a reader
-    // would save.
-    uint32_t absent = 0;
-    int end = dictionary->count;
-    for (int i = at; i < dictionary->count; i++) {
-        const bool on = readMember(isolate, context, object, record, type, dictionary, i, reads);
-        if (reads[i].state == kMemberUndefined) absent++;
-        if (on) continue;
-        end = i + 1;
-        break;
+    for (; at < dictionary->count; at++) {
+        if (!readMember(isolate, context, object, record, type, dictionary, at, reads)) return at + 1;
     }
-    if (ordinary) {
-        type->absent += absent;
-        record->dictionary_absent += absent;
-    }
-    return end;
+    return dictionary->count;
 }
 
 int v8_Dictionary_Read(Isolate* isolate, Global<Value>* value, Global<Context>* context, const Dictionary* dictionary, int first, MemberRead* reads) {
@@ -13954,6 +14049,62 @@ int v8_Dictionary_Read(Isolate* isolate, Global<Value>* value, Global<Context>* 
 int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, int first, MemberRead* reads) {
     Isolate* isolate = info->GetIsolate();
     return readDictionary(isolate, isolate->GetCurrentContext(), (*info)[index], dictionary, first, reads);
+}
+
+/// All of `dictionary`'s members, for a caller that has done nothing yet and can
+/// begin again another way: argument `index`, when it is undefined, null or an
+/// object whose members are known by its shape, each a data property whose value's
+/// conversion is certain and runs nothing - a boolean's, a number's of a primitive,
+/// an `any`'s - or is the caller's, who converts it or asks again another way: an
+/// enumeration's, an interface's. False, and nobody can tell that anything was
+/// asked, otherwise. No handle is made: a value that is no plain data is lent from
+/// the call's own HandleScope, its place there in `reads`.
+bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, MemberRead* reads) {
+    static_assert(kMemberUndefined == 0);
+    memset(static_cast<void*>(reads), 0, static_cast<size_t>(dictionary->count) * sizeof(MemberRead));
+    Local<Value> value = (*info)[index];
+    if (!value->IsObject()) return value->IsNullOrUndefined();
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    DictionaryType* type = record ? record->dictionary_types.of(isolate, dictionary) : nullptr;
+    if (!type) return false;
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Object> object = value.As<Object>();
+    const DictionaryShape* shape = shapeOf(isolate, context, record, type, dictionary, object);
+    if (!shape || shape->accessors != 0 || (type->required & ~shape->data) != 0) return false;
+#if CRANE_FOR_TESTS
+    auditShape(isolate, context, *type, *shape, object, dictionary);
+#endif
+    for (uint64_t given = shape->data; given != 0; given &= given - 1) {
+        const int i = __builtin_ctzll(given);
+        const DictionaryMember& member = dictionary->members[i];
+        MemberRead& read = reads[i];
+        Local<Value> got;
+        if (!object->Get(context, type->keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) return false;
+        if (got->IsUndefined()) {
+            if (member.required) return false;
+        } else if (got->IsNull()) {
+            read.state = kMemberNull;
+        } else if (got->IsBoolean()) {
+            read.state = got->IsTrue() ? kMemberTrue : kMemberFalse;
+            // ToNumber of it.
+            if (member.kind == kDictionaryNumber) {
+                read.number = read.state == kMemberTrue ? 1 : 0;
+                read.state = kMemberNumber;
+            }
+        } else if (member.kind == kDictionaryBoolean) {
+            read.state = got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
+        } else if (got->IsNumber()) {
+            read.number = got.As<Number>()->Value();
+            read.state = kMemberNumber;
+        } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
+            read.lent = reinterpret_cast<uintptr_t>(*got);
+            read.state = kMemberLent;
+        } else {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// The reads this isolate made of dictionaries (IsolateData.dictionary_reads).
@@ -13968,10 +14119,10 @@ uint64_t v8_Debug_DictionaryMemberGets(Isolate* isolate) {
     return record ? record->dictionary_member_gets : 0;
 }
 
-/// The dictionary readers this isolate made (GitHub #843).
-uint64_t v8_Debug_DictionaryReadersMade(Isolate* isolate) {
+/// The shapes of options objects this isolate learned (GitHub #843).
+uint64_t v8_Debug_DictionaryShapesLearned(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
-    return record ? record->dictionary_readers_made : 0;
+    return record ? record->dictionary_shapes_learned : 0;
 }
 
 /// The dictionary member keys this isolate made (DictionaryTypes::keysMade).
@@ -16599,6 +16750,20 @@ void v8_PropertyCallbackInfo_SetReturnString(const PropertyCallbackInfo<Value>* 
     info->GetReturnValue().Set(newResultString(info->GetIsolate(), bytes, length, one_byte));
 }
 
+/// For a setter that a prototype has for some of the objects under it, called
+/// on another of them: the receiver is given what an assignment to a name that
+/// is nowhere on its prototype chain gives it, a property of its own (ECMAScript
+/// OrdinarySetWithOwnDescriptor, CreateDataProperty). `name` is one-byte.
+/// Nothing for an object that takes no new property.
+void v8_FunctionCallbackInfo_CreateOnReceiver(const FunctionCallbackInfo<Value>* info, const uint8_t* name, size_t length) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<String> key;
+    if (!String::NewFromOneByte(isolate, name, NewStringType::kInternalized, static_cast<int>(length)).ToLocal(&key)) return;
+    Local<Value> value = (*info)[0];
+    (void)info->This()->CreateDataProperty(isolate->GetCurrentContext(), key, value);
+}
+
 /// A null result: the root, no handle.
 void v8_FunctionCallbackInfo_SetReturnNull(const FunctionCallbackInfo<Value>* info) {
     info->GetReturnValue().SetNull();
@@ -17440,8 +17605,8 @@ void v8_ObjectTemplate_SetMemberAccessor(
 /// CSSOM 6.6.2's CSS property attributes: `count` accessor properties on
 /// `tpl`, the i-th named names[i] (lengths[i] bytes, one-byte), with one
 /// getter FunctionTemplate of `getter` and one setter FunctionTemplate of
-/// `setter` each, whose data is the Integer i - the callbacks are shared, and
-/// read which attribute they run for from it. As every attribute: the
+/// `setter` each, whose data is the Integer first + i - the callbacks are
+/// shared, and read which attribute they run for from it. As every attribute: the
 /// functions are named "get <name>" and "set <name>", of lengths 0 and 1,
 /// and the property is enumerable and configurable. The templates are the
 /// isolate's; V8 makes a function from one only when script reads it from
@@ -17450,6 +17615,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
     Global<ObjectTemplate>* tpl,
     const char* const* names,
     const size_t* lengths,
+    size_t first,
     size_t count,
     FunctionCallback getter,
     FunctionCallback setter
@@ -17473,7 +17639,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         HandleScope item_scope(isolate);
         std::string name(names[i], lengths[i]);
         Local<String> key = String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(name.data()), NewStringType::kInternalized, static_cast<int>(name.size())).ToLocalChecked();
-        Local<Integer> data = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(i));
+        Local<Integer> data = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(first + i));
         Local<FunctionTemplate> getter_tpl = FunctionTemplate::New(isolate, getter, data);
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
@@ -17702,9 +17868,10 @@ typedef Intercepted (*InterceptedIndexedSetterCallback)(
     Local<Value> value,
     const PropertyCallbackInfo<Boolean>& info);
 
-// ObjectTemplate - set indexed property handler with definer support
-// This enables proper [[DefineOwnProperty]] handling per WebIDL spec
-void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+// ObjectTemplate - set indexed property handler of a list: with definer support, which is
+// [[DefineOwnProperty]] per WebIDL, and with the two answers V8 can have in one call, where a value
+// is in the list and an Array of its items (list_arrays.zig).
+void v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
     Global<ObjectTemplate>* tpl,
     IndexedPropertyGetterCallback getter,
     InterceptedIndexedSetterCallback setter,
@@ -17712,7 +17879,9 @@ void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
     IndexedPropertyDeleterCallback deleter,
     IndexedPropertyEnumeratorCallbackV2 enumerator,
     InterceptedIndexedDefinerCallback definer,
-    InterceptedIndexedDescriptorCallback descriptor
+    InterceptedIndexedDescriptorCallback descriptor,
+    IndexedPropertyIndexOfCallback index_of,
+    IndexedPropertyIterableToListCallback iterable_to_list
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -17727,9 +17896,25 @@ void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
         enumerator,  // enumerator callback for Reflect.ownKeys
         definer,     // definer callback for Object.defineProperty()
         descriptor,  // descriptor callback (returns Intercepted)
+        index_of,
+        iterable_to_list,
         Local<Value>(),  // data (not needed)
         PropertyHandlerFlags::kNone
     ));
+}
+
+// The same with neither answer.
+void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+    Global<ObjectTemplate>* tpl,
+    IndexedPropertyGetterCallback getter,
+    InterceptedIndexedSetterCallback setter,
+    InterceptedIndexedQueryCallback query,
+    IndexedPropertyDeleterCallback deleter,
+    IndexedPropertyEnumeratorCallbackV2 enumerator,
+    InterceptedIndexedDefinerCallback definer,
+    InterceptedIndexedDescriptorCallback descriptor
+) {
+    v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(tpl, getter, setter, query, deleter, enumerator, definer, descriptor, nullptr, nullptr);
 }
 
 // ObjectTemplate - create instance from template
@@ -17828,6 +18013,15 @@ bool v8_PropertyCallbackInfo_HolderHasOwn(const PropertyCallbackInfo<Value>* inf
     return info->Holder()->HasRealNamedProperty(isolate->GetCurrentContext(), key).FromMaybe(false);
 }
 
+/// Whether the interceptor's holder or its prototype chain has the property `name` (as HolderHasOwn has it), with no interceptor asked:
+/// bits 0 and 1 of the above, for a name V8 has.
+bool v8_PropertyCallbackInfo_HolderHasReal(const PropertyCallbackInfo<Value>* info, const void* name) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    const Local<Name> key = *reinterpret_cast<const Local<Name>*>(&name);
+    return info->Holder()->GetRealNamedPropertyAttributes(isolate->GetCurrentContext(), key).IsJust();
+}
+
 // PropertyCallbackInfo - whether the return value set so far is undefined.
 // Reads the return slot; makes no handle.
 bool v8_PropertyCallbackInfo_ReturnValueIsUndefined(const PropertyCallbackInfo<Value>* info) {
@@ -17888,6 +18082,40 @@ void v8_PropertyCallbackInfo_SetReturnValue(const PropertyCallbackInfo<Value>* i
     }
 
     info->GetReturnValue().Set(*value);
+}
+
+/// An indexed interceptor's `iterable_to_list` answers with an Array of the current realm: the holder's `length` items, or with
+/// `length` -1 as many as reading its `length` says. `wrappers` writes where the wrappers of the items from `from` on are - each a
+/// TracedReference, a node's slot or a wrapper record's - at most `room` of them, and says how many: none from the first on that it
+/// has none for, which is read here as script reads it. It makes nothing, so no collection comes between a place and its handle.
+///
+/// The handles are the scope's, a word an item, as Blink's are (a LocalVector, bind_gen/interface.py): Array::New takes them all at once.
+void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info, int64_t length, uint32_t (*wrappers)(const PropertyCallbackInfo<Value>* info, uint32_t from, const TracedReference<Value>** places, uint32_t room)) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Object> list = info->Holder();
+    if (length < 0) {
+        Local<Value> said;
+        if (!list->Get(context, String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized)).ToLocal(&said)) return;
+        uint32_t count;
+        if (!said->Uint32Value(context).To(&count)) return;
+        length = count;
+    }
+    LocalVector<Value> items(isolate);
+    items.reserve(static_cast<size_t>(length));
+    const TracedReference<Value>* places[64];
+    while (items.size() < static_cast<size_t>(length)) {
+        const uint32_t from = static_cast<uint32_t>(items.size());
+        const uint32_t room = std::min<uint32_t>(static_cast<uint32_t>(length) - from, 64);
+        const uint32_t named = wrappers ? wrappers(info, from, places, room) : 0;
+        for (uint32_t i = 0; i < named; i++) items.push_back(places[i]->Get(isolate));
+        if (named == room) continue;
+        Local<Value> item;
+        if (!list->Get(context, from + named).ToLocal(&item)) return;
+        items.push_back(item);
+    }
+    info->GetReturnValue().Set(Array::New(isolate, items.data(), items.size()));
 }
 
 // PropertyCallbackInfo - set return value to undefined
@@ -26100,10 +26328,25 @@ struct CraneKnownCall {
     V8ErrorInfo* site;
     /// Out: 1 when `context` was the entered and the current one already.
     int32_t context_was_entered;
-    /// Out, written for status 0 by v8_Callback_CallKnownHandler alone: what
-    /// the function returned (exactBoolean).
+    /// Out, written for status 0 by a call that reads what the function
+    /// returned, as its KnownAnswer says.
     int32_t returned;
 };
+
+/// What a known call reads of the value its callback returns: nothing, for
+/// `undefined` or an `any` nobody looks at; exactBoolean, for an event
+/// handler's; the number an integer type of 32 bits or fewer converts from
+/// (WebIDL ConvertToInt with no extended attribute: ToInt32's, whose low bits
+/// are the type's), for a NodeFilter's.
+enum class KnownAnswer { kNone, kExactBoolean, kInteger };
+
+/// `value` as `answer` says, in `returned`. False: it threw as it was
+/// converted - by an object's valueOf, which runs here, or for a Symbol.
+__attribute__((always_inline)) static inline bool readKnownAnswer(Local<Context> context, Local<Value> value, KnownAnswer answer, int32_t* returned) {
+    if (answer == KnownAnswer::kExactBoolean) *returned = exactBoolean(value);
+    if (answer == KnownAnswer::kInteger) return value->Int32Value(context).To(returned);
+    return true;
+}
 
 /// An observer's known call (v8_Callback_CallKnownObserver): `call`, and before
 /// its argument a sequence of platform objects, whose Array the call makes once
@@ -26146,27 +26389,77 @@ static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
     return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
 }
 
+/// ffi.KnownValue, field for field.
+struct CraneKnownValue {
+    int32_t kind;
+    uint32_t length;
+    union {
+        const char* bytes;
+        const CraneResultStrings* kept;
+        double number;
+    } of;
+};
+
+/// A known call with values for its arguments (v8_Callback_CallKnownValues):
+/// kKnownValues at the most, `call`'s own argument null.
+struct CraneKnownValuesCall {
+    CraneKnownCall call;
+    int32_t count;
+    const CraneKnownValue* values;
+};
+static constexpr int kKnownValues = 4;
+
+/// `value` as a local: a primitive, which is no realm's. It may allocate, and
+/// runs no script. Empty for a text V8 makes no String of.
+static MaybeLocal<Value> knownValue(Isolate* isolate, const CraneKnownValue& value) {
+    switch (value.kind) {
+        case 0: return Undefined(isolate).As<Value>();
+        case 1: return Null(isolate).As<Value>();
+        case 2: return True(isolate).As<Value>();
+        case 3: return False(isolate).As<Value>();
+        case 4: return Number::New(isolate, value.of.number).As<Value>();
+        case 7: return value.of.kept->strings[value.length].Get(isolate).As<Value>();
+        default: {
+            Local<String> string;
+            if (!stringOfText(isolate, value.of.bytes, static_cast<int>(value.length), value.kind == 5).ToLocal(&string)) return {};
+            return string.As<Value>();
+        }
+    }
+}
+
 /// v8_Callback_CallScriptFunction for the call most listeners get: made below
 /// other script, so with no clean up after it and no backup incumbent anyone
-/// could see (protocol_callbacks.callKnownFunction), for a callback that
-/// returns nothing, or an event handler (`handler`, a constant: what it
-/// returned is looked at). Its steps are that function's, in its order. The answer is
-/// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
-/// nothing ran (a handle a collection emptied).
+/// could see (protocol_callbacks.callKnownFunction). Its steps are that
+/// function's, in its order. The answer is its status: 0 a normal return, 1
+/// thrown, 2 ended by the host's abort, -1 nothing ran (a handle a collection
+/// emptied).
 ///
-/// `observer` is `call`'s, for a call with a sequence argument, and a constant
-/// null for one without, in which nothing is left of it.
-__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, bool handler) {
+/// The parameters but `call` are constants of each caller below, and nothing is
+/// left in it of what it has none of. `observer` is `call`'s, for a call with a
+/// sequence argument, and null for one without; so is `given`, for a call with
+/// values, of which there are `room` at the most.
+extern "C++" {
+template <int room>
+__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, const CraneKnownValuesCall* given, KnownAnswer answer) {
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
     HandleScope handle_scope(isolate);
-    // Every handle read before anything runs.
+    // Every handle read before anything runs. A filter is called on nothing.
     Local<Function> function = call->function->Get(isolate).As<Function>();
-    Local<Value> receiver = call->receiver->Get(isolate);
-    Local<Value> argv[2];
+    Local<Value> receiver;
+    if (answer == KnownAnswer::kInteger) receiver = Undefined(isolate);
+    else receiver = call->receiver->Get(isolate);
+    Local<Value> argv[room];
     int argc = observer ? 1 : 0;
-    if (call->argument) argv[argc++] = call->argument->Get(isolate);
+    if (!given && call->argument) argv[argc++] = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
+    if (given) {
+        // Each is the call's own from here on: a text made, or one the table
+        // has - which the next may take the place of.
+        for (; argc < given->count; argc++) {
+            if (!knownValue(isolate, given->values[argc]).ToLocal(&argv[argc])) return -1;
+        }
+    }
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
     MaybeContextScope context_scope(context, already);
@@ -26175,30 +26468,40 @@ __attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* c
         if (observer->record) observer->record(observer->data);
     }
     TryCatch try_catch(isolate);
-    MaybeLocal<Value> result;
+    bool returned;
+    const auto steps = [&]() __attribute__((always_inline)) {
+        Local<Value> result;
+        returned = function->Call(isolate, context, receiver, argc, argv).ToLocal(&result) && readKnownAnswer(context, result, answer, &call->returned);
+    };
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
         // As scriptFunctionCallIn: a scope is open further out on this stack.
-        result = function->Call(isolate, context, receiver, argc, argv);
+        steps();
     } else {
         SuppressHostMicrotasks hold_call_depth(isolate);
-        result = function->Call(isolate, context, receiver, argc, argv);
+        steps();
     }
-    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
-        if (handler) call->returned = exactBoolean(result.ToLocalChecked());
-        return 0;
-    }
+    if (V8_LIKELY(!try_catch.HasCaught() && returned)) return 0;
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
     call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+}  // extern "C++"
 
-int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr, false); }
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, KnownAnswer::kNone); }
 
-int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown(call, nullptr, true); }
+int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, KnownAnswer::kExactBoolean); }
 
-int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer, false); }
+/// The function is called on undefined, whatever `receiver` is.
+int32_t v8_Callback_CallKnownFilter(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, KnownAnswer::kInteger); }
+
+int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown<2>(&observer->call, observer, nullptr, KnownAnswer::kNone); }
+
+int32_t v8_Callback_CallKnownValues(CraneKnownValuesCall* given) {
+    if (given->count < 0 || given->count > kKnownValues) return -1;
+    return callKnown<kKnownValues>(&given->call, nullptr, given, KnownAnswer::kNone);
+}
 
 /// An object's known call: `call`, whose `function` is an ordinary object a
 /// script made in its context (v8_Value_IsScriptObject), and its receiver too,
@@ -26219,7 +26522,7 @@ struct CraneKnownObjectCall {
 /// `this`: it can be a bound function or another realm's, which is not its own
 /// incumbent, so the stored callback context is pushed (step 8). The answer is
 /// callKnown's, and 1 for an operation that is not callable.
-int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
+__attribute__((always_inline)) static inline int32_t callKnownObject(CraneKnownObjectCall* known, KnownAnswer answer) {
     CraneKnownCall* call = &known->call;
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
@@ -26236,9 +26539,9 @@ int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
     std::optional<Context::BackupIncumbentScope> incumbent;
     if (known->incumbent && !known->incumbent->IsEmpty()) incumbent.emplace(known->incumbent->Get(isolate));
     TryCatch try_catch(isolate);
-    MaybeLocal<Value> result;
+    bool returned = false;
     bool callable = true;
-    const auto steps = [&] {
+    const auto steps = [&]() __attribute__((always_inline)) {
         // 10.1-10.2. Let X be ? Get(O, opName).
         Local<Value> operation;
         if (!object->Get(context, name).ToLocal(&operation)) return;
@@ -26248,7 +26551,8 @@ int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
             return;
         }
         // 10.5, 12. Call(X, O, jsArgs).
-        result = operation.As<Function>()->Call(isolate, context, object, 1, &argument);
+        Local<Value> result;
+        returned = operation.As<Function>()->Call(isolate, context, object, 1, &argument).ToLocal(&result) && readKnownAnswer(context, result, answer, &call->returned);
     };
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
@@ -26263,12 +26567,16 @@ int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
         call->site = nullptr;
         return 1;
     }
-    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (V8_LIKELY(!try_catch.HasCaught() && returned)) return 0;
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
     call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+
+int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kNone); }
+
+int32_t v8_Callback_CallKnownObjectFilter(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kInteger); }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable
@@ -27428,12 +27736,15 @@ bool v8_Context_IsCodeGenerationFromStringsAllowed(Global<Context>* context) {
 // "resolves through the promising realm's intrinsics": the evidence).
 extern "C" {
 
-static Local<Private> wasmIntrinsicPrototypesKey(Isolate* isolate) {
-    return Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane.wasm.intrinsicPrototypes"));
-}
-
-static Local<Private> wasmPreparationKey(Isolate* isolate) {
-    return Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane.wasm.preparation"));
+/// A realm's WebAssembly record is the realm's own: one of its two parts,
+/// undefined before it is set. It is in the context's embedder data because
+/// that goes with the context. A property of Context::Global() does not: that
+/// object is the WindowProxy, and a property set or read through it is the
+/// global object's of the document shown now (LookupIterator::GetStoreTarget,
+/// src/objects/lookup-inl.h:395 at 15.7.112.43).
+static Local<Value> wasmRecordOf(Isolate* isolate, Local<Context> context, CraneContextSlot part) {
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(part)) return Undefined(isolate);
+    return context->GetEmbedderDataV2(part).As<Value>();
 }
 
 // Only traced references are retained before first use. The private constructor
@@ -27633,8 +27944,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics;
-    if (!target_realm->Global()->GetPrivate(target_realm, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics)) return {};
+    Local<Value> intrinsics = wasmRecordOf(isolate, target_realm, kWasmIntrinsicsIndex);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -27798,7 +28108,7 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
-    if (!context->Global()->SetPrivate(context, wasmIntrinsicPrototypesKey(isolate), intrinsics).FromMaybe(false)) return false;
+    context->SetEmbedderDataV2(kWasmIntrinsicsIndex, intrinsics);
     for (uint32_t i = 0; i < 6; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
@@ -27859,15 +28169,14 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    Local<Value> intrinsics, preparation;
-    if (!context->Global()->GetPrivate(context, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics)) return false;
-    if (intrinsics->IsArray()) return true;
-    if (!context->Global()->GetPrivate(context, wasmPreparationKey(isolate)).ToLocal(&preparation)) return false;
+    if (wasmRecordOf(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
+    Local<Value> preparation = wasmRecordOf(isolate, context, kWasmPreparationIndex);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
     if (!initializeWasmAdapters(context, preparation.As<Array>())) return false;
-    return context->Global()->DeletePrivate(context, wasmPreparationKey(isolate)).FromMaybe(false);
+    context->SetEmbedderDataV2(kWasmPreparationIndex, Undefined(isolate));
+    return true;
 }
 
 static void WasmNamespaceGet(Local<Name>, const PropertyCallbackInfo<Value>& info) {
@@ -27890,8 +28199,8 @@ static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info,
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics, constructor;
-    if (!context->Global()->GetPrivate(context, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics) || !intrinsics->IsArray()) return;
+    Local<Value> intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex), constructor;
+    if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
 
@@ -27901,6 +28210,13 @@ static void WasmModuleConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 
 static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Value>& info) {
     WasmPrototypeConstructorGet(info, 11);
+}
+
+/// Whether `context`'s adapters have been made, which its first use of the
+/// namespace does (for tests: nothing asks that must not make them).
+bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
+    HandleScope handle_scope(isolate);
+    return wasmRecordOf(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -27947,8 +28263,8 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
         !get(global, "Array", &array) || !get(array, "prototype", &array_prototype) ||
         !get(array_prototype, "slice", &values[kWasmSlice])) return;
     Local<Array> preparation = Array::New(isolate, values, kWasmPreparationSize);
-    if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) ||
-        !global->SetPrivate(context, wasmPreparationKey(isolate), preparation).FromMaybe(false)) return;
+    if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return;
+    context->SetEmbedderDataV2(kWasmPreparationIndex, preparation);
     // A native Module or shared Memory can arrive by structured clone before
     // this realm reads WebAssembly (V8 13.1.203 value-serializer.cc:654-658).
     // These are the only cloneable native Wasm object types. Their constructor
@@ -27997,8 +28313,8 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty() &&
-        context->Global()->GetPrivate(context, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics) && intrinsics->IsArray() &&
+    if (!context.IsEmpty()) intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex);
+    if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
         // Usually just the constructor frame precedes the caller. Capture
@@ -28239,9 +28555,8 @@ static Local<Context> RegExpContext(Isolate* isolate, PatternMatcher* matcher) {
         // A plain global, never a bare Context::New: that crashed in a
         // snapshot agent (NewPlainGlobalContext; lesson architecture-a-
         // bare-context-new-in-a-snapshot-agent-deserializes-crane-s-
-        // window-context). The agent's one utility context.
-        IsolateData* record = isolateData(isolate);
-        Local<Context> made = record ? utilityContext(isolate, record) : NewPlainGlobalContext(isolate);
+        // window-context).
+        Local<Context> made = NewPlainGlobalContext(isolate);
         if (made.IsEmpty()) return made;
         matcher->context.Reset(isolate, made);
         matcher->contexts += 1;
@@ -30171,6 +30486,39 @@ private:
     const MicrotasksPolicy policy_;
 };
 
+/// A breakpoint by URL that a session has from the start (ffi.zig
+/// InspectorBreakpoint; v8_inspector::V8URLBreakpoint), its text UTF-8.
+struct CraneUrlBreakpoint {
+    const uint8_t* id;
+    size_t id_length;
+    const uint8_t* selector;
+    size_t selector_length;
+    const uint8_t* condition;
+    size_t condition_length;
+    int line;
+    int column;  // -1: none was given.
+    int by;      // V8URLBreakpoint::SelectorType
+};
+
+/// V8's way to its host's session, which V8's session keeps: what V8 makes
+/// itself of a plain Channel, but the connectShared that takes the embedder's
+/// state takes no such one. The CraneInspectorSession is there as long: V8's
+/// goes with it (CraneInspectorSession::End).
+class CraneInspectorChannel final : public v8_inspector::V8Inspector::ManagedChannel {
+public:
+    explicit CraneInspectorChannel(v8_inspector::V8Inspector::Channel* session) : session_(session) {}
+    void sendResponse(int call_id, std::unique_ptr<v8_inspector::StringBuffer> message) override {
+        session_->sendResponse(call_id, std::move(message));
+    }
+    void sendNotification(std::unique_ptr<v8_inspector::StringBuffer> message) override {
+        session_->sendNotification(std::move(message));
+    }
+    void flushProtocolNotifications() override { session_->flushProtocolNotifications(); }
+
+private:
+    v8_inspector::V8Inspector::Channel* const session_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel - CDP's Runtime, Debugger, Profiler and HeapProfiler
@@ -30183,17 +30531,29 @@ public:
 
     /// `state`: V8InspectorSessionImpl's savedState, which its agents restore
     /// themselves from - a new session's (inspector_json.session_state) or one
-    /// that State gave (engine.inspectorConnectWithState, GH #420).
-    CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host, const uint8_t* state, size_t state_length)
+    /// that State gave (engine.inspectorConnectWithState, GH #420). V8 keeps no
+    /// breakpoint by URL in it, and takes them beside it (GitHub #900).
+    CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host, const uint8_t* state, size_t state_length,
+                          const CraneUrlBreakpoint* breakpoints, size_t breakpoint_count)
         : owner_(owner), group_(group), send_(send), host_(host) {
         if (owner->inspector()) {
-            session_ = owner->inspector()->connect(group, this, v8_inspector::StringView(state, state_length),
-                                                   v8_inspector::V8Inspector::kFullyTrusted,
-                                                   v8_inspector::V8Inspector::kNotWaitingForDebugger);
-            // A state that a session saved may say that its debugger was enabled
-            // (V8DebuggerAgentImpl's member of that name, 15.7.112.43
-            // src/inspector/v8-debugger-agent-impl.cc:59); a new session's does not.
-            if (std::string_view(reinterpret_cast<const char*>(state), state_length).find("debuggerEnabled") != std::string_view::npos) noteDebugger();
+            v8_inspector::V8EmbedderState kept;
+            // The texts past ASCII, until V8 has copied them.
+            std::vector<std::vector<uint16_t>> wide(3 * breakpoint_count);
+            for (size_t i = 0; i < breakpoint_count; ++i) {
+                const CraneUrlBreakpoint& from = breakpoints[i];
+                v8_inspector::V8URLBreakpoint& to = kept.urlBreakpoints.emplace_back();
+                to.breakpointId = CraneMessageView(from.id, from.id_length, wide[3 * i]);
+                to.selector = CraneMessageView(from.selector, from.selector_length, wide[3 * i + 1]);
+                to.condition = CraneMessageView(from.condition, from.condition_length, wide[3 * i + 2]);
+                to.selectorType = static_cast<v8_inspector::V8URLBreakpoint::SelectorType>(from.by);
+                to.lineNumber = from.line;
+                if (from.column >= 0) to.columnNumber = from.column;
+            }
+            auto* channel = cppgc::MakeGarbageCollected<CraneInspectorChannel>(owner->isolate()->GetCppHeap()->GetAllocationHandle(), this);
+            session_ = owner->inspector()->connectShared(group, channel, v8_inspector::StringView(state, state_length),
+                                                         v8_inspector::V8Inspector::kFullyTrusted,
+                                                         v8_inspector::V8Inspector::kNotWaitingForDebugger, std::move(kept));
         }
     }
 
@@ -30202,6 +30562,22 @@ public:
         if (!session_) return;
         std::vector<uint8_t> state = session_->state();
         sink(sink_host, state.data(), state.size());
+    }
+
+    /// The host lets go of the session (GitHub #890): nothing more reaches it,
+    /// and V8's debugger agent ends, which resumes a page no other session
+    /// keeps paused. The object goes now, or - when the host lets go inside a
+    /// command of this very session, in the loop a pause runs - once that
+    /// command is over: V8 keeps its session until then (include/v8-inspector.h
+    /// connectShared: "Embedders should not deconstruct V8 sessions while the
+    /// nested run loop is running"), and its session has this one for its
+    /// channel. Blink's DevToolsSession::Detach is these two steps, stop() and
+    /// then the reference (third_party/blink/renderer/core/inspector/
+    /// devtools_session.cc; BSD-3, reproduced, not copied).
+    static void End(CraneInspectorSession* self) {
+        self->closing_ = true;
+        if (self->session_) self->session_->stop();
+        if (self->commands_ == 0) delete self;
     }
 
     ~CraneInspectorSession() override {
@@ -30215,10 +30591,9 @@ public:
     /// One CDP request from the host (UTF-8 JSON), with the microtasks of the
     /// script it runs (InspectorCommandScope).
     void Dispatch(const uint8_t* utf8, size_t length) {
-        if (!session_) return;
+        if (!session_ || closing_) return;
+        CommandScope in_command(this);
         Isolate* isolate = owner_->isolate();
-        // Named in the message's "method" member, where alone it matters.
-        if (std::string_view(reinterpret_cast<const char*>(utf8), length).find("\"Debugger.enable\"") != std::string_view::npos) noteDebugger();
         if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
         std::vector<uint16_t> wide;
         InspectorCommandScope command(isolate);
@@ -30228,7 +30603,8 @@ public:
     /// A request that is a step of the host's own, or comes while script is on
     /// the stack: no microtask runs inside it (NativeStepScope).
     void DispatchAsStep(const uint8_t* utf8, size_t length) {
-        if (!session_) return;
+        if (!session_ || closing_) return;
+        CommandScope in_command(this);
         std::vector<uint16_t> wide;
         NativeStepScope native_step(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
@@ -30241,6 +30617,7 @@ public:
     /// to `sink`; false when there is none.
     bool Wrap(int context_id, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
         if (!session_ || closing_) return false;
+        CommandScope in_command(this);
         session_->addInspectedObject(std::make_unique<CraneInspectable>(owner_->isolate(), value));
         std::string request = "{\"id\":";
         const int id = --next_internal_id_;
@@ -30305,27 +30682,42 @@ public:
     void flushProtocolNotifications() override {}
 
 private:
+    /// A command of this session runs: the session, ended inside it, goes when
+    /// the outermost one is over (`End`). Made first, so that it goes last.
+    class CommandScope {
+        CPPGC_STACK_ALLOCATED();
+
+    public:
+        explicit CommandScope(CraneInspectorSession* session) : session_(session) { session_->commands_ += 1; }
+        ~CommandScope() {
+            if (--session_->commands_ == 0 && session_->closing_) delete session_;
+        }
+        CommandScope(const CommandScope&) = delete;
+        CommandScope& operator=(const CommandScope&) = delete;
+
+    private:
+        CraneInspectorSession* const session_;
+    };
+
     /// V8's message to the host, in the view V8 made of its bytes: 8-bit, for
     /// the binary form.
     void Forward(v8_inspector::StringView bytes) { send_(host_, bytes.characters8(), bytes.length()); }
-
-    /// The agent has a debugger from here on (IsolateData::debugged).
-    void noteDebugger() {
-        if (IsolateData* record = isolateData(owner_->isolate())) record->debugged = true;
-    }
 
     CraneInspector* owner_;
     int group_;
     Send send_;
     void* host_;
     bool closing_ = false;
+    /// The commands of this session on the stack: one whose script the
+    /// debugger paused, and what the pause's loop ran inside it.
+    int commands_ = 0;
     /// The internal request whose response is captured (Wrap), never
     /// forwarded: ids below zero, which a client never sends.
     int capture_id_ = 0;
     int next_internal_id_ = 0;
     std::vector<uint8_t> captured_;
     bool captured_any_ = false;
-    std::unique_ptr<v8_inspector::V8InspectorSession> session_;
+    std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
 /// The object V8's own console is kept on: `context`'s global object - the
@@ -30568,9 +30960,10 @@ bool v8_Inspector_StackTrace(CraneInspector* inspector, unsigned max_frames, Cra
 /// A host session in `group`, its messages to `send(host, ...)`; null when V8
 /// could not connect one.
 CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int group, CraneInspectorSession::Send send, void* host,
-                                               const uint8_t* state, size_t state_length) {
-    if (!inspector || !send || !state) return nullptr;
-    auto* session = new CraneInspectorSession(inspector, group, send, host, state, state_length);
+                                               const uint8_t* state, size_t state_length,
+                                               const CraneUrlBreakpoint* breakpoints, size_t breakpoint_count) {
+    if (!inspector || !send || !state || (breakpoint_count > 0 && !breakpoints)) return nullptr;
+    auto* session = new CraneInspectorSession(inspector, group, send, host, state, state_length, breakpoints, breakpoint_count);
     if (!session->ok()) {
         delete session;
         return nullptr;
@@ -30578,8 +30971,10 @@ CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int gr
     return session;
 }
 
+/// The host lets go of `session`, and nothing more reaches its `host`: callable
+/// inside a command of the session's own (CraneInspectorSession::End).
 void v8_InspectorSession_Delete(CraneInspectorSession* session) {
-    delete session;
+    if (session) CraneInspectorSession::End(session);
 }
 
 /// engine.inspectorSessionState: the session's state, to `sink`.

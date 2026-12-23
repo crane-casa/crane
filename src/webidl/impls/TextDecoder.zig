@@ -33,6 +33,7 @@ const typedefs = @import("typedefs");
 const dictionaries = @import("dictionaries");
 const infra = @import("infra");
 const encoding_mod = @import("encoding");
+const dom = @import("dom");
 
 const TextDecoder = interfaces.TextDecoder;
 const Encoding = encoding_mod.Encoding;
@@ -277,6 +278,18 @@ pub fn call_decode(instance: *runtime.Instance, input: webidl.Opt(typedefs.Allow
         }
         return err;
     };
+}
+
+/// `decode(input)`, a direct member (codegen direct_members.zig), of a decoder of UTF-8 that is not in the middle of a stream, where the
+/// bytes are the text: they are well-formed and begin with no byte order mark. The decoder is as it was: the next call begins anew ("If
+/// this's do not flush is false, then set this's decoder to a new instance [...], and set this's BOM seen to false").
+///
+/// Every string a WebAssembly program hands to a page comes through here, a few characters at a time.
+pub fn direct_decode(decoder: *const State, input: dom.CallBytes, _: dom.Omitted) error{AskGeneric}![]const u8 {
+    const internal = decoder.own._internal orelse return error.AskGeneric;
+    if (internal.do_not_flush or internal.enc != &encoding_mod.encoding.UTF_8) return error.AskGeneric;
+    if (std.mem.startsWith(u8, input.bytes, "\u{FEFF}") or !std.unicode.utf8ValidateSlice(input.bytes)) return error.AskGeneric;
+    return input.bytes;
 }
 
 /// The bytes of "a copy of input" (Encoding decode() step 3): an

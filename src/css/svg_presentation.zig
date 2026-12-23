@@ -68,6 +68,13 @@ pub fn parse(options: properties.ParseOptions, namespace: []const u8, element: [
     const property = lookup(namespace, element, attribute) orelse return false;
     var context = options;
     context.svg_presentation = true;
+    if (oneOf(attribute, &.{ "transform", "gradientTransform", "patternTransform" })) {
+        // CSS Transforms 1 6.2: "the syntax of the transform, patternTransform, gradientTransform attributes differ from the syntax of the
+        // transform CSS property". So do Chrome 160 and Firefox 162 read them.
+        const value = try @import("svg_transforms.zig").asProperty(options.allocator, text) orelse return false;
+        defer options.allocator.free(value);
+        return properties.parseDeclaration(options, property, value, out);
+    }
     if (std.mem.eql(u8, attribute, "d")) {
         // SVG 2 §9.3.2: the d attribute's value is path data, which the d
         // property holds as path(<string>) (Blink's SVGPathElement maps the

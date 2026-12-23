@@ -18,7 +18,7 @@ pub fn get_fontFamily(instance: *runtime.Instance) anyerror!typedefs.CSSOMString
     const data = &(try ruleOf(instance)).data.font_feature_values.descriptors;
     // Q39 mechanism majorities: generic names stay quoted, ordinary
     // multiword families do not. The existing family serializer does both.
-    return runtime.DOMString.initDupe(instance.ctx.allocator, data.font_families.text.bytes);
+    return runtime.DOMString.initDupe(instance.ctx.allocator, data.font_families.text);
 }
 
 pub fn set_fontFamily(instance: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {

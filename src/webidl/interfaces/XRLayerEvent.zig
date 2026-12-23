@@ -224,7 +224,7 @@ pub const XRLayerEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_layer = false, // XRLayerEventImpl.get_layer is a NotImplemented stub
+        .get_layer = @hasDecl(XRLayerEventImpl, "get_layer"),
         .call_constructor = @hasDecl(XRLayerEventImpl, "call_constructor"),
     };
 };

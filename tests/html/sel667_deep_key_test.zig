@@ -10,10 +10,10 @@ const helpers =
 ;
 
 fn keys(comptime source: []const u8) !void {
-    try deep_page.run(helpers ++ source);
+    try deep_page.runOnMainStack(helpers ++ source);
 }
 
-test "indexedDB.cmp(), IDBKeyRange and a cursor's key refuse 262,144 arrays in one another" {
+test "indexedDB.cmp(), IDBKeyRange and a cursor's key refuse 65,536 arrays in one another" {
     try keys(
         \\const deepest = nested(LEVELS);
         \\equal(answer(() => indexedDB.cmp(deepest, deepest)), 'DataError');
@@ -69,7 +69,7 @@ test "a key's entries are converted in order, and what one of them throws comes 
 }
 
 test "a multiEntry index takes each entry that is a key: a deep one is left out, one that stands twice counts once" {
-    try deep_page.on(struct {
+    try deep_page.onMainStack(struct {
         fn steps(page: deep_page.Page) anyerror!void {
             try page.run(helpers ++
                 \\globalThis.found = null;
@@ -102,8 +102,8 @@ test "a multiEntry index takes each entry that is a key: a deep one is left out,
     }.steps);
 }
 
-test "in a worker, a key of 262,144 arrays in one another is refused too" {
-    try deep_page.on(struct {
+test "in a worker, a key of 65,536 arrays in one another is refused too" {
+    try deep_page.onMainStack(struct {
         fn steps(page: deep_page.Page) anyerror!void {
             try page.run(
                 \\globalThis.answers = [];

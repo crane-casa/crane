@@ -964,6 +964,16 @@ pub const InternalRequest = struct {
         return request;
     }
 
+    /// The request's URL is a copy of `url`, and its URL list that URL alone.
+    pub fn setUrl(self: *Self, url: []const u8) Allocator.Error!void {
+        const copy = try self.allocator.dupe(u8, url);
+        errdefer self.allocator.free(copy);
+        try self.url_list.ensureTotalCapacity(self.allocator, 1);
+        for (self.url_list.items) |old| self.allocator.free(old);
+        self.url_list.clearRetainingCapacity();
+        self.url_list.appendAssumeCapacity(copy);
+    }
+
     /// Set `blob_storage_key` to a copy of `key` (a serialized storage key),
     /// releasing one it replaces.
     pub fn setBlobStorageKey(self: *Self, key: []const u8) !void {

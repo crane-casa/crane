@@ -48,6 +48,7 @@ const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
+const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -1230,7 +1231,8 @@ pub fn convertArgAt(
 /// `convertArgAt` for an operation argument whose type may borrow its string
 /// (conv.argReadBorrows): a String that fits `buffer` - the CALLER's, which
 /// lives until the operation's result is converted - reaches the impl as a
-/// DOMString over `buffer` with no heap copy (conv.borrowedArgument: Gecko's
+/// DOMString or a USVString over `buffer` with no heap copy, and the caller
+/// frees it by `freeBorrowing` (conv.borrowedArgument: Gecko's
 /// FakeString); anything else converts as `convertArgAt` converts it. Lane
 /// qperf1 (GitHub #551): the copy was an agentAlloc, a memcpy and an
 /// agentFree on every call with a string argument, 11% of
@@ -1286,6 +1288,17 @@ fn argBorrows(comptime T: type, comptime mode: ArgMode) bool {
     // argReadBorrows last: it reads a union's arms table, which only the
     // types argReadConverts admits have.
     return comptime !mode.byte_string and argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface) and conv.argReadBorrows(T);
+}
+
+/// `freeArgument` of one converted with the caller's `buffer` (`convertArgAtBorrowing`): a text that stands in it is nobody's to free.
+inline fn freeBorrowing(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, arg: T, buffer: []const u8) void {
+    if (comptime argBorrows(T, mode)) if (conv.standsIn(T, arg, buffer)) return;
+    freeArgument(T, allocator, arg);
+}
+
+/// Debug: what a call lent its member is written over once the call is done with it, so that a text the member kept is not the text.
+inline fn endOfLoan(buffer: []u8) void {
+    if (comptime @import("builtin").mode == .debug) @memset(buffer, 0xaa);
 }
 
 /// The bytes the caller of `convertArgAtBorrowing` keeps for the operation
@@ -3025,10 +3038,12 @@ pub fn V8Interface(comptime Interface: type) type {
             if (has_setlike) registerSetlikeExternalReferences();
             // And the maplike members' (3.7.11).
             if (has_maplike) registerMaplikeExternalReferences();
-            // And the CSS property attributes' two.
+            // And the CSS property attributes' two, and the dashed ones' two.
             if (has_css_property_attributes) {
                 ext_refs.registerCallbackRuntime(cssPropertyAttributeGetter);
                 ext_refs.registerCallbackRuntime(cssPropertyAttributeSetter);
+                ext_refs.registerCallbackRuntime(cssDashedAttributeGetter);
+                ext_refs.registerCallbackRuntime(cssDashedAttributeSetter);
             }
 
             // Register async iterator callbacks if interface is async iterable
@@ -3048,6 +3063,10 @@ pub fn V8Interface(comptime Interface: type) type {
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDefiner));
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDescriptor));
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
+                if (comptime list_arrays_of) |Of| {
+                    ext_refs.registerPointer(@intFromPtr(&Of.iterableToList));
+                    if (comptime Of.index_of) |index_of| ext_refs.registerPointer(@intFromPtr(index_of));
+                }
             }
             if (forwards_indices) {
                 ext_refs.registerPointer(@intFromPtr(&forwardedIndexGetter));
@@ -3997,8 +4016,10 @@ pub fn V8Interface(comptime Interface: type) type {
 
             registerInheritedUnforgeables(isolate, template, instance_tmpl);
             registerEagerProperties(isolate, template, instance_tmpl, proto_tmpl, false);
-            // CSSOM 6.6.2: the CSS property attributes, on the prototype.
+            // CSSOM 6.6.2: the CSS property attributes, on the prototype, and
+            // the dashed ones on its parent's ("CSS property attributes").
             if (comptime has_css_property_attributes) registerCssPropertyAttributes(proto_tmpl);
+            if (comptime std.mem.eql(u8, interface_name, "CSSStyleDeclaration")) V8Interface(@import("interfaces").CSSStyleProperties).registerDashedCssPropertyAttributes(proto_tmpl);
 
             // Register constants on prototype template
             // This allows instance.CONSTANT to work (e.g., xhr.UNSENT)
@@ -4059,7 +4080,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (has_indexed_item) {
                 if (has_length) {
                     // Use full indexed property handler with query and descriptor callbacks
-                    v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+                    v8.v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
                         instance_tmpl,
                         indexedPropertyGetter,
                         if (has_indexed_setter) indexedPropertySetter else indexedPropertySetterReadOnly,
@@ -4068,6 +4089,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         indexedPropertyEnumerator,
                         indexedPropertyDefiner,
                         indexedPropertyDescriptor,
+                        if (comptime list_arrays_of) |Of| Of.index_of else null,
+                        if (comptime list_arrays_of) |Of| &Of.iterableToList else null,
                     );
                 } else {
                     // No length property - just use getter without enumerator
@@ -4450,6 +4473,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // cannot answer, the paths below do, from their first step.
                     if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
                     if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
+                    if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
                     return indirect(info);
                 }
 
@@ -4473,21 +4497,26 @@ pub fn V8Interface(comptime Interface: type) type {
                 const of_location = plain_but_checked and plumbing.checks_receiver;
 
                 /// A [Global] interface's attribute, Window's `innerWidth`: the one step of its own is the rule of which global `this`
-                /// is, which a direct member's receiver answers where a realm asks its own (direct_members.Receiver.own_global). An
-                /// attribute whose reads are reported (`window_access`) is none.
-                const of_global = stepless and is_global_interface;
+                /// is, which a direct member's receiver answers where a realm asks its own (direct_members.Receiver.own_global). It
+                /// answers for an attribute whose reads may be reported (`window_access`) too, where nobody watches.
+                const of_global = unreported and is_global_interface;
 
                 /// The attribute is [SameObject] and its owner keeps the object
                 /// (codegen's `kept_<attribute>`): a read that finds it kept,
                 /// and its wrapper tied to the owner, has nothing more to do.
-                const keeps_child = plain and same_object and direct_members.keeps(Interface, prop_name);
+                const keeps_child = (plain or of_global) and same_object and direct_members.keeps(Interface, prop_name);
+
+                /// An event handler attribute whose target is the node itself: null where the node has no listener of any kind
+                /// (direct_members.answerNoHandler).
+                const reads_handler = node_interface and plain and LeanPayload == @import("dom").event_handlers.HandlerValue and
+                    std.mem.startsWith(u8, prop_name, "on") and !@import("dom").event_handlers.isWindowReflecting(prop_name);
 
                 /// Whether this getter's template has the interface's as its
                 /// v8::Signature (`signs_receivers`; registerEagerProperties).
                 /// Not an unforgeable attribute's: it is made anew for each
                 /// heir, and for some realm by realm.
-                pub const signed = signs_receivers and (direct or keeps_child) and !isUnforgeableMember(prop_name);
-                const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) .own_global else if (signed) .signed else .any;
+                pub const signed = signs_receivers and (direct or keeps_child or reads_handler) and !isUnforgeableMember(prop_name);
+                const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) (if (stepless) .own_global else .own_unwatched_global) else if (signed) .signed else .any;
 
                 /// The getter's fast call (direct_members.fastOf), if it has one.
                 pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(prop_name))) else null;
@@ -4514,8 +4543,11 @@ pub fn V8Interface(comptime Interface: type) type {
                 const plain_but_checked = stepless and !is_global_interface;
 
                 /// An instance attribute with none of the generic callback's steps past the receiver's.
-                const stepless = kind == .instance and !returns_promise and
-                    !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and plumbing.window_access == null and
+                const stepless = unreported and plumbing.window_access == null;
+
+                /// `stepless`, but that its reads may be reported.
+                const unreported = kind == .instance and !returns_promise and
+                    !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and
                     !frozenArrayAttribute(prop_name) and !freshResultAttribute(prop_name);
 
                 /// The getter's result type, its error union unwrapped.
@@ -4837,6 +4869,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
                             if (direct_members.answerListener(member, info)) return;
+                        } else if (comptime direct_members.dispatches(member)) {
+                            if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
                             if (direct_members.write(Interface, checked, member, if (has_variadic_param) .any_number else .declared, info)) return;
                         } else return direct_members.answer(Interface, checked, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
@@ -5316,7 +5350,7 @@ pub fn V8Interface(comptime Interface: type) type {
             var buffer3: [argBufferLen(params, modes, 3)]u8 align(@alignOf(usize)) = undefined;
             var buffer4: [argBufferLen(params, modes, 4)]u8 align(@alignOf(usize)) = undefined;
             // An operation with fewer arguments names fewer of them.
-            _ = .{ &buffer1, &buffer2, &buffer3, &buffer4 };
+            defer inline for (.{ &buffer1, &buffer2, &buffer3, &buffer4 }) |buffer| endOfLoan(buffer);
 
             // Call method based on parameter count
             const zig_result = blk: {
@@ -5350,7 +5384,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
                     break :blk try method_fn(instance, arg1);
                 } else if (webidl_param_count == 2) {
                     const Param1Type = params[1].type.?;
@@ -5369,7 +5403,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
 
                     // A trailing variadic `T... rest` collects every argument
                     // from its index, as a sole one does: converting the one
@@ -5397,7 +5431,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param2Type, allocator, arg2);
+                    defer freeBorrowing(Param2Type, comptime argMode(modes, 1), allocator, arg2, &buffer2);
                     break :blk try method_fn(instance, arg1, arg2);
                 } else if (webidl_param_count == 3) {
                     const Param1Type = params[1].type.?;
@@ -5416,7 +5450,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
 
                     // Handle second parameter - may be optional
                     const arg2 = if (js_arg_count >= 2) arg_blk: {
@@ -5430,7 +5464,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param2Type, allocator, arg2);
+                    defer freeBorrowing(Param2Type, comptime argMode(modes, 1), allocator, arg2, &buffer2);
 
                     // A trailing variadic, as in the two-parameter branch.
                     if (comptime isVariadicParam(Param3Type) and !argMode(modes, 2).sequence) {
@@ -5455,7 +5489,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param3Type, allocator, arg3);
+                    defer freeBorrowing(Param3Type, comptime argMode(modes, 2), allocator, arg3, &buffer3);
                     break :blk try method_fn(instance, arg1, arg2, arg3);
                 } else if (webidl_param_count == 4) {
                     const Param1Type = params[1].type.?;
@@ -5475,7 +5509,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
 
                     // Handle second parameter - may be optional
                     const arg2 = if (js_arg_count >= 2) arg_blk: {
@@ -5489,7 +5523,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param2Type, allocator, arg2);
+                    defer freeBorrowing(Param2Type, comptime argMode(modes, 1), allocator, arg2, &buffer2);
 
                     const arg3 = if (js_arg_count >= 3) arg_blk: {
                         break :arg_blk try convertArgAtBorrowing(Param3Type, comptime argMode(modes, 2), comptime nullToEmptyBit(null_to_empty, 2), allocator, isolate, frame, info.raw, 2, &buffer3);
@@ -5502,7 +5536,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param3Type, allocator, arg3);
+                    defer freeBorrowing(Param3Type, comptime argMode(modes, 2), allocator, arg3, &buffer3);
 
                     const arg4 = if (js_arg_count >= 4) arg_blk: {
                         break :arg_blk try convertArgAtBorrowing(Param4Type, comptime argMode(modes, 3), comptime nullToEmptyBit(null_to_empty, 3), allocator, isolate, frame, info.raw, 3, &buffer4);
@@ -5515,7 +5549,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param4Type, allocator, arg4);
+                    defer freeBorrowing(Param4Type, comptime argMode(modes, 3), allocator, arg4, &buffer4);
                     break :blk try method_fn(instance, arg1, arg2, arg3, arg4);
                 } else {
                     // Five or more: the same per-argument conversion as the
@@ -5710,7 +5744,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 undefined
             else
                 return error.NotEnoughArguments;
-            defer freeArgument(P, allocator, arg);
+            defer endOfLoan(&buffer);
+            defer freeBorrowing(P, mode, allocator, arg, &buffer);
             return constructWith(at + 1, info, allocator, ctx, frame, converted ++ .{arg});
         }
 
@@ -5843,6 +5878,18 @@ pub fn V8Interface(comptime Interface: type) type {
         /// of the operation that is this interface's indexed getter, if there
         /// is one.
         const direct_item_of: ?type = if (indexed_getter_name) |getter| direct_members.definerOf(Interface, getter) else null;
+
+        /// What answers for a list of this interface when script makes an
+        /// Array of it, or looks a node up in it, in one call
+        /// (list_arrays.zig), or null for what V8 iterates: a list whose named
+        /// properties hide its members, and one that has no `length` or, as
+        /// Window, no @@iterator.
+        const list_arrays_of: ?type = if (!has_indexed_getter or !exposes(Interface, "get_length") or is_global_interface or masking_named_interceptor)
+            null
+        else if (direct_item_of) |Definer|
+            list_arrays.Nodes(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?))
+        else
+            list_arrays.Items(Interface);
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
@@ -8450,7 +8497,7 @@ pub fn V8Interface(comptime Interface: type) type {
         // ====================================================================
         //
         // CSSStyleProperties' camel-cased, webkit-cased and dashed attributes
-        // - about a thousand - are accessors on the interface prototype
+        // - about twelve hundred - are accessors on an interface prototype
         // object, as every attribute is (WebIDL 3.7.6), not named properties
         // of the object: Firefox (CSS2Properties, generated from its
         // property list) and Safari (CSSStyleProperties, generated likewise)
@@ -8458,6 +8505,29 @@ pub fn V8Interface(comptime Interface: type) type {
         // share one getter and one setter callback, each function's data
         // being the attribute's index into the generated
         // `css_property_attributes`.
+        //
+        // ON TWO PROTOTYPES, a departure from CSSOM 6.6.1 (docs/deviations.md;
+        // GitHub #872). V8 keeps an object in its fast form, a map with a
+        // descriptor for each property, up to 1,020 of them, and a prototype
+        // with more stays a dictionary (src/objects/js-objects.cc
+        // JSObject::MigrateSlowToFast). No inline cache takes an accessor from
+        // such a one (src/ic/ic.cc, "accessor on slow map"), and no compiler
+        // inlines it: each `el.style.left`, read or written, went through the
+        // runtime, 1,050 instructions of the 2,300 and 2,600 they were. So the
+        // dashed attributes (`margin-left`), nearly half of all, are accessors
+        // of the parent interface's prototype, one step further on the same
+        // chain. `el.style['margin-left']`, `in` and for-in find them as
+        // before. The style objects of other rules (`@font-face`'s,
+        // `@page`'s) have the same parent and no such attribute: called on
+        // one, the accessor gives what a name that is nowhere gives
+        // (`isAnotherStyle`).
+        //
+        // The other ways: Blink's interceptor on each style object makes every
+        // name the object's own property, which css/cssom/
+        // cssstyledeclaration-properties.html refuses, and V8 inlines no
+        // access to an object with one; and to an interceptor on the prototype
+        // V8 does not say whose property is asked for (PropertyCallbackInfo
+        // has a holder and no receiver).
 
         const css_attribute_count = if (has_css_property_attributes) Interface.css_property_attributes.len else 0;
         const css_attribute_name_ptrs: [css_attribute_count][*]const u8 = if (has_css_property_attributes) blk: {
@@ -8473,8 +8543,33 @@ pub fn V8Interface(comptime Interface: type) type {
             break :blk out;
         } else .{};
 
+        /// How many come before the first dashed one: those of this
+        /// interface's own prototype.
+        const css_own_count = if (has_css_property_attributes) blk: {
+            @setEvalBranchQuota(1_000_000);
+            const names = Interface.css_property_attributes;
+            var own: usize = names.len;
+            for (names, 0..) |attribute, i| {
+                const dashed = std.mem.indexOfScalar(u8, attribute, '-') != null;
+                if (dashed and own == names.len) own = i;
+                if (!dashed and own != names.len) @compileError("the CSS property attribute " ++ attribute ++ " has no dash and follows a dashed one");
+            }
+            // One too many is no error anywhere, only slow again: V8's limit is
+            // 1,020, each prototype has a dozen members beside these, and a page
+            // may add its own.
+            const most = 960;
+            if (own > most or names.len - own > most) @compileError(std.fmt.comptimePrint("CSS property attributes: {d} without a dash and {d} with one, where a prototype has room for {d} in V8's fast form", .{ own, names.len - own, most }));
+            break :blk own;
+        } else 0;
+
         fn registerCssPropertyAttributes(proto_tmpl: *v8.ObjectTemplate) void {
-            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(proto_tmpl, &css_attribute_name_ptrs, &css_attribute_name_lens, css_attribute_count, cssPropertyAttributeGetter, cssPropertyAttributeSetter);
+            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(proto_tmpl, &css_attribute_name_ptrs, &css_attribute_name_lens, 0, css_own_count, cssPropertyAttributeGetter, cssPropertyAttributeSetter);
+        }
+
+        /// The dashed ones, on the prototype of the parent interface, whose
+        /// template is `parent_proto_tmpl`'s.
+        fn registerDashedCssPropertyAttributes(parent_proto_tmpl: *v8.ObjectTemplate) void {
+            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(parent_proto_tmpl, css_attribute_name_ptrs[css_own_count..].ptr, css_attribute_name_lens[css_own_count..].ptr, css_own_count, css_attribute_count - css_own_count, cssDashedAttributeGetter, cssDashedAttributeSetter);
         }
 
         /// The attribute's index: its function's data (an unsigned
@@ -8535,16 +8630,47 @@ pub fn V8Interface(comptime Interface: type) type {
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
         }
 
+        /// `cssPropertyAttributeGetter` of a dashed attribute, which the style
+        /// objects of other rules meet on their prototype chain too: they have
+        /// none, and the answer is undefined.
+        fn cssDashedAttributeGetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (isAnotherStyle(info)) return;
+            cssPropertyAttributeGetter(info);
+        }
+
+        /// ... and an assignment makes a property of the object, as one to any
+        /// name that nothing on the chain has.
+        fn cssDashedAttributeSetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (isAnotherStyle(info)) {
+                const attribute = Interface.css_property_attributes[cssAttributeIndex(info) orelse return];
+                return v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CreateOnReceiver(info, attribute.ptr, attribute.len);
+            }
+            cssPropertyAttributeSetter(info);
+        }
+
+        /// Whether the receiver is an object of the parent interface and not of
+        /// this one. One that is of neither is the accessor's own to refuse
+        /// (WebIDL 3.7.6), as is one with no native half to say (`held_objects`),
+        /// which is this one's.
+        fn isAnotherStyle(info: *const v8.FunctionCallbackInfo) bool {
+            if (comptime has_held_view) if (held_objects.receiver(info) != null) return false;
+            const receiver = binding_plumbing.receiverOf(info, v8.v8_layout.isolateOf(info));
+            const instance: *runtime.Instance = @ptrCast(@alignCast(receiver.instance orelse return false));
+            return !receiver.is_node and !implementsInterface(instance) and conv.implements(instance, Meta.ParentInterface);
+        }
+
         /// The setter of a kept object's attribute - `element.style.left = '4px'` - with the value a String the argument table
-        /// has or takes (string_caches.zig): converted already, with no handle and no script. `heldSetter` and `cssWrite` are
-        /// the steps of every other value, and these are theirs without what such a value has no use for. It needs no
+        /// has or takes (string_caches.zig), or a Number, `opacity = 0.5`, whose text runs no script either: converted
+        /// already, with no handle. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs
+        /// without what such a value has no use for. It needs no
         /// binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into V8, so nothing can
         /// be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
         /// BORROWED until then, and nothing after reads it (GitHub #766).
         fn keptCssPropertySetter(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
             const isolate = v8.v8_layout.isolateOf(info);
             const index = cssAttributeIndex(info) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
-            const text = string_caches.textArgument(isolate, info, 0) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
+            const text = string_caches.textArgument(isolate, info, 0) orelse string_caches.primitiveArgument(isolate, info, 0, 0) orelse
+                return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
             const algorithm = dom_algorithm.enter(isolate);
             defer dom_algorithm.leaveToScript(algorithm);
             Interface.setCssPropertyAttribute(of, index, runtime.DOMString.initInterned(text.bytes())) catch |err| return setterFailed(info, isolate, err);
@@ -8973,7 +9099,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
                         return;
                     };
-                    defer freeConvertedValue(ValueType, allocator, zig_value);
+                    defer endOfLoan(&buffer);
+                    defer if (comptime !borrows) freeConvertedValue(ValueType, allocator, zig_value) else if (!conv.standsIn(ValueType, zig_value, &buffer)) freeConvertedValue(ValueType, allocator, zig_value);
                     // If a borrowed conversion produced a newly allocated handle
                     // distinct from the input (e.g. union bigint steps 16/19),
                     // release that handle once the setter finishes (the input

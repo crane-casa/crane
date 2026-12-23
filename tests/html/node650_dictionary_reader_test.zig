@@ -1,17 +1,20 @@
 //! What a dictionary's conversion costs follows what script gave, not what the interface names (GitHub #843; v8_wrapper.cpp
-//! "DICTIONARY READERS").
+//! "WHAT AN OPTIONS OBJECT GIVES").
 //!
 //! MouseEventInit names some thirty members, its inherited dictionaries' among them, and `new MouseEvent(type, {
 //! relatedTarget })` asked the object for each: thirty property reads, 22,000 of the 36,000 instructions of the event and its
-//! dispatch. A dictionary type that is converted often has a function that asks a plain object for all of them at once.
+//! dispatch. A plain object is asked for its own names instead, once for all the objects made like it, and read for what it
+//! gives.
 //!
 //! What this file pins:
-//! - it engages: once a type is converted often, a plain object is asked one by one for nothing it has not;
+//! - it engages: a plain object is asked one by one for nothing it has not;
+//! - what is no plain object is asked for every member, as ever;
 //! - what runs the page's script is read as it was: an accessor, an inherited member, a number given as an object, a proxy,
 //!   an instance of a class. The order is WebIDL 3.2.18's, each member sees what the script of those before it did, and what
 //!   script throws, and what the binding throws, is the page's;
-//! - a page that converts few pays for none, a type has one for the agent's life, and an agent with a debugger has none;
-//! - at the stack's end the page sees its own RangeError or its event, and nothing of the function's.
+//! - what a page does to its objects and to Object.prototype is seen by the next conversion;
+//! - a shape is learned once between two collections, whichever realm converts;
+//! - at the stack's end the page sees its own RangeError or its event.
 //!
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
@@ -21,23 +24,23 @@ const Fixture = bind621_page.Fixture;
 const counts = bind621_page.counts;
 const loopOf = bind621_page.loopOf;
 
-/// Conversions enough for a reader of MouseEventInit, and of whatever else a test names: of the smallest here each has two
-/// members that are not given, and the agent's first reader waits for some 4,100 of them.
-fn often(comptime made: []const u8) []const u8 {
-    return "for (let i = 0; i < 3000; i++) " ++ made ++ "; 'ok'";
+/// Twice, as a type of few members wants before it learns a shape.
+fn twice(comptime made: []const u8) []const u8 {
+    return "for (let i = 0; i < 2; i++) " ++ made ++ "; 'ok'";
 }
 
-const often_mouse = often("new MouseEvent('x', { button: 1 })");
+/// The members a type of few has: what one conversion after a collection asks for one by one.
+const few = 8;
 
 test "#843: a plain object is asked one by one for nothing it does not give" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
-    try fixture.expectOk(often_mouse);
     inline for (.{
         "{}",                                                 "{ relatedTarget: el }",                    "{ bubbles: true, cancelable: true }",
-        "{ detail: 3, view: window, clientX: i }",            "{ button: 1, buttons: 4, altKey: true }",  "Object.create(null)",
+        "{ detail: 3, view: window, clientX: i }",            "{ button: 1, buttons: 4, altKey: true }",  "Object.assign({}, { button: 1 }, { clientX: i })",
         "Object.defineProperty({}, 'clientX', { value: 8 })", "{ relatedTarget: undefined, clientY: 5 }", "{ detail: '7', relatedTarget: el, screenX: 1 }",
+        "{ nobody: 1, knows: 2, these: 3, button: 1 }",       "{ ['of' + i % 9]: 1, button: 2 }",         "Object.freeze({ button: 1 })",
     }) |given| {
         const before = try fixture.counter("dictionary_member_gets");
         try fixture.expectOk(comptime loopOf("if (new MouseEvent('x', " ++ given ++ ").type === 'x') k++;"));
@@ -45,6 +48,18 @@ test "#843: a plain object is asked one by one for nothing it does not give" {
         errdefer std.debug.print("{s}: {d} members asked one by one\n", .{ given, asked });
         try testing.expectEqual(@as(i64, 0), asked);
     }
+}
+
+test "#843: a page's first options objects are not asked for each member either" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const before = try fixture.counter("dictionary_member_gets");
+    try fixture.expectOk("for (let i = 0; i < 20; i++) new MouseEvent('x', { button: 1, clientX: i }); 'ok'");
+    const asked = try fixture.counter("dictionary_member_gets") - before;
+    errdefer std.debug.print("{d} members asked one by one\n", .{asked});
+    // No more than one conversion's.
+    try testing.expect(asked <= 40);
 }
 
 test "#843: the small dictionaries of every page have one too" {
@@ -56,12 +71,63 @@ test "#843: the small dictionaries of every page have one too" {
         "new CustomEvent('x', { detail: i })",
         "new MutationObserver(() => {}).observe(el, { attributes: true })",
     }) |made| {
-        try fixture.expectOk(comptime often(made));
+        try fixture.expectOk(comptime twice(made));
         const before = try fixture.counter("dictionary_member_gets");
         try fixture.expectOk(comptime loopOf(made ++ "; k++;"));
         const asked = try fixture.counter("dictionary_member_gets") - before;
         errdefer std.debug.print("{s}: {d} members asked one by one\n", .{ made, asked });
-        try testing.expectEqual(@as(i64, 0), asked);
+        try testing.expect(asked <= few);
+    }
+}
+
+test "#843: what is no plain object is asked for every member" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.Given = class { constructor() { this.button = 1; } }; globalThis.gone = () => { const o = { a: 1, b: 2, button: 1 }; delete o.a; return o; }; 'ok'");
+    inline for (.{ "Object.create(null)", "gone()", "new Given()", "new Proxy({ button: 1 }, {})", "Object.create({ button: 1 })", "Object.assign([], { button: 1 })", "Object.assign(() => {}, { button: 1 })", "Object.fromEntries(Array.from({ length: 200 }, (_, n) => ['n' + n, n]))" }) |given| {
+        const before = try fixture.counter("dictionary_member_gets");
+        try fixture.expectOk(comptime loopOf("if (new MouseEvent('x', " ++ given ++ ").type === 'x') k++;"));
+        const asked = try fixture.counter("dictionary_member_gets") - before;
+        errdefer std.debug.print("{s}: {d} members asked one by one\n", .{ given, asked });
+        try testing.expect(asked >= 100 * 25);
+    }
+}
+
+test "#843: what a page does to its objects and to Object.prototype is seen by the next conversion" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const bad = [], check = (what, got, want) => { if (got !== want) bad.push(what + ': ' + got); };
+        \\  const x = (o) => new MouseEvent('x', o).clientX, one = () => ({ button: 1 }), warm = () => { for (let i = 0; i < 5; i++) check('before', x(one()), 0); };
+        \\  warm();
+        \\  Object.prototype.clientX = 5; check('added above', x(one()), 5);
+        \\  Object.prototype.clientX = 6; check('changed above', x(one()), 6);
+        \\  delete Object.prototype.clientX; check('gone from above', x(one()), 0); warm();
+        \\  Object.defineProperty(Object.prototype, 'clientX', { configurable: true, get() { return this.button + 6; } }); check('an accessor above', x(one()), 7);
+        \\  delete Object.prototype.clientX; warm();
+        \\  const o = one(); check('as made', x(o), 0);
+        \\  o.clientX = 8; check('added', x(o), 8);
+        \\  Object.defineProperty(o, 'clientX', { get() { return 9; } }); check('made an accessor', x(o), 9);
+        \\  delete o.clientX; check('deleted', x(o), 0);
+        \\  const p = one(); check('as made', x(p), 0); Object.setPrototypeOf(p, { clientX: 10 }); check('another prototype', x(p), 10);
+        \\  const above = Object.create(null), q = Object.create(above); q.button = 1; for (let i = 0; i < 5; i++) check('an empty one above', x(q), 0);
+        \\  above.clientX = 11; check('added to that one', x(q), 11);
+        \\  const deep = { a: 1 }; Object.setPrototypeOf(deep, null); const r = Object.setPrototypeOf(one(), deep); for (let i = 0; i < 5; i++) check('a made one above', x(r), 0);
+        \\  deep.clientX = 12; check('added to the made one', x(r), 12); delete deep.clientX; check('deleted there', x(r), 0);
+        \\  Object.setPrototypeOf(deep, { clientX: 13 }); check('one above the one above', x(r), 13);
+        \\  const both = (v) => ({ button: 1, clientX: v }); for (const v of [1, 2.5, -7, '4', null, true, { valueOf: () => 14 }, undefined]) check('a value of every kind ' + typeof v, x(both(v)), Math.trunc(Number(v ?? 0)));
+        \\  return bad.length ? bad.join('; ') : 'ok';
+        \\})()
+    );
+    // And across collections, which may put another map where one was.
+    for (0..3) |_| {
+        try fixture.expectOk("globalThis.shapes = Array.from({ length: 300 }, (_, i) => ({ ['p' + i]: 1, clientX: i })); shapes.every((o, i) => new MouseEvent('x', o).clientX === i) ? 'ok' : 'one gave another'");
+        try fixture.expectOk("shapes = null; 'ok'");
+        try fixture.collect();
+        try fixture.expectOk("globalThis.shapes = Array.from({ length: 300 }, (_, i) => ({ ['q' + i]: 1, clientY: i, clientX: 0 })); shapes.every((o, i) => ((e) => e.clientY === i && e.clientX === 0)(new MouseEvent('x', o))) ? 'ok' : 'one gave another'");
     }
 }
 
@@ -71,6 +137,7 @@ const scenarios =
     \\const say = (name, value) => { log.push(name); return value; };
     \\const spy = { has(t, k) { log.push('has ' + String(k)); return Reflect.has(t, k); }, get(t, k, r) { log.push('get ' + String(k)); return Reflect.get(t, k, r); }, getOwnPropertyDescriptor(t, k) { log.push('own ' + String(k)); return Reflect.getOwnPropertyDescriptor(t, k); }, getPrototypeOf(t) { log.push('proto'); return Reflect.getPrototypeOf(t); } };
     \\class Init { get bubbles() { return say('bubbles', true); } get clientX() { return say('clientX', 11); } }
+    \\const event = new MouseEvent('y', { clientX: 15, relatedTarget: el });
     \\const inPrototype = (descriptor) => { Object.defineProperty(Object.prototype, 'clientX', { configurable: true, ...descriptor }); return { bubbles: true, clientY: 2 }; };
     \\const mouse = {
     \\  nothing: () => ({}),
@@ -90,7 +157,7 @@ const scenarios =
     \\  instance: () => new Init(),
     \\  proxy: () => new Proxy({ clientX: 13, bubbles: true }, spy),
     \\  aboveAProxy: () => Object.assign(Object.create(new Proxy({ clientX: 13 }, spy)), { clientY: 14 }),
-    \\  anEvent: () => new MouseEvent('y', { clientX: 15, relatedTarget: el }),
+    \\  anEvent: () => event,
     \\  anArray: () => Object.assign([1, 2], { clientX: 16 }),
     \\  aFunction: () => Object.assign(() => {}, { clientX: 17 }),
     \\  theArguments: () => (function () { arguments.clientX = 18; return arguments; })(1, 2),
@@ -122,21 +189,22 @@ const scenarios =
     \\  notFinite: () => ({ height: NaN, get twist() { return say('twist', 3); } }),
     \\  notFiniteThenAThrow: () => ({ height: Infinity, twist: { valueOf() { return say('twist', 3); } } }),
     \\};
-    \\const seen = (make, given, show) => {
-    \\  log.length = 0;
-    \\  let made;
-    \\  try { made = show(make(given())); }
+    \\// The same properties, kept in a dictionary of the object's own: it is asked for each member.
+    \\const byDictionary = (o) => { if (typeof o === 'object' && Object.getPrototypeOf(o) === Object.prototype) { o.made1 = 1; o.made2 = 1; delete o.made1; delete o.made2; } return o; };
+    \\const seen = (make, given, show, one_by_one) => {
+    \\  let init, made;
+    \\  try { init = given(); if (one_by_one) byDictionary(init); log.length = 0; made = show(make(init)); }
     \\  catch (e) { made = (typeof e === 'string' ? '' : e instanceof TypeError ? 'TypeError of this realm: ' : e instanceof ReferenceError ? 'ReferenceError of this realm: ' : 'of another: ') + (e.message ?? e); }
     \\  finally { delete Object.prototype.clientX; }
     \\  return log.join(',') + ' -> ' + made;
     \\};
     \\const showMouse = (e) => [e.bubbles, e.cancelable, e.detail, e.view === window, e.altKey, e.button, e.clientX, e.clientY, e.relatedTarget === el].join();
-    \\globalThis.all = () => {
+    \\globalThis.all = (one_by_one) => {
     \\  const lines = {};
-    \\  for (const name of Object.keys(mouse)) lines[name] = seen((init) => new MouseEvent('x', init), mouse[name], showMouse);
-    \\  for (const name of Object.keys(rejection)) lines[name] = seen((init) => new PromiseRejectionEvent('x', init), rejection[name], (e) => [e.bubbles, e.promise instanceof Promise, e.reason].join());
-    \\  for (const name of Object.keys(key)) lines[name] = seen((init) => new KeyboardEvent('x', init), key[name], (e) => [e.key, e.code, e.location, e.repeat].join());
-    \\  for (const name of Object.keys(pointer)) lines[name] = seen((init) => new PointerEvent('x', init), pointer[name], (e) => [e.height, e.pressure, e.twist].join());
+    \\  for (const name of Object.keys(mouse)) lines[name] = seen((init) => new MouseEvent('x', init), mouse[name], showMouse, one_by_one);
+    \\  for (const name of Object.keys(rejection)) lines[name] = seen((init) => new PromiseRejectionEvent('x', init), rejection[name], (e) => [e.bubbles, e.promise instanceof Promise, e.reason].join(), one_by_one);
+    \\  for (const name of Object.keys(key)) lines[name] = seen((init) => new KeyboardEvent('x', init), key[name], (e) => [e.key, e.code, e.location, e.repeat].join(), one_by_one);
+    \\  for (const name of Object.keys(pointer)) lines[name] = seen((init) => new PointerEvent('x', init), pointer[name], (e) => [e.height, e.pressure, e.twist].join(), one_by_one);
     \\  return lines;
     \\};
     \\globalThis.different = (before, after) => { const which = Object.keys(before).filter((name) => before[name] !== after[name]).map((name) => name + ': ' + before[name] + ' | ' + after[name]); return which.length ? which.join('\n') : 'ok'; };
@@ -148,8 +216,11 @@ test "#843: the page's script runs in the order it did, and sees and throws what
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk("(() => { " ++ scenarios ++ "; })(); 'ok'");
-    try fixture.expectOk("globalThis.before = all(); 'ok'");
-    try testing.expectEqual(@as(i64, 0), try fixture.counter("dictionary_readers_made"));
+    const asked = try fixture.counter("dictionary_member_gets");
+    const learned = try fixture.counter("dictionary_shapes_learned");
+    try fixture.expectOk("globalThis.before = all(true); 'ok'");
+    try testing.expect(try fixture.counter("dictionary_member_gets") - asked >= 1000);
+    try testing.expectEqual(learned, try fixture.counter("dictionary_shapes_learned"));
     // What the specification says of some of them, so that both are not wrong alike.
     try fixture.expectOk(
         \\different({
@@ -174,39 +245,40 @@ test "#843: the page's script runs in the order it did, and sees and throws what
         \\}, before)
     );
     try fixture.expectOk("before.requiredMissing.startsWith(' -> TypeError of this realm') && before.requiredUndefined.startsWith(' -> TypeError of this realm') && before.numberIsNone.startsWith(' -> TypeError of this realm') && before.notFinite.startsWith(' -> TypeError of this realm') && before.notFiniteThenAThrow.startsWith(' -> TypeError of this realm') && before.noWindow.startsWith(' -> TypeError of this realm') && before.noTarget.startsWith('bubbles -> TypeError of this realm') && before.proxy.startsWith('get bubbles,get cancelable,get composed,') && !before.proxy.includes('has ') ? 'ok' : JSON.stringify(before)");
-    try fixture.expectOk(often_mouse);
-    try fixture.expectOk(often("new PromiseRejectionEvent('x', { promise: Promise.resolve() })"));
-    try fixture.expectOk(often("new KeyboardEvent('x', { key: 'k' })"));
-    try fixture.expectOk(often("new PointerEvent('x', { button: 1 })"));
-    try testing.expectEqual(@as(i64, 4), try fixture.counter("dictionary_readers_made"));
-    for (0..3) |_| try fixture.expectOk("different(before, all())");
-    // And when the reader has seen more shapes than V8 keeps for one place.
-    try fixture.expectOk("for (let i = 0; i < 4000; i++) new MouseEvent('x', { ['k' + i % 40]: 1, button: 1 }); different(before, all())");
+    // At first sight, at the second, and of shapes that are known.
+    for (0..4) |_| try fixture.expectOk("different(before, all(false))");
+    try testing.expect(try fixture.counter("dictionary_shapes_learned") - learned >= 20);
+    // And among more shapes than a type keeps.
+    try fixture.expectOk("for (let i = 0; i < 400; i++) new MouseEvent('x', { ['k' + i % 40]: 1, button: 1 }); different(before, all(false))");
 }
 
-test "#843: few conversions make no reader, and a type has one for the agent's life" {
+/// The collections of either kind so far.
+fn collections(fixture: *Fixture) !i64 {
+    return try fixture.counter("minor_gc_count") + try fixture.counter("full_gc_count");
+}
+
+test "#843: a shape is learned once between two collections, whichever realm converts" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
-    try fixture.expectOk("for (let i = 0; i < 20; i++) new MouseEvent('x', { button: 1 }); 'ok'");
-    try testing.expectEqual(@as(i64, 0), try fixture.counter("dictionary_readers_made"));
-    for (0..3) |_| {
-        try fixture.expectOk(often_mouse);
-        try testing.expectEqual(@as(i64, 1), try fixture.counter("dictionary_readers_made"));
-    }
-    try fixture.expectOk(
-        \\const frame = document.body.appendChild(document.createElement('iframe'));
-        \\for (let i = 0; i < 2000; i++) new frame.contentWindow.MouseEvent('x', { button: 1 });
-        \\frame.remove(); 'ok'
-    );
-    try testing.expectEqual(@as(i64, 1), try fixture.counter("dictionary_readers_made"));
+    try fixture.expectOk("globalThis.like = () => ({ button: 1 }); globalThis.frame = document.body.appendChild(document.createElement('iframe')); 'ok'");
+    var learned = try fixture.counter("dictionary_shapes_learned");
+    var before = try collections(&fixture);
+    try fixture.expectOk("for (let i = 0; i < 1000; i++) new MouseEvent('x', like()); 'ok'");
+    var made = try fixture.counter("dictionary_shapes_learned") - learned;
+    try testing.expect(made >= 1 and made <= 1 + try collections(&fixture) - before);
+    // The objects are the page's, the constructor another realm's: the same type, and the same shape.
+    learned += made;
+    before = try collections(&fixture);
+    try fixture.expectOk("for (let i = 0; i < 1000; i++) new frame.contentWindow.MouseEvent('x', like()); 'ok'");
+    made = try fixture.counter("dictionary_shapes_learned") - learned;
+    try testing.expect(made <= try collections(&fixture) - before);
 }
 
 test "#843: at the stack's end the page sees its event or its own RangeError" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
-    try fixture.expectOk(often_mouse);
     try fixture.expectOk(
         \\(() => {
         \\  let deepest = 0, made = 0, refused = 0;

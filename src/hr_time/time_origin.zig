@@ -188,6 +188,16 @@ pub const TimeOrigin = struct {
         return clock.toMilliseconds(self.currentRelativeTimestamp());
     }
 
+    /// The current relative timestamp in milliseconds, for a time of a document's load (HTML 3.1.5): one tick where the clock
+    /// is still in the time origin's own, and never 0. A page reads a 0 there as "not yet" - it waits for loadEventEnd until
+    /// it is more - and so does the document's timing info. A frame with no src has loaded some 100 us after its origin: 100
+    /// of 2,000 did so within the tick on an Apple M5 Pro (GitHub #154). `relativeFetchTime` has a fetch's times so. All times
+    /// of a load are raised alike and keep their order; a performance.now() of that same tick is 0, a tick before them.
+    pub fn currentMarkMs(self: *const Self) f64 {
+        const relative = self.currentRelativeTimestamp();
+        return clock.toMilliseconds(if (relative > 0) relative else coarsen.getResolution(self.cross_origin_isolated));
+    }
+
     /// The monotonic clock's unsafe current time since the time origin, in
     /// nanoseconds: what is kept of a moment that script may never ask about,
     /// an event's. `relativeMilliseconds` answers for it what
@@ -372,6 +382,25 @@ test "a cross-origin isolated fetch moment inside the origin's tick is one 15.62
     try testing.expectEqual(@as(clock.Nanoseconds, 15_625), origin.relativeFetchTime(std.time.ns_per_s + 12_000));
     try testing.expectEqual(@as(clock.Nanoseconds, 15_625), origin.relativeFetchTime(std.time.ns_per_s + 20_000));
     try testing.expectEqual(@as(clock.Nanoseconds, 31_250), origin.relativeFetchTime(std.time.ns_per_s + 40_000));
+}
+
+test "a mark taken in the origin's tick is one tick, and one taken later its relative time" {
+    var now_ns: u64 = std.time.ns_per_s + 10_000;
+    const Standing = struct {
+        fn monotonicNow(context: ?*anyopaque) callconv(.c) u64 {
+            return @as(*const u64, @ptrCast(@alignCast(context.?))).*;
+        }
+    };
+    var origin = originTenMicrosecondsIntoATick(false);
+    origin.source = .{ .context = &now_ns, .monotonic_now = &Standing.monotonicNow };
+    // At the origin itself, where a clock stands still, and in its tick after it.
+    try testing.expectEqual(@as(f64, 0.125), origin.currentMarkMs());
+    now_ns += 100_000;
+    try testing.expectEqual(@as(f64, 0), origin.currentRelativeTimestampMs());
+    try testing.expectEqual(@as(f64, 0.125), origin.currentMarkMs());
+    now_ns += 300_000;
+    try testing.expectEqual(origin.currentRelativeTimestampMs(), origin.currentMarkMs());
+    try testing.expectEqual(@as(f64, 0.375), origin.currentMarkMs());
 }
 
 test "a time origin made from a coarse moment stands for its unsafe moment" {

@@ -235,11 +235,12 @@ test "close() ends a BroadcastChannel's keep once, and an open channel stays kep
 // (html/cross-origin-embedder-policy/reporting-navigation.https.html lost its
 // reports at random).
 
-/// A page at an http origin with one iframe (window.frame), and `before`
-/// run in the frame's initial about:blank Window (`w`); then the frame
-/// navigates to a srcdoc document - its origin is the page's, so the Window
-/// is reused, which the script checks with an expando - and `after` runs in
-/// that same Window. Returns the Browser, with the event loop run to the
+/// A page at an http origin with one iframe (window.frame) on its way to a
+/// srcdoc document, and `before` run in its initial about:blank Window (`w`)
+/// meanwhile; the document's origin is the page's, so the Window is reused,
+/// which the script checks with an expando - and `after` runs in that same
+/// Window. (A frame that stayed at about:blank would give the document a new
+/// Window: GitHub #889.) Returns the Browser, with the event loop run to the
 /// srcdoc document's load.
 fn reusedFrame(before: []const u8, after: []const u8) !*browser_mod.Browser {
     return reusedFrameBy(before, after, "frame.srcdoc = '<!doctype html><p id=loaded>srcdoc</p>';");
@@ -257,14 +258,14 @@ fn reusedFrameBy(before: []const u8, after: []const u8, navigate: []const u8) !*
     const setup = try std.fmt.allocPrint(testing.allocator,
         \\{{
         \\  const frame = document.createElement('iframe');
+        \\  {s}
         \\  document.body.appendChild(frame);
         \\  globalThis.frame = frame;
         \\  const w = frame.contentWindow;
         \\  w.reusedMarker = 'initial';
         \\  {s}
-        \\  {s}
         \\}}
-    , .{ before, navigate });
+    , .{ navigate, before });
     defer testing.allocator.free(setup);
     try page.runScript(setup);
     var turns: usize = 0;

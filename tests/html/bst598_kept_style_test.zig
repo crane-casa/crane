@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
+const dom = @import("dom");
 const engine = @import("engine");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -205,6 +206,22 @@ fn staysOverDocumentsAndFrames() !void {
     try page.run("TestUtils.gc();");
     try loop_settle.settle(page.browser);
     try page.expectText("[inner.style.mine, unread.style.mine, s.cssText].join()", "2,3,");
+}
+
+test "bst598 kept: the first read of an element's style takes no block, and the object goes into the one that another field makes" {
+    const page = try Page.open(markup);
+    defer page.close();
+    try page.run("globalThis.e = document.createElement('i'); globalThis.kept = e.style; if (e.style !== kept) throw new Error('another');");
+    const held = try page.browser.evaluateScript("e");
+    defer held.release();
+    const element = engine.convertToPlatformObject(try page.realm(), held.borrow()) orelse return error.NoElement;
+    const node = dom.instance_bridge.getNodeBase(element) orelse return error.NoElement;
+    try testing.expectEqual(@as(usize, 0), node.rare.blockBytes());
+    // Its classList is a field of the block: the object is the same one there.
+    try page.run("globalThis.list = e.classList; if (e.style !== kept || e.classList !== list) throw new Error('another');");
+    try testing.expect(node.rare.blockBytes() > 0);
+    // And an element whose block came first keeps its object in it.
+    try page.run("const f = document.createElement('i'); const l = f.classList, s = f.style; s.color = 'red'; if (f.style !== s || f.classList !== l || f.style.color !== 'red') throw new Error('another');");
 }
 
 test "bst598 kept: an element's object is the same one in another document, and after its frame is gone" {

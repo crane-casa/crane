@@ -204,18 +204,8 @@ pub fn enqueueCallback(element: *runtime.Instance, definition: *Definition, kind
         return enqueueCallback(element, definition, .connected, .none);
     }
     if (definition.lifecycleCallback(kind) == null) return;
-    // Step 3: attributeChangedCallback observes local names, in every namespace.
-    if (kind == .attribute_changed) {
-        const attribute = args.attribute_changed;
-        var observed = false;
-        for (definition.observed_attributes) |name| {
-            if (std.mem.eql(u8, name, attribute.local_name)) {
-                observed = true;
-                break;
-            }
-        }
-        if (!observed) return;
-    }
+    // Step 3.
+    if (kind == .attribute_changed and !definition.observes(args.attribute_changed.local_name)) return;
     const state = stateForRealm(element.ctx) orelse return;
     var reaction = try Reaction.initCallback(state.allocator, element.ctx, definition, kind, args);
     errdefer reaction.deinit();

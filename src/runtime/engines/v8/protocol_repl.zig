@@ -188,8 +188,9 @@ pub fn evaluateReplScript(realm: Context, source: []const u8, steps: *const engi
     session.dispatched = .waiting;
     defer session.dispatching = 0;
     const written = message.written();
+    const outer = protocol_agents.beginDispatch(session.isolate);
     ffi.v8_ReplSession_Dispatch(session.native, known.group, written.ptr, written.len);
-    protocol_agents.endInterruptedAbortAfterDispatch(session.isolate);
+    protocol_agents.endInterruptedAbortAfterDispatch(session.isolate, outer);
     return switch (session.dispatched) {
         .waiting, .answered => .evaluating,
         .incomplete => .incomplete,

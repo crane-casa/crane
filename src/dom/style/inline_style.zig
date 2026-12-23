@@ -44,6 +44,17 @@ pub fn blockOf(element: *runtime.Instance) Allocator.Error!?*DeclarationBlock {
     return blockIn(element, element_style.of(element) orelse return null);
 }
 
+/// `blockOf` for a reader: null as well for an element that has no style state
+/// and no style attribute to make one for. A script that asks
+/// `el.style.display` of each element of a page leaves nothing behind.
+pub fn declaredOf(element: *runtime.Instance) Allocator.Error!?*DeclarationBlock {
+    const state = element_style.existingOf(element) orelse {
+        if (!element_style.hasStyleAttribute(element)) return null;
+        return blockOf(element);
+    };
+    return blockIn(element, state);
+}
+
 /// `blockOf` the element whose style state `state` is.
 inline fn blockIn(element: *runtime.Instance, state: *element_style.ElementStyle) Allocator.Error!?*DeclarationBlock {
     switch (state.inline_state) {
@@ -91,7 +102,7 @@ pub const Edit = struct {
     /// Null for an instance with no style state.
     pub fn begin(element: *runtime.Instance) Allocator.Error!?Edit {
         const waits = element_attributes.styleWrite(element);
-        const state = (if (waits) |write| write.style.* else null) orelse element_style.of(element) orelse return null;
+        const state = (if (waits) |write| write.style.* else null) orelse element_style.ofWritten(element) orelse return null;
         const block = try blockIn(element, state) orelse return null;
         // The value that a change left for its first reader: this one's steps
         // are.
@@ -179,10 +190,16 @@ pub fn editProperty(edit: *const Edit, name: []const u8, value: []const u8, prio
 /// priority: what a CSS property attribute's setter does (CSSOM 6.6.2).
 pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties.Property, value: []const u8) (Allocator.Error || element_attributes.Error)!void {
     const edit = try Edit.begin(element) orelse return;
-    if (property == .longhand) if (css.plain_values.read(property.longhand, value)) |plain| {
-        if (try edit.block.setPlain(property.longhand, plain)) try edit.endOf(true);
-        return;
-    };
+    switch (property) {
+        .longhand => |l| if (try css.plain_values.readIn(edit.block.allocator, l, value)) |plain| {
+            if (try edit.block.setPlain(l, plain)) try edit.endOf(true);
+            return;
+        },
+        .shorthand => |s| if (css.plain_values.readSet(s, value)) |set| {
+            if (try edit.block.setPlainSet(s, &set, false)) try edit.endOf(true);
+            return;
+        },
+    }
     // setProperty step 3: "If value is the empty string, invoke
     // removeProperty() with property as argument and return."
     const changed = if (value.len == 0) edit.block.removeSupportedProperty(property) else changed: {
@@ -228,7 +245,7 @@ pub fn updatingStyleAttribute(element: *runtime.Instance) bool {
 /// The serialized value of property `name` in the element's inline block,
 /// or null when it has none. Owned by `allocator`.
 pub fn inlineValue(element: *runtime.Instance, name: []const u8, allocator: Allocator) Allocator.Error!?[]u8 {
-    const block = (try blockOf(element)) orelse return null;
+    const block = (try declaredOf(element)) orelse return null;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var scratch: std.ArrayList(u8) = .empty;

@@ -997,6 +997,7 @@ pub fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u8 {
 
 const protocol_conversions = @import("protocol_conversions.zig");
 pub const convertToSequence = protocol_conversions.convertToSequence;
+pub const convertToBigInt = protocol_conversions.convertToBigInt;
 pub const convertToSequenceOfStringPairs = protocol_conversions.convertToSequenceOfStringPairs;
 pub const iterate = protocol_conversions.iterate;
 pub const getIterator = protocol_conversions.getIterator;
@@ -1929,9 +1930,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "incumbent_realm_asks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().incumbent_realm_asks) },
         .{ .name = "lone_wrapper_deaths", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().lone_wrapper_deaths) },
         // GitHub #843: the dictionary members asked of an object one at a time,
-        // in the builds that count, and the readers made.
+        // in the builds that count, and the shapes of such objects learned.
         .{ .name = "dictionary_member_gets", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryMemberGets(isolate)) else 0 },
-        .{ .name = "dictionary_readers_made", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryReadersMade(isolate)) else 0 },
+        .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "held_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().held_at_once) },
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
@@ -1941,6 +1942,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
         .{ .name = "argument_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_api_reads) },
+        .{ .name = "argument_text_copies", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_text_copies) },
+        .{ .name = "null_results", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().null_results) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
         // Lane evt657 round 5: the callbacks called by one call into V8
         // (protocol_callbacks.invokeDirect) and the native microtasks queued.

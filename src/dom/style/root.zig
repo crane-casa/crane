@@ -27,6 +27,7 @@ pub const media_texts = @import("media_texts.zig");
 pub const match_sharing = @import("match_sharing.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
+pub const member_values = @import("member_values.zig");
 pub const inspect = @import("inspect.zig");
 pub const invalidation = @import("invalidation.zig");
 pub const text_facts = @import("text_facts.zig");
@@ -130,4 +131,5 @@ test {
     _ = ua_sheet;
     _ = matched_properties_cache;
     _ = css_attributes;
+    _ = member_values;
 }

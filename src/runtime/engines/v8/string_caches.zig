@@ -25,6 +25,11 @@
 //! Direct-mapped: a new String takes its slot - for a direct member, the second time it is passed (`Arguments.once`).
 //! `longest` covers names, ids, tokens and enumeration values, not text.
 //!
+//! What a page reads again and again is longer too: its own address, a base URL, a list of utility classes. A result of up to
+//! `longest_long` bytes that was asked for twice has its String in a table of its own, `LongResults`, which an agent makes at the
+//! first such text (GitHub #621): `document.URL` made a String of its 60 to 100 characters at every read, 380 of the 580
+//! instructions of a call.
+//!
 //! A selector is longer: `.card:not(.done) > .title, [role="heading"]`. So a direct member's longer String, up to
 //! `longest_long` bytes, has its text in a table of its own, `LongTexts`, which an agent makes at the first such text (lane
 //! sel667 round 6, GitHub #689): `list.matches(selector)` read and hashed the text again for every element, 580 of the 1,900
@@ -44,6 +49,7 @@ const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const value_operations = @import("value_operations.zig");
 const dom = @import("dom");
 const CallText = dom.CallText;
 const Short = CallText.Short;
@@ -89,6 +95,10 @@ pub const StringCaches = struct {
     pub fn destroy(self: *StringCaches, isolate: *Isolate, allocator: std.mem.Allocator) void {
         _ = ffi.v8_Isolate_SetArgumentKeys(isolate, null);
         ffi.v8_ResultStrings_Delete(self.results.strings);
+        if (self.results.long) |long| {
+            ffi.v8_ResultStrings_Delete(long.strings);
+            allocator.destroy(long);
+        }
         if (self.arguments.long) |long| allocator.destroy(long);
         allocator.destroy(self);
     }
@@ -98,6 +108,11 @@ pub const StringCaches = struct {
         ffi.v8_ResultStrings_Clear(self.results.strings);
         self.results.lengths = @splat(0);
         self.results.seen = @splat(0);
+        self.results.seen_long = @splat(0);
+        if (self.results.long) |long| {
+            ffi.v8_ResultStrings_Clear(long.strings);
+            long.lengths = @splat(0);
+        }
     }
 };
 
@@ -494,6 +509,74 @@ pub const Results = struct {
     /// The hash of the last text a slot was asked for and did not have. A String is kept the second time its text is
     /// asked for: one that never comes again - a generated id, a count - costs its slot's owner nothing.
     seen: [entry_count]u32 = @splat(0),
+    /// `seen` of the texts longer than `longest`, and those of them that were asked for twice: none before the first.
+    seen_long: [LongResults.places]u32 = @splat(0),
+    long: ?*LongResults = null,
+};
+
+/// Texts of `longest` + 1 to `longest_long` bytes, and the Strings made for them, each in the place its hash names.
+const LongResults = struct {
+    const places = 64;
+
+    /// The Strings: the table has more places than are used here.
+    strings: *ffi.ResultStrings,
+    /// A place's text: how long it is, 0 for an empty place, its hash and its bytes.
+    lengths: [places]u16 = @splat(0),
+    hashes: [places]u32 = undefined,
+    texts: [places][longest_long]u8 = undefined,
+
+    inline fn keeps(bytes: []const u8) bool {
+        return bytes.len -% (longest + 1) < longest_long - longest;
+    }
+
+    /// Of the text's length and its bytes at both ends and in the middle, as `Words`: two that differ elsewhere have one place, and
+    /// what is found there is held against every byte.
+    fn hashOf(bytes: []const u8) u32 {
+        var mixed: u64 = bytes.len;
+        for ([_]usize{ 0, 8, bytes.len / 2 - 4, bytes.len - 16, bytes.len - 8 }) |at| {
+            mixed = (mixed ^ word(u64, bytes, at)) *% 0x9E37_79B9_7F4A_7C15;
+            mixed ^= mixed >> 32;
+        }
+        return @truncate(mixed);
+    }
+
+    inline fn placeOf(hash: u32) std.math.IntFittingRange(0, places - 1) {
+        return @truncate(hash >> 26);
+    }
+
+    /// Where `bytes` is.
+    inline fn find(self: *const LongResults, bytes: []const u8) ?usize {
+        const hash = hashOf(bytes);
+        const place = placeOf(hash);
+        if (self.lengths[place] != bytes.len or self.hashes[place] != hash) return null;
+        return if (std.mem.eql(u8, self.texts[place][0..bytes.len], bytes)) place else null;
+    }
+
+    /// Where `bytes` is from here on, when it was asked for before; null the first time. The caller puts its String there and then says
+    /// how long it is.
+    fn placeFor(isolate: *Isolate, results: *Results, bytes: []const u8) ?usize {
+        const hash = hashOf(bytes);
+        const place = placeOf(hash);
+        if (results.seen_long[place] != hash or hash == 0) {
+            results.seen_long[place] = hash;
+            return null;
+        }
+        const long = results.long orelse make: {
+            const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+            const made = storage.allocator.create(LongResults) catch return null;
+            made.* = .{ .strings = ffi.v8_ResultStrings_New() orelse {
+                storage.allocator.destroy(made);
+                return null;
+            } };
+            results.long = made;
+            break :make made;
+        };
+        // Emptied first: a place that says it has a text has that text's String.
+        long.lengths[place] = 0;
+        long.hashes[place] = hash;
+        @memcpy(long.texts[place][0..bytes.len], bytes);
+        return place;
+    }
 };
 
 /// A text of 1 to `longest` bytes as four words that, with its length, are equal for equal texts alone: the bytes at its
@@ -560,6 +643,26 @@ pub inline fn returnKept(isolate: *Isolate, info: *const FunctionCallbackInfo, b
     return true;
 }
 
+/// `returnKept` of a text longer than `longest`.
+pub fn returnLong(isolate: *Isolate, info: *const FunctionCallbackInfo, bytes: []const u8) bool {
+    if (!LongResults.keeps(bytes)) return false;
+    const long = (existing(isolate) orelse return false).results.long orelse return false;
+    layout.returnKeptString(info, long.strings, long.find(bytes) orelse return false);
+    if (comptime layout.compared) invariant.assert(ffi.v8_FunctionCallbackInfo_DebugReturnIsText(info, bytes.ptr, @intCast(bytes.len)), @src());
+    protocol_agents.countReadPath(isolate, "result_string_hits");
+    return true;
+}
+
+/// `returnLong` of an interceptor's call.
+pub fn returnLongProperty(isolate: *Isolate, info: *const PropertyCallbackInfo, bytes: []const u8) bool {
+    if (!LongResults.keeps(bytes)) return false;
+    const long = (existing(isolate) orelse return false).results.long orelse return false;
+    layout.returnKeptPropertyString(info, long.strings, long.find(bytes) orelse return false);
+    if (comptime layout.compared) invariant.assert(ffi.v8_PropertyCallbackInfo_DebugReturnIsText(info, bytes.ptr, @intCast(bytes.len)), @src());
+    protocol_agents.countReadPath(isolate, "result_string_hits");
+    return true;
+}
+
 /// The call's result was just made from `bytes`: keep it, if `bytes` was asked for before.
 pub fn keepResult(info: *const FunctionCallbackInfo, bytes: []const u8) void {
     keepAny(layout.isolateOf(info), .{ .call = info }, bytes);
@@ -583,11 +686,61 @@ pub fn keepPropertyResult(isolate: *Isolate, info: *const PropertyCallbackInfo, 
     keepAny(isolate, .{ .property = info }, bytes);
 }
 
+/// `bytes`, a text a call into script passes, in the form that call takes it (ffi.KnownValue): the String the agent keeps
+/// of it, or its bytes. A short one is kept from its second time on, as a result is, but for one whose place `before`, the
+/// call's other values, need. Null for a text that is no UTF-8: one with a lone surrogate.
+pub fn known(isolate: *Isolate, bytes: []const u8, before: []const ffi.KnownValue) ?ffi.KnownValue {
+    if (bytes.len -% 1 < longest) {
+        if (existing(isolate) orelse make(isolate)) |caches| {
+            const results = &caches.results;
+            const words = Words.of(bytes);
+            const slot = words.slot();
+            const kept: ffi.KnownValue = .{ .kind = .kept, .length = slot, .of = .{ .kept = results.strings } };
+            if (results.lengths[slot] == bytes.len and words.same(&results.texts[slot], bytes.len)) {
+                protocol_agents.countReadPath(isolate, "result_string_hits");
+                return kept;
+            }
+            if (results.seen[slot] != words.hash or words.hash == 0) {
+                results.seen[slot] = words.hash;
+            } else if (!takesSlot(before, slot)) {
+                const ascii = isAscii(bytes);
+                if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) return null;
+                results.lengths[slot] = 0;
+                if (ffi.v8_ResultStrings_KeepText(results.strings, slot, isolate, bytes.ptr, @intCast(bytes.len), ascii)) {
+                    results.texts[slot] = words.text;
+                    results.lengths[slot] = @intCast(bytes.len);
+                    return kept;
+                }
+            }
+        }
+    }
+    if (bytes.len > std.math.maxInt(c_int)) return null;
+    const ascii = isAscii(bytes);
+    if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) return null;
+    return .{ .kind = if (ascii) .ascii else .utf8, .length = @intCast(bytes.len), .of = .{ .bytes = bytes.ptr } };
+}
+
+/// Whether one of `values` is the kept String in `slot`.
+fn takesSlot(values: []const ffi.KnownValue, slot: Index) bool {
+    for (values) |value| if (value.kind == .kept and value.length == slot) return true;
+    return false;
+}
+
+fn isAscii(bytes: []const u8) bool {
+    for (bytes) |byte| if (byte >= 0x80) return false;
+    return true;
+}
+
 const AnyCall = union(enum) { call: *const FunctionCallbackInfo, property: *const PropertyCallbackInfo };
 
 fn keepAny(isolate: *Isolate, info: AnyCall, bytes: []const u8) void {
-    if (bytes.len == 0 or bytes.len > longest) return;
+    if (bytes.len == 0 or bytes.len > longest_long) return;
     const results = &(existing(isolate) orelse make(isolate) orelse return).results;
+    if (LongResults.keeps(bytes)) {
+        const place = LongResults.placeFor(isolate, results, bytes) orelse return;
+        if (keepString(results.long.?.strings, place, info)) results.long.?.lengths[place] = @intCast(bytes.len);
+        return;
+    }
     const words = Words.of(bytes);
     const slot = words.slot();
     if (results.seen[slot] != words.hash or words.hash == 0) {
@@ -596,13 +749,16 @@ fn keepAny(isolate: *Isolate, info: AnyCall, bytes: []const u8) void {
     }
     // Emptied first: a slot that says it has a text has that text's String.
     results.lengths[slot] = 0;
-    const kept = switch (info) {
-        .call => |call| ffi.v8_ResultStrings_Keep(results.strings, slot, call),
-        .property => |property| ffi.v8_ResultStrings_KeepProperty(results.strings, slot, property),
-    };
-    if (!kept) return;
+    if (!keepString(results.strings, slot, info)) return;
     results.texts[slot] = words.text;
     results.lengths[slot] = @intCast(bytes.len);
+}
+
+fn keepString(strings: *ffi.ResultStrings, slot: usize, info: AnyCall) bool {
+    return switch (info) {
+        .call => |call| ffi.v8_ResultStrings_Keep(strings, @intCast(slot), call),
+        .property => |property| ffi.v8_ResultStrings_KeepProperty(strings, @intCast(slot), property),
+    };
 }
 
 // ============================================================================

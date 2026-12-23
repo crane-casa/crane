@@ -20,6 +20,19 @@
 //! createDocumentForIframe) - right after the navigation observer's
 //! `committed` (observer.zig), whose notify runs no script.
 //!
+//! A frame's initial about:blank waits (GitHub #887): most frames are on
+//! their way to a page of the same origin, which takes the Window over
+//! ("create and initialize a Document object" step 6), and the scripts ran in
+//! it twice, once for a document that nobody ever saw. A `const` of theirs
+//! was declared twice, a SyntaxError, and their listeners heard everything
+//! twice. So the hook runs for it when a script reaches its Window
+//! (BrowsingContext.touchedByScript) or its load is about to end there, as
+//! Blink makes the main world's context of a frame when it is first asked
+//! for; and never when a page comes first. After the first of these a page
+//! that takes the Window over is a new document in a Window that had its
+//! start: the hook runs for it, and a host that starts each Window once, as
+//! Blink does, tells by the Window (devtools' domains/page.zig).
+//!
 //! Unlike the observer this hook MAY run script, and make world realms in the
 //! document's agent. Script it runs may take the navigable away (remove its
 //! frame, navigate it): the commit goes on as it does after any of the

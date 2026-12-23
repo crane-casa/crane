@@ -49,6 +49,7 @@ pub fn installHooks() void {
         .of_realm = &timelineOfRealm,
         .of_performance = &timelineOfPerformance,
         .now = &nowOfRealm,
+        .mark = &markOfRealm,
         .relative_coarse_time = &relativeCoarseTimeOfRealm,
         .fetch_timestamp = &fetchTimestampOfRealm,
         .time_origin_timestamp = &timeOriginTimestampOfRealm,
@@ -183,6 +184,12 @@ fn relativeNow(origin: *const anyopaque) f64 {
 /// runtime.RelativeClock's `since_origin`.
 fn sinceOrigin(origin: *const anyopaque) i64 {
     return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).sinceOrigin();
+}
+
+fn markOfRealm(realm: runtime.Context) ?f64 {
+    const performance = performanceOfRealm(realm) orelse return null;
+    const internal = getInternal(performance) orelse return null;
+    return internal.time_origin.currentMarkMs();
 }
 
 /// The time origin of `realm`'s global becomes the navigation's start time,

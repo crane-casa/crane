@@ -200,7 +200,7 @@ pub const RTCDTMFToneChangeEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_tone = false, // RTCDTMFToneChangeEventImpl.get_tone is a NotImplemented stub
+        .get_tone = @hasDecl(RTCDTMFToneChangeEventImpl, "get_tone"),
         .call_constructor = @hasDecl(RTCDTMFToneChangeEventImpl, "call_constructor"),
     };
 };

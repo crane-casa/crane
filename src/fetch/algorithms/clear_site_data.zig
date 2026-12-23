@@ -118,11 +118,7 @@ pub fn clearSiteDataForResponse(allocator: Allocator, clearer: Clearer, response
     if (types.isEmpty()) return;
     // 3. Let origin be response's url's origin. An opaque one names no
     // storage (Chrome: "Not supported for unique origins").
-    const origin = origins.serializedOriginOf(allocator, response_url) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // No origin to serialize: nothing to clear.
-        else => return,
-    };
+    const origin = try origins.serializedOriginOf(allocator, response_url);
     defer allocator.free(origin);
     if (std.mem.eql(u8, origin, "null")) return;
     // 4-6. Prepare, clear each type, reload: the Browser's.

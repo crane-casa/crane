@@ -44,8 +44,6 @@ pub const ipv6_parser = @import("ipv6_parser");
 pub const host_parser = @import("host_parser");
 
 // Phase 3: Host serialization modules
-pub const ipv4_serializer = @import("ipv4_serializer");
-pub const ipv6_serializer = @import("ipv6_serializer");
 pub const host_serializer = @import("host_serializer");
 
 // Phase 6: Additional features

@@ -568,6 +568,12 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.DOMString) anyerror!t
     return .undefined;
 }
 
+/// `customElements.get(name)`: the constructor the definition keeps, or undefined.
+pub fn direct_get(state: *const State, name: *dom.CallText) error{AskGeneric}!runtime.JSValue {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    return if (internal.getDefinitionByName(name.bytes())) |definition| definition.constructorValue() else .undefined;
+}
+
 /// Operation: getName(constructor)
 /// Spec: https://html.spec.whatwg.org/multipage/custom-elements.html#dom-customelementregistry-getname
 ///

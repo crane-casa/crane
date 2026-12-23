@@ -4,16 +4,9 @@
 //!
 //! Common helper functions used throughout the URL parser:
 //! - Default port lookup for special schemes
-//! - Shorten URL's path algorithm
 //! - Special scheme checking
-//! - Windows drive letter detection
 
 const std = @import("std");
-const invariant = @import("invariant");
-const infra = @import("infra");
-const URLRecord = @import("url_record").URLRecord;
-const Path = @import("path").Path;
-const windows_drive = @import("windows_drive");
 
 /// P2 Optimization: Check if string contains only ASCII characters (Performance Optimization)
 ///
@@ -101,44 +94,6 @@ pub inline fn isSpecialScheme(scheme: []const u8) bool {
             return false;
         },
         else => return false,
-    }
-}
-
-/// Shorten a URL's path (spec line 888-896)
-///
-/// Steps:
-/// 1. Assert: url does not have an opaque path
-/// 2. Let path be url's path
-/// 3. If url's scheme is "file", path's size is 1, and path[0] is a
-///    normalized Windows drive letter, then return
-/// 4. Remove path's last item, if any
-pub fn shortenPath(url: *URLRecord) void {
-    // Step 1: Assert url does not have opaque path
-    invariant.assert(!url.hasOpaquePath(), @src());
-
-    // Step 2: Let path be url's path
-    switch (url.path) {
-        .opaque_path => invariant.fail(@src(), "step 1 asserted the url has no opaque path"),
-        .segments => |*segments| {
-            // Step 3: Special file: URL handling for Windows drive letters
-            const scheme = url.scheme();
-            if (std.mem.eql(u8, scheme, "file") and
-                segments.items.len == 1 and
-                segments.items[0].len >= 2)
-            {
-                // Check if path[0] is normalized Windows drive letter
-                const first_segment = segments.items[0];
-                if (windows_drive.isNormalizedWindowsDriveLetter(first_segment)) {
-                    return;
-                }
-            }
-
-            // Step 4: Remove path's last item, if any
-            if (segments.items.len > 0) {
-                const last = segments.pop();
-                url.allocator.free(last);
-            }
-        },
     }
 }
 

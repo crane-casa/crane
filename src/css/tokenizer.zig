@@ -435,9 +435,18 @@ pub const Tokenizer = struct {
     /// "Consume a numeric token".
     fn consumeNumeric(self: *Self) Token {
         const start = self.pos;
-        const is_integer = self.consumeNumber();
+        var is_integer: bool = undefined;
+        var numeric_value: f64 = undefined;
+        if (Decimal.at(self.input[start..])) |decimal| {
+            self.advanceOnLine(decimal.len);
+            is_integer = decimal.is_integer;
+            numeric_value = decimal.value;
+            if (builtin.mode == .debug) self.checkDecimal(start, decimal);
+        } else {
+            is_integer = self.consumeNumber();
+            numeric_value = std.fmt.parseFloat(f64, self.input[start..self.pos]) catch 0.0;
+        }
         const number_text = self.input[start..self.pos];
-        const numeric_value = std.fmt.parseFloat(f64, number_text) catch 0.0;
 
         // "If the next 3 input code points would start an ident sequence":
         // a dimension, its unit the ident sequence.
@@ -493,6 +502,22 @@ pub const Tokenizer = struct {
 
     fn digitAt(self: *const Self, offset: usize) bool {
         return !self.atEnd(offset) and isDigit(self.peekByte(offset));
+    }
+
+    /// Consume `n` bytes that hold no newline.
+    inline fn advanceOnLine(self: *Self, n: usize) void {
+        self.pos += n;
+        self.column += n;
+    }
+
+    /// Debug: `decimal`, just consumed at `start`, is what "consume a number"
+    /// makes of the text there.
+    fn checkDecimal(self: *const Self, start: usize, decimal: Decimal) void {
+        var whole: Self = .{ .input = self.input, .pos = start };
+        const is_integer = whole.consumeNumber();
+        const value = std.fmt.parseFloat(f64, self.input[start..whole.pos]) catch 0.0;
+        if (whole.pos != self.pos or is_integer != decimal.is_integer or @as(u64, @bitCast(value)) != @as(u64, @bitCast(decimal.value)))
+            std.debug.panic("a number read digit by digit is not what it is: {s}", .{self.input[start..whole.pos]});
     }
 
     /// "Consume an ident-like token": an ident, a function, or a url.
@@ -590,6 +615,10 @@ pub const Tokenizer = struct {
 
     /// "Consume an ident sequence".
     fn consumeName(self: *Self) void {
+        // Most names are plain, and in one step.
+        var end = self.pos;
+        while (end < self.input.len and plain_name_bytes[self.input[end]]) end += 1;
+        self.advanceOnLine(end - self.pos);
         while (!self.atEnd(0)) {
             if (isNameChar(self.input[self.pos])) {
                 self.advance();
@@ -654,6 +683,59 @@ pub const Tokenizer = struct {
 };
 
 // ============================================================================
+// Numbers
+// ============================================================================
+
+/// The number at the start of a text, when it is written with no exponent in 15
+/// digits at most, as nearly every one is. A double holds an integer of so many
+/// digits, and the power of ten of its fraction: their quotient is the number,
+/// rounded once, as std.fmt.parseFloat rounds it.
+pub const Decimal = struct {
+    value: f64,
+    /// How many bytes it takes, its sign among them.
+    len: usize,
+    /// Its type is "integer": it has no point.
+    is_integer: bool,
+
+    pub fn at(text: []const u8) ?Decimal {
+        if (text.len == 0) return null;
+        var i: usize = @intFromBool(text[0] == '-' or text[0] == '+');
+        var digits: u64 = 0;
+        const whole = i;
+        while (i < text.len and text[i] -% '0' < 10) : (i += 1) digits = digits *% 10 +% (text[i] - '0');
+        var count = i - whole;
+        var fraction: usize = 0;
+        // A point is the number's when a digit follows (CSS Syntax 3 4.3.12).
+        if (i + 1 < text.len and text[i] == '.' and text[i + 1] -% '0' < 10) {
+            i += 1;
+            const first = i;
+            while (i < text.len and text[i] -% '0' < 10) : (i += 1) digits = digits *% 10 +% (text[i] - '0');
+            fraction = i - first;
+            count += fraction;
+        }
+        if (count == 0 or count > 15) return null;
+        // An `e` with a digit after it, or a sign and one, is an exponent.
+        if (i + 1 < text.len and text[i] | 0x20 == 'e') {
+            const next = if ((text[i + 1] == '+' or text[i + 1] == '-') and i + 2 < text.len) text[i + 2] else text[i + 1];
+            if (next -% '0' < 10) return null;
+        }
+        var value: f64 = @floatFromInt(digits);
+        if (fraction != 0) value /= powers_of_ten[fraction];
+        return .{ .value = if (text[0] == '-') -value else value, .len = i, .is_integer = fraction == 0 };
+    }
+
+    const powers_of_ten = blk: {
+        var out: [16]f64 = undefined;
+        var power: f64 = 1;
+        for (&out) |*slot| {
+            slot.* = power;
+            power *= 10;
+        }
+        break :blk out;
+    };
+};
+
+// ============================================================================
 // A text that is one plain token
 // ============================================================================
 
@@ -703,9 +785,16 @@ pub fn onlyToken(text: []const u8) ?Only {
 
 /// Whether `word` is all ASCII ident code points: a name with no escape in it.
 fn isPlainName(word: []const u8) bool {
-    for (word) |c| if (!isLetter(c) and !isDigit(c) and c != '-' and c != '_') return false;
+    for (word) |c| if (!plain_name_bytes[c]) return false;
     return true;
 }
+
+/// The ASCII ident code points.
+const plain_name_bytes: [256]bool = blk: {
+    var out: [256]bool = undefined;
+    for (&out, 0..) |*is, c| is.* = isLetter(c) or isDigit(c) or c == '-' or c == '_';
+    break :blk out;
+};
 
 /// "Check if three code points would start an ident sequence", of a plain name.
 pub fn startsPlainIdent(word: []const u8) bool {
@@ -803,12 +892,22 @@ fn decodedPart(raw: []const u8, index: *usize, buffer: *[4]u8) []const u8 {
 /// Whether the name `raw` (an ident, function or at-keyword value, escapes
 /// as written) is `name`, ASCII case-insensitively: `@\69mport` is
 /// `@import`.
+///
+/// `name` is one of CSS's own, ASCII with no escape in it. A grammar asks this
+/// of one name after another, and most differ from it in their length or their
+/// first letter: a name as long as its text has no escape in it, and one with
+/// an escape is longer than what it stands for.
 pub fn nameEql(raw: []const u8, name: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, raw, '\\') == null and std.mem.indexOfScalar(u8, raw, 0) == null) {
-        return std.ascii.eqlIgnoreCase(raw, name);
-    }
+    if (builtin.mode == .debug) for (name) |c| if (c == '\\' or c == 0 or c >= 0x80) std.debug.panic("nameEql is asked for a name that CSS has not: {s}", .{name});
+    if (raw.len == name.len) return std.ascii.eqlIgnoreCase(raw, name);
+    if (raw.len < name.len) return false;
+    if (raw[0] != '\\' and (name.len == 0 or raw[0] | 0x20 != name[0] | 0x20)) return false;
+    return std.mem.indexOfScalar(u8, raw, '\\') != null and escapedNameEql(raw, name);
+}
+
+noinline fn escapedNameEql(raw: []const u8, name: []const u8) bool {
     // Compare decoded output with the expected name, not escape spelling
-    // length (Syntax 3 §4.3.12). The ordinary fast path stays above.
+    // length (Syntax 3 §4.3.12).
     var raw_index: usize = 0;
     var name_index: usize = 0;
     while (raw_index < raw.len) {
@@ -1262,4 +1361,61 @@ test "whatever the text, its only token is the tokenizer's, and every one of pla
         }
     }
     try std.testing.expect(found > 1000);
+}
+
+test "a name is compared by its first letter and its length, and with its escapes decoded" {
+    const names = [_][]const u8{ "a", "ab", "translate", "translate3d", "translatex", "-webkit-box", "--x", "url", "var", "v" };
+    for (names) |name| for (names) |raw| {
+        try std.testing.expectEqual(std.mem.eql(u8, name, raw), nameEql(raw, name));
+        try std.testing.expectEqual(std.mem.eql(u8, name, raw), escapedNameEql(raw, name));
+    };
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "TRANSLATE", "translate", true },         .{ "\\74ranslate", "translate", true },   .{ "tr\\61 nslate", "translate", true },
+        .{ "translat\\65", "translate", true },      .{ "translat\\65x", "translate", false }, .{ "translate\\", "translate", false },
+        .{ "", "a", false },                         .{ "a\x00", "a", false },                 .{ "\\0 ", "a", false },
+        .{ "\\2d webkit-box", "-webkit-box", true }, .{ "va\\\nr", "var", true },              .{ "\\76\\61\\72", "var", true },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        try std.testing.expectEqual(row[2], nameEql(row[0], row[1]));
+    }
+    // Any spelling is compared as it was when each was read for escapes first.
+    const pieces = [_][]const u8{ "v", "V", "a", "A", "r", "R", "\\76 ", "\\61", "\\72 ", "\\", "\x00", "-", "3d", "\u{e9}" };
+    var random = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var buffer: [64]u8 = undefined;
+    for (0..20_000) |_| {
+        var len: usize = 0;
+        for (0..random.random().uintLessThan(usize, 7)) |_| {
+            const piece = pieces[random.random().uintLessThan(usize, pieces.len)];
+            @memcpy(buffer[len..][0..piece.len], piece);
+            len += piece.len;
+        }
+        const raw = buffer[0..len];
+        for ([_][]const u8{ "var", "a", "-", "3d" }) |name| {
+            errdefer std.debug.print("{s} {s}\n", .{ raw, name });
+            const plain = std.mem.indexOfAny(u8, raw, "\\\x00") == null;
+            try std.testing.expectEqual(if (plain) std.ascii.eqlIgnoreCase(raw, name) else escapedNameEql(raw, name), nameEql(raw, name));
+        }
+    }
+}
+
+test "a number of up to 15 digits is the double its text says" {
+    var random = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const bytes = "0123456789012345678901234567890123456789..++--eE%px ";
+    var buffer: [24]u8 = undefined;
+    for (0..100_000) |_| {
+        const text = buffer[0..random.random().uintLessThan(usize, buffer.len + 1)];
+        for (text) |*c| c.* = bytes[random.random().uintLessThan(usize, bytes.len)];
+        // Debug builds compare each number read so with std.fmt.parseFloat's (Tokenizer.checkDecimal).
+        var tokens = Tokenizer.init(text);
+        while (tokens.next().token_type != .eof) {}
+        const decimal = Decimal.at(text) orelse continue;
+        errdefer std.debug.print("{s}\n", .{text});
+        try std.testing.expectEqual(try std.fmt.parseFloat(f64, text[0..decimal.len]), decimal.value);
+    }
+    try std.testing.expectEqual(@as(?Decimal, null), Decimal.at("1234567890123456"));
+    try std.testing.expectEqual(@as(?Decimal, null), Decimal.at("1e3"));
+    try std.testing.expectEqual(@as(?Decimal, null), Decimal.at("1e-3"));
+    try std.testing.expectEqual(@as(usize, 1), Decimal.at("1em").?.len);
+    try std.testing.expectEqual(@as(usize, 1), Decimal.at("1.").?.len);
+    try std.testing.expectEqual(@as(usize, 3), Decimal.at("-.5e").?.len);
 }

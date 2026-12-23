@@ -276,6 +276,12 @@ pub const ReadPathCounts = struct {
     /// (binding_plumbing.receiverOf, conversions.quickArgument).
     receiver_api_reads: DebugCount = debug_zero,
     argument_api_reads: DebugCount = debug_zero,
+    /// GitHub #829: String arguments, and attribute values, copied to the heap for the member that takes them (conversions.
+    /// argumentStringBytes): one longer than the binding's buffer is, and one the member's type cannot borrow.
+    argument_text_copies: DebugCount = debug_zero,
+    /// GitHub #621: nulls that a generic callback answered with at once, no handle made of them (binding_plumbing.finishGetter and
+    /// finishOperation).
+    null_results: DebugCount = debug_zero,
     /// GitHub #621: the iterator objects whose fields a step asked the C++ API
     /// for (iterator_objects.zig).
     iterator_api_reads: DebugCount = debug_zero,
@@ -557,6 +563,9 @@ pub const AgentRecord = struct {
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
     interrupted_abort: InterruptedAbort = .none,
+    /// The agent's inspector handles a protocol message (`beginDispatch`). The
+    /// agent's thread only.
+    dispatching: bool = false,
     /// The records of the host's microtasks (`QueuedMicrotask`), whatever
     /// queue they are in. The agent's thread only; ended by `endAgent`.
     microtask_records: MicrotaskRecords = .{},
@@ -3137,7 +3146,8 @@ pub fn interruptedInMicrotask(agent: *Agent) bool {
 /// cleanUpAfterCallbackCall), which raises V8's call depth itself (api.cc),
 /// so the call-completed callback V8's inspector waits for never comes for
 /// them - that callback (`endInterruptedAbort`) ends only an abort made in a
-/// call outside those.
+/// call outside those. One made while the inspector handles a protocol message
+/// ends with that (`beginDispatch`).
 pub fn abortInterruptedScript(agent: *Agent) void {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     const record = callbackRecordOf(isolate);
@@ -3195,21 +3205,36 @@ pub fn endInterruptedAbortAtCleanUp(record: *AgentRecord, isolate: *ffi.Isolate)
     ffi.v8_Isolate_CancelTerminateExecution(isolate);
 }
 
+/// The host is about to dispatch a protocol message to the agent's inspector
+/// (or its console session). Until `endInterruptedAbortAfterDispatch`, which
+/// takes what this returns, the scripts it runs are one to an interrupt's
+/// abort: a command may run several - Runtime.callFunctionOn the one that
+/// declares its function, then the function - and V8's call depth is zero
+/// between them, where its call-completed callback would withdraw a termination
+/// that the first returned before. The function then ran with nothing left to
+/// stop it (GitHub #903).
+pub fn beginDispatch(isolate: *ffi.Isolate) bool {
+    const record = callbackRecordOf(isolate) orelse return false;
+    defer record.dispatching = true;
+    return record.dispatching;
+}
+
 /// A protocol message the host dispatched to the agent's inspector (or its
 /// console session) has been handled: an evaluation it ran is over, and
-/// whatever stopped it.
+/// whatever stopped it. `outer` is what `beginDispatch` returned.
 ///
 /// - Its own `timeout` may have ended the checkpoint of its microtasks
 ///   (InspectorCommandScope in v8_wrapper.cpp; GitHub #803). V8's inspector has
 ///   withdrawn that termination, and the host microtasks the checkpoint
 ///   discarded go back in their queue, as after an interrupt's abort.
 /// - An interrupt's abort made in it ends here, when nothing ended it before:
-///   inside a NativeStepScope, which keeps V8's call depth from zero, neither
-///   the call-completed callback nor a clean up after running script does -
-///   unless the dispatch was nested in script (a session message run while the
-///   agent is paused inside one), whose own clean up ends it.
-pub fn endInterruptedAbortAfterDispatch(isolate: *ffi.Isolate) void {
+///   the call-completed callback leaves it (`beginDispatch`), and no clean up
+///   after running script comes - unless the dispatch was nested in script (a
+///   session message run while the agent is paused inside one), whose own
+///   clean up ends it.
+pub fn endInterruptedAbortAfterDispatch(isolate: *ffi.Isolate, outer: bool) void {
     const record = callbackRecordOf(isolate) orelse return;
+    record.dispatching = outer;
     if (!ffi.v8_Isolate_IsExecutionTerminating(isolate)) {
         requeueDiscardedMicrotasks(isolate, &record.default_queue);
         var it = record.window_agent_queues;
@@ -3231,8 +3256,9 @@ pub fn endInterruptedAbortAfterDispatch(isolate: *ffi.Isolate) void {
 /// only V8's pending request, which CancelTerminateExecution withdraws
 /// (StackGuard::ClearTerminateExecution).
 fn endInterruptedAbort(isolate: *ffi.Isolate) callconv(.c) void {
-    ffi.v8_Isolate_RemoveCallCompletedCallback(isolate, endInterruptedAbort);
     const record = callbackRecordOf(isolate);
+    if (record) |r| if (r.dispatching) return;
+    ffi.v8_Isolate_RemoveCallCompletedCallback(isolate, endInterruptedAbort);
     if (record) |r| {
         if (r.interrupted_abort != .call) return;
         r.interrupted_abort = .none;

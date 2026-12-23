@@ -210,7 +210,7 @@ pub const Layout = struct {
     /// says (`.count`, a test that makes it fire).
     stale_clean_reads: u64 = 0,
     /// The reads that built a box's whole metrics (`layoutBox`) and those
-    /// that read its sizes alone (`boxSize`; GitHub #585): what a test reads
+    /// that read its sizes alone (`boxSize`, `contentBox`; GitHub #585): what a test reads
     /// to see that a size read builds no metrics.
     metrics_reads: u64 = 0,
     size_reads: u64 = 0,
@@ -486,6 +486,7 @@ pub const Layout = struct {
         defer doc.reports.shrinkRetainingCapacity(kept);
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
+        whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
         layOut(&whole, self.allocator, src, document, true) catch return;
         // The incremental pass read everything it needed (`ensure` asked
         // first); a read of this whole layout ran out of memory, so it is not
@@ -518,8 +519,32 @@ pub const Layout = struct {
 
     fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         const doc = self.ensure(document) orelse return null;
-        const index = doc.tree.of(node) orelse return null;
-        return .{ doc, index };
+        return .{ doc, doc.tree.of(node) orelse return self.skippedBoxOf(document, doc, node) };
+    }
+
+    /// `boxOf` for a node with no box in `doc`: one in contents that an element around it skips is laid out for whoever asks where
+    /// it would be (CSS Contain 2 4, whose example calls getBoundingClientRect() of one; Tree.lays_out_skipped). The browsers lay out
+    /// the skipped subtree alone, at each such read: Blink's DisplayLockUtilities::ScopedForcedUpdate, Gecko's
+    /// PresShell::EnsureReflowIfFrameHasHiddenContent, WebKit's LayoutOptions::ContentVisibilityForceLayout. Here the document is,
+    /// once, and its changes are laid out as any others are.
+    noinline fn skippedBoxOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
+        if (doc.tree.lays_out_skipped or doc.tree.root == box_tree.none) return null;
+        const src = self.source orelse return null;
+        const skipped = skipped: {
+            var at = node;
+            while (true) {
+                at = src.parent(src.context, at);
+                if (at.id == 0) break :skipped false;
+                const around = doc.tree.get(doc.tree.of(at) orelse continue).style;
+                break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
+            }
+        };
+        if (!skipped) return null;
+        doc.tree.lays_out_skipped = true;
+        doc.revision = null;
+        doc.clean = false;
+        const again = self.ensure(document) orelse return null;
+        return .{ again, again.tree.of(node) orelse return null };
     }
 
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
@@ -545,6 +570,15 @@ pub const Layout = struct {
                 std.debug.panic("html_layout: boxSize of node {d} differs from layoutBox's sizes", .{node.id});
         }
         return size;
+    }
+
+    /// Protocol 6.9 contentBox (fragments.contentOf): a size read, as `boxSize`
+    /// is, and like it one that takes the frame.
+    pub fn contentBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        self.size_reads += 1;
+        _ = readFrame(doc);
+        return fragments.contentOf(&doc.tree, index);
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
@@ -595,8 +629,10 @@ pub const Layout = struct {
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
+    /// Whether `node` has a box that is shown: one in contents that are skipped (`skippedBoxOf`) is not.
     pub fn isRendered(self: *Layout, document: LayoutNode, node: LayoutNode) bool {
-        return self.boxOf(document, node) != null;
+        const doc = self.ensure(document) orelse return false;
+        return !doc.tree.isSkipped(doc.tree.of(node) orelse return false);
     }
 };
 
@@ -621,8 +657,9 @@ fn readFrame(doc: *DocumentLayout) fragments.Frame {
 }
 
 /// `point` clamped to `doc`'s viewport scrolling area (CSSOM View 1 "scroll
-/// an element" steps 2-3, rightward and downward overflow): x within 0 and
-/// the scrolling area's width less the viewport's, y the same for heights.
+/// an element" steps 2-3): x within 0 and the scrolling area's width less the
+/// viewport's - to the left where the page is right-to-left - y the same for
+/// heights.
 /// The scrolling area is the root element box's scrollable overflow, at
 /// least the viewport (fragments.metrics' scroll_width and scroll_height,
 /// what documentElement.scrollWidth and scrollHeight read); a document with
@@ -632,7 +669,9 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const scroll_width, const scroll_height = fragments.viewportScrollingArea(&doc.tree, doc.frame);
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
-    return .{ .x = std.math.clamp(point.x, 0, max_x), .y = std.math.clamp(point.y, 0, max_y) };
+    // A right-to-left page's run from 0 to the left (CSSOM View 1).
+    const min_x = if (fragments.scrollsToTheLeft(&doc.tree, doc.tree.root)) 0 - max_x else 0;
+    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
 }
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
@@ -662,6 +701,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
             return layoutOf(browser).boxSize(document, node);
+        }
+
+        pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
+            return layoutOf(browser).contentBox(document, node);
         }
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {

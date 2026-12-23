@@ -145,7 +145,7 @@ const Host = struct {
 
 /// `element`'s rare block, or null when it has none.
 fn rareOf(element: *runtime.Instance) ?*dom.node_rare_data.Block {
-    return dom.node_rare_data.of(element).block;
+    return dom.node_rare_data.of(element).block();
 }
 
 fn assignedSlotOf(node: *runtime.Instance) ?*runtime.Instance {

@@ -1859,7 +1859,7 @@ pub const EventLoop = struct {
             // here when no rendering update is coming (§3.2.1 step 8). Not
             // for a document the task destroyed.
             if (runtime.SlabAllocator.generationOf(d) == document_generation)
-                dom.frame_timing.recordTaskEndTime(d, self.nowNs(), self.frameArmed());
+                dom.frame_timing.recordTaskEndTime(d, self.nowNs(), rendering.renderingExpectedOf(d));
         };
         // The task and its checkpoint are a native frame of the agent's: what
         // they hand to script - an event to its listeners, from the first to

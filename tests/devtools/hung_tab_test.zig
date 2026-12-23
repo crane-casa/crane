@@ -817,3 +817,39 @@ test "hung tab 15: a ResizeObserver callback that terminateExecution ends inside
     asked_answer.deinit();
     try evaluateUntil(&fx, fx.page_session, "String(window.framed)", "1");
 }
+
+test "hung tab 16: a terminateExecution that comes before a Runtime.callFunctionOn has begun ends the function it calls, not only the script that declares it" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{});
+    defer fx.close();
+    try fx.ok("Page.enable", "{}", fx.page_session);
+    const page = try fx.call("Runtime.evaluate", "{\"expression\":\"globalThis\"}", fx.page_session);
+    defer page.deinit();
+    const object_id = cdp.stringAt(page.value, "result.result.objectId") orelse return error.NoObjectId;
+
+    // The second is a page's function as the MCP calls one with a `timeout`,
+    // which asks for the stop when the time is up (GitHub #903): the next call
+    // was never answered.
+    for ([_][]const u8{ "function () { for (;;) {} }", "async function () { await 0; for (;;) {} }" }) |declaration| {
+        // A script of the page's holds the Browser's thread in an alert. The
+        // call waits behind it, and the stop is asked for. The page's script
+        // comes to no interrupt check after the alert, so the call's first
+        // check gets it: the entry of the script that declares the function,
+        // which has no other.
+        const armed = try fx.call("Runtime.evaluate", "{\"expression\":\"setTimeout(() => alert('x'), 0); 'armed'\"}", fx.page_session);
+        armed.deinit();
+        try expectDialog(&fx, fx.page_session);
+        var params: [256]u8 = undefined;
+        const call = try fx.sendOnly("Runtime.callFunctionOn", try std.fmt.bufPrint(&params, "{{\"objectId\":{f},\"functionDeclaration\":\"{s}\"}}", .{ std.json.fmt(object_id, .{}), declaration }), fx.page_session);
+        const term = try fx.sendOnly("Runtime.terminateExecution", "{}", fx.page_session);
+        const termed = try expectAnswer(&fx, term, "Runtime.terminateExecution");
+        termed.deinit();
+        const handled = try fx.call("Page.handleJavaScriptDialog", "{\"accept\":true}", fx.page_session);
+        handled.deinit();
+        const answer = try expectAnswer(&fx, call, declaration);
+        defer answer.deinit();
+        try expectServerError(answer.value, "Execution was terminated");
+        try evaluateUntil(&fx, fx.page_session, "String(6 + 6)", "12");
+    }
+}

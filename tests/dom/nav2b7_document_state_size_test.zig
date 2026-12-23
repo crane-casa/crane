@@ -92,9 +92,13 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // (tree_ordered_map.Maps.ids_stamp), 1,608 -> 1,616 bytes, the same
 // 1,616-byte block: no byte more per Document.
 //
+// Lane str652 (GitHub #449) took the set beside the list of a document's
+// bfcache blocking details (html not_restored_reasons.BlockingDetails), which
+// says it all: 1,616 -> 1,608 bytes.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1616;
+const pinned = 1608;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;

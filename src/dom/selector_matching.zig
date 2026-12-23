@@ -520,6 +520,8 @@ const AttributeTest = packed struct(u64) {
 
     inline fn of(matcher: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeTest {
         if (attribute.namespace != .none) return by_matcher;
+        // The one attribute whose value may wait for its text, which the matcher's read of it has made.
+        if (attribute.matcher != .Presence and namesStyle(attribute)) return by_matcher;
         // One name for an HTML element, and another for the rest.
         if (matcher.html_document and attribute.lower_name.ptr != attribute.name.ptr) return by_matcher;
         const operands = matcher.attribute_operands orelse return by_matcher;
@@ -542,7 +544,7 @@ const AttributeTest = packed struct(u64) {
         const index = data.indexOfNameId(@fromBackingInt(self.name)) orelse return false;
         if (as == .presence) return true;
         if (as == .compared) return verdicts.of(matcher, attribute, data, index);
-        return data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+        return data.recordedValueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
     }
 };
 
@@ -558,7 +560,7 @@ const ValueVerdicts = struct {
     passed: @Int(.unsigned, places) = 0,
 
     inline fn of(self: *ValueVerdicts, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData, index: usize) bool {
-        const id = data.valueIdAt(index) orelse return false;
+        const id = data.recordedValueIdAt(index);
         const place: std.math.Log2Int(@FieldType(ValueVerdicts, "passed")) = @truncate(@backingInt(id));
         if (self.ids[place] != id) self.compare(matcher, attribute, data, index, id, place);
         return self.passed >> place & 1 != 0;
@@ -1175,7 +1177,11 @@ pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
 
 /// `matches` for a direct member: the receiver is a node already, and the
 /// parse of the argument is kept with its text.
-pub fn matchesText(element: *const NodeBase, selectors: *CallText) Answer {
+///
+/// In line, as `closestText` is: the member has two functions, an isolated
+/// world's too, and with two callers the compiler made a call of this, 39
+/// instructions of the 1,005 of a closest() (GitHub #915).
+pub inline fn matchesText(element: *const NodeBase, selectors: *CallText) Answer {
     const node: *NodeBase = @constCast(element);
     const call: DomCall = .of(node, element.instance());
     const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
@@ -1197,7 +1203,7 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
 }
 
 /// `closest` for a direct member, as `matchesText` is `matches`.
-pub fn closestText(element: *const NodeBase, selectors: *CallText) FoundNode {
+pub inline fn closestText(element: *const NodeBase, selectors: *CallText) FoundNode {
     const node: *NodeBase = @constCast(element);
     const call: DomCall = .of(node, element.instance());
     const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
@@ -4251,8 +4257,10 @@ const Matcher = struct {
     /// "Match a selector against an element": any complex selector of the
     /// list.
     fn matchesList(self: *const Matcher, subject: Subject, list: *const SelectorList) bool {
+        // In line by its word and not by the compiler's count of its callers: one more of them elsewhere made a call of it here, 24
+        // instructions for each selector of a `:not()` that each element is asked (GitHub #915).
         for (list.selectors) |*complex| {
-            if (self.matchesComplex(subject, complex)) return true;
+            if (@call(.always_inline, matchesComplex, .{ self, subject, complex })) return true;
         }
         return false;
     }
@@ -4561,10 +4569,7 @@ const Matcher = struct {
         }
         // Quirks Mode 4.1: in quirks mode such a compound "must not match
         // elements that would not also match the :any-link selector".
-        if (compound.active_hover_quirk and self.quirks) {
-            const element = instanceOf(subject.node) orelse return false;
-            return html_pseudo_classes.matches(element, .any_link);
-        }
+        if (compound.active_hover_quirk and self.quirks) return element_data.isHyperlink(data);
         return true;
     }
 
@@ -4814,7 +4819,7 @@ const Matcher = struct {
         const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
             self.html_document and isHtml(data));
         // No attribute's value is `.none`.
-        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.valueIdAt(index) == operands.value;
+        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.recordedValueIdAt(index) == operands.value;
         const entry: AttributeEntry = .{
             .namespace_uri = null,
             .prefix = null,
@@ -4908,7 +4913,7 @@ const Matcher = struct {
             .Defined => custom_elements.isDefined(element),
             // Selectors 4 8.2 / HTML: the document's target element.
             .Target => forced(element, .target) or if (self.document) |document| target_element.get(document) == element else false,
-            .AnyLink, .Link => html_pseudo_classes.matches(element, .any_link),
+            .AnyLink, .Link => element_data.isHyperlink(data),
             .Visited => forced(element, .visited) or html_pseudo_classes.matches(element, .visited),
             .Enabled => forced(element, .enabled) or html_pseudo_classes.matches(element, .enabled),
             .Disabled => forced(element, .disabled) or html_pseudo_classes.matches(element, .disabled),
