@@ -1,6 +1,7 @@
 //! The storage of a realm's dead objects that are no nodes, for its next ones of their interfaces (GitHub #650).
 //!
-//! A page that handles a message makes an event for it, and drops it; one that measures makes an observer, and drops it. An
+//! A page that handles a message makes an event for it, and drops it; one that measures makes an observer, and drops it; one that
+//! looks for an element in a small part of itself gets a list of one or of none, and drops it (GitHub #934). An
 //! object like that holds nothing when it dies (VTable.ends_plainly), and still the heap was given its two blocks and asked
 //! for two like them, 365 of an Event's 3,600 instructions. Here they stay with the realm that made the object, and its next
 //! object of the interface is written into a pair of them. The pairs are a `DeadObjectStorage`'s, as a document's elements are a `DeadStorage`'s
@@ -25,7 +26,7 @@ const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
-pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver" };
+pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "NodeList" };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
 /// for one that is not there.

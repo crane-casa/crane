@@ -131,6 +131,29 @@ pub fn direct_querySelector(node: *const NodeBase, selectors: *dom.CallText) err
     return found.node();
 }
 
+/// `querySelectorAll(selectors)`. A selector that does not parse is the generic callback's, which throws the SyntaxError.
+///
+/// This function declares the room for the first finds and nothing else, unfilled: ReleaseSafe's 0xAA fill would write 256 bytes for
+/// every search (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer"). `searchIn`,
+/// which uses it, keeps every check, and reads the part that the search has written.
+pub fn direct_querySelectorAll(node: *const NodeBase, selectors: *dom.CallText) error{AskGeneric}!*runtime.Instance {
+    @setRuntimeSafety(false);
+    var first_finds: FirstFinds = undefined;
+    return searchIn(&first_finds, node, selectors) catch error.AskGeneric;
+}
+
+/// Twice the room that an array of finds has when it is first made: most searches make none of the heap's.
+const FirstFinds = [32]*NodeBase;
+
+fn searchIn(first_finds: *FirstFinds, node: *const NodeBase, selectors: *dom.CallText) !*runtime.Instance {
+    const searched = node.instance();
+    var room: std.heap.BufferFirstAllocator = .init(std.mem.sliceAsBytes(first_finds), runtime.allocatorOf(searched));
+    var found: std.ArrayList(*NodeBase) = .empty;
+    defer found.deinit(room.allocator());
+    if (!try dom.selector_matching.querySelectorAllText(node, selectors, room.allocator(), &found)) return error.AskGeneric;
+    return listOf(searched, @constCast(node), &found, found.items.len != 0 and room.fixed_buffer_allocator.ownsPtr(@ptrCast(found.items.ptr)));
+}
+
 /// The static NodeList of `found`, the elements below `searched`; `borrowed` as dom.node_lists.setFound has it.
 fn listOf(searched: *runtime.Instance, node: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) !*runtime.Instance {
     const list = try interfaces.NodeList.init(runtime.allocatorOf(searched), searched.ctx);

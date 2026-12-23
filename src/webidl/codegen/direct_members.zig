@@ -29,6 +29,7 @@
 //!
 //!     fn (node: *const NodeBase) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase
+//!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*runtime.Instance        what a search below the node finds
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) error{AskGeneric}!*runtime.Instance
 //!                                                                                 a walker of the nodes below one: a `Node` and
@@ -188,6 +189,7 @@ pub const entries = [_]Entry{
     .{ .definer = "ParentNode", .member = "lastElementChild" },
     .{ .definer = "ParentNode", .member = "childElementCount" },
     .{ .definer = "ParentNode", .member = "querySelector" },
+    .{ .definer = "ParentNode", .member = "querySelectorAll", .makes = true },
     .{ .definer = "ParentNode", .member = "append" },
     .{ .definer = "ParentNode", .member = "prepend" },
     .{ .definer = "ParentNode", .member = "replaceChildren" },
@@ -576,7 +578,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - after a node, its
@@ -597,7 +599,7 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a MediaQueryList, a walker of nodes or an XPathResult";
+    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes or an XPathResult";
     if (evaluates) {
         if (op.arguments.len < 2) return "it takes no text and no `Node`";
         const text = op.arguments[0];
