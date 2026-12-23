@@ -31,6 +31,39 @@ test "a null result is the root, whatever its type is of" {
     }
 }
 
+test "an event handler attribute is what was set, and null before and after" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    if (counts) {
+        // An element without a listener is asked in the binding, with no look at the map of handlers.
+        const direct = try fixture.counter("direct_member_calls");
+        try fixture.expectOk(comptime loopOf("if (span.onclick === null) k++;"));
+        try testing.expectEqual(direct + 100, try fixture.counter("direct_member_calls"));
+    }
+    try fixture.expectOk(
+        \\(() => {
+        \\  const bad = [], is = (what, got, want) => { if (got !== want) bad.push(what + ': ' + got + ', not ' + want); };
+        \\  const make = (name) => document.createElement(name), f = () => {}, g = () => {};
+        \\  for (let round = 0; round < 2; round++) for (const name of ['onclick', 'oninput', 'onpointerdown', 'onanimationend', 'onscroll', 'onload', 'onerror', 'onmouseenter']) {
+        \\    const e = make('div'); is(name + ' unset', e[name], null); e[name] = f; is(name + ' set', e[name], f); is(name + ' of another', make('div')[name], null); e[name] = g; is(name + ' set again', e[name], g);
+        \\    e[name] = null; is(name + ' taken away', e[name], null); e.addEventListener('click', f); is(name + ' beside a listener', e[name], null); e[name] = 5; is(name + ' no object', e[name], null);
+        \\    const raw = make('p'); raw.setAttribute(name, 'return 1'); is(name + ' of its attribute', typeof raw[name], 'function'); raw.removeAttribute(name); is(name + ' without it', raw[name], null);
+        \\  }
+        \\  // A handler that came with the markup, or with the element that was copied.
+        \\  const parsed = make('div'); parsed.innerHTML = '<b onclick="return 7">b</b>'; const b = parsed.firstChild, template = make('template'); template.innerHTML = '<i onclick="return 8"></i><u></u>';
+        \\  is('parsed', b.onclick && b.onclick(), 7); is('copied', b.cloneNode(true).onclick && b.cloneNode(true).onclick(), 7); is('copied with its parent', parsed.cloneNode(true).firstChild.onclick && parsed.cloneNode(true).firstChild.onclick(), 7);
+        \\  const made = document.importNode(template.content, true); is('of a template', made.firstChild.onclick && made.firstChild.onclick(), 8); is('its neighbour', made.lastChild.onclick, null);
+        \\  const aside = new DOMParser().parseFromString('<p onclick="return 9"></p><p onclick="return 9">', 'text/html'); is('where no script runs', aside.body.lastChild.onclick, null); const moved = document.body.appendChild(aside.body.firstChild); is('moved to where it does', moved.onclick && moved.onclick(), 9);
+        \\  // Handlers of the window that its body shows.
+        \\  is('body.onload', document.body.onload, null); window.onload = f; is('body.onload of the window', document.body.onload, f); document.body.onblur = g; is('window.onblur', window.onblur, g); window.onload = document.body.onblur = null; is('neither', window.onblur, null);
+        \\  is('document.onclick', document.onclick, null); document.onclick = f; is('document.onclick set', document.onclick, f); document.onclick = null;
+        \\  const get = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'onclick').get;
+        \\  is('no element', throwsIn(TypeError, () => get.call({})), ''); is('a text', throwsIn(TypeError, () => get.call(document.createTextNode(''))), ''); is('no receiver', throwsIn(TypeError, () => get.call(document)), '');
+        \\  return bad.length ? bad.slice(0, 8).join('\n') : 'ok';
+        \\})()
+    );
+}
+
 test "tabIndex is what HTML gives an element of its name, and what its attribute says" {
     var fixture = try Fixture.start();
     defer fixture.stop();
