@@ -291,7 +291,14 @@ test "a fragment navigation answers at once with no loaderId and reports navigat
     try testing.expect(answer_index.? < event_index);
 }
 
-test "an iframe's initial about:blank: frameAttached and lifecycle init, no frameNavigated, no executionContextCreated" {
+/// Frames on their way: DevTools holds what they ask for, so they stay at
+/// the about:blank before their page. (One with no address goes to about:blank
+/// and is told so: str652_frame_events_test.zig.)
+fn holdFrames(h: *Harness) !void {
+    _ = try h.call("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"http://held.test/*\"}]}");
+}
+
+test "the initial about:blank of an iframe on its way: frameAttached and lifecycle init, no frameNavigated, no executionContextCreated" {
     var h: Harness = undefined;
     try h.init(testing.allocator);
     defer h.deinit();
@@ -299,8 +306,9 @@ test "an iframe's initial about:blank: frameAttached and lifecycle init, no fram
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
     _ = try h.call("Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
+    try holdFrames(&h);
     const from = h.seen.items.len;
-    const made = try h.host.evaluate(h.allocator, h.tab, "document.body.append(document.createElement('iframe')); 1", .{}, give_up.hostCall(give_up.default_ms));
+    const made = try h.host.evaluate(h.allocator, h.tab, "{ const f = document.createElement('iframe'); f.src = 'http://held.test/'; document.body.append(f); } 1", .{}, give_up.hostCall(give_up.default_ms));
     defer made.deinit(h.allocator);
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
@@ -651,14 +659,15 @@ test "a javascript: URL's document keeps the page's Log entries: only a regular 
     try testing.expectEqual(@as(usize, 0), try reenableLog(&h));
 }
 
-/// A fresh iframe named `name` on its initial about:blank, then `touch` run
-/// in the page: its main world context is announced only then (Blink's lazy
-/// LocalWindowProxy::Initialize), carrying its frameId.
+/// A fresh iframe named `name` on its way from its initial about:blank
+/// (`holdFrames`), then `touch` run in the page: its main world context is
+/// announced only then (Blink's lazy LocalWindowProxy::Initialize), carrying
+/// its frameId.
 fn expectContextOnTouch(h: *Harness, name: []const u8, touch: []const u8) !void {
     const from = h.seen.items.len;
     // A block: each call's `f` is its own (a second top-level `const f`
     // would be a redeclaration, a SyntaxError).
-    const make = try std.fmt.allocPrint(h.allocator, "{{ const f = document.createElement('iframe'); f.name = '{s}'; f.id = '{s}'; document.body.append(f); }} 1", .{ name, name });
+    const make = try std.fmt.allocPrint(h.allocator, "{{ const f = document.createElement('iframe'); f.name = '{s}'; f.id = '{s}'; f.src = 'http://held.test/{s}'; document.body.append(f); }} 1", .{ name, name, name });
     defer h.allocator.free(make);
     const made = try h.host.evaluate(h.allocator, h.tab, make, .{}, give_up.hostCall(give_up.default_ms));
     defer made.deinit(h.allocator);
@@ -690,6 +699,7 @@ test "a fresh iframe's main world context is announced when script first reaches
 
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
+    try holdFrames(&h);
     try expectContextOnTouch(&h, "a", "void document.getElementById('a').contentWindow; 1");
     try expectContextOnTouch(&h, "b", "void document.getElementById('b').contentDocument; 1");
     try expectContextOnTouch(&h, "c", "void window[window.length - 1]; 1");
@@ -705,8 +715,9 @@ test "a session targeting a fresh iframe (Page.createIsolatedWorld) announces it
 
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
+    try holdFrames(&h);
     const from = h.seen.items.len;
-    const made = try h.host.evaluate(h.allocator, h.tab, "document.body.append(document.createElement('iframe')); 1", .{}, give_up.hostCall(give_up.default_ms));
+    const made = try h.host.evaluate(h.allocator, h.tab, "{ const f = document.createElement('iframe'); f.src = 'http://held.test/'; document.body.append(f); } 1", .{}, give_up.hostCall(give_up.default_ms));
     defer made.deinit(h.allocator);
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
@@ -1103,5 +1114,5 @@ test "in a frame that stays at about:blank a new-document script runs once and h
             try said.print(h.allocator, "{s} ", .{method});
         }
     }
-    try testing.expectEqualStrings("init Runtime.executionContextCreated DOMContentLoaded load Page.frameStoppedLoading ", said.items);
+    try testing.expectEqualStrings("init init Runtime.executionContextCreated DOMContentLoaded load Page.frameStoppedLoading ", said.items);
 }

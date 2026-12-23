@@ -27,6 +27,7 @@ const pages = [_]events.Page{
     .{ "/b", markup("b", ""), "" },
     .{ "/framed", markup("framed", "<iframe src=/f1></iframe>"), "" },
     .{ "/nested", "<!doctype html><title>nested</title><iframe src=/holder></iframe>", "" },
+    .{ "/blank", "<!doctype html><title>blank</title><iframe></iframe>", "" },
     .{ "/holder", "<!doctype html><title>holder</title><iframe src=/f1></iframe>", "" },
     .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
     .{ "/f2", "<!doctype html><title>f2</title>f2", "" },
@@ -46,7 +47,7 @@ const pages = [_]events.Page{
 };
 
 /// Another numbering of what comes: the first loader that the next events name
-/// is L1 - an initial about:blank's too, which no list below has.
+/// is L1 - an initial about:blank's too.
 fn afresh(f: *Fixture) !void {
     try f.skip();
     f.names.clearRetainingCapacity();
@@ -190,6 +191,73 @@ test "a frame that is gone is told so, and then its execution contexts: one that
         \\frameStartedLoading F1
         \\frameStoppedLoading F1
         \\frameDetached F1
+    , .{ .methods = &.{"frame"} });
+}
+
+test "a frame with no address goes to about:blank as it is inserted, with a loader of its own, and has loaded before the insertion is over; one on its way to a page says nothing of its about:blank" {
+    var f: Fixture = .{};
+    try f.start(.{}, &pages);
+    defer f.stop();
+    try f.enable();
+    try f.navigate("/a");
+    try afresh(&f);
+    try f.run("document.body.append(document.createElement('iframe')); frames[0].seen = 1, ''");
+    try f.expectHeard(
+        \\frameAttached F1
+        \\lifecycle init L1 F1
+        \\frameRequestedNavigation initialFrameNavigation F1 about:blank
+        \\lifecycle init L2 F1
+        \\frameNavigated Navigation F1 L2 about:blank
+        \\frameStartedLoading F1
+        \\contextCreated C1 F1
+        \\lifecycle DOMContentLoaded L2 F1
+        \\lifecycle load L2 F1
+        \\frameStoppedLoading F1
+    , .{});
+    // The frame tree names that loader.
+    const tree = try f.call("Page.getFrameTree", "{}");
+    const navigated = f.rec.at(f.rec.eventIndex("Page.frameNavigated", f.session, 0, &.{.{ .path = "params.frame.url", .equals = "about:blank" }}) orelse return error.NoFrameNavigated);
+    try testing.expectEqualStrings(cdp.stringAt(navigated, "params.frame.loaderId").?, cdp.stringAt(cdp.at(tree, "frameTree.childFrames").?.array.items[0], "frame.loaderId").?);
+    // It goes on as any frame does, and goes away as one.
+    try afresh(&f);
+    try f.run("frames[0].location = '/f1', ''");
+    try f.expectHeard(
+        \\frameRequestedNavigation scriptInitiated F1 /f1
+        \\frameStartedNavigating differentDocument F1 L1 /f1
+        \\frameStartedLoading F1
+        \\contextDestroyed C1
+        \\lifecycle init L1 F1
+        \\frameNavigated Navigation F1 L1 /f1
+        \\contextCreated C2 F1
+        \\lifecycle DOMContentLoaded L1 F1
+        \\lifecycle load L1 F1
+        \\frameStoppedLoading F1
+    , .{});
+    // The parser's, in the middle of its page's load. (L2 is of the init before
+    // the frame's navigation.)
+    try afresh(&f);
+    try f.navigate("/blank");
+    try f.expectHeard(
+        \\frameStartedNavigating differentDocument F1 L1 /blank
+        \\frameStartedLoading F1
+        \\frameNavigated Navigation F1 L1 /blank
+        \\frameAttached F2
+        \\frameRequestedNavigation initialFrameNavigation F2 about:blank
+        \\frameNavigated Navigation F2 L3 about:blank
+        \\frameStartedLoading F2
+        \\frameStoppedLoading F2
+        \\frameStoppedLoading F1
+    , .{ .methods = &.{"frame"} });
+    // One that has an address passes by its about:blank.
+    try afresh(&f);
+    try f.run("{ const f = document.createElement('iframe'); f.src = '/f2'; document.body.append(f); } ''");
+    try f.expectHeard(
+        \\frameAttached F1
+        \\frameRequestedNavigation initialFrameNavigation F1 /f2
+        \\frameStartedNavigating differentDocument F1 L2 /f2
+        \\frameStartedLoading F1
+        \\frameNavigated Navigation F1 L2 /f2
+        \\frameStoppedLoading F1
     , .{ .methods = &.{"frame"} });
 }
 
