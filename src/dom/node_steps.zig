@@ -79,9 +79,9 @@ pub const ChildInsertion = *const fn (child: *NodeBase, parent: *NodeBase) bool;
 pub const ChildRemoving = *const fn (child: *NodeBase, old_parent: *NodeBase) bool;
 /// Moving steps for a node whose new or old parent is of the declaring kind.
 pub const ChildMoving = *const fn (child: *NodeBase, old_parent: ?*NodeBase) bool;
-/// DOM attribute change steps for an element of the declaring kind: any attribute in no namespace,
-/// and for an SVG kind one in a namespace too (dom.attribute_change_steps).
-pub const AttributeChanged = @import("attribute_change_steps.zig").Steps;
+/// DOM attribute change steps for an element of the declaring kind, with the attributes they are for: in no namespace,
+/// and for an SVG kind in one too (dom.attribute_change_steps).
+pub const AttributeChanged = @import("attribute_change_steps.zig").TypeSteps;
 
 /// A node type's steps. Every field is optional; a level of a State chain declares the ones it
 /// defines, and `compose` joins the levels' declarations base first.
@@ -92,6 +92,15 @@ pub const Steps = struct {
     /// How often `children_changed` runs for a parent "clone a node" gives its children: said by
     /// every level that declares those steps, or it does not compile.
     children_changed_in_clone: ?InClone = null,
+    /// The kind's children changed steps read the text its element has once
+    /// they run, and nothing else: so a lone Text may take new data where the
+    /// standard replaces it with a new one, and the steps run once, for the
+    /// text that stays, not twice (mutation.replaceOnlyText). A title's:
+    /// `document.title = 'x'` tells of the new title, and never of none.
+    /// Whom they tell is the engine's own - a DevTools client's targets - and
+    /// they run no script, fail on nothing and free nothing: a direct writer
+    /// runs them itself (`Telling.quiet`).
+    children_changed_reads_text: bool = false,
     post_connection: ?PostConnection = null,
     moving: ?Moving = null,
     cloning: ?Cloning = null,
@@ -115,8 +124,12 @@ pub const Steps = struct {
                     if (out.children_changed_in_clone != .each_insertion) out.children_changed_in_clone = often;
                 }
             }
+            // Every level that has such steps says so.
+            out.children_changed_reads_text = for (levels) |level| {
+                if (level.children_changed != null and !level.children_changed_reads_text) break false;
+            } else true;
             for (@typeInfo(Steps).@"struct".field_names) |name| {
-                if (std.mem.eql(u8, name, "children_changed_in_clone")) continue;
+                if (std.mem.eql(u8, name, "children_changed_in_clone") or std.mem.eql(u8, name, "children_changed_reads_text")) continue;
                 var list: []const @typeInfo(@FieldType(Steps, name)).optional.child = &.{};
                 for (levels) |level| {
                     if (@field(level, name)) |f| list = list ++ .{f};
@@ -124,7 +137,10 @@ pub const Steps = struct {
                 @field(out, name) = switch (list.len) {
                     0 => null,
                     1 => list[0],
-                    else => &Composed(name, list[0..list.len].*).run,
+                    else => if (std.mem.eql(u8, name, "attribute_changed"))
+                        @compileError("node_steps: two levels of one type declare attribute_changed")
+                    else
+                        &Composed(name, list[0..list.len].*).run,
                 };
             }
             return out;
@@ -268,6 +284,8 @@ pub const Filter = struct {
     node_type: ?u8 = null,
     /// Only in a document whose sticky bit of this name is set (NodeBase.DocumentBits): the step
     /// acts on nothing until something set it, so a document that never had one calls no step.
+    /// The first two and `element_styles_seen` say it of some element of the document, and the
+    /// node's own word stands with them (`Facts.ownOf`).
     top_layer_seen: bool = false,
     designations_seen: bool = false,
     use_trees_seen: bool = false,
@@ -337,6 +355,30 @@ const Facts = struct {
         return @as(Set, seen.stepFacts()) << node_bits;
     }
 
+    /// Some element of the document was named by a pointer state, the focused area or a pointer capture.
+    const designations: Set = fromDocument(.{ .designations_seen = true });
+    /// Some element of the document was in its top layer, or pressed while a popover showed.
+    const top_layer: Set = fromDocument(.{ .top_layer_seen = true });
+    /// Some element of the document has a style state.
+    const element_styles: Set = fromDocument(.{ .element_styles_seen = true });
+    /// The document's facts that are about one element or another, and not about the document.
+    const of_elements: Set = designations | top_layer | element_styles;
+
+    /// `facts`, those of `of_elements` only where they are so of `node` too: it has a style state;
+    /// one of them named it. So in a page that somebody works in, the removal of any other node
+    /// calls no step for them (lane ins653). The steps for the designations run for the root of
+    /// what is removed alone, and look for one in it: a root that holds other nodes may hold it.
+    inline fn ownOf(node: *const NodeBase, facts: Set) Set {
+        if (facts & of_elements == 0) return facts;
+        var not: Set = 0;
+        if (!node.child_facts.styled) not |= element_styles;
+        if (!node.child_facts.designated) {
+            not |= top_layer;
+            if (node.firstChild() == null and !node.is_shadow_host) not |= designations;
+        }
+        return facts & ~not;
+    }
+
     comptime {
         if (@bitSizeOf(Set) - node_bits != @bitSizeOf(NodeBase.DocumentBits.StepFacts)) @compileError("node_steps: the document's half of the facts is NodeBase.DocumentBits.StepFacts");
     }
@@ -344,7 +386,8 @@ const Facts = struct {
     /// The facts that cost a load outside the node: computed only when some step of the kind being
     /// dispatched names one (`Lists.asks`).
     const Asks = struct {
-        document: bool = false,
+        /// The facts of the document that some step names.
+        document: Set = 0,
         /// What every step that reads an element's attributes requires beside them: only a node
         /// with these facts is asked for its attributes - with today's steps a connected element,
         /// so a detached insertion loads nothing. `never` while no step reads them.
@@ -356,15 +399,20 @@ const Facts = struct {
 
         /// More than any node has (none is an element and a document).
         const never: Set = std.math.maxInt(Set);
-        const all: Asks = .{ .document = true, .attributes_with = element, .names_with = element };
+        const all: Asks = .{ .document = document_mask, .attributes_with = element, .names_with = element };
 
         inline fn none(self: *const Asks) bool {
-            return !self.document and self.attributes_with == never and self.names_with == never;
+            return self.document == 0 and self.nothingOfAttributes();
+        }
+
+        /// No step reads an element's attributes.
+        inline fn nothingOfAttributes(self: *const Asks) bool {
+            return self.attributes_with & self.names_with == never;
         }
     };
 
-    /// `node`'s facts; its document's only when `asks.document`, so a kind whose steps name none
-    /// never reads the document. A node that names no live document has them all: the step's own
+    /// `node`'s facts; its document's only the ones that `asks.document` has, so a kind whose steps
+    /// name none never reads the document. A node that names no live document has them all: the step's own
     /// guard then decides.
     inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool, asks: *const Asks) Set {
         return ofSeen(node, is_connected, is_root, asks, null);
@@ -378,13 +426,14 @@ const Facts = struct {
         if (is_connected) bits |= connected;
         if (is_root) bits |= subtree_root;
         if (node_rare_data.has(node.rare, .nonce)) bits |= nonce;
-        if (asks.document) bits |= ofDocumentSeen(node, seen);
+        if (asks.document != 0) bits |= ownOf(node, ofDocumentSeen(node, seen) & asks.document);
         return bits | ofAttributes(node, bits, asks);
     }
 
     /// What `node`'s attributes add to `facts`, its other facts: `attributes` and `named`, each
     /// only where some step asks for it of a node with these facts and it is not among them yet.
     inline fn ofAttributes(node: *const NodeBase, facts: Set, asks: *const Asks) Set {
+        if (asks.nothingOfAttributes()) return 0;
         var bits: Set = 0;
         if (facts & (asks.attributes_with | attributes) == asks.attributes_with and element_data.mayHaveAttributes(node)) bits |= attributes;
         if (facts & (asks.names_with | named) == asks.names_with and element_data.mayHaveAttributes(node) and element_data.mayHaveNamed(node, &asks.names)) bits |= named;
@@ -416,6 +465,14 @@ pub fn Generic(comptime F: type) type {
         run: F,
         filter: Filter = .{},
         phase: Phase = .after_kind,
+        /// The step tells nobody: what it changes, the engine keeps for itself. It runs no script,
+        /// queues no reaction, record or tree for teardown, and fails on nothing. So a direct writer
+        /// runs it too, as "insert" and "remove" do (dom.mutation insertDirectly); any other step
+        /// that is due makes the change the generic callback's.
+        tells_nobody: bool = false,
+        /// A children changed step's: it has something to do where a child has new data and none came or went
+        /// (`ChildrenChange.replaced_data`). One that says no does nothing for that change.
+        reads_data: bool = true,
     };
 }
 
@@ -424,6 +481,10 @@ fn Entry(comptime F: type) type {
     return struct {
         run: F,
         requires: Facts.Set,
+        /// `Generic.tells_nobody`.
+        tells_nobody: bool,
+        /// `Generic.reads_data`.
+        reads_data: bool,
 
         inline fn passes(self: *const @This(), facts: Facts.Set) bool {
             return facts & self.requires == self.requires;
@@ -467,12 +528,24 @@ const Passed = packed struct(u32) {
     before: Mask = 0,
     after: Mask = 0,
 
+    const all: Passed = @bitCast(@as(u32, std.math.maxInt(u32)));
+
     inline fn none(self: Passed) bool {
         return @as(u32, @bitCast(self)) == 0;
     }
 
     inline fn both(self: Passed, other: Passed) Passed {
         return @bitCast(@as(u32, @bitCast(self)) & @as(u32, @bitCast(other)));
+    }
+
+    inline fn without(self: Passed, other: Passed) Passed {
+        return @bitCast(@as(u32, @bitCast(self)) & ~@as(u32, @bitCast(other)));
+    }
+
+    /// What these steps come to, where `telling` are the ones that may tell somebody.
+    inline fn tells(self: Passed, telling: Passed) Telling {
+        if (self.none()) return .none;
+        return if (self.both(telling).none()) .quiet else .telling;
     }
 };
 
@@ -493,6 +566,15 @@ fn Lists(comptime F: type) type {
         by_document: [Facts.document_values]Passed = @splat(.{}),
         /// Which of the facts that cost a load some step's filter names (`Facts.of`).
         asks: Facts.Asks = .{},
+        /// The steps that may tell somebody: all but the ones that say they do not (`Generic.tells_nobody`).
+        telling: Passed = .{},
+        /// Of those, the ones for a node that has an attribute they name, and those names. `Facts.named` says that it has
+        /// one some step of the kind names, so a direct writer asks for these again: an element with a `style`, which a
+        /// step that tells nobody is for, is no candidate for the focus.
+        telling_named: Passed = .{},
+        telling_names: NameSet = .{},
+        /// The steps that new data of a child is for (`Generic.reads_data`).
+        for_data: Passed = .{},
 
         /// The generic steps a node with `facts` runs.
         inline fn steps(self: *const Self, facts: Facts.Set) Passed {
@@ -507,6 +589,34 @@ fn Lists(comptime F: type) type {
             }
             for (&self.by_node, 0..) |*passed, facts| passed.* = self.passing(Facts.node_mask, @intCast(facts));
             for (&self.by_document, 0..) |*passed, facts| passed.* = self.passing(Facts.document_mask, @as(Facts.Set, @intCast(facts)) << Facts.node_bits);
+            self.telling = .{ .before = tellingOf(&self.before, 0), .after = tellingOf(&self.after, 0) };
+            self.telling_named = .{ .before = tellingOf(&self.before, Facts.named), .after = tellingOf(&self.after, Facts.named) };
+            self.for_data = .{ .before = forDataOf(&self.before), .after = forDataOf(&self.after) };
+        }
+
+        fn forDataOf(list: *const PhaseList(F)) Mask {
+            var mask: Mask = 0;
+            for (list.slice(), 0..) |*entry, i| {
+                if (entry.reads_data) mask |= @as(Mask, 1) << @intCast(i);
+            }
+            return mask;
+        }
+
+        /// The steps that may tell somebody and require `facts`.
+        fn tellingOf(list: *const PhaseList(F), facts: Facts.Set) Mask {
+            var mask: Mask = 0;
+            for (list.slice(), 0..) |*entry, i| {
+                if (!entry.tells_nobody and entry.requires & facts == facts) mask |= @as(Mask, 1) << @intCast(i);
+            }
+            return mask;
+        }
+
+        /// What the generic steps come to that a node with `facts` and `attributes` runs.
+        inline fn tellingFor(self: *const Self, node: *const NodeBase, facts: Facts.Set, attributes: element_data.Attributes) Telling {
+            const due = self.steps(facts);
+            const answer = due.tells(self.telling);
+            if (answer != .telling or due.both(self.telling_named).none() or attributes.mayHaveNamed(node, &self.telling_names)) return answer;
+            return due.without(self.telling_named).tells(self.telling);
         }
 
         /// The steps whose filter, as far as `half` goes, `facts` pass.
@@ -535,11 +645,12 @@ var generic_cloning: hook.Hook(Lists(Cloning)) = .init(.{});
 
 fn register(comptime F: type, slot: anytype, step: Generic(F)) void {
     const lists = slot.installing();
-    const entry: Entry(F) = .{ .run = step.run, .requires = step.filter.requires() };
-    if (entry.requires & Facts.document_mask != 0) lists.asks.document = true;
+    const entry: Entry(F) = .{ .run = step.run, .requires = step.filter.requires(), .tells_nobody = step.tells_nobody, .reads_data = step.reads_data };
+    lists.asks.document |= entry.requires & Facts.document_mask;
     if (entry.requires & Facts.attributes != 0) lists.asks.attributes_with &= entry.requires & ~(Facts.attributes | Facts.named);
     if (entry.requires & Facts.named != 0) {
         lists.asks.names = lists.asks.names.with(step.filter.named);
+        if (!step.tells_nobody) lists.telling_names = lists.telling_names.with(step.filter.named);
         lists.asks.names_with &= entry.requires & ~(Facts.attributes | Facts.named);
     }
     lists.add(step.phase, entry);
@@ -593,16 +704,20 @@ fn countOf(lists: anytype, node: *const NodeBase, is_connected: bool, is_root: b
     return @popCount(@as(u32, @bitCast(lists.steps(Facts.of(node, is_connected, is_root, &asks)))));
 }
 
-/// Whether no step would hear of `text`, a Text child of `parent` with no rare data, replaced by
-/// another: no generic removing, insertion or post-connection step takes a Text there, and
-/// `parent`'s kind has no step for a child or for its children's change (a Text's own kind has
-/// none). The generic children changed steps are the caller's to run (mutation.replaceOnlyText).
-pub fn noStepForText(parent: *const NodeBase, text: *const NodeBase) bool {
+/// Whether no step would hear of a Text with no rare data that comes to `parent` as its child or
+/// goes from it, in a document whose bits are `seen`: no generic removing, insertion or
+/// post-connection step takes a Text there, and `parent`'s kind has no step for a child, nor for its
+/// children's change but one that reads the text alone (a Text's own kind has none). The children
+/// changed steps are the caller's to run (mutation.replaceOnlyText).
+pub fn noStepForText(parent: *const NodeBase, seen: NodeBase.DocumentBits) bool {
     if (of(parent)) |steps| {
-        if (steps.children_changed != null or steps.child_insertion != null or steps.child_removing != null) return false;
+        if (steps.child_insertion != null or steps.child_removing != null) return false;
+        if (steps.children_changed != null and !steps.children_changed_reads_text) return false;
     }
-    // As the root of a removed subtree: the most any of the three kinds' filters asks of a Text.
-    const facts = Facts.of(text, text.is_connected, true, &.{ .document = true });
+    // As the root of a removed subtree: the most any of the three kinds' filters asks of a Text,
+    // which none of the document's designations names and which has no style state (`Facts.ownOf`).
+    var facts = (Facts.fromDocument(seen) & ~Facts.of_elements) | Facts.subtree_root;
+    if (connectedNode(parent)) facts |= Facts.connected;
     return generic_removing.read().steps(facts).none() and
         generic_insertion.read().steps(facts).none() and
         generic_post_connection.read().steps(facts).none();
@@ -671,7 +786,8 @@ pub fn Due(comptime which: SubtreeStep) type {
         lists: *const Lists(if (inserting) Insertion else Removing),
         /// An insertion's own answer covers insert steps 10-12 too (`runInsertion`'s result).
         post: if (inserting) *const Lists(PostConnection) else void,
-        /// The facts every node of the subtree has.
+        /// The facts every node of the subtree has: those of the document that are about one element
+        /// or another (`Facts.of_elements`) among them, which each node is asked for itself.
         shared: Facts.Set,
         /// The steps their document half leaves.
         of_document: Passed,
@@ -743,7 +859,8 @@ pub fn Due(comptime which: SubtreeStep) type {
                 facts |= Facts.attributes;
                 if (self.names and attributes.mayHaveNamed(node, &self.lists.asks.names)) facts |= Facts.named;
             }
-            if (!self.lists.by_node[facts & Facts.node_mask].both(self.of_document).none()) return true;
+            const of_document = if (self.shared & Facts.of_elements == 0) self.of_document else self.lists.by_document[Facts.ownOf(node, facts) >> Facts.node_bits];
+            if (!self.lists.by_node[facts & Facts.node_mask].both(of_document).none()) return true;
             if (!inserting) return false;
             // No post-connection step names an attribute today; one that did would take every
             // element that has any.
@@ -751,6 +868,52 @@ pub fn Due(comptime which: SubtreeStep) type {
             return !self.post.by_node[facts & Facts.node_mask].both(self.post_of_document).none();
         }
     };
+}
+
+/// What the steps a change would run come to: for a direct writer, which asks before it changes
+/// anything (dom.mutation insertDirectly, removeDirectly).
+pub const Telling = enum {
+    /// There is none.
+    none,
+    /// Only ones that tell nobody (`Generic.tells_nobody`, a title's `children_changed_reads_text`): the
+    /// direct writer runs them, with the function "insert" or "remove" runs them with.
+    quiet,
+    /// A node's kind's, or a generic one that may tell somebody.
+    telling,
+};
+
+/// The insertion and post-connection steps for `node`, a root with `attributes`, were it `parent`'s
+/// child now.
+pub inline fn insertionTelling(node: *const NodeBase, parent: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits) Telling {
+    return tellingAlone(.insertion, node, connected, false, parent, attributes, seen);
+}
+
+/// The removing steps for `node`, `parent`'s child with `attributes`, were it removed now.
+pub inline fn removalTelling(node: *const NodeBase, parent: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits) Telling {
+    return tellingAlone(.removing, node, connected, true, parent, attributes, seen);
+}
+
+/// The children changed steps for `parent`, whose document's bits are `seen`, where a child comes or goes.
+pub inline fn childrenChangedTelling(parent: *const NodeBase, seen: NodeBase.DocumentBits) Telling {
+    return changedTelling(parent, seen, .children);
+}
+
+/// `childrenChangedTelling` where a child has new data (`ChildrenChange.replaced_data`).
+pub inline fn dataChangedTelling(parent: *const NodeBase, seen: NodeBase.DocumentBits) Telling {
+    return changedTelling(parent, seen, .data);
+}
+
+inline fn changedTelling(parent: *const NodeBase, seen: NodeBase.DocumentBits, comptime what: enum { children, data }) Telling {
+    const instance = parent.registeredInstance() orelse return .telling;
+    var own: Telling = .none;
+    if (ofInstance(instance)) |steps| if (steps.children_changed != null) {
+        if (!steps.children_changed_reads_text) return .telling;
+        own = .quiet;
+    };
+    const lists = generic_children_changed.read();
+    const due = lists.steps(Facts.ofSeen(parent, connectedNode(parent), false, &lists.asks, seen));
+    const generic = (if (what == .data) due.both(lists.for_data) else due).tells(lists.telling);
+    return if (generic == .none) own else generic;
 }
 
 /// `Due.hasStepFor` for one node that is asked for alone: what the nodes of a subtree share is not
@@ -764,15 +927,11 @@ inline fn hasStepAlone(
     attributes: element_data.Attributes,
     seen: Seen,
 ) bool {
-    const answer = stepAlone(which, node, connected, root, parent, attributes, seen);
-    if (auditingNow()) {
-        var due: Due(which) = .init(node, connected, root, parent, seen);
-        invariant.assert(answer == due.hasStepFor(node, attributes), @src());
-    }
-    return answer;
+    return tellingAlone(which, node, connected, root, parent, attributes, seen) != .none;
 }
 
-inline fn stepAlone(
+/// What the steps `hasStepAlone` finds come to.
+inline fn tellingAlone(
     comptime which: SubtreeStep,
     node: *const NodeBase,
     connected: bool,
@@ -780,15 +939,32 @@ inline fn stepAlone(
     parent: ?*const NodeBase,
     attributes: element_data.Attributes,
     seen: Seen,
-) bool {
+) Telling {
+    const answer = stepsAlone(which, node, connected, root, parent, attributes, seen);
+    if (auditingNow()) {
+        var due: Due(which) = .init(node, connected, root, parent, seen);
+        invariant.assert((answer != .none) == due.hasStepFor(node, attributes), @src());
+    }
+    return answer;
+}
+
+inline fn stepsAlone(
+    comptime which: SubtreeStep,
+    node: *const NodeBase,
+    connected: bool,
+    root: bool,
+    parent: ?*const NodeBase,
+    attributes: element_data.Attributes,
+    seen: Seen,
+) Telling {
     const inserting = which == .insertion;
-    if (parent) |p| if (of(p)) |steps| if (Due(which).childStep(steps)) return true;
-    const instance = node.registeredInstance() orelse return true;
+    if (parent) |p| if (of(p)) |steps| if (Due(which).childStep(steps)) return .telling;
+    const instance = node.registeredInstance() orelse return .telling;
     if (ofInstance(instance)) |steps| {
-        if (if (inserting) steps.insertion != null or steps.post_connection != null else steps.removing != null) return true;
+        if (if (inserting) steps.insertion != null or steps.post_connection != null else steps.removing != null) return .telling;
     }
     const lists = if (inserting) generic_insertion.read() else generic_removing.read();
-    var facts: Facts.Set = ofDocumentSeen(node, seen);
+    var facts: Facts.Set = Facts.ownOf(node, ofDocumentSeen(node, seen));
     if (connected) facts |= Facts.connected;
     if (root) facts |= Facts.subtree_root;
     if (node.node_type == ELEMENT_NODE) facts |= Facts.element;
@@ -799,12 +975,12 @@ inline fn stepAlone(
         const asks = &lists.asks;
         if (facts & (asks.names_with | Facts.named) == asks.names_with and attributes.mayHaveNamed(node, &asks.names)) facts |= Facts.named;
     }
-    if (!lists.steps(facts).none()) return true;
-    if (!inserting) return false;
+    const answer = lists.tellingFor(node, facts, attributes);
+    if (!inserting or answer == .telling) return answer;
     // No post-connection step names an attribute today; one that did would take every element
     // that has any (`Due.genericFor`).
     if (attributes != .none) facts |= Facts.named;
-    return !generic_post_connection.read().steps(facts).none();
+    return if (generic_post_connection.read().steps(facts).none()) answer else .telling;
 }
 
 // ============================================================================
@@ -815,9 +991,15 @@ inline fn stepAlone(
 /// per step. Whether any acted. A Debug build audits the others (`auditedPhase`; `what` is the
 /// list's name there).
 inline fn runPhase(list: anytype, steps: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) bool {
-    if (auditingNow()) return auditedPhase(list, steps, facts, args, what);
+    return runPhaseAmong(list, steps, std.math.maxInt(Mask), facts, args, what);
+}
+
+/// `runPhase` where what happened is for the steps of `among` alone (`Lists.for_data`): any other is skipped, whatever its
+/// filter says, and has nothing to do, as the audit finds of every step that is skipped.
+inline fn runPhaseAmong(list: anytype, steps: Mask, among: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) bool {
+    if (auditingNow()) return auditedPhase(list, steps, among, facts, args, what);
     var acted = false;
-    var bits = steps;
+    var bits = steps & among;
     while (bits != 0) : (bits &= bits - 1) {
         if (@call(.auto, list.entries[@ctz(bits)].run, args)) acted = true;
     }
@@ -978,15 +1160,16 @@ pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
 /// `runChildrenChanged` for a parent whose document's bits are `seen`.
 pub inline fn runChildrenChangedIn(parent: *NodeBase, change: ChildrenChange, seen: Seen) bool {
     const lists = generic_children_changed.read();
+    const for_change: Passed = if (change == .replaced_data) lists.for_data else .all;
     var facts = Facts.ofSeen(parent, connectedNode(parent), false, &lists.asks, seen);
-    var acted = runPhase(&lists.before, lists.steps(facts).before, facts, .{ parent, change }, "generic children changed");
+    var acted = runPhaseAmong(&lists.before, lists.steps(facts).before, for_change.before, facts, .{ parent, change }, "generic children changed");
     if (of(parent)) |steps| if (steps.children_changed) |run| if (run(parent, change)) {
         acted = true;
         // The kind's step may have given the document what a step after it is for: a script element's runs the page's
         // script, a style element's brings its first resource.
         facts = Facts.of(parent, connectedNode(parent), false, &lists.asks);
     };
-    if (runPhase(&lists.after, lists.steps(facts).after, facts, .{ parent, change }, "generic children changed")) acted = true;
+    if (runPhaseAmong(&lists.after, lists.steps(facts).after, for_change.after, facts, .{ parent, change }, "generic children changed")) acted = true;
     if (auditingNow()) auditChildrenChanged(parent, change);
     return acted;
 }
@@ -1078,18 +1261,36 @@ pub fn cloningMayActOnPlain(node: *const NodeBase) bool {
 /// Whether this build audits the dispatch: Debug, the unit tests and the bug-finding runner.
 pub const audits = builtin.mode == .debug;
 
-/// Process-wide, written once at start-up (hook.zig): whether a Debug build audits. Only a test
-/// turns it off (`overrideAuditForTest`) - one that counts how often a step of its own is called,
-/// which the audit's own calls of the steps it skipped would count too.
-var auditing: hook.Hook(bool) = .init(true);
+/// What a Debug build does, and only a test turns off.
+const Debugging = struct {
+    /// Audit the dispatch. Off in a test that counts how often a step of its own is called, which the
+    /// audit's own calls of the steps it skipped would count too.
+    audit: bool = true,
+    /// Let the binding's direct writers write (dom.mutation insertDirectly; the engine's adapter
+    /// asks). Off where a test compares what the generic members do.
+    direct: bool = true,
+};
+
+/// Process-wide, written once at start-up (hook.zig).
+var auditing: hook.Hook(Debugging) = .init(.{});
 
 pub fn overrideAuditForTest(on: bool) @TypeOf(auditing).Override {
-    return auditing.overrideForTest(on);
+    return auditing.overrideForTest(.{ .audit = on, .direct = auditing.get().direct });
+}
+
+/// Give every write to the generic member, or let them be direct again.
+pub fn overrideDirectForTest(on: bool) @TypeOf(auditing).Override {
+    return auditing.overrideForTest(.{ .audit = auditing.get().audit, .direct = on });
 }
 
 /// Whether this build checks, now, what a dispatch skipped: Debug, unless a test turned it off.
 pub inline fn auditingNow() bool {
-    return audits and auditing.get();
+    return audits and auditing.get().audit;
+}
+
+/// Whether the binding may use a member's direct writer now: always, but where a test turned it off.
+pub inline fn directWritesNow() bool {
+    return !audits or auditing.get().direct;
 }
 
 /// One level's declared steps and the interface that declares them.
@@ -1182,12 +1383,12 @@ inline fn has(steps: Mask, index: usize) bool {
 /// comes, and a step after it may change that. A style element's own children changed step gives its
 /// document the first style resource, and the step for the documents that have one is before it, when
 /// it had nothing to do; called after the whole dispatch, it acted.
-fn auditedPhase(list: anytype, steps: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) bool {
+fn auditedPhase(list: anytype, steps: Mask, among: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) bool {
     auditTable(list, steps, facts);
     var acted = false;
     for (list.slice(), 0..) |*entry, i| {
         if (!@call(.auto, entry.run, args)) continue;
-        if (!has(steps, i)) skippedActed(what, "a generic step");
+        if (!has(steps & among, i)) skippedActed(what, "a generic step");
         acted = true;
     }
     return acted;

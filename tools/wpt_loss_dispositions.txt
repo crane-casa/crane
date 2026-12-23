@@ -2626,3 +2626,38 @@ upstream = https://github.com/web-platform-tests/wpt/issues/66863
 issue = #376
 control = crane/fetch739-dropped-response.any.js
 subtest.1 = Underlying connection is closed when aborting after receiving response - no-cors
+
+[html/semantics/tabular-data/processing-model-1/span-limits.html]
+generation = 248
+kind = user-ruling
+why = 6 -> 4 in generation 248 (main 774b8bcb80; generation 247 was main 4c0ecdf26b): "rowspan of 65534 must work" and "rowspan of 65535 must be treated as 65534" passed by accident while a table had no geometry (0 = 0). The approximate layout answers with real boxes now and does not lay out row spans of that size; table layout (GitHub #512) restores them.
+date = 2026-12-15
+decision = main's ruling geo2-13 (tmp/plans/held-files.md), taken on its recommendation under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[html/dom/documents/dom-tree-accessors/nameditem-names.html]
+generation = 248
+kind = user-ruling
+why = 21 -> 20 in generation 248 (main 774b8bcb80; generation 247 was main 4c0ecdf26b): "A document's property names appear in tree order" fails, as in Chrome, Firefox and Safari. Keeping it takes a named-property interceptor on every read of document, which GitHub #654 removed; docs/deviations.md has the row.
+date = 2026-12-19
+decision = main's ruling quick1-17 (tmp/plans/held-files.md), taken on its recommendation under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager-srcdoc.html]
+generation = 248
+kind = user-ruling
+why = 1 -> 0 in generation 248 (main 774b8bcb80; generation 247 was main 4c0ecdf26b): loading=lazy matches Chrome since GitHub #635: a frame near the viewport loads before the window's load event. Chrome fails this test too (0 of 1); Firefox and Safari pass it. docs/deviations.md has the row.
+date = 2026-12-19
+decision = the user's own ruling of 2026-12-19: lazy loading matches Chrome (lazy by the distance to the viewport, eager frames always load); recorded as lazy635-2 and lazy635-14 in tmp/plans/held-files.md
+
+[html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_loading_lazy.htm]
+generation = 248
+kind = user-ruling
+why = 1 -> 0 in generation 248 (main 774b8bcb80; generation 247 was main 4c0ecdf26b): the same change as iframe-loading-lazy-to-eager-srcdoc.html (GitHub #635): a lazy frame with a javascript: URL near the viewport loads. Chrome fails this test too (0 of 1).
+date = 2026-12-19
+decision = the user's own ruling of 2026-12-19: lazy loading matches Chrome (lazy by the distance to the viewport, eager frames always load); recorded as lazy635-2 and lazy635-14 in tmp/plans/held-files.md
+
+[html/semantics/forms/the-select-element/customizable-select/select-option-arrow-scroll.optional.html]
+generation = 248
+kind = user-ruling
+why = 2 -> 1 in generation 248 (main 774b8bcb80; generation 247 was main 4c0ecdf26b): "bottomofdocument: Arrow keys on options should not scroll the document" passed while the page could not scroll. The page scrolls now, and the open picker at its end is not yet moved to the other side of its button (position-try, GitHub #643), so the document scrolls by 31.5 pixels.
+date = 2026-12-19
+decision = main's ruling lazy635-19 (tmp/plans/held-files.md), taken on its recommendation under the user's standing 2026-12-02 instruction to go with main's recommendation

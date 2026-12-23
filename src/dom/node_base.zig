@@ -297,7 +297,26 @@ pub const NodeBase = extern struct {
         /// read of an element's node document (Element.tagName). False on
         /// every other node.
         html_document: bool = false,
-        _: u5 = 0,
+        /// On an element: its style state was made (dom.style.element_style.of), so its removal
+        /// has a style and transitions to end. `DocumentBits.element_styles_seen` says that some
+        /// element of the document has one. Never cleared, like the document's.
+        styled: bool = false,
+        /// On an element: a pointer state, the focused area, a pointer capture or the top layer
+        /// named it (dom.pointer_states.markDesignation, dom.top_layer), so it may be one still when
+        /// it is removed. `DocumentBits.designations_seen` and `top_layer_seen` say that some
+        /// element of the document was. Never cleared, like the document's.
+        designated: bool = false,
+        /// Where this node's `children` collection found the names script
+        /// asked it for is where they are now (HTMLCollection's
+        /// `namesKnown`): since then no child was given, lost or changed an
+        /// id or a name attribute (Element's attribute change). What a child
+        /// that comes or goes changes, `elements_known` says.
+        names_known: bool = false,
+        /// On an element whose names script reads as its properties, a form:
+        /// script gave a wrapper of it a property of its own, which may hide
+        /// a name (the engine adapter's, at each write; never cleared).
+        own_names: bool = false,
+        _: u1 = 0,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.elements_known = false;
@@ -786,7 +805,7 @@ pub const NodeBase = extern struct {
     /// of it before they read it, in every build ([ruling lean1-5]).
     pub inline fn ownerIsAddress(self: *const NodeBase) bool {
         self.checkBlockNotFreed();
-        return self.owner -% 1 < (1 << 48) - 1;
+        return (self.owner -% 1) >> 48 == 0;
     }
 
     // ========================================================================

@@ -110,7 +110,7 @@ pub const linked = [_]Dependency{
     .{ .name = "Mbed TLS", .zon = "mbedtls", .licenses = &.{l.apache} },
     .{ .name = "BoringSSL", .zon = "boringssl", .licenses = &.{l.apache} },
     .{ .name = "SQLite", .zon = "sqlite", .licenses = &.{l.sqlite} },
-    .{ .name = "zlib", .zon = "zlib", .licenses = &.{l.zlib} },
+    .{ .name = "zlib", .zon = "zlib", .licenses = &.{ l.zlib, l.chromium } },
     // V8's static archives and what they bundle: tools/release/engine_licenses.txt.
     .{ .name = "V8", .licenses = &.{ l.engine, l.engine_bsd, l.engine_strongtalk, l.engine_fdlibm, l.valgrind }, .v8 = &.{ ".", "third_party/valgrind" } },
     .{ .name = "ICU", .licenses = &.{l.unicode}, .v8 = &.{"third_party/icu"} },

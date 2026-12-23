@@ -264,8 +264,8 @@ test "evt657 r4: a page's dispatches find its activity and its listeners' realms
     );
     const found = document_activity.Counts.read(page.browser, .found);
     const looked_up = DispatchCounts.read(page.browser, .listener_realm_lookups);
-    // Each listener's first call asked; none does again.
-    if (builtin.mode == .debug) try testing.expect(looked_up >= 4);
+    // Each was known for a page function as it was added: no call asks.
+    try testing.expectEqual(@as(u64, 0), looked_up);
     const runnable = try runnableKept(&page);
     try fixture.expect(page.realm, "for (let i = 0; i < 10; i++) el.dispatchEvent(new Event('ping')); String(n)", "44");
     if (builtin.mode == .debug) try testing.expectEqual(runnable + 40, try runnableKept(&page));

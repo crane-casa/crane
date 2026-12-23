@@ -330,15 +330,17 @@ pub const Construction = struct {
     /// becomes the instance's wrapper now, not once the steps have returned
     /// (engine.bindConstructed). Nothing when `instance` is not that call's:
     /// an algorithm made it with no construct call, or with another
-    /// interface's (a TransformStream's steps make its two streams).
-    pub fn bindOf(instance: *runtime.Instance) anyerror!void {
-        const isolate = v8.v8_Isolate_GetCurrent() orelse return;
-        const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
-        const self = storage.construction orelse return;
-        if (self.bound != null or self.frame != storage.call_roots.frames) return;
-        if (instance.ctx != self.instance_realm) return;
-        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return;
+    /// interface's (a TransformStream's steps make its two streams). Whether
+    /// the receiver is its wrapper now.
+    pub fn bindOf(instance: *runtime.Instance) anyerror!bool {
+        const isolate = v8.v8_Isolate_GetCurrent() orelse return false;
+        const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+        const self = storage.construction orelse return false;
+        if (self.bound != null or self.frame != storage.call_roots.frames) return false;
+        if (instance.ctx != self.instance_realm) return false;
+        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return false;
         try self.bind(instance);
+        return true;
     }
 
     /// The receiver as `instance`'s wrapper, from which the wrapper cache owns
@@ -1761,6 +1763,26 @@ fn makeReturnString(info: *const v8.FunctionCallbackInfo, bytes: []const u8) voi
     v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnString(info, bytes.ptr, @intCast(bytes.len), false);
 }
 
+/// `returnText` of an interceptor's call: the value of the named property is the text `bytes`, WTF-8.
+pub inline fn returnPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyCallbackInfo, bytes: []const u8) void {
+    if (!string_caches.returnKeptProperty(isolate, info, bytes)) returnOtherPropertyText(isolate, info, bytes);
+}
+
+/// As `returnOtherText`.
+noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyCallbackInfo, bytes: []const u8) void {
+    if (bytes.len == 0) return v8.v8_layout.returnEmptyPropertyString(isolate, info);
+    if (bytes.len > std.math.maxInt(c_int)) return info.setUndefined();
+    const ascii = allAscii(bytes);
+    if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) {
+        const made = conv.newStringFromWtf8(isolate, bytes) orelse return info.setUndefined();
+        info.setReturnValue(made);
+        v8.v8_Global_Dispose(made);
+    } else {
+        v8.v8_PropertyCallbackInfo_SetReturnString(info, bytes.ptr, @intCast(bytes.len), ascii);
+    }
+    string_caches.keepPropertyResult(isolate, info, bytes);
+}
+
 /// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
 fn allAscii(bytes: []const u8) bool {
     const Lanes = @Vector(16, u8);
@@ -2089,7 +2111,7 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     var value_handed_over = false;
     defer if (value.handle) |made| {
         if (self.value_is_copied or !value_handed_over) {
-            if (self.value_is_callback) v8.v8_Global_DisposeCallbackValue(made) else v8.v8_Value_Dispose(made);
+            v8.v8_Value_Dispose(made);
         }
     };
 

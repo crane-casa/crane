@@ -217,25 +217,18 @@ const Kept = struct {
     object: ?*anyopaque,
     traced: bool,
     context: ?runtime.Context,
-
-    fn release(self: Kept) void {
-        releaseObject(self.object, self.traced);
-    }
-
-    /// The value, BORROWED.
-    fn value(self: Kept) runtime.JSValue {
-        return valueOf(self.object, self.traced);
-    }
+    /// A script function made in `context` (`ScriptCallback.of_context`).
+    script_function: bool,
 
     /// `given` (the binding's, BORROWED for the call) kept for `target`'s
     /// list - traced when `traced`. During the call.
     fn ofInterface(given: runtime.BorrowedCallbackInterface, traced: bool) Kept {
         if (traced) {
             const kept = given.keepTraced();
-            return .{ .object = kept.hold.handle, .traced = true, .context = kept.context };
+            return .{ .object = kept.callback.hold.handle, .traced = true, .context = kept.callback.context, .script_function = kept.script_function };
         }
         const kept = given.keep();
-        return .{ .object = packObject(kept.object), .traced = false, .context = kept.context };
+        return .{ .object = packObject(kept.object), .traced = false, .context = kept.context, .script_function = kept.script_function };
     }
 };
 
@@ -1023,12 +1016,11 @@ fn removeFromRegistry(instance: *runtime.Instance) void {
 
 /// DOM §2.7 - default passive value
 /// The default passive value, given an event type type and an EventTarget eventTarget
-fn defaultPassiveValue(@"type": []const u8, event_target: *runtime.Instance) bool {
+fn defaultPassiveValue(@"type": EventTypeKey, event_target: *runtime.Instance) bool {
     // DOM default passive value step 1: the four types AND the specified
     // targets. Chrome/Safari ship this; Firefox's older target defaults lag.
     // Check the common non-passive type first, without walking any tree.
-    if (!std.mem.eql(u8, @"type", "touchstart") and !std.mem.eql(u8, @"type", "touchmove") and
-        !std.mem.eql(u8, @"type", "wheel") and !std.mem.eql(u8, @"type", "mousewheel")) return false;
+    if (!@"type".isOneOf(&.{ "touchstart", "touchmove", "wheel", "mousewheel" })) return false;
     if (event_target.stateAs(interfaces.Window.State) != null) return true;
     const node_type = interfaces.Node.get_nodeType(event_target) catch return false;
     if (node_type == interfaces.Node.get_DOCUMENT_NODE()) return true;
@@ -1037,14 +1029,6 @@ fn defaultPassiveValue(@"type": []const u8, event_target: *runtime.Instance) boo
     if ((interfaces.Document.get_body(document) catch null) == event_target) return true;
     // Step 2: all other targets, including plain EventTargets, are false.
     return false;
-}
-
-/// DOM "event listener whose callback is callback": two callback interface
-/// values are the same listener's when they are the same object (SameValue).
-/// `kept` is a listener's (`Listener.object`), `given` the argument's.
-fn callbackEquals(realm: runtime.Context, kept: Listener, given: ?runtime.JSValue) bool {
-    const y = given orelse return false;
-    return engine.sameValue(realm, valueOf(kept.object, kept.bits.traced), y);
 }
 
 /// The next listener's id: a listener is found by id only in its own
@@ -1188,27 +1172,47 @@ fn armAbortSteps(instance: *runtime.Instance, signal: *runtime.Instance, id: Lis
     };
 }
 
+/// The listener of `list` that "add an event listener" step 5 and
+/// removeEventListener() ask for: the one whose type is `key`'s, whose
+/// callback is `callback` (BORROWED) and whose capture is `capture`.
+///
+/// Two callback interface values are the same when they are the same object
+/// (engine.sameObject): the binding makes one of nothing but an object (WebIDL
+/// 3.2.16). An event handler's listener is never it: its callback is the event
+/// handler processing algorithm, which script never holds, and only
+/// deactivating the handler removes it.
+inline fn indexOfListener(list: ListenerList, key: EventTypeKey, callback: runtime.JSValue, capture: bool) ?usize {
+    for (list.view(), 0..) |*listener, i| {
+        if (listener.bits.capture != capture or listener.bits.kind != .listener) continue;
+        if (!listener.type.matches(key)) continue;
+        if (engine.sameObject(valueOf(listener.object, listener.bits.traced), callback)) return i;
+    }
+    return null;
+}
+
 /// DOM §2.7 - add an event listener
 /// To add an event listener, given an EventTarget object eventTarget and
-/// an event listener listener - here its type (BORROWED), its callback
-/// (OWNED: stored or released on every path) and its flattened options.
-fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type": []const u8, callback: ?Kept, options: FlatOptions) !void {
+/// an event listener listener - here its type and its callback, both the
+/// binding's, BORROWED for the call, and its flattened options.
+///
+/// The callback is kept once the list is known not to have the listener:
+/// adding one it has - which a page that sets its listeners up twice does, and
+/// a framework on every render - makes no hold and lets none go.
+fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type": []const u8, callback: ?runtime.BorrowedCallbackInterface, options: FlatOptions) !void {
     // Step 1: ServiceWorkerGlobalScope warning (skipped - not applicable)
 
     // Step 2: If listener's signal is not null and is aborted, then return
     if (options.signal) |signal| {
-        if (interfaces.AbortSignal.get_aborted(signal) catch false) {
-            if (callback) |value| value.release();
-            return;
-        }
+        if (interfaces.AbortSignal.get_aborted(signal) catch false) return;
     }
 
     // Step 3: If listener's callback is null, then return
-    const callback_value = callback orelse return;
+    const given = callback orelse return;
 
     // Step 4: If listener's passive is null, then set it to the default
     // passive value given listener's type and eventTarget.
-    const passive = options.passive orelse defaultPassiveValue(@"type", instance);
+    const key = EventTypeKey.of(@"type");
+    const passive = options.passive orelse defaultPassiveValue(key, instance);
     // A host's discouragedAPIUse violation: a listener for a scroll-blocking
     // event left non-passive without saying so (Blink's EventTarget::
     // SetDefaultAddEventListenerOptions). One load while no host listens.
@@ -1225,40 +1229,37 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
     // listener whose type is listener's type, callback is listener's
     // callback, and capture is listener's capture, then append listener to
     // eventTarget's event listener list.
-    const key = EventTypeKey.of(@"type");
-    for (listeners.view()) |existing| {
-        // An event handler's listener has the event handler processing
-        // algorithm as its callback, which script never holds.
-        if (existing.bits.kind != .listener) continue;
-        if (existing.bits.capture == options.capture and existing.type.matches(key) and
-            callbackEquals(instance.ctx, existing, callback_value.value()))
-        {
-            // Already there: its abort steps (step 6) would remove a listener
-            // that was never appended, which does nothing, so none are added.
-            callback_value.release();
-            return;
-        }
-    }
+    //
+    // Already there: its abort steps (step 6) would remove a listener that was
+    // never appended, which does nothing, so none are added.
+    if (indexOfListener(listeners.current(), key, given.object, options.capture) != null) return;
 
     const allocator = runtime.allocatorOf(instance);
-    const kept_type = listener_list.EventType.initKeyed(allocator, key) catch {
-        callback_value.release();
-        return error.OutOfMemory;
-    };
+    const kept_type = listener_list.EventType.initKeyed(allocator, key) catch return error.OutOfMemory;
     listeners.ensureUnusedCapacity(allocator, 1) catch {
         kept_type.deinit(allocator);
-        callback_value.release();
         return error.OutOfMemory;
     };
+    // The callback interface value, a hold of the listener's own, with its
+    // callback context. Last: nothing after it can fail.
+    const kept: Kept = .ofInterface(given, tracesValues(listeners, instance));
     const id = nextListenerId();
     // One read of the list for the append and the owner's flag: nothing
     // between here and the end of step 5 can move it.
     var list = listeners.current();
     list.appendAssumeCapacity(.{
         .type = kept_type,
-        .object = callback_value.object,
-        .context = callback_value.context,
-        .bits = .{ .id = id, .capture = options.capture, .passive = passive, .once = options.once, .abort_steps = options.signal != null, .traced = callback_value.traced },
+        .object = kept.object,
+        .context = kept.context,
+        .bits = .{
+            .id = id,
+            .capture = options.capture,
+            .passive = passive,
+            .once = options.once,
+            .abort_steps = options.signal != null,
+            .traced = kept.traced,
+            .script = if (kept.script_function) .of_context else .unknown,
+        },
     });
     // Appended: its owner hears of it before step 6 can fail.
     if (list.watched()) dom_module.event_listener_changes.changed(instance);
@@ -1276,17 +1277,13 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
 /// listener"). `callback` is BORROWED.
 fn removeAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type": []const u8, callback: ?runtime.BorrowedCallbackInterface, capture: bool) void {
     // Step 1: ServiceWorkerGlobalScope warning (skipped - not applicable)
-    const key = EventTypeKey.of(@"type");
+
+    // No listener has a null callback ("add an event listener" step 3).
+    const given = callback orelse return;
     // One read of the list for the scan, the removal and the owner's flag:
     // the comparison runs no script, and a removal moves no block.
     var list = listeners.current();
-    const index = for (list.view(), 0..) |existing, i| {
-        // An event handler's listener is removed only by deactivating the
-        // handler, never by removeEventListener (its callback is internal).
-        if (existing.bits.kind != .listener) continue;
-        if (existing.bits.capture == capture and existing.type.matches(key) and
-            callbackEquals(instance.ctx, existing, if (callback) |given| given.object else null)) break i;
-    } else return;
+    const index = indexOfListener(list, EventTypeKey.of(@"type"), given.object, capture) orelse return;
 
     // Step 2: Set listener's removed to true and remove listener from
     // eventTarget's event listener list. A listener out of the list is out
@@ -1297,29 +1294,44 @@ fn removeAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"ty
     if (list.watched()) dom_module.event_listener_changes.changed(instance);
 }
 
-/// An event handler's new value (HTML 8.1.8.1), OWNED until it is stored.
+/// An event handler's new value (HTML 8.1.8.1), until it is stored.
 const NewHandlerValue = union(enum) {
-    /// A callback function the binding converted, or that compiling a raw
-    /// handler made.
+    /// The callback function the binding converted, BORROWED for the call: the
+    /// list makes the one hold of it.
+    given: runtime.BorrowedCallbackFunction,
+    /// The callback function compiling a raw handler made, OWNED.
     compiled: engine.CallbackFunction,
     /// An internal raw uncompiled handler (a content attribute).
     raw: *RawHandler,
 
     fn release(self: NewHandlerValue, allocator: std.mem.Allocator) void {
         switch (self) {
+            .given => {},
             .compiled => |callback| callback.release(),
             .raw => |raw| raw.destroy(allocator),
         }
     }
 
     /// Hand the value to `listener`, an event handler's: from here on it is
-    /// the list's - a compiled function as a traced hold when `traced` (its
-    /// target's list is traced: `tracesValues`), the strong one it came as
-    /// otherwise.
+    /// the list's - a function as a traced hold when `traced` (its target's
+    /// list is traced: `tracesValues`), a strong one otherwise.
     fn keepIn(self: NewHandlerValue, listener: *Listener, traced: bool) void {
         // Another function, of which nothing is known (`ScriptCallback`).
         listener.bits.script = .unknown;
         switch (self) {
+            .given => |callback| {
+                if (traced) {
+                    const kept = callback.keepTraced();
+                    listener.object = kept.hold.handle;
+                    listener.context = kept.context;
+                } else {
+                    const kept = callback.keep();
+                    listener.object = packObject(kept.function);
+                    listener.context = kept.context;
+                }
+                listener.bits.traced = traced and listener.object != null;
+                listener.bits.value = if (listener.object == null) .none else .compiled;
+            },
             .compiled => |callback| {
                 if (traced) {
                     defer callback.release();
@@ -1435,7 +1447,7 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
         .type = kept_type,
         .object = null,
         .context = null,
-        .bits = .{ .id = nextListenerId(), .passive = defaultPassiveValue(event_type, target), .kind = .handler },
+        .bits = .{ .id = nextListenerId(), .passive = defaultPassiveValue(key, target), .kind = .handler },
     };
     value.keepIn(&listener, tracesValues(listeners, target));
     listeners.appendAssumeCapacity(listener);
@@ -1508,12 +1520,8 @@ pub fn setEventHandler(comptime Handler: type, target: *runtime.Instance, event_
     };
     // Step 4: set eventHandler's value to the given value, then activate it.
     // The binding's value is borrowed for the setter: the list keeps a hold
-    // of its own, and the getter hands out that hold - the binding's goes
-    // when the setter returns (lane leaks7).
-    const callback = handler.keep();
-    const new_value: NewHandlerValue = .{ .compiled = callback };
-    errdefer new_value.release(runtime.allocatorOf(target));
-    try storeEventHandler(target, listeners, event_type, new_value, world);
+    // of its own, and the getter hands out that hold (lane leaks7).
+    try storeEventHandler(target, listeners, event_type, .{ .given = handler }, world);
 }
 
 /// The getter's value: the list's own hold, BORROWED.
@@ -1700,19 +1708,13 @@ pub fn call_addEventListener(instance: *runtime.Instance, @"type": runtime.DOMSt
     // listener is in the list.
     const listeners = ensureListeners(instance) catch return error.OutOfMemory;
 
-    // The callback interface value, kept with the incumbent realm now - the
-    // conversion's - as its callback context. The binding's value is
-    // BORROWED for the call; the listener keeps a value of its own, traced
-    // from this target where its list is traced (`Kept`).
-    const callback_value: ?Kept = if (callback) |given| Kept.ofInterface(given, tracesValues(listeners, instance)) else null;
-
     // "Add an event listener with this and an event listener whose type is
     // type, callback is callback, capture is capture, passive is passive,
-    // once is once, and signal is signal." The type is BORROWED from the
-    // binding for the call: the list keeps an id for a type the platform
-    // fires and a copy of any other. It stores or releases the callback on
-    // every path.
-    try addAnEventListener(listeners, instance, @"type".asSlice(), callback_value, flat);
+    // once is once, and signal is signal." The type and the callback are
+    // BORROWED from the binding for the call: the list keeps an id for a type
+    // the platform fires and a copy of any other, and a hold of its own of
+    // the callback.
+    try addAnEventListener(listeners, instance, @"type".asSlice(), callback, flat);
 }
 
 /// Operation: removeEventListener
@@ -1738,6 +1740,33 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
     // The callback interface value, BORROWED for the call: only compared,
     // so nothing is kept.
     removeAnEventListener(listeners, instance, @"type".asSlice(), callback, capture);
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): a node's listener added or removed by its type, its callback and at
+// most a boolean - no dictionary, so no getter ran and no signal waits. The
+// same steps as the operations': they run no script, make no wrapper and free
+// no node, so they need nothing of the binding's bracket. A list whose owner
+// hears of its changes, and a host that hears of a listener that can block
+// scrolling, are the operations' to tell. No fact of a document sends another
+// listener there.
+// ----------------------------------------------------------------------------
+
+pub fn direct_addEventListener(node: *dom_module.NodeBase, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) error{AskGeneric}!void {
+    const instance = node.instance();
+    const listeners: Listeners = .{ .place = .{ .node = node } };
+    if (listeners.current().watched()) return error.AskGeneric;
+    // A host that hears of discouraged API use (DevTools, for as long as its session is open) is told of these alone.
+    if (dom_module.performance_monitor.active(instance.ctx) != null and dom_module.performance_monitor.isScrollBlocking(@"type".bytes())) return error.AskGeneric;
+    // No memory: nothing was added, and the operation, run from its first step, says so to script.
+    addAnEventListener(listeners, instance, @"type".bytes(), callback, .{ .capture = capture }) catch return error.AskGeneric;
+}
+
+pub fn direct_removeEventListener(node: *dom_module.NodeBase, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) error{AskGeneric}!void {
+    const listeners: Listeners = .{ .place = .{ .node = node } };
+    if (listeners.current().watched()) return error.AskGeneric;
+    removeAnEventListener(listeners, node.instance(), @"type".bytes(), callback, capture);
 }
 
 /// Operation: dispatchEvent

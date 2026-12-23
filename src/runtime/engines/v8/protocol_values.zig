@@ -10,6 +10,8 @@
 //! TypeError for the caller to throw.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const engine = @import("engine");
 
 const ffi = @import("ffi.zig");
@@ -307,6 +309,27 @@ pub fn sameValue(realm: Context, a: JSValue, b: JSValue) bool {
     //    IsStrictlyEqual is the same test (BigInts and Strings by value,
     //    everything else by identity).
     return ffi.v8_Value_StrictEquals(x, y);
+}
+
+/// engine.sameObject: what each handle's slot holds, compared
+/// (v8_layout.sameObject).
+///
+/// Blink (RegisteredEventListener::Matches), WebKit (JSEventListener::
+/// operator==) and Gecko (CallbackObject::operator==) compare a listener's
+/// callback the same way.
+pub fn sameObject(a: JSValue, b: JSValue) bool {
+    const x = support.handleOf(a) orelse return false;
+    const y = support.handleOf(b) orelse return false;
+    const same = ffi.v8_layout.sameObject(x, y);
+    if (comptime builtin.mode == .debug) {
+        const isolate = ffi.v8_Isolate_GetCurrent().?;
+        const answer = ffi.v8_Value_SameObject(isolate, x, y);
+        // -1: a hold the collector or its agent's end emptied, which is no
+        // object, so never the same one.
+        invariant.assert((answer == 1) == same, @src());
+        protocol_agents.countReadPath(isolate, "object_identity_compares");
+    }
+    return same;
 }
 
 /// `sameValue`'s object arm (lane evt657, GitHub #657): for two handles that

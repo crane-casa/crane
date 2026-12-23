@@ -1,5 +1,6 @@
 //! A read's result, made and handed over in one call (lane str652, GitHub
-//! #652): engine.resolvePromiseWithDictionary.
+//! #652): engine.resolveHeldPromiseWithDictionary for a read that waited,
+//! engine.createPromiseResolvedWithDictionary for one answered in the call.
 //!
 //! Streams 4.4.3 read() resolves its promise with «[ "value" → chunk, "done" →
 //! false ]», a ReadableStreamReadResult: WebIDL 3.2.17 makes it an ordinary

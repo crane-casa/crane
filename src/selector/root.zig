@@ -43,6 +43,7 @@ pub const Combinator = parser.Combinator;
 pub const AttributeSelector = parser.AttributeSelector;
 pub const ClassSelector = parser.ClassSelector;
 pub const ClassOperand = parser.ClassOperand;
+pub const AttributeOperand = parser.AttributeOperand;
 pub const AttributeMatcher = parser.AttributeMatcher;
 pub const PseudoClassSelector = parser.PseudoClassSelector;
 pub const PseudoClassKind = parser.PseudoClassKind;

@@ -1,5 +1,5 @@
 //! kit/inflate's second inflater: zlib's own inflate (the zlib that
-//! build.zig.zon pins and the bundled libcurl links), for the platform's
+//! build.zig.zon pins - Chromium's - and the bundled libcurl links), for the platform's
 //! `deflate_decoding` capability - raw DEFLATE (RFC 1951), a chunk at a time,
 //! which Fetch's "gzip" and "deflate" content codings run behind their own
 //! container parsing (src/fetch/content_coding/flate.zig).
@@ -18,7 +18,7 @@
 //!
 //! zlib is declared here rather than translated from zlib.h, so that no
 //! build-graph line names it (the user, 2026-11-12: no library-specific code
-//! in build.zig): the four entry points and z_stream as zlib.h 1.3.x
+//! in build.zig): the four entry points and z_stream as zlib.h 1.4
 //! declares them. inflateInit2_ is given sizeof(z_stream) and answers
 //! Z_VERSION_ERROR when it differs from its own, so a layout drift fails
 //! the decoder's creation (NotSupported) instead of corrupting memory; the
@@ -31,7 +31,7 @@
 const std = @import("std");
 const platform = @import("platform");
 
-/// zlib.h's z_stream (1.3.x; `uInt` is unsigned int, `uLong` unsigned long).
+/// zlib.h's z_stream (1.4; `uInt` is unsigned int, `uLong` unsigned long).
 pub const ZStream = extern struct {
     next_in: ?[*]const u8,
     avail_in: c_uint,
@@ -65,7 +65,7 @@ const Z_NO_FLUSH = 0;
 const raw_window_bits = -15;
 /// The version this file declares zlib from; inflateInit2_ checks its major
 /// digit and sizeof(z_stream) against its own.
-const declared_version = "1.3.2";
+const declared_version = "1.4";
 
 /// zlib's allocator callbacks over the caller's allocator. Allocates with
 /// `.@"1"` so the Browser heap routes zlib's page-data buffers to `.bytes`
@@ -207,7 +207,7 @@ pub fn version() []const u8 {
     return std.mem.span(zlibVersion());
 }
 
-test "ZStream has zlib.h 1.3.x's layout on LP64 targets" {
+test "ZStream has zlib.h 1.4's layout on LP64 targets" {
     // Static only: the test binary of kit/inflate links no zlib.
     if (@sizeOf(c_ulong) != 8 or @sizeOf(usize) != 8) return error.SkipZigTest;
     try std.testing.expectEqual(@as(usize, 112), @sizeOf(ZStream));

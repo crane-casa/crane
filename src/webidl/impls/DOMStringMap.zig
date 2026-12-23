@@ -7,7 +7,9 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
+const dom = @import("dom");
 const DOMStringMap = interfaces.DOMStringMap;
+const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = DOMStringMap.State;
 
@@ -15,25 +17,15 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
+/// The map's associated element (HTML 3.2.6.6).
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
     element: *runtime.Instance,
-
-    pub fn init(allocator: std.mem.Allocator, element: *runtime.Instance) InternalState {
-        return .{
-            .allocator = allocator,
-            .element = element,
-        };
-    }
 };
 
-/// Get internal state from instance
-const utils = @import("webidl").utils;
-const Registry = runtime.InstanceRegistry(.dom_string_map, InternalState);
+const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
 
-pub fn getInternalState(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+fn getInternal(instance: *runtime.Instance) ?*InternalState {
+    return Accessor.get(instance);
 }
 
 /// The element whose data-* attributes this map is, given at construction
@@ -44,27 +36,71 @@ pub const construction_args = .{"element"};
 /// DOMStringMap's own construction steps: its state, when its element is
 /// given (a map with none has no state, as before).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
     _ = StateType;
     if (!@hasField(@TypeOf(args), "element")) return;
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-    internal.* = InternalState.init(allocator, args.element);
-    try Registry.set(instance, internal);
+    const internal = try runtime.arenaOf(instance).create(InternalState);
+    internal.* = .{ .element = args.element };
+    instance.getState(State).own._internal = internal;
 }
 
 /// DOMStringMap's own teardown.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    if (Registry.get(instance)) |internal| {
-        internal.allocator.destroy(internal);
+    const state = instance.getState(State);
+    if (state.own._internal) |internal| {
+        runtime.arenaOf(instance).destroy(InternalState, internal);
+        state.own._internal = null;
     }
-    Registry.remove(instance);
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621)
+// ----------------------------------------------------------------------------
+
+/// `map[name]`: "the value component of the name-value pair whose name component is name in the list returned from getting
+/// the DOMStringMap's name-value pairs". The pairs are the element's data attributes in their order, so this is the first
+/// attribute that makes this name, compared letter by letter: no pair is written out. Null for a name the map has not.
+pub fn direct_getter(state: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const attributes = dom.element_data.of(internal.element) orelse return null;
+    var index: usize = 0;
+    while (attributes.nameAt(index)) |attribute| : (index += 1) {
+        if (!makesName(attribute.local_name, name.bytes())) continue;
+        // Its value is asked for by its whole name (call_getter), which is another one.
+        if (attribute.prefix != null) return error.AskGeneric;
+        return attributes.valueAt(index).?;
+    }
+    return null;
+}
+
+/// Whether the attribute `attribute` is the name-value pair `name`: "data-", then `name` with "-" and the lower case letter
+/// for each ASCII upper alpha. An attribute with an upper alpha is none, and neither is a name with "-" before a lower
+/// alpha, which every pair has as an upper one. It is `toCamelCase` read from its result
+/// (tests/html/bind621_named_members_test.zig compares the two over a page's changes).
+fn makesName(attribute: []const u8, name: []const u8) bool {
+    const prefix = "data-";
+    if (attribute.len < prefix.len + name.len or !std.mem.eql(u8, attribute[0..prefix.len], prefix)) return false;
+    var at: usize = prefix.len;
+    var after_hyphen = false;
+    for (name) |letter| {
+        if (std.ascii.isUpper(letter)) {
+            if (attribute.len - at < 2 or attribute[at] != '-' or attribute[at + 1] != std.ascii.toLower(letter)) return false;
+            at += 2;
+        } else {
+            if (at == attribute.len or attribute[at] != letter or (after_hyphen and std.ascii.isLower(letter))) return false;
+            at += 1;
+        }
+        after_hyphen = letter == '-';
+    }
+    return at == attribute.len;
 }
 
 /// Get supported property names for named property enumeration.
 /// Per HTML spec §2.4.2.4: data-* attributes converted to camelCase.
 pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
-    const internal = getInternalState(instance) orelse return &[_]runtime.DOMString{};
-    const elem_internal = @import("dom").element_data.of(internal.element) orelse return &[_]runtime.DOMString{};
+    const internal = getInternal(instance) orelse return &[_]runtime.DOMString{};
+    const elem_internal = dom.element_data.of(internal.element) orelse return &[_]runtime.DOMString{};
 
     var names: std.ArrayListUnmanaged(runtime.DOMString) = .empty;
     errdefer {
@@ -141,10 +177,10 @@ fn toHyphenated(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
 /// Per HTML spec §2.4.2.4: Returns the value of the data-* attribute with the given camelCase name.
 /// Note: Per WebIDL spec, this is only called when the property exists (interceptor checks first).
 pub fn call_getter(instance: *runtime.Instance, name: runtime.DOMString) !runtime.DOMString {
-    const internal = getInternalState(instance) orelse return error.InvalidState;
+    const internal = getInternal(instance) orelse return error.InvalidState;
 
     // Convert camelCase name to hyphenated attribute name
-    const allocator = internal.allocator;
+    const allocator = runtime.allocatorOf(instance);
     const attr_name = try toHyphenated(allocator, name.asSlice());
     defer allocator.free(attr_name);
 
@@ -159,7 +195,7 @@ pub fn call_getter(instance: *runtime.Instance, name: runtime.DOMString) !runtim
 /// Named property setter - WebIDL setter void (DOMString name, DOMString value)
 /// Per HTML spec §2.4.2.4: Sets the data-* attribute with the given camelCase name.
 pub fn call_setter(instance: *runtime.Instance, name: runtime.DOMString, value: runtime.DOMString) !void {
-    const internal = getInternalState(instance) orelse return error.InvalidState;
+    const internal = getInternal(instance) orelse return error.InvalidState;
 
     // HTML DOMStringMap setter step 1: reject a hyphen followed by an ASCII
     // lower alpha before converting or validating the attribute name.
@@ -170,12 +206,12 @@ pub fn call_setter(instance: *runtime.Instance, name: runtime.DOMString, value: 
     }
 
     // Steps 2–3: ASCII uppercase becomes hyphen + lowercase; prefix data-.
-    const allocator = internal.allocator;
+    const allocator = runtime.allocatorOf(instance);
     const attr_name = try toHyphenated(allocator, property);
     defer allocator.free(attr_name);
 
     // Step 4 uses DOM's attribute-local-name grammar, not the XML Name grammar.
-    if (!@import("dom").names.isValidAttributeLocalName(attr_name)) return error.InvalidCharacterError;
+    if (!dom.names.isValidAttributeLocalName(attr_name)) return error.InvalidCharacterError;
 
     // Step 5: DOM's "set an attribute value" defaults to a null namespace.
     // HTML 177b8a506931 (2016-05-19) made this explicit; Firefox passes
@@ -183,16 +219,16 @@ pub fn call_setter(instance: *runtime.Instance, name: runtime.DOMString, value: 
     // the newer spec already shipped by Firefox (golden rule 2).
     // https://github.com/whatwg/html/commit/177b8a506931a51ecaeae71d4518431ee01ce783
     // https://wpt.fyi/results/html/dom/elements/global-attributes/custom-attrs.html
-    try @import("dom").element_attributes.set(internal.element, attr_name, value.asSlice(), .{});
+    try dom.element_attributes.set(internal.element, attr_name, value.asSlice(), .{});
 }
 
 /// Named property deleter - WebIDL deleter void (DOMString name)
 /// Per HTML spec §2.4.2.4: Removes the data-* attribute with the given camelCase name.
 pub fn call_deleter(instance: *runtime.Instance, name: runtime.DOMString) !void {
-    const internal = getInternalState(instance) orelse return error.InvalidState;
+    const internal = getInternal(instance) orelse return error.InvalidState;
 
     // Convert camelCase name to hyphenated attribute name
-    const allocator = internal.allocator;
+    const allocator = runtime.allocatorOf(instance);
     const attr_name = try toHyphenated(allocator, name.asSlice());
     defer allocator.free(attr_name);
 

@@ -79,66 +79,217 @@ pub fn storedError(stream: *const Stream) Value {
     return .{ .value = .undefined, .realm = stream.instance.ctx };
 }
 
-/// A read request's hooks for the promise it settles, if it has one (a
-/// read() promise; an async iterator's next()): kept traced from the reader
-/// while the request is in its [[readRequests]] - Blink's
-/// DefaultReaderReadRequest is a Member of read_requests_ and traces its
-/// resolver_ (readable_stream_default_reader.cc) - and made strong again the
-/// moment it leaves the list unsettled (js.Deferred.holdCapabilityStrongly;
-/// lane leak2, ruling leak2-2). Null for a request that settles no promise
-/// (a pipe's, a tee's).
-pub const RequestPromiseHooks = struct {
-    /// Appended to `reader`'s list: its capability is kept traced by it.
-    keep: *const fn (ctx: *anyopaque, reader: *runtime.Instance) void,
-    /// The reader's traceHeldNodes, in the collection's atomic pause.
-    trace: *const fn (ctx: *anyopaque, tracer: *engine.Tracer) void,
-    /// Out of the list, before any of its steps runs.
-    hold_strongly: *const fn (ctx: *anyopaque) void,
-};
+/// § 4.4.2 read request.
+pub const ReadRequest = RequestOf(.default);
+/// § 4.5.2 read-into request.
+pub const ReadIntoRequest = RequestOf(.byob);
 
-/// § 4.4.2 read request: exactly one of the steps runs, once, and it owns
-/// `ctx` from then on. `drop` releases `ctx` when none will (teardown).
-pub const ReadRequest = struct {
-    ctx: *anyopaque,
-    vtable: *const VTable,
+/// A reader's request: exactly one of its steps runs, once.
+fn RequestOf(comptime kind: ReaderKind) type {
+    return union(enum) {
+        const Self = @This();
 
-    pub const VTable = struct {
-        chunk: *const fn (ctx: *anyopaque, realm: Realm, chunk: Value) void,
-        close: *const fn (ctx: *anyopaque, realm: Realm) void,
-        err: *const fn (ctx: *anyopaque, realm: Realm, e: Value) void,
-        drop: *const fn (ctx: *anyopaque) void,
-        promise: ?*const RequestPromiseHooks = null,
+        /// One of the specification's own algorithms' - a pipe's, a tee's, a
+        /// body's. The steps that run own `ctx` from their call on; `drop`
+        /// releases it when none will (teardown).
+        own: struct { ctx: *anyopaque, vtable: *const VTable },
+        /// A method's - read()'s, an asynchronous iterator's next()'s - from
+        /// its call until it is answered or has to wait: on that call's frame.
+        asked: *Asked,
+        /// A method's that waits in the reader's queue: its promise and
+        /// nothing else, traced from the reader.
+        waiting: Waiting,
+
+        pub const VTable = struct {
+            chunk: *const fn (ctx: *anyopaque, realm: Realm, chunk: Value) void,
+            /// A read-into request's receives a view, or null for undefined.
+            close: if (kind == .byob) *const fn (ctx: *anyopaque, realm: Realm, chunk: ?Value) void else *const fn (ctx: *anyopaque, realm: Realm) void,
+            err: *const fn (ctx: *anyopaque, realm: Realm, e: Value) void,
+            drop: *const fn (ctx: *anyopaque) void,
+        };
+
+        fn chunkSteps(self: Self, reader: *Reader, realm: Realm, chunk: Value) void {
+            switch (self) {
+                .own => |request| request.vtable.chunk(request.ctx, realm, chunk),
+                .asked => |call| call.settle(reader, chunk.value, false),
+                .waiting => |read| read.settle(reader, chunk.value, false),
+            }
+        }
+
+        /// `chunk`: a read-into request's, null for undefined.
+        fn closeSteps(self: Self, reader: *Reader, realm: Realm, chunk: ?Value) void {
+            const value: runtime.JSValue = if (chunk) |view| view.value else .undefined;
+            switch (self) {
+                .own => |request| if (kind == .byob) request.vtable.close(request.ctx, realm, chunk) else request.vtable.close(request.ctx, realm),
+                .asked => |call| {
+                    // § 4.2.5 step 4's close steps, 1: release the reader.
+                    if (call.of == .next) defaultReaderRelease(realm, reader.instance);
+                    call.settle(reader, value, true);
+                },
+                .waiting => |read| {
+                    if (read.of == .next) self.releaseFirst(reader, realm) catch return self.drop();
+                    read.settle(reader, value, true);
+                },
+            }
+        }
+
+        fn errorSteps(self: Self, reader: *Reader, realm: Realm, e: Value) void {
+            switch (self) {
+                .own => |request| request.vtable.err(request.ctx, realm, e),
+                .asked => |call| {
+                    // § 4.2.5 step 4's error steps, 1: release the reader.
+                    if (call.of == .next) defaultReaderRelease(realm, reader.instance);
+                    call.refuse(reader, e);
+                },
+                .waiting => |read| {
+                    if (read.of == .next) self.releaseFirst(reader, realm) catch return self.drop();
+                    read.refuse(reader, e);
+                },
+            }
+        }
+
+        /// An iterator's request, out of the queue, whose reader is released
+        /// before its promise settles: releasing allocates, and unlinks the
+        /// stream that kept the reader.
+        fn releaseFirst(self: Self, reader: *Reader, realm: Realm) error{OutOfMemory}!void {
+            var settling: Settling = .{};
+            try settling.begin(reader);
+            defer settling.end(reader);
+            settling.set(Self, (&self)[0..1]);
+            defaultReaderRelease(realm, reader.instance);
+        }
+
+        /// None of its steps will run: teardown, or no memory for them. A
+        /// method's call then has no promise to return but the failure, and
+        /// one returned already stays pending.
+        fn drop(self: Self) void {
+            switch (self) {
+                .own => |request| request.vtable.drop(request.ctx),
+                .asked => {},
+                .waiting => |read| engine.dropHeldPromise(read.promise),
+            }
+        }
+
+        /// In the collection's atomic pause, for a request in the reader's
+        /// queue or on its way out of it.
+        fn trace(self: Self, tracer: *engine.Tracer) void {
+            switch (self) {
+                .own, .asked => {},
+                .waiting => |read| engine.traceHeldPromise(tracer, read.promise),
+            }
+        }
+
+        /// The request as the reader's queue keeps it, or null - with `self`
+        /// told - when it could not be made one that waits.
+        fn queued(self: Self, reader: *Reader) ?Self {
+            return switch (self) {
+                .own, .waiting => self,
+                .asked => |call| .{ .waiting = call.wait(reader) orelse return null },
+            };
+        }
     };
+}
 
-    fn holdStrongly(self: ReadRequest) void {
-        if (self.vtable.promise) |hooks| hooks.hold_strongly(self.ctx);
+/// A method's request on the frame of its call: read() (§ 4.4.3, § 4.5.3) or an
+/// asynchronous iterator's next() (§ 4.2.5). "A new promise" is made when it is
+/// known what it needs: one already settled for a request the stream answers in
+/// the call, which nothing keeps, or one that waits. Script cannot tell when.
+pub const Asked = struct {
+    of: js.ResultOf = .read,
+    /// What the call returns, once the reader has been read. OWNED.
+    promise: js.Error!Value = error.OutOfMemory,
+
+    fn settle(self: *Asked, reader: *Reader, value: runtime.JSValue, done: bool) void {
+        self.promise = self.of.promise(reader.realm(), value, done);
+    }
+
+    fn refuse(self: *Asked, reader: *Reader, e: Value) void {
+        const read = self.wait(reader) orelse return;
+        read.refuse(reader, e);
+    }
+
+    /// The promise to return and the request that waits with it. Nothing may
+    /// be allocated from the engine's heap until the reader traces it.
+    fn wait(self: *Asked, reader: *Reader) ?Waiting {
+        const made = engine.createHeldPromise(reader.instance) catch |err| {
+            self.promise = js.fromEngineError(err);
+            return null;
+        };
+        self.promise = js.adopt(reader.instance.ctx, made.promise);
+        return .{ .of = self.of, .promise = made.held };
     }
 };
 
-/// § 4.5.2 read-into request. `close` receives a view or undefined.
-pub const ReadIntoRequest = struct {
-    ctx: *anyopaque,
-    vtable: *const VTable,
+/// A method's request that waits: the promise its call returned, kept by one
+/// hold that the reader traces (engine.HeldPromise) - no record, no capability,
+/// no root. A read nothing will ever answer goes with its reader, and roots
+/// neither its stream nor its realm.
+const Waiting = struct {
+    of: js.ResultOf,
+    promise: engine.HeldPromise,
 
-    pub const VTable = struct {
-        chunk: *const fn (ctx: *anyopaque, realm: Realm, chunk: Value) void,
-        close: *const fn (ctx: *anyopaque, realm: Realm, chunk: ?Value) void,
-        err: *const fn (ctx: *anyopaque, realm: Realm, e: Value) void,
-        drop: *const fn (ctx: *anyopaque) void,
-        promise: ?*const RequestPromiseHooks = null,
-    };
+    fn settle(self: Waiting, reader: *Reader, value: runtime.JSValue, done: bool) void {
+        self.of.resolve(reader.realm(), self.promise, value, done);
+    }
 
-    fn holdStrongly(self: ReadIntoRequest) void {
-        if (self.vtable.promise) |hooks| hooks.hold_strongly(self.ctx);
+    fn refuse(self: Waiting, reader: *Reader, e: Value) void {
+        engine.rejectHeldPromise(reader.instance.ctx, self.promise, e.value) catch {};
     }
 };
 
-/// Every request of `requests` - just taken out of a reader's list -
-/// holds its promise strongly before any of their steps runs: one request's
-/// steps run script (resolving with a result object reads `then`), which can
-/// collect, and the others are traced by nothing any more.
-fn holdRequestsStrongly(comptime Request: type, requests: []const Request) void {
-    for (requests) |r| r.holdStrongly();
+/// Requests that have left a reader's queue and have yet to settle, on the
+/// frame of steps that allocate or run script before they do. The reader goes
+/// on tracing them - a hold no trace reached is emptied by the next full
+/// collection though script has its promise - and is kept until the frame ends:
+/// that script may let go of the reader.
+const Settling = struct {
+    reads: []const ReadRequest = &.{},
+    reads_into: []const ReadIntoRequest = &.{},
+    outer: ?*Settling = null,
+    hold: js.Hold = undefined,
+
+    fn begin(self: *Settling, reader: *Reader) error{OutOfMemory}!void {
+        self.hold = try js.Hold.take(reader.instance);
+        self.outer = reader.settling;
+        reader.settling = self;
+    }
+
+    fn end(self: *Settling, reader: *Reader) void {
+        reader.settling = self.outer;
+        self.hold.give();
+    }
+
+    /// Those still to settle. Never one whose steps run: its hold is over.
+    fn set(self: *Settling, comptime Request: type, requests: []const Request) void {
+        if (Request == ReadRequest) self.reads = requests else self.reads_into = requests;
+    }
+
+    fn trace(self: *const Settling, tracer: *engine.Tracer) void {
+        for (self.reads) |request| request.trace(tracer);
+        for (self.reads_into) |request| request.trace(tracer);
+    }
+};
+
+/// Take every request out of `queue`, `reader`'s, then run their close steps,
+/// or their error steps given `e`, in its order.
+fn settleAll(comptime Request: type, reader: *Reader, queue: *streams_queue.Fifo(Request), realm: Realm, e: ?Value) void {
+    var requests = queue.*;
+    queue.* = .empty;
+    const allocator = reader.allocator;
+    defer requests.deinit(allocator);
+    const all = requests.items();
+    var settling: Settling = .{};
+    // One alone leaves none to keep, and its steps may let go of the reader.
+    const several = all.len > 1;
+    if (several) settling.begin(reader) catch {
+        for (all) |request| request.drop();
+        return;
+    };
+    defer if (several) settling.end(reader);
+    for (all, 1..) |request, next| {
+        if (several) settling.set(Request, all[next..]);
+        if (e) |reason| request.errorSteps(reader, realm, reason) else request.closeSteps(reader, realm, null);
+    }
 }
 
 pub const ReaderKind = enum { default, byob };
@@ -157,26 +308,40 @@ pub const Reader = struct {
     closed_promise: js.LazyPromise,
     read_requests: streams_queue.Fifo(ReadRequest) = .empty,
     read_into_requests: streams_queue.Fifo(ReadIntoRequest) = .empty,
+    /// Requests out of either queue that have yet to settle, on the frames that
+    /// settle them.
+    settling: ?*Settling = null,
+    /// The algorithm that acquired this reader for itself, one that keeps
+    /// something: a body's full read (webidl/impls/fetch_body.zig).
+    algorithm: ?*const js.AlgorithmTrace = null,
 
     pub fn deinit(self: *Reader) void {
-        for (self.read_requests.items()) |r| r.vtable.drop(r.ctx);
+        for (self.read_requests.items()) |request| request.drop();
         self.read_requests.deinit(self.allocator);
-        for (self.read_into_requests.items()) |r| r.vtable.drop(r.ctx);
+        for (self.read_into_requests.items()) |request| request.drop();
         self.read_into_requests.deinit(self.allocator);
         self.closed_promise.deinit();
     }
 
+    /// The realm of the reader and of the promises its methods return.
+    fn realm(self: *const Reader) Realm {
+        return .{ .ctx = self.instance.ctx };
+    }
+
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
-    /// promises the reader keeps - [[closedPromise]] and its read requests'
-    /// - and what the first is rejected with, traced, never roots (Blink: ReadableStreamGenericReader::Trace
-    /// visits closed_resolver_, ReadableStreamDefaultReader::Trace and
-    /// ReadableStreamBYOBReader::Trace their read requests, each tracing its
-    /// resolver; lane leak2).
+    /// promises the reader keeps - [[closedPromise]] and its waiting reads' -
+    /// and what the first is rejected with, traced, never roots (Blink:
+    /// ReadableStreamGenericReader::Trace visits closed_resolver_,
+    /// ReadableStreamDefaultReader::Trace and ReadableStreamBYOBReader::Trace
+    /// their read requests, each tracing its resolver; lane leak2).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = readerOf(instance) orelse return;
         self.closed_promise.trace(tracer);
-        for (self.read_requests.items()) |r| if (r.vtable.promise) |hooks| hooks.trace(r.ctx, tracer);
-        for (self.read_into_requests.items()) |r| if (r.vtable.promise) |hooks| hooks.trace(r.ctx, tracer);
+        for (self.read_requests.items()) |request| request.trace(tracer);
+        for (self.read_into_requests.items()) |request| request.trace(tracer);
+        var settling = self.settling;
+        while (settling) |frame| : (settling = frame.outer) frame.trace(tracer);
+        if (self.algorithm) |algorithm| algorithm.trace(algorithm, tracer);
     }
 };
 
@@ -209,6 +374,20 @@ pub const Source = struct {
         /// pause. Null for algorithms that keep nothing so.
         trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
+
+    /// Script's own underlying source, when that is what this is.
+    fn scripts(self: Source) ?*UnderlyingSource {
+        return if (self.vtable == &UnderlyingSource.vtable) @ptrCast(@alignCast(self.ctx.?)) else null;
+    }
+
+    /// The source as its controller has it, script's own moved into `script`,
+    /// a part of the controller.
+    fn keptIn(self: Source, script: *UnderlyingSource) Source {
+        const given = self.scripts() orelse return self;
+        script.* = given.*;
+        given.* = .{};
+        return script.algorithms();
+    }
 };
 
 /// § 8.1 value-with-size: a chunk in a default controller's [[queue]],
@@ -230,14 +409,16 @@ pub const DefaultController = struct {
     stream: *runtime.Instance,
     /// [[pullAlgorithm]] and [[cancelAlgorithm]]; null once cleared.
     source: ?Source,
+    /// What `source` runs with when it is script's own.
+    script: UnderlyingSource = .{},
     size_algorithm: sw.SizeAlgorithm = .one,
     strategy_hwm: f64,
-    /// The hold of the pending pull reaction (js.ReactionHold): given back
-    /// by ClearAlgorithms if still pending - its steps do nothing a closed,
-    /// errored or canceled stream shows, and a pull may wait on a promise
-    /// that never settles (a TransformStream's readable side pulls on its
-    /// backpressure promise). Before the first pull it is the start step's
-    /// (`startKeeper`): no pull is made until that has run.
+    /// The hold of a pull's queued steps, whose promise was resolved with
+    /// undefined (js.ReactionHold): given back by ClearAlgorithms if they have
+    /// not run yet - they do nothing a closed, errored or canceled stream
+    /// shows. (A promise script returned keeps the controller itself.) Before
+    /// the first pull it is the start step's (`startKeeper`): no pull is made
+    /// until that has run.
     pull_reaction: ?*js.ReactionHold = null,
     /// [[queue]]: each chunk traced from this controller (`traceHeldNodes`),
     /// as Blink's controller traces its QueueWithSizes (lane leak2).
@@ -403,7 +584,9 @@ pub const ByteController = struct {
     instance: *runtime.Instance,
     /// Kept by a traced edge (js.slot.stream), as the stream keeps this.
     stream: *runtime.Instance,
+    /// As DefaultController's.
     source: ?Source,
+    script: UnderlyingSource = .{},
     strategy_hwm: f64,
     /// As DefaultController's.
     pull_reaction: ?*js.ReactionHold = null,
@@ -534,20 +717,22 @@ fn readerSlots(instance: *runtime.Instance) *Reader {
 //  § 4.9.5 SetUpReadableByteStreamControllerFromUnderlyingSource steps 2-8)
 // ============================================================================
 
-/// The UnderlyingSource dictionary (§ 4.2.3), converted, plus the object
+/// The algorithms of the UnderlyingSource dictionary (§ 4.2.3), and the object
 /// itself as the callbacks' "callback this value".
 ///
-/// Owned values until a controller takes the algorithms over (`attach`, in
-/// SetUp*Controller once start has run); from then on traced from it
-/// (js.AlgorithmValues) until ClearAlgorithms. `start` runs once, before the
-/// controller takes the rest, with the values as they are: it is never traced.
+/// Made by the constructor (`convertUnderlyingSource`) and moved into the
+/// controller's own State when that is made (`Source.keptIn`). The controller
+/// traces them from the end of its start step on (`attach`), until
+/// ClearAlgorithms; `start` runs once, before that, and is never traced.
 pub const UnderlyingSource = struct {
     values: js.AlgorithmValues(Member) = .{},
-    /// type is "bytes".
-    bytes: bool = false,
-    auto_allocate_chunk_size: ?u64 = null,
 
     pub const Member = enum { this, start, pull, cancel };
+
+    /// Its algorithms, for the controller that is made with them.
+    pub fn algorithms(self: *UnderlyingSource) Source {
+        return .{ .ctx = self, .vtable = &vtable };
+    }
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
@@ -563,10 +748,9 @@ pub const UnderlyingSource = struct {
         self.values.trace(tracer);
     }
 
-    fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
+    fn deinitErased(ctx: ?*anyopaque, _: std.mem.Allocator) void {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         self.values.release();
-        allocator.destroy(self);
     }
 
     /// The controller as the callbacks' argument.
@@ -582,22 +766,22 @@ pub const UnderlyingSource = struct {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         // An algorithm that returns undefined, unless start exists: invoke it
         // with « controller » and callback this value underlyingSource.
-        const start_fn = self.values.get(.start) orelse return .{ .normal = try realm.undefinedValue() };
-        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.values.get(.this), .{ .controller = controllerArgument(controller) }));
+        const start_fn = self.values.get(realm, .start) orelse return .{ .normal = try realm.undefinedValue() };
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.values.get(realm, .this), .{ .controller = controllerArgument(controller) }));
     }
 
     fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const pull_fn = self.values.get(.pull) orelse return .resolved;
-        return realm.invokeAlgorithm(callbacks.call.UnderlyingSourcePullCallback, pull_fn, self.values.get(.this), .{ .controller = controllerArgument(controller) });
+        const pull_fn = self.values.get(realm, .pull) orelse return .resolved;
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSourcePullCallback, pull_fn, self.values.get(realm, .this), .{ .controller = controllerArgument(controller) });
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
         _ = controller;
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const cancel_fn = self.values.get(.cancel) orelse return realm.promiseResolvedWithUndefined();
+        const cancel_fn = self.values.get(realm, .cancel) orelse return realm.promiseResolvedWithUndefined();
         const cb = realm.callbackOf(cancel_fn);
-        const promise = callbacks.call.UnderlyingSourceCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = .passed(reason.value) }) catch |err|
+        const promise = callbacks.call.UnderlyingSourceCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(realm, .this)), .{ .reason = .passed(reason.value) }) catch |err|
             return js.fromEngineError(err);
         return realm.adoptOwned(promise);
     }
@@ -612,41 +796,41 @@ pub const UnderlyingSource = struct {
     };
 };
 
+/// What § 4.2.4's constructor uses of the UnderlyingSource dictionary.
+pub const UnderlyingSourceDict = struct {
+    source: UnderlyingSource = .{},
+    /// type is "bytes".
+    bytes: bool = false,
+    auto_allocate_chunk_size: ?u64 = null,
+};
+
 /// § 4.2.4 constructor step 2: `underlyingSource` converted to an IDL value of
-/// type UnderlyingSource. TAKES `object`, which is the algorithms' callback
-/// this value; null converts as an object with no member.
-pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*UnderlyingSource {
-    const source = allocator.create(UnderlyingSource) catch |err| {
-        if (object) |given| js.dispose(given);
-        return err;
-    };
-    source.* = .{};
-    source.values.set(.this, object);
-    errdefer {
-        source.values.release();
-        allocator.destroy(source);
-    }
-    const given = object orelse return source;
+/// type UnderlyingSource. `object`, which is the algorithms' callback this
+/// value, is BORROWED until the controller has taken them over; null converts
+/// as an object with no member. The caller releases `source`'s values if it
+/// makes no controller with them.
+pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!UnderlyingSourceDict {
+    const given = object orelse return .{};
     var converted = engine.convertFromJS(dictionaries.UnderlyingSource, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
     defer converted.release(allocator);
     const dict = &converted.value;
-    source.values.set(.start, js.takeCallbackMember(realm, &dict.start));
-    source.values.set(.pull, js.takeCallbackMember(realm, &dict.pull));
-    source.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
-    // ReadableStreamType's one value is "bytes".
-    source.bytes = dict.type != null;
-    source.auto_allocate_chunk_size = dict.autoAllocateChunkSize;
-    return source;
+    return .{
+        .source = .{ .values = .{ .given = .init(.{
+            .this = .lend(given.value),
+            .start = .take(&dict.start),
+            .pull = .take(&dict.pull),
+            .cancel = .take(&dict.cancel),
+        }) } },
+        // ReadableStreamType's one value is "bytes".
+        .bytes = dict.type != null,
+        .auto_allocate_chunk_size = dict.autoAllocateChunkSize,
+    };
 }
 
 fn throwTypeError(realm: Realm, message: []const u8) js.Error {
     const err = realm.typeError(message) catch |e| return e;
     defer js.dispose(err);
     return realm.throwValue(err);
-}
-
-pub fn sourceFromUnderlyingSource(dict: *UnderlyingSource) Source {
-    return .{ .ctx = dict, .vtable = &UnderlyingSource.vtable };
 }
 
 // ============================================================================
@@ -733,17 +917,16 @@ pub fn newReader(ctx: runtime.Context, kind: ReaderKind) !*runtime.Instance {
 /// highWaterMark, sizeAlgorithm). Wrapped before it is returned, so the
 /// wrapper cache owns it like one script made.
 ///
-/// `source` and `size` are this call's, failure included - every caller
-/// leaves them to it: the controller owns them once it exists (ClearAlgorithms
-/// or its teardown releases them), and they are released here if it never
-/// does. What is not wrapped when a step fails - a wrap that failed
-/// (template_registry.wrapInstanceAsV8Object) - is freed here, since nothing
-/// else will; what is wrapped is the wrapper cache's.
+/// `source` is this call's, failure included - every caller leaves it to it:
+/// the controller owns it once it exists (ClearAlgorithms or its teardown
+/// releases it), and it is released here if it never does. What is not wrapped
+/// when a step fails - a wrap that failed (template_registry.
+/// wrapInstanceAsV8Object) - is freed here, since nothing else will; what is
+/// wrapped is the wrapper cache's.
 pub fn createReadableStream(realm: Realm, ctx: runtime.Context, source: Source, hwm: f64, size: sw.SizeAlgorithm) !*runtime.Instance {
     var owns_algorithms = true;
     errdefer if (owns_algorithms) {
         source.vtable.deinit(source.ctx, ctx.allocator);
-        if (size == .callback) js.dispose(size.callback);
     };
     // Steps 4-5: a new, initialized ReadableStream.
     const stream_instance = try newStream(ctx);
@@ -755,7 +938,7 @@ pub fn createReadableStream(realm: Realm, ctx: runtime.Context, source: Source, 
     owns_algorithms = false;
     const controller_generation = runtime.SlabAllocator.generationOf(controller);
     errdefer controller.releaseIfUnwrapped(controller_generation);
-    try setUpDefaultController(realm, stream_instance, controller);
+    try setUpDefaultController(realm, stream_instance, controller, .algorithm);
     return stream_instance;
 }
 
@@ -791,7 +974,7 @@ pub fn createReadableByteStream(realm: Realm, ctx: runtime.Context, source: Sour
     // keep the source; an unwrapped one is released just after, its
     // algorithms already cleared.
     errdefer byteClearAlgorithms(byteControllerOf(controller).?);
-    try setUpByteController(realm, stream_instance, controller);
+    try setUpByteController(realm, stream_instance, controller, .algorithm);
     return stream_instance;
 }
 
@@ -813,64 +996,16 @@ pub fn cancel(realm: Realm, stream_instance: *runtime.Instance, reason: Value) j
     // Step 6: a BYOB reader's pending reads complete with undefined.
     if (stream.reader) |reader_instance| {
         const reader = readerSlots(reader_instance);
-        if (reader.kind == .byob) {
-            var requests = reader.read_into_requests;
-            reader.read_into_requests = .empty;
-            defer requests.deinit(reader.allocator);
-            holdRequestsStrongly(ReadIntoRequest, requests.items());
-            for (requests.items()) |r| r.vtable.close(r.ctx, realm, null);
-        }
+        if (reader.kind == .byob) settleAll(ReadIntoRequest, reader, &reader.read_into_requests, realm, null);
     }
     // Step 7: Let sourceCancelPromise be ! stream.[[controller]].[[CancelSteps]](reason).
     const source_cancel_promise = try cancelSteps(realm, stream.controller.?, reason);
     defer js.dispose(source_cancel_promise);
-    // Step 8: react with a fulfillment step that returns undefined.
-    return transformToUndefined(realm, stream.allocator, source_cancel_promise);
+    // Step 8: "Return the result of reacting to sourceCancelPromise with a
+    // fulfillment step that returns undefined."
+    const result = engine.createPromiseOfUndefined(realm.ctx, source_cancel_promise.value) catch |err| return js.fromEngineError(err);
+    return realm.adoptOwned(result);
 }
-
-/// "Reacting to" `promise` with a fulfillment step that returns undefined:
-/// a new promise that fulfills with undefined or rejects with the reason.
-/// The reaction only settles it: it is handed out (Deferred.takePromise), and
-/// while it waits only its capability keeps it - one a destroyed document's
-/// never-settling cancel kept, with its realm, by a hold of its own (lane
-/// leak2).
-fn transformToUndefined(realm: Realm, allocator: std.mem.Allocator, promise: Value) js.Error!Value {
-    var deferred = try Deferred.init(realm);
-    const result = deferred.takePromise();
-    const ctx = allocator.create(DeferredHolder) catch |err| {
-        deferred.deinit();
-        js.dispose(result);
-        return err;
-    };
-    ctx.* = .{ .deferred = deferred, .allocator = allocator, .realm = realm };
-    realm.react(promise, DeferredHolder, ctx, DeferredHolder.fulfillUndefined, DeferredHolder.rejectWith, DeferredHolder.finish) catch {
-        deferred.resolveUndefined(realm);
-        ctx.finish();
-    };
-    return result;
-}
-
-/// A heap Deferred settled by one reaction.
-const DeferredHolder = struct {
-    deferred: Deferred,
-    allocator: std.mem.Allocator,
-    realm: Realm,
-
-    fn finish(self: *DeferredHolder) void {
-        self.deferred.deinit();
-        self.allocator.destroy(self);
-    }
-
-    fn fulfillUndefined(self: *DeferredHolder, _: Value) void {
-        self.deferred.resolveUndefined(self.realm);
-        self.finish();
-    }
-
-    fn rejectWith(self: *DeferredHolder, reason: Value) void {
-        self.deferred.reject(self.realm, reason);
-        self.finish();
-    }
-};
 
 /// ReadableStreamClose(stream)
 pub fn close(realm: Realm, stream_instance: *runtime.Instance) void {
@@ -884,13 +1019,7 @@ pub fn close(realm: Realm, stream_instance: *runtime.Instance) void {
     // Step 5: Resolve reader.[[closedPromise]] with undefined.
     reader.closed_promise.resolve();
     // Step 6: a default reader's pending reads complete as closed.
-    if (reader.kind == .default) {
-        var requests = reader.read_requests;
-        reader.read_requests = .empty;
-        defer requests.deinit(reader.allocator);
-        holdRequestsStrongly(ReadRequest, requests.items());
-        for (requests.items()) |r| r.vtable.close(r.ctx, realm);
-    }
+    if (reader.kind == .default) settleAll(ReadRequest, reader, &reader.read_requests, realm, null);
 }
 
 /// ReadableStreamError(stream, e)
@@ -921,17 +1050,27 @@ pub fn errorStream(realm: Realm, stream_instance: *runtime.Instance, e: Value) v
 /// ReadableStreamAddReadIntoRequest(stream, readRequest)
 fn addReadIntoRequest(stream: *Stream, request: ReadIntoRequest) void {
     const reader = readerSlots(stream.reader.?);
-    reader.read_into_requests.append(reader.allocator, request) catch return request.vtable.drop(request.ctx);
-    // In the list: its promise is the reader's to trace.
-    if (request.vtable.promise) |hooks| hooks.keep(request.ctx, stream.reader.?);
+    putInQueue(ReadIntoRequest, reader, &reader.read_into_requests, request);
 }
 
 /// ReadableStreamAddReadRequest(stream, readRequest)
 fn addReadRequest(stream: *Stream, request: ReadRequest) void {
     const reader = readerSlots(stream.reader.?);
-    reader.read_requests.append(reader.allocator, request) catch return request.vtable.drop(request.ctx);
-    // In the list: its promise is the reader's to trace.
-    if (request.vtable.promise) |hooks| hooks.keep(request.ctx, stream.reader.?);
+    putInQueue(ReadRequest, reader, &reader.read_requests, request);
+}
+
+/// `request` goes to the end of `queue`, `reader`'s: from there its promise, if
+/// a method's call returns one, is the reader's to trace. Without room for it a
+/// call fails, and an algorithm's own request is dropped.
+fn putInQueue(comptime Request: type, reader: *Reader, queue: *streams_queue.Fifo(Request), request: Request) void {
+    const waits = request.queued(reader) orelse return;
+    queue.append(reader.allocator, waits) catch {
+        waits.drop();
+        if (request == .asked) {
+            if (request.asked.promise) |promise| js.dispose(promise) else |_| {}
+            request.asked.promise = error.OutOfMemory;
+        }
+    };
 }
 
 /// ReadableStreamFulfillReadIntoRequest(stream, chunk, done)
@@ -940,9 +1079,8 @@ fn fulfillReadIntoRequest(realm: Realm, stream: *Stream, chunk: Value, done: boo
     // Steps 4-5: take the first request.
     if (reader.read_into_requests.len() == 0) return;
     const request = reader.read_into_requests.popFront();
-    request.holdStrongly();
     // Steps 6-7
-    if (done) request.vtable.close(request.ctx, realm, chunk) else request.vtable.chunk(request.ctx, realm, chunk);
+    if (done) request.closeSteps(reader, realm, chunk) else request.chunkSteps(reader, realm, chunk);
 }
 
 /// ReadableStreamFulfillReadRequest(stream, chunk, done)
@@ -950,8 +1088,7 @@ fn fulfillReadRequest(realm: Realm, stream: *Stream, chunk: Value, done: bool) v
     const reader = readerSlots(stream.reader.?);
     if (reader.read_requests.len() == 0) return;
     const request = reader.read_requests.popFront();
-    request.holdStrongly();
-    if (done) request.vtable.close(request.ctx, realm) else request.vtable.chunk(request.ctx, realm, chunk);
+    if (done) request.closeSteps(reader, realm, null) else request.chunkSteps(reader, realm, chunk);
 }
 
 /// ReadableStreamGetNumReadIntoRequests(stream)
@@ -1036,11 +1173,7 @@ fn readerGenericRelease(realm: Realm, reader_instance: *runtime.Instance) void {
 
 /// ReadableStreamBYOBReaderErrorReadIntoRequests(reader, e)
 fn byobReaderErrorReadIntoRequests(realm: Realm, reader: *Reader, e: Value) void {
-    var requests = reader.read_into_requests;
-    reader.read_into_requests = .empty;
-    defer requests.deinit(reader.allocator);
-    holdRequestsStrongly(ReadIntoRequest, requests.items());
-    for (requests.items()) |r| r.vtable.err(r.ctx, realm, e);
+    settleAll(ReadIntoRequest, reader, &reader.read_into_requests, realm, e);
 }
 
 /// ReadableStreamBYOBReaderRead(reader, view, min, readIntoRequest).
@@ -1054,11 +1187,10 @@ pub fn byobReaderRead(realm: Realm, reader: *Reader, view: Value, min: u64, requ
     if (stream.state == .errored) {
         const stored_error = storedError(stream);
         defer js.dispose(stored_error);
-        request.vtable.err(request.ctx, realm, stored_error);
-        return;
+        return request.errorSteps(reader, realm, stored_error);
     }
     // Step 5: Perform ! ReadableByteStreamControllerPullInto(controller, view, min, readIntoRequest).
-    bytePullInto(realm, stream.controller.?, view, min, request);
+    bytePullInto(realm, stream.controller.?, reader, view, min, request);
 }
 
 /// ReadableStreamBYOBReaderRelease(reader)
@@ -1073,11 +1205,7 @@ pub fn byobReaderRelease(realm: Realm, reader_instance: *runtime.Instance) void 
 
 /// ReadableStreamDefaultReaderErrorReadRequests(reader, e)
 fn defaultReaderErrorReadRequests(realm: Realm, reader: *Reader, e: Value) void {
-    var requests = reader.read_requests;
-    reader.read_requests = .empty;
-    defer requests.deinit(reader.allocator);
-    holdRequestsStrongly(ReadRequest, requests.items());
-    for (requests.items()) |r| r.vtable.err(r.ctx, realm, e);
+    settleAll(ReadRequest, reader, &reader.read_requests, realm, e);
 }
 
 /// ReadableStreamDefaultReaderRead(reader, readRequest)
@@ -1088,15 +1216,15 @@ pub fn defaultReaderRead(realm: Realm, reader: *Reader, request: ReadRequest) vo
     stream.disturbed = true;
     switch (stream.state) {
         // Step 4
-        .closed => request.vtable.close(request.ctx, realm),
+        .closed => request.closeSteps(reader, realm, null),
         // Step 5
         .errored => {
             const stored_error = storedError(stream);
             defer js.dispose(stored_error);
-            request.vtable.err(request.ctx, realm, stored_error);
+            request.errorSteps(reader, realm, stored_error);
         },
         // Step 6: Perform ! stream.[[controller]].[[PullSteps]](readRequest).
-        .readable => pullSteps(realm, stream.controller.?, request),
+        .readable => pullSteps(realm, stream.controller.?, reader, request),
     }
 }
 
@@ -1163,9 +1291,9 @@ fn cancelSteps(realm: Realm, controller: *runtime.Instance, reason: Value) js.Er
     return result;
 }
 
-fn pullSteps(realm: Realm, controller: *runtime.Instance, request: ReadRequest) void {
-    if (defaultControllerOf(controller)) |c| return defaultPullSteps(realm, controller, c, request);
-    bytePullSteps(realm, controller, byteControllerOf(controller).?, request);
+fn pullSteps(realm: Realm, controller: *runtime.Instance, reader: *Reader, request: ReadRequest) void {
+    if (defaultControllerOf(controller)) |c| return defaultPullSteps(realm, controller, c, reader, request);
+    bytePullSteps(realm, controller, byteControllerOf(controller).?, reader, request);
 }
 
 fn releaseSteps(controller: *runtime.Instance) void {
@@ -1180,7 +1308,7 @@ fn releaseSteps(controller: *runtime.Instance) void {
 }
 
 /// § 4.6.4 [[PullSteps]](readRequest)
-fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *DefaultController, request: ReadRequest) void {
+fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *DefaultController, reader: *Reader, request: ReadRequest) void {
     const stream_instance = c.stream;
     // Step 2: take a queued chunk if there is one.
     if (c.queue.len() > 0) {
@@ -1204,7 +1332,7 @@ fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *De
             defaultCallPullIfNeeded(realm, controller_instance);
         }
         // 2.4 Perform readRequest's chunk steps, given chunk.
-        request.vtable.chunk(request.ctx, realm, dequeued.value.get());
+        request.chunkSteps(reader, realm, dequeued.value.get());
         return;
     }
     // Step 3: otherwise wait for one.
@@ -1220,7 +1348,8 @@ pub fn newDefaultController(ctx: runtime.Context, stream_instance: *runtime.Inst
     const instance = try interfaces.ReadableStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
     const slots = try default_controller_slots.create(instance);
-    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .source = source, .size_algorithm = size, .strategy_hwm = hwm };
+    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .source = null, .size_algorithm = size, .strategy_hwm = hwm };
+    slots.source = source.keptIn(&slots.script);
     return instance;
 }
 
@@ -1335,7 +1464,7 @@ pub fn defaultControllerEnqueueCompletion(realm: Realm, controller_instance: *ru
         fulfillReadRequest(realm, stream, chunk, false);
     } else {
         // 4.1 Let result be the size algorithm's completion for chunk.
-        const chunk_size: f64 = if (c.size_algorithm.function()) |f| blk: {
+        const chunk_size: f64 = if (c.size_algorithm.function(realm)) |f| blk: {
             const cb = realm.callbackOf(f);
             const returned = callbacks.call.QueuingStrategySize.invoke(realm.ctx, &cb, .undefined, .{ .chunk = chunk.value }, .rethrow, realm.ctx.allocator) catch |err|
                 return js.fromEngineError(err);
@@ -1408,7 +1537,7 @@ pub fn defaultCanCloseOrEnqueue(c: *const DefaultController) bool {
 
 /// SetUpReadableStreamDefaultController(stream, controller, ...). The
 /// algorithms and strategy are already in the controller's slots.
-pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance) js.Error!void {
+pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance, maker: js.Maker) js.Error!void {
     const stream = streamSlots(stream_instance);
     const c = defaultControllerOf(controller_instance).?;
     // Steps 2-7: queue empty, flags false; strategy and algorithms in place.
@@ -1423,31 +1552,26 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
         return err;
     };
     // Unwrapped until here, so nothing could collect them; from here the
-    // setup holds the controller (and through its edge the stream), and the
-    // start step holds it from the setup's end until start's promise settles -
-    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
-    // existed would need an insert, which can fail.
-    const setup_hold = try js.Hold.take(controller_instance);
-    defer setup_hold.give();
+    // setup holds the controller (and through its edge the stream), or the
+    // constructor's call does, and the start step holds it from the setup's
+    // end until start's promise settles - a microtask at the soonest, so the
+    // new stream's maker has it by then. Taken on the wrapper's own entry: a
+    // keep before the wrapper existed would need an insert, which can fail.
+    const setup_hold = try maker.hold(controller_instance);
+    defer if (setup_hold) |hold| hold.give();
     try c.size_algorithm.keepTraced(controller_instance);
     // Step 9: Let startResult be the result of performing startAlgorithm.
     const s = c.source.?;
-    const start_value = switch (try s.vtable.start(s.ctx, realm, controller_instance)) {
+    const start_value = switch (try startWith(s, realm, controller_instance, &c.source)) {
         .normal => |v| v,
         .thrown => |e| {
             defer js.dispose(e);
             return realm.throwValue(e);
         },
         // A transform stream's startPromise: steps 10-12 as below.
-        .internal => |promise| {
-            try takeAlgorithms(c.source, controller_instance);
-            return realm.reactToInternalResult(promise, controller_instance, onDefaultStartFulfilled, onDefaultStartRejected);
-        },
+        .internal => |promise| return realm.reactToInternalResult(promise, controller_instance, onDefaultStartFulfilled, onDefaultStartRejected),
     };
     defer js.dispose(start_value);
-    // The controller takes the other algorithms over once start has run
-    // (start may have cleared them: c.source is null then).
-    try takeAlgorithms(c.source, controller_instance);
     // Steps 10-12 left out where nothing can see them.
     if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 10: Let startPromise be a promise resolved with startResult.
@@ -1462,7 +1586,7 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
 /// hold is what keeps a native maker's new stream for it, and one that closes
 /// it at once (fetch_body's empty stream) still counts on it.
 fn startKeeper(source: Source, pending: *?*js.ReactionHold) ?*?*js.ReactionHold {
-    return if (source.vtable == &UnderlyingSource.vtable) pending else null;
+    return if (source.scripts() != null) pending else null;
 }
 
 /// Whether a setup may end after start, leaving out SetUpReadableStream-
@@ -1488,13 +1612,22 @@ fn startKeeper(source: Source, pending: *?*js.ReactionHold) ?*?*js.ReactionHold 
 /// may count on that hold to keep the new stream until it has it.
 fn startNeedsNoReaction(source: Source, start_value: Value, stream: *const Stream, close_requested: bool) bool {
     if (stream.state == .readable and !close_requested) return false;
-    return source.vtable == &UnderlyingSource.vtable and !js.isObject(start_value);
+    return source.scripts() != null and !js.isObject(start_value);
 }
 
-/// The controller takes `source`'s algorithms over (Source.attach).
-fn takeAlgorithms(source: ?Source, controller_instance: *runtime.Instance) error{OutOfMemory}!void {
-    const s = source orelse return;
-    if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
+/// `source`'s start algorithm performed. `controller_instance` then takes the
+/// other algorithms over (Source.attach), however it ended - a controller that
+/// script kept from a start() that threw still has them - unless start cleared
+/// them (`at`, where the controller keeps its source, is null).
+fn startWith(source: Source, realm: Realm, controller_instance: *runtime.Instance, at: *const ?Source) js.Error!js.Started {
+    const started = source.vtable.start(source.ctx, realm, controller_instance);
+    const s = at.* orelse return started;
+    const attach = s.vtable.attach orelse return started;
+    attach(s.ctx, controller_instance) catch |err| {
+        if (started) |result| result.deinit() else |_| {}
+        return err;
+    };
+    return started;
 }
 
 fn onDefaultStartFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1524,16 +1657,17 @@ pub fn newByteController(ctx: runtime.Context, stream_instance: *runtime.Instanc
         .allocator = ctx.allocator,
         .instance = instance,
         .stream = stream_instance,
-        .source = source,
+        .source = null,
         .strategy_hwm = hwm,
         .auto_allocate_chunk_size = auto_allocate_chunk_size,
     };
+    slots.source = source.keptIn(&slots.script);
     return instance;
 }
 
 /// SetUpReadableByteStreamController(stream, controller, ...). The
 /// algorithms, strategy and autoAllocateChunkSize are already in place.
-pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance) js.Error!void {
+pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance, maker: js.Maker) js.Error!void {
     const stream = streamSlots(stream_instance);
     const c = byteControllerOf(controller_instance).?;
     // Steps 3-12: flags false, no BYOB request, empty queue and pull-intos.
@@ -1546,29 +1680,25 @@ pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, con
         return err;
     };
     // Unwrapped until here, so nothing could collect them; from here the
-    // setup holds the controller (and through its edge the stream), and the
-    // start step holds it from the setup's end until start's promise settles -
-    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
-    // existed would need an insert, which can fail.
-    const setup_hold = try js.Hold.take(controller_instance);
-    defer setup_hold.give();
+    // setup holds the controller (and through its edge the stream), or the
+    // constructor's call does, and the start step holds it from the setup's
+    // end until start's promise settles - a microtask at the soonest, so the
+    // new stream's maker has it by then. Taken on the wrapper's own entry: a
+    // keep before the wrapper existed would need an insert, which can fail.
+    const setup_hold = try maker.hold(controller_instance);
+    defer if (setup_hold) |hold| hold.give();
     // Step 14: Let startResult be the result of performing startAlgorithm.
     const s = c.source.?;
-    const start_value = switch (try s.vtable.start(s.ctx, realm, controller_instance)) {
+    const start_value = switch (try startWith(s, realm, controller_instance, &c.source)) {
         .normal => |v| v,
         .thrown => |e| {
             defer js.dispose(e);
             return realm.throwValue(e);
         },
         // A transform stream's startPromise: steps 15-17 as below.
-        .internal => |promise| {
-            try takeAlgorithms(c.source, controller_instance);
-            return realm.reactToInternalResult(promise, controller_instance, onByteStartFulfilled, onByteStartRejected);
-        },
+        .internal => |promise| return realm.reactToInternalResult(promise, controller_instance, onByteStartFulfilled, onByteStartRejected),
     };
     defer js.dispose(start_value);
-    // The controller takes the other algorithms over once start has run.
-    try takeAlgorithms(c.source, controller_instance);
     // Steps 15-17 left out where nothing can see them.
     if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 15: Let startPromise be a promise resolved with startResult.
@@ -1868,17 +1998,27 @@ fn byteFillPullIntoDescriptorFromQueue(c: *ByteController, descriptor: *PullInto
 }
 
 /// ReadableByteStreamControllerFillReadRequestFromQueue(controller, readRequest)
-fn byteFillReadRequestFromQueue(realm: Realm, c: *ByteController, request: ReadRequest) void {
+fn byteFillReadRequestFromQueue(realm: Realm, c: *ByteController, reader: *Reader, request: ReadRequest) void {
     // Steps 2-4
     const entry = c.shiftEntry();
     defer entry.buffer.release();
     c.queue_total_size -= entry.byte_length;
-    // Step 5
-    byteHandleQueueDrain(realm, c);
-    // Steps 6-7
-    const view = js.newView(.uint8, entry.buffer.get(), entry.byte_offset, entry.byte_length) catch return request.vtable.drop(request.ctx);
+    const view = blk: {
+        // A request that waited is out of the queue by now, and step 5 may
+        // call pull().
+        var settling: Settling = .{};
+        const waited = request == .waiting;
+        if (waited) settling.begin(reader) catch return request.drop();
+        defer if (waited) settling.end(reader);
+        if (waited) settling.set(ReadRequest, (&request)[0..1]);
+        // Step 5
+        byteHandleQueueDrain(realm, c);
+        // Step 6
+        break :blk js.newView(.uint8, entry.buffer.get(), entry.byte_offset, entry.byte_length) catch return request.drop();
+    };
     defer js.dispose(view);
-    request.vtable.chunk(request.ctx, realm, view);
+    // Step 7
+    request.chunkSteps(reader, realm, view);
 }
 
 /// ReadableByteStreamControllerGetBYOBRequest(controller)
@@ -1981,34 +2121,32 @@ fn byteProcessReadRequestsUsingQueue(realm: Realm, c: *ByteController) void {
     // Step 3
     while (reader.read_requests.len() > 0) {
         if (c.queue_total_size == 0) return;
-        const request = reader.read_requests.popFront();
-        request.holdStrongly();
-        byteFillReadRequestFromQueue(realm, c, request);
+        byteFillReadRequestFromQueue(realm, c, reader, reader.read_requests.popFront());
     }
 }
 
 /// ReadableByteStreamControllerPullInto(controller, view, min, readIntoRequest).
 /// `view` is borrowed.
-fn bytePullInto(realm: Realm, controller_instance: *runtime.Instance, view: Value, min: u64, request: ReadIntoRequest) void {
+fn bytePullInto(realm: Realm, controller_instance: *runtime.Instance, reader: *Reader, view: Value, min: u64, request: ReadIntoRequest) void {
     const c = byteControllerOf(controller_instance).?;
     const stream = streamSlots(c.stream);
     // Steps 2-4: element size and constructor from the view's kind.
     const info = js.describeView(view) orelse {
-        const e = realm.typeError("view is not an ArrayBufferView") catch return request.vtable.drop(request.ctx);
+        const e = realm.typeError("view is not an ArrayBufferView") catch return request.drop();
         defer js.dispose(e);
-        return request.vtable.err(request.ctx, realm, e);
+        return request.errorSteps(reader, realm, e);
     };
     const element_size = info.kind.elementSize();
     // Step 5: Let minimumFill be min × elementSize.
     const minimum_fill: usize = @as(usize, @intCast(min)) * element_size;
     // Steps 10-12: Let bufferResult be TransferArrayBuffer(view.[[ViewedArrayBuffer]]).
-    const view_buffer = js.viewBuffer(view) catch return request.vtable.drop(request.ctx);
+    const view_buffer = js.viewBuffer(view) catch return request.drop();
     defer js.dispose(view_buffer);
     const buffer = js.transferBuffer(view_buffer) orelse {
         // Step 11: an abrupt completion goes to the error steps.
-        const e = realm.typeError("The view's buffer cannot be transferred") catch return request.vtable.drop(request.ctx);
+        const e = realm.typeError("The view's buffer cannot be transferred") catch return request.drop();
         defer js.dispose(e);
-        return request.vtable.err(request.ctx, realm, e);
+        return request.errorSteps(reader, realm, e);
     };
     // Step 13
     var descriptor = PullInto{
@@ -2026,7 +2164,7 @@ fn bytePullInto(realm: Realm, controller_instance: *runtime.Instance, view: Valu
     if (c.pending_pull_intos.len() > 0) {
         c.appendPullInto(descriptor) catch {
             descriptor.buffer.release();
-            return request.vtable.drop(request.ctx);
+            return request.drop();
         };
         addReadIntoRequest(stream, request);
         return;
@@ -2034,48 +2172,48 @@ fn bytePullInto(realm: Realm, controller_instance: *runtime.Instance, view: Valu
     // Step 15: closed: an empty view of the same kind, as a close.
     if (stream.state == .closed) {
         defer js.dispose(buffer);
-        const empty = js.newView(info.kind, buffer, info.byte_offset, 0) catch return request.vtable.drop(request.ctx);
+        const empty = js.newView(info.kind, buffer, info.byte_offset, 0) catch return request.drop();
         defer js.dispose(empty);
-        return request.vtable.close(request.ctx, realm, empty);
+        return request.closeSteps(reader, realm, empty);
     }
     // Step 16: fill from queued bytes.
     if (c.queue_total_size > 0) {
         if (byteFillPullIntoDescriptorFromQueue(c, &descriptor)) {
             // 16.1
-            const filled_view = byteConvertPullIntoDescriptor(descriptor) orelse return request.vtable.drop(request.ctx);
+            const filled_view = byteConvertPullIntoDescriptor(descriptor) orelse return request.drop();
             defer js.dispose(filled_view);
             byteHandleQueueDrain(realm, c);
-            return request.vtable.chunk(request.ctx, realm, filled_view);
+            return request.chunkSteps(reader, realm, filled_view);
         }
         // 16.2: nothing more is coming.
         if (c.close_requested) {
             descriptor.buffer.release();
-            const e = realm.typeError("Insufficient bytes to fill elements in the given buffer") catch return request.vtable.drop(request.ctx);
+            const e = realm.typeError("Insufficient bytes to fill elements in the given buffer") catch return request.drop();
             defer js.dispose(e);
             byteControllerError(realm, controller_instance, e);
-            return request.vtable.err(request.ctx, realm, e);
+            return request.errorSteps(reader, realm, e);
         }
     }
     // Steps 17-19
     c.appendPullInto(descriptor) catch {
         descriptor.buffer.release();
-        return request.vtable.drop(request.ctx);
+        return request.drop();
     };
     addReadIntoRequest(stream, request);
     byteCallPullIfNeeded(realm, controller_instance);
 }
 
 /// § 4.7.4 [[PullSteps]](readRequest)
-fn bytePullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *ByteController, request: ReadRequest) void {
+fn bytePullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *ByteController, reader: *Reader, request: ReadRequest) void {
     const stream = streamSlots(c.stream);
     // Step 3: take queued bytes.
-    if (c.queue_total_size > 0) return byteFillReadRequestFromQueue(realm, c, request);
+    if (c.queue_total_size > 0) return byteFillReadRequestFromQueue(realm, c, reader, request);
     // Step 5: auto-allocate a buffer for the source to fill.
     if (c.auto_allocate_chunk_size) |size| {
         const buffer = js.allocateBufferIn(realm, @intCast(size)) orelse {
-            const e = realm.rangeError("Array buffer allocation failed") catch return request.vtable.drop(request.ctx);
+            const e = realm.rangeError("Array buffer allocation failed") catch return request.drop();
             defer js.dispose(e);
-            return request.vtable.err(request.ctx, realm, e);
+            return request.errorSteps(reader, realm, e);
         };
         c.appendPullInto(.{
             .buffer = .{ .strong = buffer },
@@ -2089,7 +2227,7 @@ fn bytePullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *ByteC
             .reader_type = .default,
         }) catch {
             js.dispose(buffer);
-            return request.vtable.drop(request.ctx);
+            return request.drop();
         };
     }
     // Steps 6-7
@@ -2246,97 +2384,6 @@ fn byteShouldCallPull(c: *ByteController) bool {
 }
 
 // ============================================================================
-// Read requests backed by a promise (the public read() methods)
-// ============================================================================
-
-/// A read request that settles a promise with a ReadableStreamReadResult.
-pub const PromiseReadRequest = struct {
-    deferred: Deferred,
-    allocator: std.mem.Allocator,
-
-    pub fn create(realm: Realm, allocator: std.mem.Allocator) !*PromiseReadRequest {
-        const self = try allocator.create(PromiseReadRequest);
-        errdefer allocator.destroy(self);
-        self.* = .{ .deferred = try Deferred.init(realm), .allocator = allocator };
-        return self;
-    }
-
-    /// The read's promise, OWNED, for read() to return: handed out
-    /// (Deferred.takePromise), the request only settles it. A read nothing
-    /// fulfils - its stream's document destroyed - kept the promise, and
-    /// with it the realm, by a strong hold of its own; while it waits only
-    /// its capability keeps it now (lane leak2; Blink's
-    /// DefaultReaderReadRequest traces its resolver,
-    /// readable_stream_default_reader.cc).
-    pub fn takePromise(self: *PromiseReadRequest) Value {
-        return self.deferred.takePromise();
-    }
-
-    fn finish(self: *PromiseReadRequest) void {
-        self.deferred.deinit();
-        self.allocator.destroy(self);
-    }
-
-    fn settle(self: *PromiseReadRequest, value: Value, done: bool) void {
-        self.deferred.resolveResult(value, done, .dictionary);
-        self.finish();
-    }
-
-    fn chunk(ctx: *anyopaque, _: Realm, value: Value) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.settle(value, false);
-    }
-
-    fn closeDefault(ctx: *anyopaque, realm: Realm) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.settle(.{ .value = .undefined, .realm = realm.ctx }, true);
-    }
-
-    fn closeByob(ctx: *anyopaque, realm: Realm, value: ?Value) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.settle(value orelse .{ .value = .undefined, .realm = realm.ctx }, true);
-    }
-
-    fn err(ctx: *anyopaque, realm: Realm, e: Value) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.deferred.reject(realm, e);
-        self.finish();
-    }
-
-    fn drop(ctx: *anyopaque) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.finish();
-    }
-
-    fn keepTraced(ctx: *anyopaque, reader: *runtime.Instance) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.deferred.keepCapabilityTraced(reader);
-    }
-
-    fn trace(ctx: *anyopaque, tracer: *engine.Tracer) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.deferred.traceCapability(tracer);
-    }
-
-    fn holdStrongly(ctx: *anyopaque) void {
-        const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.deferred.holdCapabilityStrongly();
-    }
-
-    const promise_hooks = RequestPromiseHooks{ .keep = keepTraced, .trace = trace, .hold_strongly = holdStrongly };
-    const read_vtable = ReadRequest.VTable{ .chunk = chunk, .close = closeDefault, .err = err, .drop = drop, .promise = &promise_hooks };
-    const read_into_vtable = ReadIntoRequest.VTable{ .chunk = chunk, .close = closeByob, .err = err, .drop = drop, .promise = &promise_hooks };
-
-    pub fn asReadRequest(self: *PromiseReadRequest) ReadRequest {
-        return .{ .ctx = self, .vtable = &read_vtable };
-    }
-
-    pub fn asReadIntoRequest(self: *PromiseReadRequest) ReadIntoRequest {
-        return .{ .ctx = self, .vtable = &read_into_vtable };
-    }
-};
-
-// ============================================================================
 // ReadableStreamPipeTo (§ 4.9.1)
 // ============================================================================
 
@@ -2346,15 +2393,26 @@ const PipeState = struct {
     dest: *runtime.Instance,
     reader: *runtime.Instance,
     writer: *runtime.Instance,
-    /// The pipe's own holds on the four (js.Hold), for as long as this
-    /// state lives: its steps run from reactions, read requests and
-    /// microtasks V8 cannot see into, while script may reach neither stream
-    /// (`src.pipeTo(dest)` with both dropped runs to its end). Blink's
-    /// PipeToEngine traces the same members from its reactions. A pipe whose
-    /// work can never finish - an unread pipeThrough - is held until its realm
-    /// ends; collecting it waits for reactions that trace instead of hold
-    /// (tmp/plans/streams-lifetime-design.md section 5).
-    holds: [4]js.Hold,
+    /// The four's slots when the pipe began. They are linked - each stream
+    /// with its reader or writer, and those two with each other
+    /// (js.slot.pipe_writer) - so they live and go together: with what can
+    /// still move either end, a source's producer or a sink's promise, and no
+    /// longer, as Blink's PipeToEngine and what it traces. Only their realm's
+    /// end frees one alone (`whole`).
+    generations: [4]u64,
+    /// The writer, and through it the other three, held while nothing else may
+    /// reach them: from a chunk's read until its microtask has written it.
+    in_flight: ?js.Hold = null,
+    /// The same for as long as a signal can end the pipe: its abort must find
+    /// it though script has nothing else of it. Given back when the pipe begins
+    /// to shut down - what the shutdown waits for keeps it from there - or the
+    /// signal goes, whichever is first. (It roots the pipe, where a link
+    /// of the signal's would keep a detached realm's pipe with a signal of
+    /// another realm: a pipe that never ends stays when only its own functions
+    /// reach the signal.)
+    signal_hold: ?js.Hold = null,
+    /// What the writer traces for the pipe.
+    traced: js.AlgorithmTrace = .{ .trace = tracePipe },
     prevent_close: bool,
     prevent_abort: bool,
     prevent_cancel: bool,
@@ -2372,8 +2430,11 @@ const PipeState = struct {
     write_pending: bool = false,
     shutdown_waiting_for_chunk: bool = false,
     /// Step 13's promise, handed out (Deferred.takePromise): only its
-    /// capability keeps it while the pipe runs.
+    /// capability, traced from the writer, keeps it while the pipe runs.
     promise: Deferred,
+    /// "Getting a promise to wait for all" of the abort algorithm's actions,
+    /// while it waits: its promise is traced from the writer.
+    actions: ?*WaitAll = null,
     /// Pending reactions, read requests and the pipe itself, each holding one reference.
     refs: usize = 1,
     /// A shutdown action to run once writes finish, and whether an error
@@ -2401,8 +2462,15 @@ const PipeState = struct {
     const Reaction = runtime.InternalPromise.Reaction;
     const Wait = enum { source_closed, dest_closed, ready };
 
-    /// `holds` is source, dest, reader, writer: the reader's.
-    const reader_hold = 2;
+    fn objects(self: *const PipeState) [4]*runtime.Instance {
+        return .{ self.source, self.dest, self.reader, self.writer };
+    }
+
+    /// Whether all four are still there.
+    fn whole(self: *const PipeState) bool {
+        for (self.objects(), self.generations) |object, generation| if (runtime.SlabAllocator.generationOf(object) != generation) return false;
+        return true;
+    }
 
     fn retain(self: *PipeState) *PipeState {
         self.refs += 1;
@@ -2411,14 +2479,45 @@ const PipeState = struct {
 
     fn release(self: *PipeState) void {
         self.refs -= 1;
+        // The signal's alone is left: nothing can go on with the pipe, and its
+        // abort would find nothing to end.
+        if (self.refs == 1) self.leaveSignal();
         if (self.refs > 0) return;
         // Its signal would run an algorithm on freed memory (GitHub #819).
         invariant.assert(!self.abort_registered, @src());
         js.disposeOptional(&self.pending_chunk);
         self.promise.deinit();
-        const holds = self.holds;
+        // (A writer that outlives a pipe which never finished: its realm ends.)
+        if (runtime.SlabAllocator.generationOf(self.writer) == self.generations[3]) if (sw.writerOf(self.writer)) |writer| if (writer.pipe == &self.traced) {
+            writer.pipe = null;
+        };
+        const held = [_]?js.Hold{ self.in_flight, self.signal_hold };
         self.allocator.destroy(self);
-        for (holds) |hold| hold.give();
+        for (held) |maybe| if (maybe) |hold| hold.give();
+    }
+
+    /// "Finalize" step 4: remove abortAlgorithm from signal, and with it its
+    /// reference; the caller has one, or `release` ends the pipe. The signal's
+    /// abort steps do not run one they had not come to, and one they have
+    /// begun is over by itself (pipeAbortAlgorithmErased).
+    fn leaveSignal(self: *PipeState) void {
+        if (!self.abort_registered or !abort_algorithms.removeListed(self.signal.?, self)) return;
+        self.abort_registered = false;
+        self.refs -= 1;
+    }
+
+    /// The signal ends the pipe no more. The caller gives the hold, when its
+    /// steps are over.
+    fn takeSignalHold(self: *PipeState) ?js.Hold {
+        const hold = self.signal_hold;
+        self.signal_hold = null;
+        return hold;
+    }
+
+    fn tracePipe(traced: *const js.AlgorithmTrace, tracer: *engine.Tracer) void {
+        const self: *const PipeState = @alignCast(@fieldParentPtr("traced", traced));
+        self.promise.traceCapability(tracer);
+        if (self.actions) |all| all.deferred.traceCapability(tracer);
     }
 };
 
@@ -2444,14 +2543,12 @@ pub fn pipeTo(
     streamSlots(source).disturbed = true;
     // Steps 12-13
     const promise = try Deferred.init(realm);
-    // The pipe's objects are held for its length (lane traceerr1: or the pipe
-    // does not start).
-    const holds = js.Hold.takeAll(4, .{ source, dest, reader, writer }) catch |err| {
+    // The pipe's objects are linked for its length, or it does not start.
+    engine.traceEachOther(reader, js.slot.pipe_writer, writer, js.slot.pipe_reader) catch {
         promise.deinit();
-        return err;
+        return error.OutOfMemory;
     };
     const state = allocator.create(PipeState) catch |err| {
-        for (holds) |hold| hold.give();
         promise.deinit();
         return err;
     };
@@ -2465,11 +2562,14 @@ pub fn pipeTo(
         .prevent_abort = prevent_abort,
         .prevent_cancel = prevent_cancel,
         .signal = signal,
-        .holds = holds,
+        .generations = undefined,
         .promise = promise,
     };
+    for (state.objects(), &state.generations) |object, *generation| generation.* = runtime.SlabAllocator.generationOf(object);
     // The pipe only settles its promise: handed out.
     const result = state.promise.takePromise();
+    sw.writerOf(writer).?.pipe = &state.traced;
+    state.promise.keepCapabilityTraced(writer);
 
     // Step 14: the signal.
     if (signal) |sig| {
@@ -2482,6 +2582,7 @@ pub fn pipeTo(
         // 14.3 Add abortAlgorithm to signal.
         if (abort_algorithms.add(sig, .{ .ctx = state.retain(), .run = pipeAbortAlgorithmErased, .drop = pipeAbortDropped })) |_| {
             state.abort_registered = true;
+            state.signal_hold = js.Hold.take(writer) catch null;
         } else |_| {
             state.refs -= 1;
         }
@@ -2512,7 +2613,11 @@ pub fn pipeTo(
     if (source_slots.state == .closed) pipeSourceClosed(state);
     // "Closing must be propagated backward".
     if (sw.closeQueuedOrInFlight(dest_slots) or dest_slots.state == .closed) {
-        const dest_closed = try realm.typeError("the destination writable stream closed before all data could be piped to it");
+        const dest_closed = realm.typeError("the destination writable stream closed before all data could be piped to it") catch |err| {
+            js.dispose(result);
+            state.release();
+            return err;
+        };
         defer js.dispose(dest_closed);
         if (!prevent_cancel) {
             pipeShutdownWithAction(state, .cancel_source, dest_closed);
@@ -2562,6 +2667,7 @@ fn PipeWait(comptime wait: PipeState.Wait) type {
         fn fulfilled(reaction: *PipeState.Reaction) void {
             const state = of(reaction);
             defer state.release();
+            if (!state.whole()) return;
             switch (wait) {
                 .source_closed => pipeSourceClosed(state),
                 .dest_closed => {},
@@ -2574,6 +2680,7 @@ fn PipeWait(comptime wait: PipeState.Wait) type {
         fn rejected(reaction: *PipeState.Reaction, reason: runtime.JSValue) void {
             const state = of(reaction);
             defer state.release();
+            if (!state.whole()) return;
             const e: Value = .{ .value = reason, .realm = reaction.realm };
             switch (wait) {
                 .source_closed => pipeSourceErrored(state, e),
@@ -2621,19 +2728,19 @@ fn pipeSourceClosed(state: *PipeState) void {
 fn pipeAbortDropped(ctx: *anyopaque) void {
     const state: *PipeState = @ptrCast(@alignCast(ctx));
     state.abort_registered = false;
+    const kept = state.takeSignalHold();
     state.release();
+    if (kept) |hold| hold.give();
 }
 
 fn pipeAbortAlgorithmErased(ctx: *anyopaque) void {
     const state: *PipeState = @ptrCast(@alignCast(ctx));
     // The signal runs it once: its reference is ours to end.
     state.abort_registered = false;
-    // A signal of another realm outlives this pipe's, and its streams with it.
-    const gone = for (state.holds) |hold| {
-        if (!hold.alive()) break true;
-    } else false;
-    if (!gone) pipeAbortAlgorithm(state);
+    const kept = state.takeSignalHold();
+    if (state.whole()) pipeAbortAlgorithm(state);
     state.release();
+    if (kept) |hold| hold.give();
 }
 
 /// Step 14.1: the abort algorithm.
@@ -2690,7 +2797,7 @@ fn pipeRead(state: *PipeState) void {
     const realm = Realm.of(state.source) catch return;
     const reader = readerOf(state.reader) orelse return;
     if (reader.stream == null) return;
-    defaultReaderRead(realm, reader, .{ .ctx = state.retain(), .vtable = &pipe_read_vtable });
+    defaultReaderRead(realm, reader, .{ .own = .{ .ctx = state.retain(), .vtable = &pipe_read_vtable } });
 }
 
 const pipe_read_vtable = ReadRequest.VTable{
@@ -2705,7 +2812,7 @@ fn pipeReadChunk(ctx: *anyopaque, realm: Realm, chunk: Value) void {
     defer state.release();
     // Step 15, "shutdown must stop activity": a pending read fulfilled
     // after shutdown does not start another write.
-    if (state.shutting_down) return;
+    if (state.shutting_down or !state.whole()) return;
     // Step 15's asynchronous activity: enqueue must return before author
     // write code runs. Blink's PipeToReadRequest::ChunkSteps likewise queues
     // the write and retains its chunk (core/streams/pipe_to_engine.cc).
@@ -2718,9 +2825,21 @@ fn pipeReadChunk(ctx: *anyopaque, realm: Realm, chunk: Value) void {
     // including for a native producer with no JavaScript frame on the stack.
     // Exactly one run/drop owns this reference. On failure the engine took
     // nothing; release the same chunk and reference without running script.
-    engine.queueRealmMicrotask(realm.ctx, &pipe_continue_steps, state.retain()) catch {
+    // Until then the pipe is held: the enqueue that gave the chunk may have
+    // been the last to reach it.
+    _ = state.retain();
+    state.in_flight = js.Hold.take(state.writer) catch return pipeContinueDropped(state);
+    engine.queueRealmMicrotask(realm.ctx, &pipe_continue_steps, state) catch {
         pipeContinueDropped(state);
     };
+}
+
+/// Take the hold of the chunk whose microtask runs: the caller gives it when
+/// its steps are over, and a chunk they read has a hold of its own.
+fn pipeLanded(state: *PipeState) ?js.Hold {
+    const hold = state.in_flight;
+    state.in_flight = null;
+    return hold;
 }
 
 const pipe_continue_steps: engine.PromiseReactionSteps = .{
@@ -2731,6 +2850,8 @@ const pipe_continue_steps: engine.PromiseReactionSteps = .{
 fn pipeContinue(ctx: ?*anyopaque, _: runtime.JSValue) void {
     const state: *PipeState = @ptrCast(@alignCast(ctx.?));
     defer state.release();
+    const landed = pipeLanded(state);
+    defer if (landed) |hold| hold.give();
     const chunk = state.pending_chunk.?;
     state.pending_chunk = null;
     // Step 15, shutdown step 3: only the queued interval is pending here.
@@ -2741,6 +2862,7 @@ fn pipeContinue(ctx: ?*anyopaque, _: runtime.JSValue) void {
     // Blink PipeToEngine::ReadRequestChunkStepsBody :365-377;
     // WebKit StreamPipeToState::doWrite :393-400, waitForPendingReadAndWrite :602-663.
     state.write_pending = false;
+    if (!state.whole()) return js.dispose(chunk);
     defer {
         if (state.shutdown_waiting_for_chunk) {
             state.shutdown_waiting_for_chunk = false;
@@ -2771,7 +2893,9 @@ fn pipeContinueDropped(ctx: ?*anyopaque) void {
     js.disposeOptional(&state.pending_chunk);
     state.write_pending = false;
     state.shutdown_waiting_for_chunk = false;
+    const landed = pipeLanded(state);
     state.release();
+    if (landed) |hold| hold.give();
 }
 
 fn pipeReadClose(ctx: *anyopaque, _: Realm) void {
@@ -2794,6 +2918,8 @@ fn pipeShutdownWithAction(state: *PipeState, action: PipeState.Action, original_
     // Steps 1-2
     if (state.shutting_down) return;
     state.shutting_down = true;
+    const kept = state.takeSignalHold();
+    defer if (kept) |hold| hold.give();
     state.pending_action = action;
     if (original_error) |e| pipeKeepError(state, e);
     // Step 3: let queued writes finish first while dest is writable.
@@ -2801,12 +2927,11 @@ fn pipeShutdownWithAction(state: *PipeState, action: PipeState.Action, original_
 }
 
 /// Keep the shutdown's error for the steps after the writes: traced from
-/// the pipe's reader, which the pipe holds for its length and acquired for
-/// itself (js.slot.pipe_error). One that could not be kept (out of memory)
-/// is lost, as a failed hold of it always was: the pipe then finalizes with
-/// none.
+/// the pipe's reader, which the pipe acquired for itself
+/// (js.slot.pipe_error). One that could not be kept (out of memory) is lost,
+/// as a failed hold of it always was: the pipe then finalizes with none.
 fn pipeKeepError(state: *PipeState, e: Value) void {
-    if (!state.holds[PipeState.reader_hold].alive()) return;
+    if (!state.whole()) return;
     js.keepTracedChecked(state.reader, js.slot.pipe_error, e) catch return;
     state.has_error = true;
 }
@@ -2814,7 +2939,7 @@ fn pipeKeepError(state: *PipeState, e: Value) void {
 /// The shutdown's error, OWNED (dispose it), or null when it has none:
 /// undefined when its reader's slot could not be read.
 fn pipeError(state: *PipeState) ?Value {
-    if (!state.has_error or !state.holds[PipeState.reader_hold].alive()) return null;
+    if (!state.has_error or !state.whole()) return null;
     const realm: Realm = .{ .ctx = state.reader.ctx };
     return js.readTraced(realm, state.reader, js.slot.pipe_error) orelse .{ .value = .undefined, .realm = realm.ctx };
 }
@@ -2823,6 +2948,8 @@ fn pipeError(state: *PipeState) ?Value {
 fn pipeShutdown(state: *PipeState, err: ?Value) void {
     if (state.shutting_down) return;
     state.shutting_down = true;
+    const kept = state.takeSignalHold();
+    defer if (kept) |hold| hold.give();
     state.pending_action = null;
     if (err) |e| pipeKeepError(state, e);
     pipeAfterWrites(state);
@@ -2862,7 +2989,7 @@ fn pipeAfterWrites(state: *PipeState) void {
             });
             defer js.dispose(w);
             state.waited_write_count = state.write_count;
-            realm.react(w, PipeState, state.retain(), pipeWriteSettled, pipeWriteSettled, pipeDropped) catch {
+            realm.reactOn(w, state.writer, PipeState, state.retain(), pipeWriteSettled, pipeWriteSettled, pipeDropped) catch {
                 state.refs -= 1;
                 pipeDoTheRest(state);
             };
@@ -2874,6 +3001,7 @@ fn pipeAfterWrites(state: *PipeState) void {
 
 fn pipeWriteSettled(state: *PipeState, _: Value) void {
     defer state.release();
+    if (!state.whole()) return;
     // Another write may have started meanwhile; wait for that one too.
     if (state.write_count != state.waited_write_count) return pipeAfterWrites(state);
     pipeDoTheRest(state);
@@ -2907,7 +3035,7 @@ fn pipeDoTheRest(state: *PipeState) void {
     };
     defer js.dispose(promise);
     // Steps 5-6: finalize with the original error, or the action's error.
-    realm.react(promise, PipeState, state.retain(), pipeActionFulfilled, pipeActionRejected, pipeDropped) catch {
+    realm.reactOn(promise, state.writer, PipeState, state.retain(), pipeActionFulfilled, pipeActionRejected, pipeDropped) catch {
         state.refs -= 1;
         pipeFinalize(state, err);
     };
@@ -2921,27 +3049,31 @@ fn pipeAbortBoth(realm: Realm, state: *PipeState, err: ?Value) ?Value {
     const source = streamSlots(state.source);
     const a = if (dest.state == .writable) sw.abort(realm, state.dest, e) catch null else realm.promiseResolvedWithUndefined() catch null;
     const b = if (source.state == .readable) cancel(realm, state.source, e) catch null else realm.promiseResolvedWithUndefined() catch null;
-    return waitForAll(realm, state.allocator, &.{ a, b });
+    return waitForAll(realm, state, &.{ a, b });
 }
 
 /// WebIDL "get a promise for waiting for all" of `promises` (each owned and
-/// consumed). Owned result.
-fn waitForAll(realm: Realm, allocator: std.mem.Allocator, promises: []const ?Value) ?Value {
+/// consumed), for the pipe's two actions. Owned result.
+fn waitForAll(realm: Realm, state: *PipeState, promises: []const ?Value) ?Value {
+    defer for (promises) |maybe| if (maybe) |p| js.dispose(p);
+    const allocator = state.allocator;
     const all = allocator.create(WaitAll) catch return null;
     all.* = .{ .deferred = Deferred.init(realm) catch {
         allocator.destroy(all);
         return null;
-    }, .allocator = allocator, .realm = realm, .remaining = 1 };
+    }, .allocator = allocator, .realm = realm, .remaining = 1, .pipe = state.retain() };
     for (promises) |maybe| {
         const p = maybe orelse continue;
-        defer js.dispose(p);
         all.remaining += 1;
-        realm.react(p, WaitAll, all, WaitAll.fulfilled, WaitAll.rejected, WaitAll.done) catch {
+        realm.reactOn(p, state.writer, WaitAll, all, WaitAll.fulfilled, WaitAll.rejected, WaitAll.done) catch {
             all.remaining -= 1;
         };
     }
-    // Handed out: the reactions only settle it (Deferred.takePromise).
+    // Handed out: the reactions only settle it (Deferred.takePromise), and it
+    // is traced from the pipe's writer while they wait.
     const result = all.deferred.takePromise();
+    state.actions = all;
+    all.deferred.keepCapabilityTraced(state.writer);
     WaitAll.fulfilled(all, undefined);
     return result;
 }
@@ -2952,12 +3084,17 @@ const WaitAll = struct {
     realm: Realm,
     remaining: usize,
     rejected_once: bool = false,
+    /// Whose actions these are: a reference of its own.
+    pipe: *PipeState,
 
     fn done(self: *WaitAll) void {
         self.remaining -= 1;
         if (self.remaining > 0) return;
+        const pipe = self.pipe;
+        pipe.actions = null;
         self.deferred.deinit();
         self.allocator.destroy(self);
+        pipe.release();
     }
 
     fn fulfilled(self: *WaitAll, _: Value) void {
@@ -2991,6 +3128,10 @@ fn pipeFinalize(state: *PipeState, err: ?Value) void {
     if (state.finalized) return;
     state.finalized = true;
     const realm = Realm.of(state.source) catch return;
+    // Released, the reader and the writer have only each other, and what the
+    // writer traces would go with a collection before steps 5-6: the promise is
+    // held until they have settled it.
+    state.promise.holdCapabilityStrongly();
     // (The pipe is over: a wait of its own has nothing left to do, and the
     // releases, which reject what it waits for, would only queue it.)
     // Step 1: Perform ! WritableStreamDefaultWriterRelease(writer).
@@ -3004,18 +3145,18 @@ fn pipeFinalize(state: *PipeState, err: ?Value) void {
         pipeStopWaiting(state, .source_closed, &r.closed_promise);
         if (r.stream != null) defaultReaderRelease(realm, state.reader);
     }
-    // Step 4: remove abortAlgorithm from signal, ending its reference.
-    if (state.signal) |sig| {
-        if (state.abort_registered) {
-            state.abort_registered = false;
-            abort_algorithms.remove(sig, state);
-            state.release();
-        }
-    }
+    // Step 4: If signal is not undefined, remove abortAlgorithm from signal.
+    state.leaveSignal();
     // Steps 5-6
     if (err) |e| state.promise.reject(realm, e) else state.promise.resolveUndefined(realm);
-    // The error has done its work: the reader keeps it no more.
-    if (state.has_error and state.holds[PipeState.reader_hold].alive()) js.forgetTraced(state.reader, js.slot.pipe_error);
+    // The error has done its work: the reader keeps it no more; and the two
+    // ends are each other's no longer.
+    if (state.whole()) {
+        if (state.has_error) js.forgetTraced(state.reader, js.slot.pipe_error);
+        if (sw.writerOf(state.writer)) |writer| writer.pipe = null;
+        engine.forgetTracedChild(state.reader, js.slot.pipe_writer);
+        engine.forgetTracedChild(state.writer, js.slot.pipe_reader);
+    }
     state.has_error = false;
 }
 
@@ -3035,12 +3176,11 @@ const DefaultTee = struct {
     branch1: ?*runtime.Instance = null,
     branch2: ?*runtime.Instance = null,
     cancel_promise: Deferred,
-    /// The reaction to the reader's [[closedPromise]] holds the source
-    /// stream (and through its edges the reader and both branches) until it
-    /// ends: it errors the branches when the source errors, and the source
-    /// may be reached by nothing else then.
-    closed_hold: ?js.Hold = null,
-    /// That reaction: a part of this state, which it keeps while it waits.
+    /// The reaction to the reader's [[closedPromise]], which errors the
+    /// branches when the source errors: a part of this state, which it keeps
+    /// while it waits. It holds nothing else: what can error the source reaches
+    /// the reader and both branches by edges (`teeBranches`), and a source
+    /// nobody can reach goes with them.
     closed_wait: runtime.InternalPromise.Reaction = undefined,
     /// Holders of this state, each letting go once: each branch's source
     /// (until its algorithms are cleared - closed, errored or cancelled), the
@@ -3114,7 +3254,18 @@ const TeeBranch = struct {
         engine.traceChildChecked(controller, source, js.slot.source) catch return error.OutOfMemory;
     }
 
-    const vtable = Source.VTable{ .start = start, .pull = pull, .cancel = cancelBranch, .deinit = deinitBranch, .attach = attach };
+    /// While a branch has its algorithms it keeps the tee's cancelPromise,
+    /// which either branch's cancel() may return: pending until both are
+    /// canceled, it is no root for as long as the other is read (Blink's
+    /// TeeEngine traces cancel_promise_).
+    fn traceBranch(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
+        const self: *TeeBranch = @ptrCast(@alignCast(ctx.?));
+        if (self.byte) {
+            @as(*ByteTee, @ptrCast(@alignCast(self.tee))).cancel_promise.traceCapability(tracer);
+        } else @as(*DefaultTee, @ptrCast(@alignCast(self.tee))).cancel_promise.traceCapability(tracer);
+    }
+
+    const vtable = Source.VTable{ .start = start, .pull = pull, .cancel = cancelBranch, .deinit = deinitBranch, .attach = attach, .trace = traceBranch };
 };
 
 /// ReadableStreamTee(stream, cloneForBranch2).
@@ -3146,8 +3297,8 @@ fn defaultTee(realm: Realm, stream_instance: *runtime.Instance, clone_for_branch
     state.branch1 = try createReadableStream(realm, stream_instance.ctx, try teeSource(allocator, state, false, false), 1, .one);
     state.branch2 = try createReadableStream(realm, stream_instance.ctx, try teeSource(allocator, state, true, false), 1, .one);
     try teeBranches(stream_instance, state.branch1.?, state.branch2.?);
+    state.cancel_promise.keepCapabilityTraced(streamSlots(state.branch2.?).controller.?);
     // Step 19: upon rejection of reader.[[closedPromise]], error both branches.
-    state.closed_hold = try js.Hold.take(stream_instance);
     state.retain().closed_wait = .init(realm.ctx, reader, &default_tee_closed_steps);
     readerSlots(reader).closed_promise.react(&state.closed_wait);
     // Step 20
@@ -3164,11 +3315,11 @@ fn teeBranches(source: *runtime.Instance, branch1: *runtime.Instance, branch2: *
     engine.traceChildChecked(source, branch2, js.slot.tee_branch2) catch return error.OutOfMemory;
 }
 
-/// End the closed reaction's hold on the source, once.
-fn giveClosedHold(state: *DefaultTee) void {
-    const hold = state.closed_hold orelse return;
-    state.closed_hold = null;
-    hold.give();
+/// The branches are about to be closed or errored, which clears the algorithms
+/// that trace the tee's cancelPromise (`TeeBranch.traceBranch`): it is held
+/// until the same steps have settled it.
+fn holdCancelPromise(state: anytype) void {
+    state.cancel_promise.holdCapabilityStrongly();
 }
 
 /// A branch's source, holding the tee's state until the branch's algorithms
@@ -3185,7 +3336,6 @@ const default_tee_closed_steps: runtime.InternalPromise.Reaction.Steps = .{ .ful
 /// its reference goes.
 fn defaultTeeClosedEnded(reaction: *runtime.InternalPromise.Reaction) void {
     const state: *DefaultTee = @fieldParentPtr("closed_wait", reaction);
-    giveClosedHold(state);
     state.release();
 }
 
@@ -3194,6 +3344,7 @@ fn defaultTeeClosedRejected(reaction: *runtime.InternalPromise.Reaction, reason:
     const state: *DefaultTee = @fieldParentPtr("closed_wait", reaction);
     const realm = Realm.of(state.stream) catch return;
     const r: Value = .{ .value = reason, .realm = reaction.realm };
+    holdCancelPromise(state);
     // 19.1-19.3
     defaultControllerError(realm, streamSlots(state.branch1.?).controller.?, r);
     defaultControllerError(realm, streamSlots(state.branch2.?).controller.?, r);
@@ -3212,7 +3363,7 @@ fn defaultTeePull(realm: Realm, state: *DefaultTee) void {
     // 13.3-13.4 - the read holds the state until one of its steps runs.
     const reader = readerOf(state.reader) orelse return;
     if (reader.stream == null) return;
-    defaultReaderRead(realm, reader, .{ .ctx = state.retain(), .vtable = &default_tee_read_vtable });
+    defaultReaderRead(realm, reader, .{ .own = .{ .ctx = state.retain(), .vtable = &default_tee_read_vtable } });
 }
 
 const default_tee_read_vtable = ReadRequest.VTable{
@@ -3290,6 +3441,7 @@ fn defaultTeeChunkMicrotask(task: *TeeChunk) void {
         if (failure) |exception| {
             defer exception.release();
             const reason = Value{ .value = exception.value, .realm = realm.ctx };
+            holdCancelPromise(state);
             defaultControllerError(realm, streamSlots(state.branch1.?).controller.?, reason);
             defaultControllerError(realm, streamSlots(state.branch2.?).controller.?, reason);
             const canceled = cancel(realm, state.stream, reason) catch return;
@@ -3334,6 +3486,7 @@ const TeeClone = struct {
 fn defaultTeeClose(ctx: *anyopaque, realm: Realm) void {
     const state: *DefaultTee = @ptrCast(@alignCast(ctx));
     defer state.release();
+    holdCancelPromise(state);
     // Close steps 1-4
     state.reading = false;
     if (!state.canceled1) defaultControllerClose(realm, streamSlots(state.branch1.?).controller.?);
@@ -3429,6 +3582,7 @@ fn byteTee(realm: Realm, stream_instance: *runtime.Instance) ![2]*runtime.Instan
     state.branch1 = try createReadableByteStream(realm, stream_instance.ctx, try teeSource(allocator, state, false, true));
     state.branch2 = try createReadableByteStream(realm, stream_instance.ctx, try teeSource(allocator, state, true, true));
     try teeBranches(stream_instance, state.branch1.?, state.branch2.?);
+    state.cancel_promise.keepCapabilityTraced(streamSlots(state.branch2.?).controller.?);
     // Step 24: Perform forwardReaderError, given reader.
     byteTeeForwardReaderError(realm, state, reader);
     // Step 25
@@ -3437,35 +3591,26 @@ fn byteTee(realm: Realm, stream_instance: *runtime.Instance) ![2]*runtime.Instan
 
 const ForwardError = struct {
     state: *ByteTee,
+    /// Alive while the reaction's steps run, as their object: a freed reader's
+    /// address reissued to the next one never passes step 14.1.1's identity
+    /// test. While the reaction waits it holds nothing (`DefaultTee.closed_wait`);
+    /// a reader the tee released and nobody kept ends it, unrun.
     this_reader: *runtime.Instance,
-    /// The source stream (and through its edges the branches), and
-    /// thisReader - a reader the tee released may have no other keeper, and
-    /// a freed one's address reissued to the next reader would pass step
-    /// 14.1.1's identity test - until the reaction ends.
-    holds: [2]js.Hold,
     /// The reaction, whose memory this record is.
     reaction: runtime.InternalPromise.Reaction,
 
-    /// The record, its holds and its reference on the tee go.
+    /// The record and its reference on the tee go.
     fn finish(ctx: *ForwardError) void {
         const state = ctx.state;
-        const holds = ctx.holds;
         state.allocator.destroy(ctx);
         state.release();
-        for (holds) |hold| hold.give();
     }
 };
 
 /// Step 14: forwardReaderError(thisReader).
 fn byteTeeForwardReaderError(realm: Realm, state: *ByteTee, this_reader: *runtime.Instance) void {
     const ctx = state.allocator.create(ForwardError) catch return;
-    // Not forwarded when its objects could not be held (lane traceerr1), as
-    // with no memory for its record.
-    const holds = js.Hold.takeAll(2, .{ state.stream, this_reader }) catch {
-        state.allocator.destroy(ctx);
-        return;
-    };
-    ctx.* = .{ .state = state.retain(), .this_reader = this_reader, .holds = holds, .reaction = .init(realm.ctx, this_reader, &forward_error_steps) };
+    ctx.* = .{ .state = state.retain(), .this_reader = this_reader, .reaction = .init(realm.ctx, this_reader, &forward_error_steps) };
     readerSlots(this_reader).closed_promise.react(&ctx.reaction);
 }
 
@@ -3483,10 +3628,11 @@ fn forwardErrorRejected(reaction: *runtime.InternalPromise.Reaction, reason: run
     const state = ctx.state;
     const r: Value = .{ .value = reason, .realm = reaction.realm };
     defer ctx.finish();
-    if (!ctx.holds[0].alive()) return;
     // 14.1.1 If thisReader is not reader, return.
     if (ctx.this_reader != state.reader) return;
+    // (The tee's own reader keeps its stream, and that both branches.)
     const realm = Realm.of(state.stream) catch return;
+    holdCancelPromise(state);
     // 14.1.2-14.1.4
     byteControllerError(realm, streamSlots(state.branch1.?).controller.?, r);
     byteControllerError(realm, streamSlots(state.branch2.?).controller.?, r);
@@ -3529,7 +3675,7 @@ fn byteTeePullWithDefaultReader(realm: Realm, state: *ByteTee) void {
     // 15.2-15.3 - the read holds the state until one of its steps runs.
     const reader = readerOf(state.reader) orelse return;
     if (reader.stream == null) return;
-    defaultReaderRead(realm, reader, .{ .ctx = state.retain(), .vtable = &byte_tee_read_vtable });
+    defaultReaderRead(realm, reader, .{ .own = .{ .ctx = state.retain(), .vtable = &byte_tee_read_vtable } });
 }
 
 const byte_tee_read_vtable = ReadRequest.VTable{
@@ -3637,6 +3783,7 @@ fn byteTeeDefaultChunkMicrotask(task: *ByteTeeChunk) void {
 fn byteTeeDefaultClose(ctx: *anyopaque, realm: Realm) void {
     const state: *ByteTee = @ptrCast(@alignCast(ctx));
     defer state.release();
+    holdCancelPromise(state);
     // Close steps 1-6
     state.reading = false;
     const c1 = streamSlots(state.branch1.?).controller.?;
@@ -3675,7 +3822,7 @@ fn byteTeePullWithByobReader(realm: Realm, state: *ByteTee, view: Value, for_bra
     const ctx = state.allocator.create(ByobTeeRead) catch return;
     ctx.* = .{ .state = state.retain(), .for_branch2 = for_branch2 };
     // 16.5 Perform ! ReadableStreamBYOBReaderRead(reader, view, 1, readIntoRequest).
-    byobReaderRead(realm, reader, view, 1, .{ .ctx = ctx, .vtable = &byob_tee_read_vtable });
+    byobReaderRead(realm, reader, view, 1, .{ .own = .{ .ctx = ctx, .vtable = &byob_tee_read_vtable } });
 }
 
 const byob_tee_read_vtable = ReadIntoRequest.VTable{
@@ -3758,6 +3905,7 @@ fn byobTeeClose(ctx: *anyopaque, realm: Realm, chunk: ?Value) void {
     const for_branch2 = read.for_branch2;
     state.allocator.destroy(read);
     defer state.release();
+    holdCancelPromise(state);
     // Close steps 1-7
     state.reading = false;
     const byob_branch = if (for_branch2) state.branch2.? else state.branch1.?;
@@ -3792,13 +3940,20 @@ fn byobTeeError(ctx: *anyopaque, _: Realm, _: Value) void {
 
 pub const AsyncIterator = struct {
     allocator: std.mem.Allocator,
+    /// Kept by the iterator object - and, by the reader's edge, while it is
+    /// not released, the stream: script may hold nothing but the iterator. A
+    /// link between the two (engine.createAsyncIterator's `keeps`; Blink: the
+    /// IterationSource traces reader_), never a root: a loop that waits for a
+    /// chunk nobody can enqueue goes with its stream (lane str652).
     reader: *runtime.Instance,
-    /// The iterator keeps its reader - and through the reader's edge, while
-    /// it is not released, the stream - for as long as the iterator object
-    /// lives (Blink: the IterationSource traces reader_): script may hold
-    /// nothing but the iterator.
-    reader_hold: js.Hold,
+    /// The reader's slot when the iterator was made: its realm's end frees the
+    /// reader whoever keeps its wrapper.
+    generation: u64,
     prevent_cancel: bool,
+
+    fn readerAlive(self: *const AsyncIterator) bool {
+        return runtime.SlabAllocator.generationOf(self.reader) == self.generation;
+    }
 };
 
 const async_iterator_steps: engine.AsyncIteratorSteps = .{
@@ -3814,65 +3969,42 @@ pub fn values(realm: Realm, stream_instance: *runtime.Instance, prevent_cancel: 
     // Steps 1-2: Let reader be ? AcquireReadableStreamDefaultReader(stream).
     const reader = try acquireDefaultReader(stream_instance);
     const it = try allocator.create(AsyncIterator);
-    const reader_hold = js.Hold.take(reader) catch |err| {
-        allocator.destroy(it);
-        return err;
-    };
+    errdefer allocator.destroy(it);
     // Steps 3-4
-    it.* = .{ .allocator = allocator, .reader = reader, .reader_hold = reader_hold, .prevent_cancel = prevent_cancel };
-    const object = engine.createAsyncIterator(realm.ctx, &async_iterator_steps, it) catch |err| {
-        it.reader_hold.give();
-        allocator.destroy(it);
-        return js.fromEngineError(err);
-    };
+    it.* = .{ .allocator = allocator, .reader = reader, .generation = runtime.SlabAllocator.generationOf(reader), .prevent_cancel = prevent_cancel };
+    // The stream, whose method this is, keeps the reader until the iterator
+    // object does.
+    const object = engine.createAsyncIterator(realm.ctx, &async_iterator_steps, it, reader) catch |err| return js.fromEngineError(err);
     return .{ .value = object.take(), .realm = realm.ctx };
 }
 
-/// The iterator object was collected, or its realm ended: its hold on the
-/// reader goes (after the collection - the steps' `finalize` never runs
-/// inside it - so the release may touch the engine).
+/// The iterator object was collected, or its realm ended.
 fn iteratorFinalize(data: ?*anyopaque) void {
     const it: *AsyncIterator = @ptrCast(@alignCast(data.?));
-    const hold = it.reader_hold;
     it.allocator.destroy(it);
-    hold.give();
 }
 
 /// § 4.2.5 "get the next iteration result": a promise for `{ value, done }`.
 fn iteratorNextSteps(data: ?*anyopaque) engine.Error!engine.Owned {
     const it: *AsyncIterator = @ptrCast(@alignCast(data.?));
-    // The reader is the iterator's (held); its stream only while not released.
-    if (!it.reader_hold.alive()) return error.OperationFailed;
+    // The reader is the iterator's; its stream only while not released.
+    if (!it.readerAlive()) return error.OperationFailed;
     const realm = Realm.of(it.reader) catch return error.OperationFailed;
-    // Step 3: Let promise be a new promise - handed out (step 6), the read
-    // request only settles it (Deferred.takePromise).
-    var deferred = Deferred.init(realm) catch return error.OperationFailed;
-    const promise = deferred.takePromise();
     // Step 1: Let reader be iterator's reader.
-    const reader = readerOf(it.reader) orelse {
-        deferred.deinit();
-        js.dispose(promise);
-        return error.OperationFailed;
-    };
+    const reader = readerOf(it.reader) orelse return error.OperationFailed;
     // Step 2 asserts the reader still has its stream; one released under the
     // iterator rejects instead.
     if (reader.stream == null) {
-        if (realm.typeError("The iterator's reader was released")) |e| {
-            defer js.dispose(e);
-            deferred.reject(realm, e);
-        } else |_| {}
-        deferred.deinit();
-        return .{ .value = promise.value };
+        const refused = realm.promiseRejectedWithTypeError("The iterator's reader was released") catch return error.OperationFailed;
+        return .{ .value = refused.value };
     }
-    const step = it.allocator.create(IterStep) catch {
-        deferred.deinit();
-        js.dispose(promise);
-        return error.OutOfMemory;
-    };
-    step.* = .{ .allocator = it.allocator, .reader = it.reader, .deferred = deferred };
-    // Steps 4-5: Perform ! ReadableStreamDefaultReaderRead(reader, readRequest).
-    defaultReaderRead(realm, reader, .{ .ctx = step, .vtable = &iter_read_vtable });
+    // Steps 3-5: a promise, and the reader's read with the request that
+    // settles it (Asked). The request names the reader and not the iterator:
+    // the iterator object can be collected while its read is pending.
+    var next: Asked = .{ .of = .next };
+    defaultReaderRead(realm, reader, .{ .asked = &next });
     // Step 6: Return promise.
+    const promise = next.promise catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.OperationFailed;
     return .{ .value = promise.value };
 }
 
@@ -3880,7 +4012,7 @@ fn iteratorNextSteps(data: ?*anyopaque) engine.Error!engine.Owned {
 /// WebIDL then fulfills with `{ value: arg, done: true }`.
 fn iteratorReturnSteps(data: ?*anyopaque, arg: runtime.JSValue) engine.Error!engine.Owned {
     const it: *AsyncIterator = @ptrCast(@alignCast(data.?));
-    if (!it.reader_hold.alive()) return error.OperationFailed;
+    if (!it.readerAlive()) return error.OperationFailed;
     const realm = Realm.of(it.reader) catch return error.OperationFailed;
     // Step 1: Let reader be iterator's reader.
     const reader_instance = it.reader;
@@ -3907,75 +4039,6 @@ fn iteratorReturnSteps(data: ?*anyopaque, arg: runtime.JSValue) engine.Error!eng
     const resolved = realm.promiseResolvedWithUndefined() catch return error.OperationFailed;
     return .{ .value = resolved.value };
 }
-
-/// The read request of "get the next iteration result". It holds the reader,
-/// not the iterator: the iterator object can be collected while its read is
-/// pending.
-const IterStep = struct {
-    allocator: std.mem.Allocator,
-    reader: *runtime.Instance,
-    deferred: Deferred,
-
-    fn finish(self: *IterStep) void {
-        self.deferred.deinit();
-        self.allocator.destroy(self);
-    }
-
-    // chunk steps: resolve promise with chunk - { value: chunk, done: false }.
-    fn readChunk(ctx: *anyopaque, _: Realm, chunk: Value) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.deferred.resolveResult(chunk, false, .iterator);
-        self.finish();
-    }
-
-    // close steps: release the reader; resolve promise with end of iteration.
-    fn readClose(ctx: *anyopaque, realm: Realm) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        defaultReaderRelease(realm, self.reader);
-        self.deferred.resolveResult(.{ .value = .undefined, .realm = realm.ctx }, true, .iterator);
-        self.finish();
-    }
-
-    // error steps: release the reader; reject promise with e.
-    fn readError(ctx: *anyopaque, realm: Realm, e: Value) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        defaultReaderRelease(realm, self.reader);
-        self.deferred.reject(realm, e);
-        self.finish();
-    }
-
-    fn readDrop(ctx: *anyopaque) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.finish();
-    }
-
-    /// Its promise is next()'s result: the reader traces it while the
-    /// request waits in [[readRequests]] (RequestPromiseHooks).
-    fn keepTraced(ctx: *anyopaque, reader: *runtime.Instance) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.deferred.keepCapabilityTraced(reader);
-    }
-
-    fn trace(ctx: *anyopaque, tracer: *engine.Tracer) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.deferred.traceCapability(tracer);
-    }
-
-    fn holdStrongly(ctx: *anyopaque) void {
-        const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.deferred.holdCapabilityStrongly();
-    }
-
-    const promise_hooks = RequestPromiseHooks{ .keep = keepTraced, .trace = trace, .hold_strongly = holdStrongly };
-};
-
-const iter_read_vtable = ReadRequest.VTable{
-    .chunk = IterStep.readChunk,
-    .close = IterStep.readClose,
-    .err = IterStep.readError,
-    .drop = IterStep.readDrop,
-    .promise = &IterStep.promise_hooks,
-};
 
 // ============================================================================
 // Engine-provided sources (CreateReadableStream for Zig callers)

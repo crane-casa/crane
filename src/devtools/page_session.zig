@@ -366,8 +366,24 @@ pub const PageSession = struct {
     // For handlers
     // ------------------------------------------------------------------
 
+    /// Whether the page is gone: its script ran out of memory, and the engine
+    /// killed its agent (Browser.crashed). The Browser tells the crash when the
+    /// task that script was in has unwound (browser_side.zig onHostEvent), and
+    /// until then the task goes on with no script: the parser comes to the
+    /// document's end, and the document loads. In a browser that happens to
+    /// nobody, for the renderer is gone at once. So the client hears nothing more
+    /// of the page before its crash, no answer either: the session's link ends
+    /// here, as it does when the crash is told (GitHub #848).
+    pub fn isGone(self: *PageSession) bool {
+        const browser = self.browser orelse return false;
+        if (browser.crashed() == null) return false;
+        self.link.end();
+        return true;
+    }
+
     /// Send event `E` (a generated event: `protocol.Page.frameNavigated`).
     pub fn emit(self: *PageSession, comptime E: type, params: E.Params) void {
+        if (self.isGone()) return;
         const message = json_rpc.encodeEvent(self.allocator, E, params, self.link.sessionId()) catch {
             log.warn("out of memory sending {s}", .{E.method});
             return;
@@ -377,6 +393,7 @@ pub const PageSession = struct {
 
     /// Send a message V8's inspector made, with this session's id added.
     pub fn sendRaw(self: *PageSession, message: []const u8) void {
+        if (self.isGone()) return;
         const with_id = json_rpc.appendSessionId(self.allocator, message, self.link.sessionId()) catch return;
         self.link.send(with_id);
     }

@@ -106,6 +106,16 @@ pub const Transformer = struct {
         /// pause. Null for native algorithms.
         trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
+
+    /// The transformer as its controller has it, script's own moved into
+    /// `script`, a part of the controller.
+    fn keptIn(self: Transformer, script: *JsTransformer) Transformer {
+        if (self.vtable != &JsTransformer.vtable) return self;
+        const given: *JsTransformer = @ptrCast(@alignCast(self.ctx.?));
+        script.* = given.*;
+        given.* = .{};
+        return script.algorithms();
+    }
 };
 
 /// § 6.3.2 TransformStreamDefaultController internal slots.
@@ -123,6 +133,8 @@ pub const Controller = struct {
     stream: *runtime.Instance,
     /// Null once ClearAlgorithms has run.
     transformer: ?Transformer,
+    /// What `transformer` runs with when it is script's own.
+    script: JsTransformer = .{},
     /// [[finishPromise]], traced from the controller (Deferred.traceFrom):
     /// "if it is not undefined, return it" reads it settled too.
     finish_promise: ?Deferred = null,
@@ -164,29 +176,36 @@ fn streamSlots(instance: *runtime.Instance) *Stream {
 // ControllerFromTransformer steps 2-7)
 // ============================================================================
 
-/// The Transformer dictionary, converted, plus the object itself as the
+/// The algorithms of the Transformer dictionary, and the object itself as the
 /// callbacks' "callback this value".
 ///
-/// Owned values until the controller takes the algorithms over (`attach`,
-/// setUpController), then traced from it (js.AlgorithmValues) until
-/// ClearAlgorithms.
+/// Made by the constructor (`convertTransformer`) and moved into the
+/// controller's own State when that is made (`Transformer.keptIn`), which
+/// traces them (`attach`, setUpController) until ClearAlgorithms.
 ///
-/// `start` is not one of the controller's algorithms: the constructor takes
-/// it out (`takeStart`) before the controller takes the rest over, and
-/// invokes it itself (steps 12-13) with the transformer as `this`. start()
-/// may clear the algorithms - controller.terminate() and controller.error()
-/// run ClearAlgorithms, which frees this dictionary - so nothing of the
-/// constructor's call may live here (lane crashes9: the constructor read
-/// this dictionary after start() had freed it).
+/// `start` is not one of the controller's algorithms: the constructor takes it
+/// out before the controller takes the rest over, and invokes it itself (steps
+/// 12-13) with the transformer as `this`. start() may clear the algorithms -
+/// controller.terminate() and controller.error() run ClearAlgorithms - so
+/// nothing of the constructor's call may be one of them (lane crashes9).
+/// Gecko's constructor invokes its local transformerDict.mStart with
+/// transformerObj (dom/streams/TransformStream.cpp, TransformStream::
+/// Constructor step 12); Blink calls "start" on the transformer object itself,
+/// CallOrNoop1(script_state, transformer, "start", ...) (core/streams/
+/// transform_stream.cc, TransformStream::InitInternal) - neither through the
+/// controller's algorithms.
 pub const JsTransformer = struct {
     values: js.AlgorithmValues(Member) = .{},
 
-    pub const Member = enum { this, start, transform, flush, cancel };
+    pub const Member = enum { this, transform, flush, cancel };
+
+    /// Its algorithms, for the controller that is made with them.
+    pub fn algorithms(self: *JsTransformer) Transformer {
+        return .{ .ctx = self, .vtable = &vtable };
+    }
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
-        // start is the constructor's (`takeStart`), never the controller's.
-        self.values.drop(.start);
         // `this` for the calls that use it.
         if (!self.values.has(.transform) and !self.values.has(.flush) and !self.values.has(.cancel)) self.values.drop(.this);
         try self.values.keepTraced(controller);
@@ -197,64 +216,33 @@ pub const JsTransformer = struct {
         self.values.trace(tracer);
     }
 
-    fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
+    fn deinitErased(ctx: ?*anyopaque, _: std.mem.Allocator) void {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         self.values.release();
-        allocator.destroy(self);
-    }
-
-    /// What the constructor invokes start() with: the function, and a hold of
-    /// the transformer of the call's own. OWNED (`dispose`).
-    pub const Start = struct {
-        function: Value,
-        this: Value,
-
-        pub fn dispose(self: Start) void {
-            js.dispose(self.function);
-            js.dispose(self.this);
-        }
-    };
-
-    /// transformerDict["start"], owned by the caller from here (dispose it):
-    /// the constructor's, for steps 12-13. Taken before the controller takes
-    /// the algorithms over (SetUpTransformStreamDefaultControllerFromTransformer,
-    /// step 11), so that the call to it uses nothing ClearAlgorithms frees.
-    /// Gecko's constructor invokes its local transformerDict.mStart with
-    /// transformerObj (dom/streams/TransformStream.cpp,
-    /// TransformStream::Constructor step 12); Blink calls "start" on the
-    /// transformer object itself, CallOrNoop1(script_state, transformer,
-    /// "start", ...) (core/streams/transform_stream.cc,
-    /// TransformStream::InitInternal) - neither through the controller's
-    /// algorithms.
-    pub fn takeStart(self: *JsTransformer) js.Error!?Start {
-        const this = self.values.get(.this) orelse return null;
-        if (!self.values.has(.start)) return null;
-        const own_this = try js.clone(this);
-        return .{ .function = self.values.take(.start).?, .this = own_this };
     }
 
     fn transformErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Step 5: invoke transform with « chunk, controller ».
-        const f = self.values.get(.transform) orelse return defaultTransform(realm, controller, chunk);
-        return realm.invokeAlgorithm(callbacks.call.TransformerTransformCallback, f, self.values.get(.this), .{ .chunk = chunk.value, .controller = controller });
+        const f = self.values.get(realm, .transform) orelse return defaultTransform(realm, controller, chunk);
+        return realm.invokeAlgorithm(callbacks.call.TransformerTransformCallback, f, self.values.get(realm, .this), .{ .chunk = chunk.value, .controller = controller });
     }
 
     fn flushErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 3 and 6: invoke flush with « controller ».
-        const f = self.values.get(.flush) orelse return .resolved;
-        return realm.invokeAlgorithm(callbacks.call.TransformerFlushCallback, f, self.values.get(.this), .{ .controller = controller });
+        const f = self.values.get(realm, .flush) orelse return .resolved;
+        return realm.invokeAlgorithm(callbacks.call.TransformerFlushCallback, f, self.values.get(realm, .this), .{ .controller = controller });
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 7: invoke cancel with « reason ».
-        const f = self.values.get(.cancel) orelse return .resolved;
-        return realm.invokeAlgorithm(callbacks.call.TransformerCancelCallback, f, self.values.get(.this), .{ .reason = reason.value });
+        const f = self.values.get(realm, .cancel) orelse return .resolved;
+        return realm.invokeAlgorithm(callbacks.call.TransformerCancelCallback, f, self.values.get(realm, .this), .{ .reason = reason.value });
     }
 
-    pub const vtable = Transformer.VTable{
+    const vtable = Transformer.VTable{
         .transform = transformErased,
         .flush = flushErased,
         .cancel = cancelErased,
@@ -276,21 +264,24 @@ fn defaultTransform(realm: Realm, controller: *runtime.Instance, chunk: Value) j
     return .resolved;
 }
 
-/// § 6.2.4 constructor steps 2-4: `transformer` converted to an IDL value of
-/// type Transformer. TAKES `object`, which is the algorithms' callback this
-/// value; null (step 1) converts as an object with no member.
-pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*JsTransformer {
-    const transformer = allocator.create(JsTransformer) catch |err| {
-        if (object) |given| js.dispose(given);
-        return err;
-    };
-    transformer.* = .{};
-    transformer.values.set(.this, object);
-    errdefer {
-        transformer.values.release();
-        allocator.destroy(transformer);
+/// What § 6.2.4's constructor uses of the Transformer dictionary.
+pub const TransformerDict = struct {
+    transformer: JsTransformer = .{},
+    /// transformerDict["start"], the constructor's own.
+    start: js.Given = .absent,
+
+    pub fn release(self: *TransformerDict) void {
+        self.transformer.values.release();
+        self.start.drop();
     }
-    const given = object orelse return transformer;
+};
+
+/// § 6.2.4 constructor steps 2-4: `transformer` converted to an IDL value of
+/// type Transformer. `object`, which is the algorithms' callback this value, is
+/// BORROWED until the controller has taken them over; null (step 1) converts as
+/// an object with no member. OWNED (`release`).
+pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!TransformerDict {
+    const given = object orelse return .{};
     // Step 2.
     var converted = engine.convertFromJS(dictionaries.Transformer, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
     defer converted.release(allocator);
@@ -300,11 +291,15 @@ pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?V
     // converted (GitHub #777).
     if (dict.readableType != null) return sw.throwRangeError(realm, "Invalid readableType specified");
     if (dict.writableType != null) return sw.throwRangeError(realm, "Invalid writableType specified");
-    transformer.values.set(.start, js.takeCallbackMember(realm, &dict.start));
-    transformer.values.set(.transform, js.takeCallbackMember(realm, &dict.transform));
-    transformer.values.set(.flush, js.takeCallbackMember(realm, &dict.flush));
-    transformer.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
-    return transformer;
+    return .{
+        .transformer = .{ .values = .{ .given = .init(.{
+            .this = .lend(given.value),
+            .transform = .take(&dict.transform),
+            .flush = .take(&dict.flush),
+            .cancel = .take(&dict.cancel),
+        }) } },
+        .start = .take(&dict.start),
+    };
 }
 
 // ============================================================================
@@ -415,7 +410,8 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, t
     const instance = try interfaces.TransformStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
     const slots = try controller_slots.create(instance);
-    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .transformer = transformer };
+    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .transformer = null };
+    slots.transformer = transformer.keptIn(&slots.script);
     return instance;
 }
 

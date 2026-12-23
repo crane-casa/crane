@@ -16,9 +16,11 @@
 //!   of their static names;
 //! - the element's TYPE, through its vtable (`node_steps.Steps.
 //!   attribute_changed`): the steps of an iframe, an img or an input are
-//!   declared by that type's impl, beside its insertion and removing steps.
-//!   Blink's and WebKit's virtual parseAttribute / attributeChanged and
-//!   Gecko's virtual AfterSetAttr are the same call.
+//!   declared by that type's impl, beside its insertion and removing steps,
+//!   with the attributes they are for (`TypeSteps`): a class on an input
+//!   calls nothing. Blink's and WebKit's virtual parseAttribute /
+//!   attributeChanged and Gecko's virtual AfterSetAttr are the same call,
+//!   made for every attribute, which then compare its name.
 //!
 //! An attribute in a namespace runs only the steps that say they take one:
 //! an entry installed with `namespaced` (SVG's xlink:href) and an SVG type's
@@ -41,11 +43,13 @@ const attribute_names = @import("attribute_names.zig");
 const element_data = @import("element_data.zig");
 const element_name = @import("element_name.zig");
 const NameId = attribute_names.NameId;
+const NameSet = attribute_names.NameSet;
 const Namespace = element_name.Namespace;
+const DocumentBits = @import("node_base.zig").NodeBase.DocumentBits;
 
-/// The attribute change steps of one element type: given the element, the
-/// attribute's local name, its old value and new value (null when absent),
-/// and its namespace.
+/// Attribute change steps an owner installs for one attribute
+/// (`AttributeSteps`): given the element, the attribute's local name, its
+/// old value and new value (null when absent), and its namespace.
 pub const Steps = *const fn (
     element: *runtime.Instance,
     local_name: []const u8,
@@ -53,6 +57,77 @@ pub const Steps = *const fn (
     value: ?[]const u8,
     namespace: ?[]const u8,
 ) void;
+
+/// The attribute change steps of one element type, and the attributes they
+/// are for. The type's impl declares them (`node_steps.Steps.
+/// attribute_changed`) as `.of(Name, steps)`: the attributes are the tags of
+/// the enum `Name`, and the steps are given the tag, not a text. So what the
+/// type hears of is what its steps are written for - a `switch` over the names
+/// that misses one does not compile, and an attribute they do not name cannot
+/// reach them - and a change of any other attribute, a class or a data-* name,
+/// calls nothing for the type and is a direct writer's to make (Element
+/// `tellsNobody`; lane ins653).
+///
+/// Gecko's IsAttributeMapped tables name a type's presentational attributes in
+/// the same way; its AfterSetAttr, and Blink's and WebKit's virtual functions,
+/// are called for every attribute of the type and compare the name.
+pub const TypeSteps = struct {
+    /// Null: every attribute, by its text (`ofEvery`).
+    names: ?NameSet,
+    run: *const fn (
+        element: *runtime.Instance,
+        key: Key,
+        local_name: []const u8,
+        old_value: ?[]const u8,
+        value: ?[]const u8,
+        namespace: ?[]const u8,
+    ) void,
+
+    /// For attributes in no namespace, as all of an HTML element's are.
+    pub fn of(comptime Name: type, comptime steps: fn (*runtime.Instance, Name, ?[]const u8, ?[]const u8) void) TypeSteps {
+        return inAnyNamespace(Name, struct {
+            fn inNone(element: *runtime.Instance, name: Name, old_value: ?[]const u8, value: ?[]const u8, _: ?[]const u8) void {
+                steps(element, name, old_value, value);
+            }
+        }.inNone);
+    }
+
+    /// For attributes of these local names in a namespace too, which the steps
+    /// are given and judge: an SVG element's xlink:href.
+    pub fn inAnyNamespace(comptime Name: type, comptime steps: fn (*runtime.Instance, Name, ?[]const u8, ?[]const u8, ?[]const u8) void) TypeSteps {
+        const names = comptime std.enums.values(Name);
+        return .{
+            .names = comptime named: {
+                var list: []const []const u8 = &.{};
+                for (names) |name| list = list ++ .{@tagName(name)};
+                break :named NameSet.of(list);
+            },
+            .run = &struct {
+                fn run(element: *runtime.Instance, key: Key, _: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+                    inline for (names) |name| {
+                        if (key.index == comptime @as(u16, @intCast(@backingInt(attribute_names.comptimeLocalId(@tagName(name)))))) return steps(element, name, old_value, value, namespace);
+                    }
+                }
+            }.run,
+        };
+    }
+
+    /// For every attribute, by its text: a type whose attributes are not all
+    /// static names.
+    pub fn ofEvery(comptime steps: Steps) TypeSteps {
+        return .{ .names = null, .run = &struct {
+            fn run(element: *runtime.Instance, _: Key, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+                steps(element, local_name, old_value, value, namespace);
+            }
+        }.run };
+    }
+
+    /// Whether a change of the attribute `key` names is one of these steps'.
+    pub inline fn takes(self: *const TypeSteps, key: Key) bool {
+        const names = if (self.names) |*names| names else return true;
+        return key.index != Key.unknown and names.has(NameId.ofStatic(key.index));
+    }
+};
 
 // ============================================================================
 // Element's own steps, by the attribute's name
@@ -134,6 +209,53 @@ const own_by_name: [attribute_names.names.len]OwnSteps = blk: {
 };
 
 // ============================================================================
+// Whether anything is told of a change of a name
+// ============================================================================
+
+/// "In every document": a bit no document's facts have.
+const any_document: u64 = 1 << 63;
+comptime {
+    if (@bitOffsetOf(DocumentBits, "_unused") > 63) @compileError("attribute_change_steps: bit 63 of NodeBase.DocumentBits is a fact now");
+}
+
+inline fn factsOf(bits: DocumentBits) u64 {
+    return @bitCast(bits);
+}
+
+/// In which documents Element's own steps for each static name have anything to do beside the element's place in its
+/// tree scope's ID map, which is the tree's own book (`mayTell`): the ID's and `disabled`'s form steps where a form
+/// owner is kept, every other step everywhere - headingoffset's fact of its document too, which is no step here
+/// (dom.heading_offsets).
+const own_tells_in: [attribute_names.names.len]u64 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [attribute_names.names.len]u64 = @splat(0);
+    for (&table, own_by_name, 0..) |*tells, own, index| {
+        var others = own;
+        others.id = false;
+        others.form_past_names = false;
+        others.form_owner = false;
+        if (others.any() or @import("heading_offsets.zig").names(NameId.ofStatic(index))) {
+            tells.* = any_document;
+        } else if (own.form_past_names or own.form_owner) {
+            tells.* = factsOf(.{ .form_owners_seen = true });
+        }
+    }
+    break :blk table;
+};
+
+/// Whether a change of the attribute `name`, in no namespace, of an element can have a step of the name's - Element's
+/// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map, in a document with the
+/// facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are not known to be
+/// idle answers yes.
+pub inline fn mayTell(name: NameId, seen: DocumentBits) bool {
+    // A name of a Browser's own table has no step in no namespace (`Key.ofDynamic`).
+    if (!name.isStatic()) return false;
+    const index: u32 = @backingInt(name);
+    if (index >= attribute_names.names.len) return true;
+    return entries.read().tells_in[index] & (factsOf(seen) | any_document) != 0;
+}
+
+// ============================================================================
 // A change's key
 // ============================================================================
 
@@ -158,6 +280,11 @@ pub const Key = struct {
             return .{ .index = foreign_local[index - attribute_names.names.len], .namespaced = true };
         }
         return ofDynamic(name);
+    }
+
+    /// `of` for an attribute known to be in no namespace: nothing read of its record.
+    pub inline fn inNoNamespace(id: NameId) Key {
+        return .{ .index = if (id.isStatic()) @intCast(@backingInt(id)) else unknown, .namespaced = false };
     }
 
     /// A name of this Browser's own table: in no namespace it is in no
@@ -204,6 +331,14 @@ pub const AttributeSteps = struct {
     /// Whether the change has anything to do for a copy that "clone a node" has just made
     /// (`actsOnCopy`), given the copied attribute's value; null when it may have for any.
     acts_on_copy: ?*const fn (copies: *Copies, value: []const u8) bool = null,
+    /// The facts (NodeBase.DocumentBits) one of which the element's node document must have for the
+    /// step to have anything to do: a change in any other document skips it. None: it may in every one.
+    only_where: DocumentBits = .{},
+
+    inline fn onlyWhere(self: *const AttributeSteps) u64 {
+        const facts = factsOf(self.only_where);
+        return if (facts == 0) any_document else facts;
+    }
 };
 
 /// The copies of one "clone a node", for a step that asks their node document something before it
@@ -254,6 +389,9 @@ const Tables = struct {
     /// For each static name, whether a change of it can act on a copy (`actsOnCopy`). Rebuilt with
     /// `by_name`.
     on_copy: [attribute_names.names.len]OnCopy = own_on_copy,
+    /// For each static name, in which documents one of its steps has anything to do (`mayTell`).
+    /// Rebuilt with `by_name`.
+    tells_in: [attribute_names.names.len]u64 = own_tells_in,
     /// Debug: every element type's steps by its local name, for the search
     /// `Audit` makes.
     searched: if (audits) Searched else void = if (audits) .{} else {},
@@ -261,11 +399,13 @@ const Tables = struct {
     fn index(self: *Tables) void {
         self.by_name = @splat(0);
         self.namespaced = 0;
+        self.tells_in = own_tells_in;
         for (self.attributes.slice(), 0..) |entry, i| {
             const bit = @as(EntryMask, 1) << @intCast(i);
             const id = attribute_names.staticLocalId(entry.attribute) orelse
                 std.debug.panic("attribute_change_steps: steps installed for \"{s}\", which attribute_names.names does not have: a change finds its steps by the static id", .{entry.attribute});
             self.by_name[@backingInt(id)] |= bit;
+            self.tells_in[@backingInt(id)] |= entry.steps.onlyWhere();
             if (entry.steps.namespaced) self.namespaced |= bit;
         }
         for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = if (own == .no and installed != 0) .asks else own;
@@ -305,8 +445,9 @@ const own_on_copy: [attribute_names.names.len]OnCopy = blk: {
 /// (dom.node_copy) - an element with no parent and no rare data, that nothing observes, whose type
 /// declares no steps of its own. The other steps ask for what such an element has not: a tree
 /// scope's maps (id, name), a slot (slot), element references kept beside it (references), a
-/// connected tree (resource), a kept form owner or a form's past names (the three form steps). A
-/// Debug build holds each skip to that (`auditCopySkip`).
+/// connected tree (resource), a kept form owner or a form's past names (the three form steps). The
+/// type's own steps are the caller's to ask (`TypeSteps.takes`). A Debug build holds each skip to
+/// that (`auditCopySkip`).
 pub inline fn actsOnCopy(copies: *Copies, element: *const element_name.ElementName, tables: element_data.Tables, entry: element_data.Entry) bool {
     const acts = acts: {
         if (!entry.name.isStatic()) {
@@ -348,9 +489,11 @@ fn auditCopySkip(copies: *Copies, element: *const element_name.ElementName, name
     for (audit.expected.slice()) |step| {
         const idle = switch (step.kind) {
             .resource, .references, .id, .name, .slot, .form_association, .form_past_names, .form_owner => true,
-            .background, .event_handler, .style, .element_type => false,
+            // The type's own take no such attribute: the caller has asked them (`TypeSteps.takes`).
+            .element_type => true,
+            .background, .event_handler, .style => false,
             .installed => for (entries.read().attributes.slice()) |entry| {
-                if (entry.steps.change != step.run) continue;
+                if (@as(*const anyopaque, @ptrCast(entry.steps.change)) != step.run) continue;
                 const acts = entry.steps.acts_on_copy orelse break false;
                 break !acts(copies, value);
             } else false,
@@ -395,11 +538,15 @@ pub fn installForAttribute(namespace: []const u8, attribute_local_name: []const 
 }
 
 /// Run the steps installed for the changed attribute `key` names, on an
-/// element in `element_namespace` (whose URI is `element_uri`).
+/// element in `element_namespace` (whose URI is `element_uri`) whose node
+/// document has the facts `seen` (null: a document freed under it, whose
+/// facts nobody knows). A step that needs another fact is skipped
+/// (`AttributeSteps.only_where`).
 pub inline fn runForAttribute(
     element: *runtime.Instance,
     element_namespace: Namespace,
     element_uri: ?[]const u8,
+    seen: ?DocumentBits,
     key: Key,
     local_name: []const u8,
     old_value: ?[]const u8,
@@ -412,9 +559,27 @@ pub inline fn runForAttribute(
     while (bits != 0) : (bits &= bits - 1) {
         const entry = &tables.attributes.slice()[@ctz(bits)];
         if (!entry.takes(element_namespace, element_uri)) continue;
-        audit.ran(.installed, entry.steps.change);
+        audit.ran(.installed, @ptrCast(entry.steps.change));
+        if (seen) |facts| if (entry.steps.onlyWhere() & (factsOf(facts) | any_document) == 0) continue;
         entry.steps.change(element, local_name, old_value, value, namespace);
     }
+}
+
+/// Debug: account in `audit` for the steps that the search finds for a change that tells nobody and that have nothing
+/// to do there, as `mayTell` and `TypeSteps.takes` answered: those installed for the attribute `key` names on `element`
+/// that need a fact its document has not, those of its type (`type_steps`) when they are for other attributes, and the
+/// form steps of `own`, where no owner is kept. Any other the search finds fails the change (`Audit.end`).
+pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_name.ElementName, type_steps: ?TypeSteps, key: Key) void {
+    if (!audits) return;
+    const tables = entries.read();
+    var bits = tables.entriesOf(key);
+    while (bits != 0) : (bits &= bits - 1) {
+        const entry = &tables.attributes.slice()[@ctz(bits)];
+        if (entry.takes(element.namespace, element.namespace_uri) and entry.steps.onlyWhere() != any_document) audit.ran(.installed, @ptrCast(entry.steps.change));
+    }
+    if (type_steps) |*steps| if (!steps.takes(key)) audit.ran(.element_type, @ptrCast(steps.run));
+    if (own.form_past_names) audit.ran(.form_past_names, null);
+    if (own.form_owner) audit.ran(.form_owner, null);
 }
 
 /// Read the private value installed beside an attribute's change step.
@@ -445,11 +610,11 @@ pub const audits = builtin.mode == .debug;
 /// Every element type's steps, keyed by the element's local name in the HTML
 /// or the SVG namespace.
 const Searched = struct {
-    const Entry = struct { element: []const u8, steps: Steps };
+    const Entry = struct { element: []const u8, steps: *const anyopaque };
     html: hook.List(Entry, 32) = .empty,
     svg: hook.List(Entry, 8) = .empty,
 
-    fn put(list: anytype, element: []const u8, steps: Steps) void {
+    fn put(list: anytype, element: []const u8, steps: *const anyopaque) void {
         for (list.mutableSlice()) |*entry| {
             if (!std.mem.eql(u8, entry.element, element)) continue;
             // The same steps again write nothing (hook.zig, Hook.install).
@@ -463,13 +628,13 @@ const Searched = struct {
 /// Tell the search that HTML elements named `element` have `steps`: the ones
 /// their type declares (`node_steps.Steps.attribute_changed`). Nothing in a
 /// release build.
-pub fn install(element: []const u8, steps: Steps) void {
-    if (audits) Searched.put(&entries.installing().searched.html, element, steps);
+pub fn install(element: []const u8, steps: TypeSteps) void {
+    if (audits) Searched.put(&entries.installing().searched.html, element, @ptrCast(steps.run));
 }
 
 /// `install`, for SVG elements named `element`.
-pub fn installForSvgElement(element: []const u8, steps: Steps) void {
-    if (audits) Searched.put(&entries.installing().searched.svg, element, steps);
+pub fn installForSvgElement(element: []const u8, steps: TypeSteps) void {
+    if (audits) Searched.put(&entries.installing().searched.svg, element, @ptrCast(steps.run));
 }
 
 /// One change's steps as the search by strings finds them, and the steps
@@ -480,7 +645,7 @@ pub const Audit = struct {
     const Step = struct {
         kind: Kind,
         /// The function, for the two kinds an owner installs.
-        run: ?Steps = null,
+        run: ?*const anyopaque = null,
     };
     const List = if (audits) struct {
         steps: [16]Step = undefined,
@@ -529,7 +694,7 @@ pub const Audit = struct {
         const tables = entries.read();
         for (tables.attributes.slice()) |entry| {
             if (!eql(u8, entry.attribute, local_name) or !eql(u8, entry.element_namespace, element.namespace_uri orelse continue)) continue;
-            if (plain or entry.steps.namespaced) list.add(.{ .kind = .installed, .run = entry.steps.change });
+            if (plain or entry.steps.namespaced) list.add(.{ .kind = .installed, .run = @ptrCast(entry.steps.change) });
         }
         const types = if (eql(u8, element.namespace_uri orelse "", svg_uri))
             tables.searched.svg.slice()
@@ -546,7 +711,7 @@ pub const Audit = struct {
         return self;
     }
 
-    pub inline fn ran(self: *Audit, kind: Kind, run: ?Steps) void {
+    pub inline fn ran(self: *Audit, kind: Kind, run: ?*const anyopaque) void {
         if (!audits) return;
         if (kind == .element_type and !self.named) return;
         self.did.add(.{ .kind = kind, .run = run });
@@ -592,7 +757,7 @@ fn runNamed(element: *runtime.Instance, uri: []const u8, name: []const u8, names
         .namespaced = namespace != null,
     };
     var audit: Audit = .{};
-    runForAttribute(element, element_name.namespaceOf(uri), uri, key, name, null, "value", namespace, &audit);
+    runForAttribute(element, element_name.namespaceOf(uri), uri, null, key, name, null, "value", namespace, &audit);
 }
 
 test "attribute steps dispatch by attribute then element namespace, with an independent reader" {
@@ -622,6 +787,42 @@ test "attribute steps dispatch by attribute then element namespace, with an inde
     try std.testing.expectEqualStrings("private slot", readForAttribute(&element, "urn:a", "nonce").?);
     try std.testing.expect(readForAttribute(&element, "urn:b", "nonce") == null);
     try std.testing.expect(readForAttribute(&element, "urn:a", "data-x") == null);
+}
+
+test "a step that needs a fact of the document is skipped where the document has it not, and says so" {
+    const override = entries.overrideForTest(.{});
+    defer override.restore();
+    const Test = struct {
+        var calls: usize = 0;
+        fn steps(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            calls += 1;
+        }
+    };
+    const id = comptime attribute_names.comptimeLocalId("id");
+    const class = comptime attribute_names.comptimeLocalId("class");
+    const none: DocumentBits = .{};
+    const linked: DocumentBits = .{ .expect_links_seen = true };
+    const forms: DocumentBits = .{ .form_owners_seen = true };
+    // Element's own: an ID's form steps where an owner is kept, a class's nowhere, a style's everywhere.
+    try std.testing.expect(!mayTell(id, none) and mayTell(id, forms) and !mayTell(class, forms));
+    inline for (.{ "style", "slot", "name", "onclick", "aria-labelledby", "background", "form", "headingoffset", "headingreset" }) |name| {
+        try std.testing.expect(mayTell(comptime attribute_names.comptimeLocalId(name), none));
+    }
+    try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("disabled"), none));
+    // An installed one's: where its fact is, or everywhere.
+    installForAttribute("urn:a", "id", .{ .change = &Test.steps, .only_where = .{ .expect_links_seen = true } });
+    try std.testing.expect(!mayTell(id, none) and mayTell(id, linked) and mayTell(id, forms));
+    installForAttribute("urn:a", "class", .{ .change = &Test.steps });
+    try std.testing.expect(mayTell(class, none));
+    // Never dereferenced: the steps ignore the element.
+    var element: runtime.Instance = undefined;
+    var audit: Audit = .{};
+    const key: Key = .{ .index = @intCast(@backingInt(id)), .namespaced = false };
+    runForAttribute(&element, element_name.namespaceOf("urn:a"), "urn:a", none, key, "id", null, "a", null, &audit);
+    try std.testing.expectEqual(@as(usize, 0), Test.calls);
+    runForAttribute(&element, element_name.namespaceOf("urn:a"), "urn:a", linked, key, "id", null, "a", null, &audit);
+    runForAttribute(&element, element_name.namespaceOf("urn:a"), "urn:a", null, key, "id", null, "a", null, &audit);
+    try std.testing.expectEqual(@as(usize, 2), Test.calls);
 }
 
 test "two owners' steps for one (namespace, attribute) both run in order, each installed once" {
@@ -663,12 +864,13 @@ test "the comparison with the search by name covers which steps ran and their or
         fn of_type(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {}
         fn of_name(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {}
     };
-    install("x-test", &Test.of_type);
-    install("x-test", &Test.of_type);
-    installForSvgElement("x-test", &Test.of_type);
+    const steps: TypeSteps = .ofEvery(Test.of_type);
+    install("x-test", steps);
+    install("x-test", steps);
+    installForSvgElement("x-test", steps);
     installForAttribute(html_uri, "id", .{ .change = &Test.of_name });
     try std.testing.expectEqual(@as(usize, 1), entries.get().searched.html.len);
-    const element: element_name.ElementName = .{ .namespace_uri = html_uri, .prefix = null, .local_name = "x-test", .qualified_name = "x-test", .qualified_name_upper = "X-TEST", .namespace = .html, .is_static = false };
+    const element: element_name.ElementName = .{ .namespace_uri = html_uri, .prefix = null, .local_name = "x-test", .qualified_name = "x-test", .qualified_name_upper = "X-TEST", .namespace = .html, .is_static = false, .of_forms = true };
     var svg_element = element;
     svg_element.namespace_uri = svg_uri;
 
@@ -679,7 +881,7 @@ test "the comparison with the search by name covers which steps ran and their or
     try std.testing.expectEqual(wanted.len, audit.expected.slice().len);
     audit.ran(.id, null);
     audit.ran(.installed, &Test.of_name);
-    audit.ran(.element_type, &Test.of_type);
+    audit.ran(.element_type, @ptrCast(steps.run));
     audit.ran(.form_past_names, null);
     // One step short, then complete.
     try std.testing.expectEqual(@as(?usize, 4), audit.disagreement());

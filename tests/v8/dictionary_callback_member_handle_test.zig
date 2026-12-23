@@ -87,7 +87,7 @@ const Callback = ?runtime.BorrowedCallbackFunction;
 
 /// A borrowed callback over `global`, as the conversion makes one.
 fn over(global: *anyopaque) runtime.BorrowedCallbackFunction {
-    return .{ .function = .{ .handle = .{ .ptr = global } } };
+    return .{ .function = .{ .handle = .{ .ptr = global } }, .owner = .binding };
 }
 
 test "conversionLeavesHandle - a null optional callback made nothing from its handle; a function is the handle" {

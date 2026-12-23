@@ -125,8 +125,10 @@ pub fn direct_childElementCount(node: *const NodeBase) u32 {
 }
 
 /// A selector that does not parse is the generic callback's, which throws the SyntaxError.
-pub fn direct_querySelector(node: *const NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const NodeBase {
-    return dom.selector_matching.querySelectorText(node, selectors) catch error.AskGeneric;
+pub fn direct_querySelector(node: *const NodeBase, selectors: *dom.CallText) error{AskGeneric}!?*const NodeBase {
+    const found = dom.selector_matching.querySelectorText(node, selectors);
+    if (found == .ask) return error.AskGeneric;
+    return found.node();
 }
 
 /// Create an HTMLCollection of child elements

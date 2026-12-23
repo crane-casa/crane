@@ -61,7 +61,6 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
             // rules`)` (out/Default/gen/src/third_party/index.js:68681,
             // TargetManager.isUrlAllowed; --blockedUrlPattern / --allowedUrlPattern).
             if (!try c.session.url_policy.isUrlAllowed(c.arena, self.url)) return c.fail("Navigation to {s} is blocked by blocklist/allowlist rules", .{self.url});
-            self.page.load_fired = false;
             const params = try std.fmt.allocPrint(c.arena, "{{\"url\":{f}}}", .{std.json.fmt(self.url, .{})});
             var r = try c.session.client.call("Page.navigate", params, self.page.session_id, slim_navigation_timeout_ms);
             defer r.deinit();
@@ -69,16 +68,9 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
             const result = r.result().?.object;
             const error_text = session_mod.str(result.get("errorText"));
             if (error_text.len != 0) return c.fail("{s} at {s}", .{ error_text, self.url });
-            if (result.get("loaderId") == null) return;
-            const Loaded = struct {
-                p: *Page,
-                fn done(s: @This()) bool {
-                    return s.p.load_fired or s.p.closed;
-                }
-            };
-            if (!try c.session.waitUntil(slim_navigation_timeout_ms, Loaded{ .p = self.page }, Loaded.done)) {
-                return c.fail("Navigation timeout of {d} ms exceeded", .{slim_navigation_timeout_ms});
-            }
+            const loader_id = result.get("loaderId") orelse return;
+            pages.expectDocument(self.page, session_mod.str(loader_id));
+            try pages.waitForLoad(c, self.page, .after(slim_navigation_timeout_ms), slim_navigation_timeout_ms);
         }
     };
 

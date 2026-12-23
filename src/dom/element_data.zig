@@ -1089,6 +1089,13 @@ pub const View = struct {
         return list.valueAt(self, values orelse self.valuesTable(), list.class_index, class_name);
     }
 
+    /// `idValue` as its record's id, or .empty: the tree scope's key of the
+    /// element (dom.tree_ordered_map). No table load.
+    pub inline fn idValueId(self: View) ValueId {
+        const list = self.data.attrs orelse return .empty;
+        return list.valueIdAt(self, list.id_index, id_name);
+    }
+
     /// The class attribute's value in no namespace as its record's id, or
     /// .empty: what a class read takes the value's token list from
     /// (attribute_values.Table.hasToken / classNames; lane nd2 batch 3). No
@@ -1194,6 +1201,17 @@ pub const View = struct {
             if (entry.name == id) return index;
         }
         return null;
+    }
+
+    /// Index of the attribute whose name is `name`, a static name in no
+    /// namespace: the ID's and the classes' by the header (`AttributeList`).
+    pub inline fn indexOfStatic(self: View, name: attribute_names.NameId) ?usize {
+        const list = self.data.attrs orelse return null;
+        if (name == id_name) return list.find(self.tables(), list.id_index, id_name);
+        if (name == class_name) return list.find(self.tables(), list.class_index, class_name);
+        const index = self.indexOfNameId(name);
+        if (debug_checks) invariant.assert(index == self.indexOfAttribute(null, attribute_names.staticRecord(name).local_name), @src());
+        return index;
     }
 
     /// The value id of the attribute at `index` (one id per value in a
@@ -1479,15 +1497,48 @@ pub inline fn ofElement(node: *const NodeBase) View {
 /// adopted into another document of the same Browser still is). Debug
 /// builds check both at every read against the checked hook.
 pub const NodeReader = struct {
-    /// data_offset - node_state_offset - the NodeBase's offset, wrapping.
+    /// From an element's node to its data, in words, wrapping: both lie in
+    /// the element's State block.
     delta: usize,
     scope: *runtime.BrowserScope,
 
     /// The reader for elements of `scope`'s Browser; null when Element or
     /// Node installed nothing.
     pub fn of(scope: *runtime.BrowserScope) ?NodeReader {
-        const layout = implementation.get() orelse return null;
-        return .{ .delta = layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset(), .scope = scope };
+        const reader: NodeReader = .in(scope);
+        return if (reader.exists()) reader else null;
+    }
+
+    /// `of` for a holder that reads it back at each element: two words that
+    /// say of themselves whether there is a reader, where an optional has a
+    /// third, written as a byte and read as a word (lane sel667).
+    pub inline fn in(scope: *runtime.BrowserScope) NodeReader {
+        return .{ .delta = installedDelta(), .scope = scope };
+    }
+
+    pub inline fn exists(self: NodeReader) bool {
+        return self.delta != 0;
+    }
+
+    /// `delta` in this process, 0 when Element or Node installed nothing: an
+    /// element's data and its node are two fields. One word, for a call that
+    /// keeps what it read of its page in registers (dom.selector_matching
+    /// DomCall).
+    pub inline fn installedDelta() usize {
+        const layout = implementation.get() orelse return 0;
+        const bytes: isize = @bitCast(layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset());
+        const shift = comptime std.math.log2_int(usize, @sizeOf(usize));
+        if (debug_checks) invariant.assert(bytes & (@sizeOf(usize) - 1) == 0, @src());
+        return @bitCast(bytes >> shift);
+    }
+
+    /// The data of the element `node` is. In words, a node's address plus a
+    /// number of them is aligned as its type says, and nothing is asked of it:
+    /// an address made of a number was tested for null and for its alignment
+    /// at each element a walk visits, four instructions of the eight here.
+    inline fn dataAt(self: NodeReader, node: *const NodeBase) *const ElementData {
+        const words: [*]const usize = @ptrCast(node);
+        return @ptrCast(words + self.delta);
     }
 
     /// `node`'s view; null for a node that is no element.
@@ -1505,7 +1556,7 @@ pub const NodeReader = struct {
     /// tripwire caught it).
     pub inline fn viewOf(self: NodeReader, node: *const NodeBase) View {
         if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
-        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const data = self.dataAt(node);
         const read: View = .{ .data = data, .name = data.name, .scope = self.scope };
         if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);
         return read;
@@ -1514,12 +1565,12 @@ pub const NodeReader = struct {
     /// `viewOf(node).classId()`, with no view made: a walk that asks each
     /// element for its class value alone (closest()'s, lane sel667 round 6).
     pub inline fn classIdOf(self: NodeReader, node: *const NodeBase) ValueId {
-        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
-        const list = data.attrs orelse return .empty;
+        const list = self.dataAt(node).attrs orelse return .empty;
         const index = list.class_index;
-        if (index == AttributeList.no_index) return .empty;
-        if (index == AttributeList.saturated_index) return self.viewOf(node).classId();
-        const id = list.items()[index].value;
+        comptime std.debug.assert(AttributeList.saturated_index < AttributeList.no_index);
+        if (index >= AttributeList.saturated_index) return if (index == AttributeList.no_index) .empty else self.viewOf(node).classId();
+        // In the list's range: the index is one of its positions (below).
+        const id = list.items().ptr[index].value;
         if (debug_checks) invariant.assert(id == self.viewOf(node).classId(), @src());
         return id;
     }

@@ -321,6 +321,19 @@ pub const Key = struct {
         const id = static_ids.get(bytes, first) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first };
         return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
     }
+
+    /// Whether this is one of `types`, each a listed type: a compare of ids.
+    pub inline fn isOneOf(self: Key, comptime types: []const []const u8) bool {
+        inline for (types) |name| {
+            const bits = comptime listed: {
+                @setEvalBranchQuota(10_000);
+                for (static_types, 0..) |listed_name, i| if (std.mem.eql(u8, listed_name, name)) break :listed (i << 1) | 1;
+                @compileError(name ++ " is not a listed type");
+            };
+            if (self.static_bits == bits) return true;
+        }
+        return false;
+    }
 };
 
 /// A type's first 8 bytes as one little-endian word, zero past its end: two
@@ -371,8 +384,9 @@ pub const max_id = std.math.maxInt(Id);
 /// Whether a listener's callback is a script function of its callback
 /// context's realm: then the function's realm - which DOM inner invoke asks
 /// before every call - is `Listener.context`, with nothing looked up (lane
-/// evt657 round 4, GitHub #657). Found once, before the listener's first
-/// call. It cannot change: the callback is this one object for the
+/// evt657 round 4, GitHub #657). An engine that knows says so as the callback
+/// is kept (engine.keepCallbackInterface: `script_function`); else it is found
+/// once, before the listener's first call. It cannot change: the callback is this one object for the
 /// listener's life (an event handler's new value starts at `unknown`
 /// again), and a function's [[Realm]] and its code are fixed when it is
 /// made (ECMA-262 OrdinaryFunctionCreate).
@@ -944,6 +958,13 @@ test "a listed type is an id and costs nothing; any other is an owned copy" {
     defer empty.deinit(testing.allocator);
     try testing.expect(empty.matches(Key.of("")));
     try testing.expectEqualStrings("", empty.slice());
+}
+
+test "a key is one of the listed types it is asked about, and of no other" {
+    try testing.expect(Key.of("wheel").isOneOf(&.{ "touchstart", "wheel" }));
+    try testing.expect(!Key.of("click").isOneOf(&.{ "touchstart", "wheel" }));
+    try testing.expect(!Key.of("Wheel").isOneOf(&.{ "touchstart", "wheel" }));
+    try testing.expect(!Key.of("").isOneOf(&.{ "touchstart", "wheel" }));
 }
 
 test "the legacy mixed-case types are listed as they are spelled" {

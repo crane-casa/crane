@@ -26,7 +26,7 @@ pub const ImplError = error{ NotImplemented, InvalidStateError, OutOfMemory };
 pub const InternalState = struct {
     /// The dialog's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
     owner: KeptInstance,
@@ -109,7 +109,7 @@ fn internalState(instance: *Instance) !*InternalState {
 /// Install the dialog's non-IDL algorithms once at process startup.
 pub fn installHooks() void {
     dom.dialog.install(.{ .show_modal = &showModal, .close = &closeDialog, .request_close = &requestCloseDialog, .inert = &modalInertness, .release_saved_nodes = &releaseSavedNodes });
-    dom.attribute_change_steps.install("dialog", &attributeChangeSteps);
+    dom.attribute_change_steps.install("dialog", InternalState.node_steps.attribute_changed.?);
     States.installSweep();
 }
 
@@ -289,12 +289,13 @@ fn fullyActiveDocument(subject: *Instance) bool {
     return dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document));
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { open };
+
 /// The dialog's attribute change steps.
-fn attributeChangeSteps(element: *Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+fn attributeChangeSteps(element: *Instance, _: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // 1. If namespace is not null, then return.
-    if (namespace != null) return;
-    // 2. If localName is not open, then return.
-    if (!std.mem.eql(u8, local_name, "open")) return;
+    // 2. If localName is not open, then return: `Stepped` is open, in no namespace.
     if (element.stateAs(State) == null) return;
     // 3. If value is null and oldValue is not null, then run the dialog
     // cleanup steps given element.

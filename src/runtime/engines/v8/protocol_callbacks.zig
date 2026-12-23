@@ -968,11 +968,36 @@ fn withCallbackContext(isolate: *ffi.Isolate, callback_context: ?Context, body: 
     ffi.v8_RunWithBackupIncumbent(isolate, incumbent, Trampoline.call, body);
 }
 
-/// The incumbent realm now, as the context manager hosts it.
-fn incumbentRealm(isolate: *ffi.Isolate) ?Context {
-    const context = ffi.v8_Isolate_GetIncumbentContext(isolate) orelse return null;
-    defer ffi.v8_Context_Dispose(context);
-    return context_manager.get(context);
+/// The callback context a kept callback value gets, and whether it is a script function's (`callbackContext`).
+const KeptContext = struct { realm: ?Context, script_function: bool = false };
+
+/// The callback context of the callback value `handle`, for as long as it is
+/// kept (WebIDL 3.2.16 and 3.2.19 step 2): the incumbent settings object's
+/// realm now, which is the conversion's.
+///
+/// For a function whose code is a script's it is the function's own realm
+/// instead. The callback context is only ever the backup incumbent
+/// ("prepare to run a callback" pushes it), which HTML's incumbent settings
+/// object is while no script's execution context is above it on the stack -
+/// and this function is one, in its own realm, for the whole call. The
+/// callback is over ("clean up after running a callback" takes the entry off)
+/// before the microtask checkpoint of "clean up after running script". So
+/// nothing can tell which realm was recorded, and asking V8 for the incumbent
+/// is a walk of the stack, about 700 instructions of each addEventListener
+/// (lane bind621, GitHub #621, with lane evt657's proof that the entry is not
+/// seen: `invokeDirectIn`). What it says is of use: the listener's realm, which
+/// DOM inner invoke asks before each call, is known from the start
+/// (`script_function`).
+///
+/// A bound function, a built-in one, a platform object's operation and an
+/// object with a handleEvent keep the incumbent: `window.postMessage` as a
+/// listener reads it.
+fn callbackContext(isolate: *ffi.Isolate, handle: *ffi.Value) KeptContext {
+    if (context_manager.scriptFunctionRealm(isolate, handle)) |realm| {
+        protocol_agents.countReadPath(isolate, "callback_own_realms");
+        return .{ .realm = realm, .script_function = true };
+    }
+    return .{ .realm = context_manager.incumbentRealm(isolate) };
 }
 
 /// WebIDL "invoke a callback function" (3.12), `realm` being where the
@@ -1502,10 +1527,11 @@ pub fn invokeCallbackFunctionAs(
             for (objects) |object| if (object.ctx != known.realm) break :known;
             if (callKnownFunction(void, realm, handle, known, observer, .{ objects, observer }, behavior, deferred)) |answer| return answer;
         }
-        if (comptime R != JSValue) {
+        // An `any` nobody reads: as a callback that returns nothing.
+        const unread = if (comptime R == JSValue) callback.return_unread else false;
+        if (!unread) {
             if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
-        } else if (callback.return_unread) {
-            // An `any` nobody reads: as a callback that returns nothing.
+        } else if (comptime R == JSValue) {
             if (invokeDirect(void, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return unreadAnswer(answer);
         }
     }
@@ -2018,58 +2044,80 @@ pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: eng
 /// element's own Get handle), kept as a CallbackFunction of the caller's own:
 /// the function MOVES out of the binding's Global into one of the caller's
 /// (`keptHandle`), tagged with the realm whose API keeps it, with its callback
-/// context - the incumbent realm now, which is the conversion's (WebIDL 3.2.19
-/// step 2): a borrowed value lives only for its call. Blink records the same
-/// realm when it converts (CallbackFunctionBase's constructor,
-/// `isolate->GetIncumbentContext()`). A value kept already gives undefined.
+/// context (`callbackContext`). A value kept already gives undefined.
 pub fn keepCallbackFunction(callback: engine.BorrowedCallbackFunction) engine.CallbackFunction {
-    const function = keptHandle(callback.function);
+    const function = keptHandle(callback);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .function = .{ .value = function }, .context = null };
-    tagWithCurrentRealm(isolate, function);
-    return .{ .function = .{ .value = function }, .context = incumbentRealm(isolate) };
+    const handle = support.handleOf(function) orelse return .{ .function = .{ .value = function }, .context = context_manager.incumbentRealm(isolate) };
+    tagWithCurrentRealm(isolate, handle);
+    return .{ .function = .{ .value = function }, .context = callbackContext(isolate, handle).realm };
 }
 
 /// engine.keepCallbackFunctionTraced: the function's value in a traced hold
 /// (v8_TracedHold_New: a TracedReference its owner traces, no root, in a
 /// cell of the agent's hold slab), with its
-/// callback context the incumbent realm now. The binding's Global stays the
-/// binding's, released when the call returns; no realm tag - a traced value
+/// callback context (`callbackContext`). The binding's hold of it, if it made
+/// one, stays the binding's; no realm tag - a traced value
 /// roots nothing, so a detached realm has nothing to weaken. A value with no
 /// handle gives an empty hold.
 pub fn keepCallbackFunctionTraced(callback: engine.BorrowedCallbackFunction) engine.TracedCallback {
-    return keptTraced(callback.function);
+    return keptTraced(callback.function).callback;
 }
 
 /// engine.keepCallbackInterfaceTraced, as keepCallbackFunctionTraced.
-pub fn keepCallbackInterfaceTraced(callback: engine.BorrowedCallbackInterface) engine.TracedCallback {
+pub fn keepCallbackInterfaceTraced(callback: engine.BorrowedCallbackInterface) engine.KeptCallbackInterface {
     return keptTraced(callback.object);
 }
 
-fn keptTraced(value: JSValue) engine.TracedCallback {
-    const handle = support.handleOf(value) orelse return .{ .hold = .{}, .context = null };
-    const hold: engine.TracedHold = .{ .handle = ffi.v8_TracedHold_New(handle) };
-    const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .hold = hold, .context = null };
-    return .{ .hold = hold, .context = incumbentRealm(isolate) };
+fn keptTraced(value: JSValue) engine.KeptCallbackInterface {
+    const none: engine.KeptCallbackInterface = .{ .callback = .{ .hold = .{}, .context = null } };
+    const handle = support.handleOf(value) orelse return none;
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return none;
+    // `callbackContext`'s two answers, the first from the call that makes the
+    // hold.
+    var script_realm: ?*anyopaque = null;
+    const hold: engine.TracedHold = .{ .handle = ffi.v8_TracedHold_NewCallback(isolate, handle, &script_realm) };
+    if (script_realm) |entry| if (context_manager.hosted(isolate, entry)) |realm| {
+        protocol_agents.countReadPath(isolate, "callback_own_realms");
+        return .{ .callback = .{ .hold = hold, .context = realm }, .script_function = true };
+    };
+    return .{ .callback = .{ .hold = hold, .context = context_manager.incumbentRealm(isolate) } };
 }
 
 /// A borrowed callback interface value, kept as keepCallbackFunction keeps a
 /// function (WebIDL 3.2.16 step 2).
 pub fn keepCallbackInterface(callback: engine.BorrowedCallbackInterface) engine.CallbackInterface {
-    const object = keptHandle(callback.object);
+    const object = keptHandle(callback);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .object = .{ .value = object }, .context = null };
-    tagWithCurrentRealm(isolate, object);
-    return .{ .object = .{ .value = object }, .context = incumbentRealm(isolate) };
+    const handle = support.handleOf(object) orelse return .{ .object = .{ .value = object }, .context = context_manager.incumbentRealm(isolate) };
+    tagWithCurrentRealm(isolate, handle);
+    const context = callbackContext(isolate, handle);
+    return .{ .object = .{ .value = object }, .context = context.realm, .script_function = context.script_function };
 }
 
-/// The value the binding's Global holds, MOVED into a Global of the caller's
-/// own (v8_Global_TakeOver: no V8 handle made, one 16 B box; a weak Global is
-/// copied instead, its arm left on the box). The binding's Global is left
-/// empty, still the binding's to free when the call returns
-/// (v8_Global_DisposeCallbackValue deletes an emptied one without the general
-/// dispose's lookups). An empty one - kept already - gives undefined.
-fn keptHandle(value: JSValue) JSValue {
-    const handle = support.handleOf(value) orelse return JSValue.jsUndefined;
-    const own = ffi.v8_Global_TakeOver(handle) orelse return JSValue.jsUndefined;
+/// A borrowed callback value in a Global of the caller's own.
+///
+/// One the binding made a Global for is MOVED out of it (v8_Global_TakeOver:
+/// no V8 handle made, one 16 B box; a weak Global is copied instead, its arm
+/// left on the box). The binding's Global is left empty, still the binding's
+/// to free when the call returns (v8_Global_DisposeCallbackValue deletes an
+/// emptied one without the general dispose's lookups). An empty one - kept
+/// already - gives undefined.
+///
+/// An argument read where the call's frame keeps it (HandleOwner.frame:
+/// interface.zig frameCallback) has no Global to move from, so the caller's
+/// own is the first one made for it, and somebody else's hold (`.holder`) is
+/// not the caller's to empty: keeping either is a new Global.
+fn keptHandle(callback: anytype) JSValue {
+    const own = switch (callback.owner) {
+        .binding => ffi.v8_Global_TakeOver(interface.callbackGlobal(callback)),
+        .frame, .holder => own: {
+            const handle = interface.callbackHandle(callback) orelse break :own null;
+            // Empty: its call has ended, and nothing keeps a borrowed value until then.
+            if (comptime builtin.mode == .debug) invariant.assert(callback.owner != .frame or !ffi.v8_Global_IsEmpty(handle), @src());
+            break :own ffi.v8_Global_Clone(handle);
+        },
+    } orelse return JSValue.jsUndefined;
     return realm_entry.owned(@ptrCast(own));
 }
 
@@ -2079,12 +2127,8 @@ fn keptHandle(value: JSValue) JSValue {
 /// whichever realm called it. If that realm's navigable is destroyed, its
 /// detach makes the handle weak (protocol_realms) - a listener whose closure
 /// reaches the frame must not be a root that keeps the frame forever.
-fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
-    const handle = support.handleOf(value) orelse return;
-    const current = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer ffi.v8_Context_Dispose(current);
-    const key = context_manager.keyOf(current) orelse return;
-    ffi.v8_Global_TagRealm(handle, key);
+fn tagWithCurrentRealm(isolate: *ffi.Isolate, handle: *ffi.Value) void {
+    ffi.v8_Global_TagRealm(handle, ffi.v8_Isolate_CurrentRealmKey(isolate));
 }
 
 // ============================================================================
@@ -2128,10 +2172,11 @@ fn DirectAnswer(comptime R: type) type {
     return ?(Error!DirectOutcome(R));
 }
 
-/// Whether `invokeDirectIn` has the return type `R`: nothing to convert, or a
-/// promise the call itself makes in the callback's realm.
+/// Whether `invokeDirectIn` has the return type `R`: nothing to convert -
+/// `undefined`, or `any`, which is the value as it is - or a promise the call
+/// itself makes in the callback's realm.
 fn directResult(comptime R: type) bool {
-    return R == void or R == PromiseResult or R == BooleanResult;
+    return R == void or R == JSValue or R == PromiseResult or R == BooleanResult;
 }
 
 /// Whether a typed argument tuple converts with no realm entered: platform
@@ -2218,7 +2263,8 @@ const DirectHint = struct {
 };
 
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
-/// a callback function" (3.12, `op` null) with an `undefined` return, by one
+/// a callback function" (3.12, `op` null) whose return takes no conversion
+/// (`directResult`), by one
 /// call into V8 (v8_Callback_Call): steps 7-12 on locals of one C++ frame,
 /// where the generic path entered the caller's realm, entered the callback's
 /// twice over (its creation context, once to enter it and once to name its
@@ -2492,7 +2538,7 @@ fn invokeDirectIn(
         .data = &recording.clean_up,
         .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
         .clean_up = if (nested) null else &DirectCleanUp.run,
-        .want_result = if (R == PromiseResult) 2 else if (R == BooleanResult) 3 else 0,
+        .want_result = if (R == PromiseResult) 2 else if (R == BooleanResult) 3 else @intFromBool(R == JSValue),
         .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
         .receiver_is_global = @intFromBool(this.global),
@@ -2528,15 +2574,18 @@ fn invokeDirectIn(
             // The promise, made in the callback's realm by the call, or none.
             if (R == PromiseResult) return @as(DirectOutcome(R), if (call.value) |promise| support.owned(promise) else null);
             if (R == BooleanResult) return @as(DirectOutcome(R), returnedBoolean(call.returned));
+            // The value returned, or none for undefined.
+            if (R == JSValue) {
+                const returned: engine.Owned = if (call.value) |value| support.owned(value) else .{ .value = JSValue.jsUndefined };
+                return .{ .normal = .{ .value = returned.borrow(), .js = returned } };
+            }
             if (call.value) |value| ffi.v8_Global_Dispose(value);
             return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
         },
         // Never a promise's: what is thrown rejects it, with status 0.
         1 => {
             if (R == PromiseResult) return error.OperationFailed;
-            const thrown: Converted(void) = .{ .thrown = .{ .value = call.value.?, .site = call.site } };
-            const finished = finishTyped(void, thrown, caller_context, callback_realm, behavior, deferred);
-            return if (R == BooleanResult) try unreadAnswer(finished) else try finished;
+            return try finishTyped(if (R == BooleanResult) JSValue else R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred);
         },
         2 => return terminated(),
         else => return error.OperationFailed,
@@ -2727,10 +2776,7 @@ fn callKnownFunction(
     };
     if (status == 0) return if (R == BooleanResult) returnedBoolean(call.returned) else .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
     return switch (status) {
-        1 => finished: {
-            const answer = finishTyped(void, .{ .thrown = .{ .value = call.thrown.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred);
-            break :finished if (R == BooleanResult) unreadAnswer(answer) else answer;
-        },
+        1 => finishTyped(if (R == BooleanResult) JSValue else R, .{ .thrown = .{ .value = call.thrown.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
         2 => terminated(),
         else => error.OperationFailed,
     };
