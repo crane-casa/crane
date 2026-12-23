@@ -119,6 +119,14 @@ pub inline fn openTable(isolate: *ffi.Isolate, realm: runtime.Context) ?*Table {
     return if (cache.plain.objects.isolate == isolate) &cache.plain else null;
 }
 
+/// Whether `realm` is attached, in its agent's map and `isolate`'s, as far as a wrapper made in it says: some node's is a copy there
+/// (`openTable`), or, in a page that has asked for no node, some other object's (plain_object_wrap.zig).
+pub inline fn isOpen(isolate: *ffi.Isolate, realm: runtime.Context) bool {
+    const word: ?*anyopaque = realm.getV8WrapperCacheStorage();
+    const cache = @as(*const ?*WrapperCache, @ptrCast(&word)).* orelse return false;
+    return cache.plain.objects.isolate == isolate or cache.plain_objects.isolate == isolate;
+}
+
 /// The wrapper of `instance`, BORROWED as every wrapper the binding answers is
 /// (node_wrappers.wrapperOf): the one it has, or a new one - or null when it is
 /// no node, or takes the long way. For the main world; `isolate` is current.
