@@ -109,14 +109,16 @@ pub const InternalState = struct {
     /// Deliberately weak: Selection already traces this Range, and an otherwise
     /// unreferenced Selection must not be rooted by a script-held Range. The
     /// generation check is the weak-link behavior, not a substitute for a hold.
-    selection: ?Link = null,
+    /// (Two words of its own: as an optional Link they were three, in every range, and few are a Selection's.)
+    selection: ?*runtime.Instance = null,
+    selection_generation: u64 = 0,
 
     /// runtime.VTable.ends_plainly: it lets go of no node that something else does not hold: `deinit` would find its two holds and its
     /// place in its document's list and nothing else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "around", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection" });
+            runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "around", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection", "selection_generation" });
         }
         const self: *const InternalState = &state._embedded;
         return self.start_hold.bothEndPlainly(&self.end_hold);
@@ -205,9 +207,10 @@ pub fn installHooks() void {
 fn associateSelection(range: *runtime.Instance, selection: *runtime.Instance, associated: bool) void {
     const internal = getInternal(range) orelse return;
     if (associated) {
-        internal.selection = Link.to(selection);
-    } else if (internal.selection) |link| {
-        if (link.instance == selection) internal.selection = null;
+        internal.selection = selection;
+        internal.selection_generation = runtime.SlabAllocator.generationOf(selection);
+    } else if (internal.selection == selection) {
+        internal.selection = null;
     }
 }
 
@@ -225,7 +228,7 @@ fn selectedBoundaries(internal: *const InternalState) ?range_boundaries.Boundari
 
 fn notifySelection(range: *runtime.Instance, internal: *InternalState, before: ?range_boundaries.Boundaries) void {
     const old = before orelse return;
-    const link = internal.selection orelse return;
+    const link: Link = .{ .instance = internal.selection orelse return, .generation = internal.selection_generation };
     if (!link.isLive()) {
         internal.selection = null;
         return;
