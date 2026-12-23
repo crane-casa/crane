@@ -14,22 +14,27 @@
 //! WHEN IT IS ISSUED AGAIN. Never while it is one of the newest: `least_age_bytes` of its type have to be freed after it, as
 //! the quarantine asks of every block (heap/root.zig), and no fewer than `least_age_nodes`. Past that a draw says where among
 //! what one safe point left the next one is, so what a page frees and makes does not say what it gets first. And only as a
-//! node of the same type for the same maker: a
-//! stale pointer finds a node of its own type, never another's bytes under its fields. Reuse of an address by its own
-//! type alone is what makes a dangling pointer harmless in P. Akritidis, "Cling: A Memory Allocator to Mitigate Dangling
-//! Pointers" (USENIX Security 2010), and what WebKit's isolated heaps do for each type of its DOM (bmalloc IsoHeap,
-//! WTF_MAKE_TZONE_OR_ISO_ALLOCATED); reuse of a counted cell in place, with no trip through the allocator, is S. Ullrich and
-//! L. de Moura, "Counting Immutable Beans" (IFL 2019), and A. Reinking and others, "Perceus: Garbage Free Reference Counting
-//! with Reuse" (PLDI 2021). Blink and Gecko give a dead object's block to their sweeper or allocator.
+//! node of the same type for the same maker: a stale pointer finds a node of its own type, never another's bytes under its
+//! fields. Reuse of an address by its own type alone is what makes a dangling pointer harmless in P. Akritidis, "Cling: A
+//! Memory Allocator to Mitigate Dangling Pointers" (USENIX Security 2010), and what WebKit's isolated heaps do for each type
+//! of its DOM (bmalloc IsoHeap, WTF_MAKE_TZONE_OR_ISO_ALLOCATED); reuse of a counted cell in place, with no trip through the
+//! allocator, is S. Ullrich and L. de Moura, "Counting Immutable Beans" (IFL 2019), and A. Reinking and others, "Perceus:
+//! Garbage Free Reference Counting with Reuse" (PLDI 2021). Blink and Gecko give a dead object's block to their sweeper or
+//! allocator.
 //!
-//! ONE AFTER ANOTHER. The last that may go is issued first, and then the one that died before it, a run of `run_length` after
-//! the other: what died last is what the processor still has, and neighbours follow neighbours, which it foresees. A page
-//! that makes a hundred thousand elements between two collections writes each into memory it last touched that long ago, and
-//! one drawn by itself was five reads of main memory that nothing could foresee: 1,400 cycles of an element whose
-//! instructions take 700. A draw among the 64 newest runs was no better than the heap: 13 lines an event that the second
-//! cache had not, 898 cycles, where one run after another has 7 and 724. What the next run is is known a run ahead, so each
-//! block is asked for while the one before it in its place is written (`take`); and nodes that died together were mostly made
-//! together, side by side, as the next ones are again.
+//! These three are what a stale pointer meets here, and each has its test: a block goes to its own type and maker alone
+//! (tests/html/node650_reused_objects_test.zig, node650_reused_elements_test.zig), the newest are never issued, and the first
+//! place in what a safe point left is drawn (tests/runtime/node650_dead_storage_test.zig). Chromium's PartitionAlloc hands out
+//! the slot that was freed last, with no draw and no least age (partition_page.h, SlotSpanMetadata::PopForAlloc).
+//!
+//! ONE AFTER ANOTHER. What the last safe point left goes first, each followed by the one that died before it, a run of
+//! `run_length` after the other: what died last is what the processor still has, and neighbours follow neighbours, which it
+//! foresees. A page that makes a hundred thousand elements between two collections writes each into memory it last touched
+//! that long ago, and one drawn by itself was five reads of main memory that nothing could foresee: 1,400 cycles of an
+//! element whose instructions take 700. A draw among the 64 newest runs was still no better than the heap: 12 reads an event
+//! that the second cache had not, and 898 cycles, where one run after another has 7 and 724. What the next run is is known a
+//! run ahead, so each block is asked for while the one before it in its place is written (`take`); and nodes that died
+//! together were mostly made together, side by side, as the next ones are again.
 //!
 //! SIDE BY SIDE. A collection finds its dead a block of its handles at a time, in the blocks' order: what a page keeps between
 //! its elements moves the cuts at each one, a stretch of neighbours only ever gets shorter, and nothing here made it longer.
@@ -166,7 +171,7 @@ fn StorageOf(comptime Kind: type) type {
         /// the next.
         runs: std.ArrayListUnmanaged(u32) = .empty,
         /// The run under way, `left` of its objects still to be issued, and the one after it: the same one again when there is
-        /// none (`has_next`). Runs of `dead`, or of nothing while `left` is 0 and none is drawn.
+        /// none (`has_next`). Runs of `dead`, or of nothing while `left` is 0 and there is none.
         now: [*]const Stored = &nothing,
         next: [*]const Stored = &nothing,
         left: u32 = 0,
@@ -348,7 +353,7 @@ fn StorageOf(comptime Kind: type) type {
             return Kind.issue(one, self.vtable, StateType, self.generations +% self.left, self.reads_zero);
         }
 
-        /// The run drawn before is the one under way, and another is drawn to follow it. False when there is none. The first
+        /// The run that was to follow is the one under way, and another is to follow it. False when there is none. The first
         /// object since it left the list of the busy ones asks here: nothing waits in one that did.
         noinline fn startNext(self: *Self) bool {
             if (!self.is_busy) if (self.busy) |busy| busy.join(self);
@@ -505,7 +510,8 @@ fn StorageOf(comptime Kind: type) type {
             if (whole > before) {
                 // Without memory for their places they wait with the newest, and go back with them.
                 const places = self.runs.addManyAsSlice(self.allocator, whole - before) catch return;
-                // They are issued from the last on, and then those that a draw put before the first.
+                // The last place is the next to go: a draw says which run is there, and they go backwards from it, and
+                // from the last run on to the one after it.
                 const turned = self.drawBelow(places.len);
                 for (places[0 .. places.len - turned], before + turned..) |*place, run| place.* = @intCast(run);
                 for (places[places.len - turned ..], before..) |*place, run| place.* = @intCast(run);

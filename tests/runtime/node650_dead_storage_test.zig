@@ -377,8 +377,8 @@ test "node650: storage is put in order one safe point in eight at most" {
     try testing.expectEqual(null, case.engine.takeViolation());
 }
 
-test "node650: what is left of each run when the storage goes, the one under way and the one drawn after it among them, goes once" {
-    // Up to a run and a half taken, with and without older runs a draw is not among yet.
+test "node650: what is left of each run when the storage goes, the one under way and the one after it among them, goes once" {
+    // Up to two runs and a half taken, with and without older runs behind them.
     for ([_]usize{ 0, 1, 15, 16, 17, 40 }) |taken| for ([_]usize{ 1000, 1100, plenty }) |many| {
         var case: Case = undefined;
         try case.start(heap.Config.debug_default);
