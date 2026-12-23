@@ -30187,9 +30187,9 @@ public:
     CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host, const uint8_t* state, size_t state_length)
         : owner_(owner), group_(group), send_(send), host_(host) {
         if (owner->inspector()) {
-            session_ = owner->inspector()->connect(group, this, v8_inspector::StringView(state, state_length),
-                                                   v8_inspector::V8Inspector::kFullyTrusted,
-                                                   v8_inspector::V8Inspector::kNotWaitingForDebugger);
+            session_ = owner->inspector()->connectShared(group, this, v8_inspector::StringView(state, state_length),
+                                                         v8_inspector::V8Inspector::kFullyTrusted,
+                                                         v8_inspector::V8Inspector::kNotWaitingForDebugger);
             // A state that a session saved may say that its debugger was enabled
             // (V8DebuggerAgentImpl's member of that name, 15.7.112.43
             // src/inspector/v8-debugger-agent-impl.cc:59); a new session's does not.
@@ -30204,6 +30204,22 @@ public:
         sink(sink_host, state.data(), state.size());
     }
 
+    /// The host lets go of the session (GitHub #890): nothing more reaches it,
+    /// and V8's debugger agent ends, which resumes a page no other session
+    /// keeps paused. The object goes now, or - when the host lets go inside a
+    /// command of this very session, in the loop a pause runs - once that
+    /// command is over: V8 keeps its session until then (include/v8-inspector.h
+    /// connectShared: "Embedders should not deconstruct V8 sessions while the
+    /// nested run loop is running"), and its session has this one for its
+    /// channel. Blink's DevToolsSession::Detach is these two steps, stop() and
+    /// then the reference (third_party/blink/renderer/core/inspector/
+    /// devtools_session.cc; BSD-3, reproduced, not copied).
+    static void End(CraneInspectorSession* self) {
+        self->closing_ = true;
+        if (self->session_) self->session_->stop();
+        if (self->commands_ == 0) delete self;
+    }
+
     ~CraneInspectorSession() override {
         closing_ = true;
         session_.reset();
@@ -30215,7 +30231,8 @@ public:
     /// One CDP request from the host (UTF-8 JSON), with the microtasks of the
     /// script it runs (InspectorCommandScope).
     void Dispatch(const uint8_t* utf8, size_t length) {
-        if (!session_) return;
+        if (!session_ || closing_) return;
+        CommandScope in_command(this);
         Isolate* isolate = owner_->isolate();
         // Named in the message's "method" member, where alone it matters.
         if (std::string_view(reinterpret_cast<const char*>(utf8), length).find("\"Debugger.enable\"") != std::string_view::npos) noteDebugger();
@@ -30228,7 +30245,8 @@ public:
     /// A request that is a step of the host's own, or comes while script is on
     /// the stack: no microtask runs inside it (NativeStepScope).
     void DispatchAsStep(const uint8_t* utf8, size_t length) {
-        if (!session_) return;
+        if (!session_ || closing_) return;
+        CommandScope in_command(this);
         std::vector<uint16_t> wide;
         NativeStepScope native_step(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
@@ -30241,6 +30259,7 @@ public:
     /// to `sink`; false when there is none.
     bool Wrap(int context_id, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
         if (!session_ || closing_) return false;
+        CommandScope in_command(this);
         session_->addInspectedObject(std::make_unique<CraneInspectable>(owner_->isolate(), value));
         std::string request = "{\"id\":";
         const int id = --next_internal_id_;
@@ -30305,6 +30324,23 @@ public:
     void flushProtocolNotifications() override {}
 
 private:
+    /// A command of this session runs: the session, ended inside it, goes when
+    /// the outermost one is over (`End`). Made first, so that it goes last.
+    class CommandScope {
+        CPPGC_STACK_ALLOCATED();
+
+    public:
+        explicit CommandScope(CraneInspectorSession* session) : session_(session) { session_->commands_ += 1; }
+        ~CommandScope() {
+            if (--session_->commands_ == 0 && session_->closing_) delete session_;
+        }
+        CommandScope(const CommandScope&) = delete;
+        CommandScope& operator=(const CommandScope&) = delete;
+
+    private:
+        CraneInspectorSession* const session_;
+    };
+
     /// V8's message to the host, in the view V8 made of its bytes: 8-bit, for
     /// the binary form.
     void Forward(v8_inspector::StringView bytes) { send_(host_, bytes.characters8(), bytes.length()); }
@@ -30319,13 +30355,16 @@ private:
     Send send_;
     void* host_;
     bool closing_ = false;
+    /// The commands of this session on the stack: one whose script the
+    /// debugger paused, and what the pause's loop ran inside it.
+    int commands_ = 0;
     /// The internal request whose response is captured (Wrap), never
     /// forwarded: ids below zero, which a client never sends.
     int capture_id_ = 0;
     int next_internal_id_ = 0;
     std::vector<uint8_t> captured_;
     bool captured_any_ = false;
-    std::unique_ptr<v8_inspector::V8InspectorSession> session_;
+    std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
 /// The object V8's own console is kept on: `context`'s global object - the
@@ -30578,8 +30617,10 @@ CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int gr
     return session;
 }
 
+/// The host lets go of `session`, and nothing more reaches its `host`: callable
+/// inside a command of the session's own (CraneInspectorSession::End).
 void v8_InspectorSession_Delete(CraneInspectorSession* session) {
-    delete session;
+    if (session) CraneInspectorSession::End(session);
 }
 
 /// engine.inspectorSessionState: the session's state, to `sink`.

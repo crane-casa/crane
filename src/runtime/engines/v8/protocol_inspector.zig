@@ -320,7 +320,7 @@ pub const Session = struct {
     channel: engine.InspectorChannel,
     group: c_int,
 
-    /// V8's session goes: nothing more reaches the channel.
+    /// V8's session goes: nothing more reaches the channel. (Inside a command of its own, V8's goes when that is over.)
     fn endNative(self: *Session) void {
         const native = self.native orelse return;
         self.native = null;
@@ -520,15 +520,18 @@ pub fn inspectorDispatch(opaque_session: *engine.InspectorSession, message: []co
     const session = sessionOf(opaque_session);
     if (message.len == 0) return;
     const native = session.native orelse return;
+    // The client may go away inside its command: the debugger paused what it runs, and the pause's loop took the client's
+    // detach (GitHub #890). `session` is freed then, and V8's goes when the command is over (v8_InspectorSession_Delete).
+    const isolate = session.inspector.isolate;
     ffi.v8_InspectorSession_Dispatch(native, message.ptr, message.len);
-    protocol_agents.endInterruptedAbortAfterDispatch(session.inspector.isolate);
+    protocol_agents.endInterruptedAbortAfterDispatch(isolate);
     // [memory_limit] Debugger.enable added the inspector's near-heap-limit
     // callback (V8Debugger::enable), which V8 would call instead of the
     // agent's - pause, raise to four times the initial limit, then end the
     // process at the next: the agent's goes back on top, so a debugged agent
     // is killed as any other (memory_limit.zig; GH #418). Only for that
     // method: a message names it in its "method" member.
-    if (std.mem.indexOf(u8, message, "\"Debugger.enable\"") != null) protocol_agents.raiseMemoryLimitCallback(session.inspector.isolate);
+    if (std.mem.indexOf(u8, message, "\"Debugger.enable\"") != null) protocol_agents.raiseMemoryLimitCallback(isolate);
 }
 
 /// engine.inspectorCanDispatch.
