@@ -27,16 +27,17 @@ pub const Next = struct {
     }
 };
 
-/// Take every slot `scope`'s heap issues before the one `freed` had - an Instance of the scope,
-/// freed - and leave that one free, the next it issues. `error.SlotNotFree` when it never comes:
-/// the freed Instance's slot did not go back.
+/// Take every slot `scope`'s heap issues before the one `freed` had - an Instance of the scope, no
+/// node, freed - and leave that one free, the next it issues. `error.SlotNotFree` when it never comes:
+/// the freed Instance's slot did not go back. (A node's Instance is in its node's one block:
+/// tests/html/freed_slot.zig `nextNode`.)
 pub fn next(scope: *runtime.BrowserScope, freed: *const runtime.Instance) !Next {
     const heap = try scope.heapEngine();
     heap.returnClaims();
     var taken: Next = .{ .slab = &scope.slab };
     errdefer taken.release();
     // With no claim out, every slot of the open spans is live or free: once
-    // that many are taken, none that was free now is left.
+    // that many are taken, none that was free now is left. (The counts have the nodes' blocks too.)
     const slots = heap.instanceCounts();
     for (0..slots.capacity - slots.live) |_| {
         const filler = try taken.slab.alloc(&filler_vtable);

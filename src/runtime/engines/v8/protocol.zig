@@ -1777,7 +1777,10 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took a dropped wrapper's instead;
 /// - `plain_node_wraps`: the current isolate's node wrappers made in one
-///   entry so far (plain_node_wrap.zig), of the ones made;
+///   entry so far (plain_node_wrap.zig), of the ones made - this one,
+///   `node_anchors_reused` and `node_anchors_dropped_waiting` are counted in
+///   the builds that test alone, and are 0 in Crane as it ships
+///   (engine_build_protocol.zig `LinkRequest.for_tests`);
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1907,6 +1910,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "direct_named_misses", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_named_misses) },
         .{ .name = "property_name_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().property_name_reads) },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
+        .{ .name = "held_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().held_at_once) },
+        .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
+        .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
@@ -1915,6 +1921,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // Lane evt657 round 5: the callbacks called by one call into V8
         // (protocol_callbacks.invokeDirect) and the native microtasks queued.
         .{ .name = "callback_one_call_invokes", .value = @intCast(protocol_agents.readPathCountsOfCurrent().callback_one_call_invokes) },
+        // Rounds 9 and 10: those of them the caller knew (callKnownFunction).
+        .{ .name = "callback_known_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().callback_known_calls) },
         .{ .name = "native_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().native_microtasks) },
         // Round 6: the host's microtasks of every kind, and those V8 was given.
         .{ .name = "host_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtasks) },

@@ -12,6 +12,7 @@ const argument_unions = @import("argument_unions.zig");
 const special_operations = @import("special_operations.zig");
 const fresh_results = @import("fresh_results.zig");
 const direct_members = @import("direct_members.zig");
+const held_results = @import("held_results.zig");
 const same_object_children = @import("same_object_children.zig");
 const stubs_mod = @import("stubs.zig");
 
@@ -5723,6 +5724,159 @@ fn writeReflectingSetters(
     if (any) try writer.writeAll("\n");
 }
 
+/// The operations of `interface_name` whose object the engine keeps beside
+/// the platform object it is of (held_results.zig): the table the binding
+/// reads, and each one's `held_call_<operation>`, which it runs in place of
+/// the delegate above.
+pub fn writeHeldResults(writer: anytype, impl_name: []const u8, interface_name: []const u8, list: []const held_results.Entry) !void {
+    var any = false;
+    for (list) |entry| {
+        if (!std.mem.eql(u8, entry.interface, interface_name)) continue;
+        if (!any) {
+            any = true;
+            try writer.writeAll("    /// Operations that answer an object with no native half (codegen\n");
+            try writer.writeAll("    /// held_results.zig): the function, the argument the object is of, and\n");
+            try writer.writeAll("    /// the interface it is an object of.\n");
+            try writer.writeAll("    pub const held_results = .{\n");
+        }
+        try writer.print("        .{{ \"call_{s}\", {d}, \"{s}\" }},\n", .{ entry.operation, entry.argument, entry.chain[0] });
+    }
+    if (!any) return;
+    try writer.writeAll("    };\n");
+    for (list) |entry| {
+        if (std.mem.eql(u8, entry.interface, interface_name)) try writer.print("    pub const held_call_{s} = {s}.held_call_{s};\n", .{ entry.operation, impl_name, entry.operation });
+    }
+    try writer.writeAll("\n");
+}
+
+/// The [SameObject] attributes of `interface_name` whose object the engine
+/// keeps for the node (held_results.zig, "Kept objects"): the table the binding
+/// reads - the getter, the object's interface, the word of the node's rare data
+/// that keeps the object, and where the attribute's own getter keeps its
+/// object, for the readers this one is not for.
+pub fn writeKeptObjects(writer: anytype, owner: SameObjectOwner, attributes: []const types.Attribute, list: []const held_results.Kept) !void {
+    var any = false;
+    for (attributes) |attr| {
+        const entry = held_results.keptOf(list, owner.interface_name, attr) orelse continue;
+        if (!any) {
+            any = true;
+            try writer.writeAll("    /// [SameObject] attributes whose object has no native half and is kept\n");
+            try writer.writeAll("    /// by the engine for the node (codegen held_results.zig): the getter, the\n");
+            try writer.writeAll("    /// object's interface, the word of the node's rare data that keeps it,\n");
+            try writer.writeAll("    /// and where the getter itself keeps the object it makes.\n");
+            try writer.writeAll("    pub const kept_objects = .{\n");
+        }
+        const own = switch (sameObjectPlace(owner, attr)) {
+            .element_rare => |field| field,
+            else => attr.name,
+        };
+        try writer.print("        .{{ \"get_{s}\", \"{s}\", \"{s}\", \"{s}\" }},\n", .{ attr.name, entry.chain[0], entry.field, own });
+    }
+    if (any) try writer.writeAll("    };\n\n");
+}
+
+/// The two kinds of object with no native half (held_results.zig): what an
+/// operation answers, and what a node keeps for an attribute. Each names its
+/// view of an interface and the prefix of the impl's functions.
+pub const HeldKind = enum { held, kept };
+
+/// `held` or `kept`, for an interface on such an object's chain
+/// (held_results.zig): its members for an object that is nothing but the
+/// platform object it is of, each the impl's `held_<function>` or
+/// `kept_<function>` with that object's instance in the receiver's place - and
+/// the tables the binding converts their arguments by. A computed style's
+/// change no tree, so none of its members has a [CEReactions] bracket; those
+/// of a kept object have the one their interface's have. `ancestors` are the
+/// rest of the chain.
+pub fn writeHeldMembers(
+    writer: anytype,
+    comptime kind: HeldKind,
+    impl_name: []const u8,
+    interface_name: []const u8,
+    own_attributes: []const types.Attribute,
+    overload_ops: []const types.Operation,
+    type_registry: ?*const ir.TypeRegistry,
+    model: ?*const ir.IR,
+    ancestors: []const []const u8,
+) !void {
+    const view = @tagName(kind);
+    try writer.writeAll(comptime switch (kind) {
+        .held => "    /// This interface's members for an object with no native half (codegen\n" ++
+            "    /// held_results.zig; engines/v8 held_objects.zig): functions of the\n" ++
+            "    /// platform object it is of.\n",
+        .kept => "    /// This interface's members for an object with no native half that a node\n" ++
+            "    /// keeps (codegen held_results.zig, \"Kept objects\"; engines/v8\n" ++
+            "    /// held_objects.zig): functions of the node.\n",
+    });
+    try writer.writeAll("    pub const " ++ view ++ " = struct {\n");
+    try writer.writeAll("        pub const " ++ view ++ "_view = true;\n");
+    try writer.print("        pub const Meta = {s}.Meta;\n", .{interface_name});
+    try writer.print("        pub const State = {s}.State;\n", .{interface_name});
+    try writer.print("        pub const implemented = {s}.implemented;\n", .{interface_name});
+    var reacting: usize = 0;
+    for (own_attributes) |attr| {
+        if (attr.static) continue;
+        try writer.print("        pub const get_{s} = {s}." ++ view ++ "_get_{s};\n", .{ attr.name, impl_name, attr.name });
+        if (attr.readonly) continue;
+        const reacts = kind == .kept and setterRunsCEReactions(attr);
+        reacting += @intFromBool(reacts);
+        try writeHeldMember(writer, reacts, "set_", attr.name, impl_name, view);
+    }
+    for (overload_ops) |op| {
+        const name = op.name orelse continue;
+        if (op.static) continue;
+        const reacts = kind == .kept and operationRunsCEReactions(op);
+        reacting += @intFromBool(reacts);
+        try writeHeldMember(writer, reacts, "call_", name, impl_name, view);
+    }
+    // Its ancestors' members, which its own objects have too.
+    if (model) |m| for (ancestors) |ancestor| {
+        const definition = m.interfaces.get(ancestor) orelse continue;
+        for (definition.members.items) |member| {
+            if (member.asAttribute()) |attr| {
+                if (attr.static) continue;
+                try writer.print("        pub const get_{s} = {s}." ++ view ++ ".get_{s};\n", .{ attr.name, ancestor, attr.name });
+                if (!attr.readonly) try writer.print("        pub const set_{s} = {s}." ++ view ++ ".set_{s};\n", .{ attr.name, ancestor, attr.name });
+            } else if (member.asOperation()) |op| {
+                const name = op.name orelse continue;
+                if (!op.static) try writer.print("        pub const call_{s} = {s}." ++ view ++ ".call_{s};\n", .{ name, ancestor, name });
+            }
+        }
+    };
+    if (isCSSPropertyAttributesInterface(interface_name)) {
+        try writer.print("        pub const css_property_attributes = {s}.css_property_attributes;\n", .{impl_name});
+        try writer.print("        pub const getCssPropertyAttribute = {s}." ++ view ++ "_getCssPropertyAttribute;\n", .{impl_name});
+        try writer.print("        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
+    }
+    try writer.writeAll("\n");
+    try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);
+    try writeRestrictedFloats(writer, own_attributes, overload_ops, model);
+    try writeByteStringArguments(writer, own_attributes, overload_ops, model);
+    try writeByteStringReturns(writer, own_attributes, overload_ops, model);
+    try writeObjectArguments(writer, overload_ops, model);
+    try writeSequenceArguments(writer, overload_ops, type_registry);
+    try writeInterfaceArguments(writer, own_attributes, overload_ops, overload_ops, type_registry);
+    try writeIntegerConversions(writer, own_attributes, overload_ops);
+    if (reacting != 0) {
+        try writer.writeAll("        /// HTML [CEReactions]: as the interface's `ce_reactions`.\n");
+        try writer.writeAll("        pub const ce_reactions = .{\n");
+        for (own_attributes) |attr| if (!attr.static and !attr.readonly and setterRunsCEReactions(attr)) try writer.print("            \"set_{s}\",\n", .{attr.name});
+        for (overload_ops) |op| if (!op.static and operationRunsCEReactions(op)) if (op.name) |name| try writer.print("            \"call_{s}\",\n", .{name});
+        try writer.writeAll("        };\n");
+    }
+    try writer.writeAll("    };\n\n");
+}
+
+/// One member of a view, the impl's function - inside the custom element
+/// reactions' bracket when its member has one (runtime.CEReactions.reacting).
+fn writeHeldMember(writer: anytype, reacts: bool, prefix: []const u8, name: []const u8, impl_name: []const u8, comptime view: []const u8) !void {
+    if (reacts) {
+        try writer.print("        pub const {s}{s} = runtime.CEReactions.reacting({s}." ++ view ++ "_{s}{s});\n", .{ prefix, name, impl_name, prefix, name });
+    } else {
+        try writer.print("        pub const {s}{s} = {s}." ++ view ++ "_{s}{s};\n", .{ prefix, name, impl_name, prefix, name });
+    }
+}
+
 /// `Meta.fresh_result_attributes`: this interface's attributes in codegen's
 /// fresh-results list (fresh_results.zig) - each getter makes a new platform
 /// object per read, which the binding frees itself when it cannot wrap it
@@ -7195,6 +7349,7 @@ test "writeFrozenArrayAttributes resolves typedefs: an alias of a FrozenArray<T>
 test {
     _ = direct_members;
     _ = fresh_results;
+    _ = held_results;
     _ = same_object_children;
 }
 

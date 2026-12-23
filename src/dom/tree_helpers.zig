@@ -659,6 +659,11 @@ fn HostedWalk(comptime into: enum { shadow_trees, shadow_trees_and_contents }) t
                 return contents;
             };
             if (node.firstChild()) |child| return child;
+            return self.afterChildren(node);
+        }
+
+        /// The node after `node` and everything under it.
+        inline fn afterChildren(self: *Self, node: *NodeBase) ?*NodeBase {
             var at = node;
             while (at != self.root) {
                 if (at.next_sibling) |sibling| return sibling;
@@ -674,6 +679,21 @@ fn HostedWalk(comptime into: enum { shadow_trees, shadow_trees_and_contents }) t
                 at = host;
             }
             return null;
+        }
+
+        /// Leaves out what is under `node`, the node `next` last handed out: its
+        /// shadow tree and its children.
+        pub fn passOver(self: *Self, node: *NodeBase) void {
+            if (into != .shadow_trees) @compileError("passOver leaves out no template's contents");
+            // `next` has gone on from it already: into its shadow tree, for a host,
+            // or to its first child.
+            if (node.is_shadow_host and shadowRootForHost(node) != null) {
+                self.shadows -= 1;
+            } else if (node.firstChild() == null) {
+                // Or past it, out of the shadow trees it is the last node of.
+                return;
+            }
+            self.upcoming = self.afterChildren(node);
         }
     };
 }

@@ -278,6 +278,9 @@ const Serializer = struct {
             .promise => return self.writeTyped("promise"),
             .typed_array => return self.writeTyped("typedarray"),
             .array_buffer => return self.writeTyped("arraybuffer"),
+            // As serializePlatformObject writes one that is no node, list or
+            // window.
+            .platform_object => return self.writeTyped("object"),
             .other => {},
         }
         if (engine.convertToPlatformObject(realm, value)) |instance| return self.serializePlatformObject(value, instance, known, depths);

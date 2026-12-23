@@ -256,7 +256,17 @@ pub const Tree = struct {
         hidden: bool = false,
         /// Under an ignored <label> through ignored objects only.
         in_ignored_label: bool = false,
+        /// How many nodes of the flat tree the parent is under (`max_depth`).
+        depth: u16 = 0,
     };
+
+    /// How deep the tree goes: a node under more nodes than this has no object
+    /// in it, nor has anything under that node. The HTML parser nests 512
+    /// elements, and a slot adds the depth of what it takes, so a page made of
+    /// markup is in it whole; script makes a page of any depth, and a tree of it
+    /// is built, read out and printed one level in another, by Crane and by the
+    /// clients that read it (GitHub #796).
+    const max_depth = 1024;
 
     const Child = union(enum) {
         node: *Instance,
@@ -358,6 +368,7 @@ pub const Tree = struct {
     fn addNodeChild(self: *Tree, owner: Index, dom: *Instance, inherited: Inherited, from_owns: bool) anyerror!void {
         // An owned node is its owner's child, not its natural parent's.
         if (!from_owns and self.names.ownerOf(dom) != null) return;
+        if (inherited.depth >= max_depth) return;
         const base = bridge.getNodeBase(dom) orelse return;
         const kind = base.node_type;
         if (kind != NodeBase.ELEMENT_NODE and kind != NodeBase.TEXT_NODE and kind != NodeBase.CDATA_SECTION_NODE) return;
@@ -372,6 +383,7 @@ pub const Tree = struct {
             .in_label = isHtml(dom) and eq(localName(dom), "label"),
             .used_for_label = object.used_for_label,
             .in_ignored_label = object.ignored and (object.role == .LabelText or inherited.in_ignored_label),
+            .depth = inherited.depth + 1,
             .hidden = object.hidden_via_style or (object.ignored and object.reasons.len > 0 and (object.reasons[0].reason == .ariaHiddenElement or object.reasons[0].reason == .ariaHiddenSubtree)),
         };
         if (!included) {
@@ -764,8 +776,8 @@ pub const Tree = struct {
     }
 
     fn collectLabelTargets(self: *Tree, scope: *NodeBase) !void {
-        var at = scope.firstChild();
-        while (at) |current| : (at = nextNode(current, scope)) {
+        var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(scope);
+        while (walk.next()) |current| {
             if (current.node_type != NodeBase.ELEMENT_NODE) continue;
             const n = a11y.instance(current) orelse continue;
             inline for (.{ "aria-labelledby", "aria-describedby", "aria-labeledby" }) |name| {
@@ -774,7 +786,6 @@ pub const Tree = struct {
                     while (tokens.next()) |token| try self.label_targets.put(self.arena, token, {});
                 }
             }
-            if (shadows.rootForHost(n)) |shadow| try self.collectLabelTargets(bridge.getNodeBase(shadow) orelse continue);
         }
     }
 
@@ -1346,41 +1357,56 @@ pub const Tree = struct {
         return .{ .start = start, .end = end };
     }
 
-    fn collectLineItems(arena: Allocator, base: *NodeBase, out: *std.ArrayListUnmanaged(LineItem)) Allocator.Error!void {
-        // The flat tree's children: a host's shadow root's, a slot's
-        // assigned nodes.
+    /// The items of `block`'s lines. A loop over a list of the nodes still to
+    /// look at, the next one last: inline elements nest as deep as a page's
+    /// script makes them (GitHub #796).
+    fn collectLineItems(arena: Allocator, block: *NodeBase, out: *std.ArrayListUnmanaged(LineItem)) Allocator.Error!void {
+        var pending: std.ArrayListUnmanaged(*NodeBase) = .empty;
+        try pushFlatChildren(arena, block, &pending);
+        while (pending.pop()) |current| {
+            if (try collectLineItem(arena, current, out)) try pushFlatChildren(arena, current, &pending);
+        }
+    }
+
+    /// The flat tree's children of `parent` - a host's shadow root's, a slot's
+    /// assigned nodes - onto `pending`, the first of them last.
+    fn pushFlatChildren(arena: Allocator, parent: *NodeBase, pending: *std.ArrayListUnmanaged(*NodeBase)) Allocator.Error!void {
+        var base = parent;
         if (a11y.instance(base)) |element| if (base.node_type == NodeBase.ELEMENT_NODE) if (shadows.rootForHost(element)) |shadow| {
-            return collectLineItems(arena, bridge.getNodeBase(shadow) orelse return, out);
+            base = bridge.getNodeBase(shadow) orelse return;
         };
+        const before = pending.items.len;
+        defer std.mem.reverse(*NodeBase, pending.items[before..]);
         if (slots.slotState(base)) |slot| if (slot.hasAssignedNodes()) {
-            for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| try collectLineItem(arena, assigned, out);
+            for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| try pending.append(arena, assigned);
             return;
         };
         var at = base.firstChild();
-        while (at) |current| : (at = current.next_sibling) try collectLineItem(arena, current, out);
+        while (at) |current| : (at = current.next_sibling) try pending.append(arena, current);
     }
 
-    fn collectLineItem(arena: Allocator, current: *NodeBase, out: *std.ArrayListUnmanaged(LineItem)) Allocator.Error!void {
-        {
-            const n = a11y.instance(current) orelse return;
-            if (current.node_type == NodeBase.TEXT_NODE or current.node_type == NodeBase.CDATA_SECTION_NODE) {
-                var value = interfaces.CharacterData.get_data(n) catch return;
-                defer value.deinit(n.ctx.allocator);
-                if (value.asSlice().len > 0) try out.append(arena, .{ .text = n });
-                return;
-            }
-            if (current.node_type != NodeBase.ELEMENT_NODE) return;
-            if (!(hasBox(n) catch false) and !isDisplayContentsElement(n)) return;
-            if (isHtml(n) and eq(localName(n), "br")) {
-                try out.append(arena, .br);
-            } else if (isDisplayContentsElement(n) or isLayoutInline(n)) {
-                try collectLineItems(arena, current, out);
-            } else if (isInlineLevel(n)) {
-                try out.append(arena, .atomic);
-            } else {
-                try out.append(arena, .block);
-            }
+    /// What `current` puts on its block's line; whether the flat tree's
+    /// children of it do that in its place.
+    fn collectLineItem(arena: Allocator, current: *NodeBase, out: *std.ArrayListUnmanaged(LineItem)) Allocator.Error!bool {
+        const n = a11y.instance(current) orelse return false;
+        if (current.node_type == NodeBase.TEXT_NODE or current.node_type == NodeBase.CDATA_SECTION_NODE) {
+            var value = interfaces.CharacterData.get_data(n) catch return false;
+            defer value.deinit(n.ctx.allocator);
+            if (value.asSlice().len > 0) try out.append(arena, .{ .text = n });
+            return false;
         }
+        if (current.node_type != NodeBase.ELEMENT_NODE) return false;
+        if (!(hasBox(n) catch false) and !isDisplayContentsElement(n)) return false;
+        if (isHtml(n) and eq(localName(n), "br")) {
+            try out.append(arena, .br);
+        } else if (isDisplayContentsElement(n) or isLayoutInline(n)) {
+            return true;
+        } else if (isInlineLevel(n)) {
+            try out.append(arena, .atomic);
+        } else {
+            try out.append(arena, .block);
+        }
+        return false;
     }
 };
 

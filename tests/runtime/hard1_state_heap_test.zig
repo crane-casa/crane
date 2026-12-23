@@ -40,7 +40,7 @@ const TextState = struct { _embedded: TextInternal };
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 /// The largest class: one block per span.
-const BigState = struct { words: [2048]u64 = @splat(0) };
+const BigState = struct { words: [heap.span_bytes / 8]u64 = @splat(0) };
 
 comptime {
     std.debug.assert(@sizeOf(DivState) == 112 and @sizeOf(TextState) == 112 and @sizeOf(EventState) == 112);
@@ -248,7 +248,8 @@ test "A8: after a churn the emptied spans wait, and are decommitted once idle, b
     // oldest went back inside the frees, and a page that built the next tree took
     // them again: now what was not needed goes at the ends of tasks (tests/
     // runtime/parse2_spans_by_need_test.zig).
-    try testing.expect(engine.emptySpanDirtyBytes(.node) >= count * 112);
+    // (But for the span of the bucket's claim: slots taken for the next blocks.)
+    try testing.expect(engine.emptySpanDirtyBytes(.node) + heap.span_bytes >= count * 112);
     // Not yet old enough (decommit_age_ms after the churn): nothing goes.
     engine.setNow(1_000 + heap.decommit_age_ms - 1);
     const early = engine.decommitAged(1_000 + heap.decommit_age_ms - 1, heap.decommit_age_ms, std.math.maxInt(usize));
@@ -386,7 +387,7 @@ test "A12: the address space a class takes is counted, and pressure is raised at
     try testing.expectEqual(@as(usize, 0), engine.bucketSpans(.objects, @sizeOf(BigState), @alignOf(BigState)));
     var made: std.ArrayListUnmanaged(*BigState) = .empty;
     defer made.deinit(testing.allocator);
-    // One 16 KiB block per span: past 90% of 4 MiB (bounded: a heap that
+    // One block per span: past 90% of 4 MiB (bounded: a heap that
     // counts nothing would never get there).
     for (0..1024) |_| {
         if (engine.stats().objects.va_assigned * 10 >= 4 * 1024 * 1024 * 9) break;
@@ -479,7 +480,7 @@ test "a registry's sweep gives the blocks it owns back to the heap, as its end d
     for (made) |instance| scope.slab.free(instance);
 }
 
-test "the final sweep's nodes are released by the scope's end: State block and slot" {
+test "the final sweep's nodes are released by the scope's end" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try engineOf(&scope);
@@ -495,7 +496,7 @@ test "the final sweep's nodes are released by the scope's end: State block and s
     const other = try scope.slab.alloc(&slot_vtable);
     const before = scope.arena.stats().live_blocks;
     const node = try scope.slab.alloc(&node_vtable);
-    node.state = try scope.arena.create(DivState);
+    try testing.expectEqual(before + 1, scope.arena.stats().live_blocks);
     try testing.expectEqual(@as(usize, 1), scope.releaseSweptNodes(engine));
     try testing.expectEqual(runtime.SlabAllocator.dead_generation, runtime.SlabAllocator.generationOf(node));
     try testing.expect(runtime.SlabAllocator.generationOf(other) != runtime.SlabAllocator.dead_generation);

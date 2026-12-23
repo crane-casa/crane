@@ -80,6 +80,13 @@ pub const Bridge = struct {
     dead_slot_lookups: std.atomic.Value(usize) = .init(0),
     /// What the last clone read of its documents, for the next.
     last_clone: @import("node_copy.zig").Last = .{},
+    /// The documents that keep prepared elements, linked by them
+    /// (dom.prepared_elements): the window agent's thread's.
+    prepared: ?*@import("prepared_elements.zig").PreparedElements = null,
+    /// Those of their storages a safe point has something to do with.
+    busy_storages: runtime.DeadStorage.Busy = .{},
+    /// A Debug build's count of the dead elements' storages its safe points opened (dom.prepared_elements.opened).
+    storages_opened: if (@import("builtin").mode == .debug) usize else void = if (@import("builtin").mode == .debug) 0 else {},
 
     pub fn init(allocator: std.mem.Allocator) Bridge {
         _ = allocator;
@@ -233,15 +240,15 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
 /// The counts of `registerCopy`: `copies` nodes that hold `bytes`. A clone gives them before it
 /// returns, whole or failed (dom.node_copy Destination.settle), so `entryCount` is exact wherever
 /// one is not running - at the agent's end too.
-pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
+pub inline fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
     bridge.nodesMade(scope, copies, bytes);
 }
 
 /// The native storage a registered node holds for as long as it lives, as
 /// its Browser's DOM memory counts it (runtime.BrowserScope.dom_memory),
-/// added here at its registration and subtracted at its teardown: its slab
-/// slot and its State block as the arena holds it (the block of its type's
-/// state size) - which since lane perf2 batch 5 (Z7) IS the node: every
+/// added here at its registration and subtracted at its teardown: its one
+/// block (heap.node_head_bytes), as the heap holds it for its Instance and a
+/// State of its type's size - which since lane perf2 batch 5 (Z7) IS the node: every
 /// level's InternalState kept by value (runtime.OwnState) and the NodeBase in
 /// Node's, counted once, here. The rest is counted where it is made and
 /// freed (lane perf2 batch 4): an InternalState block an InstanceRegistry
@@ -256,7 +263,7 @@ pub fn storageBytes(instance: *const runtime.Instance) usize {
 
 /// `storageBytes` of a node whose State has this size and alignment.
 pub fn bytesOfState(state_size: usize, state_align: usize) usize {
-    return runtime.SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(state_size, state_align);
+    return runtime.SlabAllocator.nodeBytes(state_size, state_align);
 }
 
 /// Unregister a node being torn down: what `register` counted goes back, and

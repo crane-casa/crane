@@ -438,35 +438,50 @@ pub const State = struct {
     }
 };
 
-/// Long Animation Frames §3.2.1: "nearest same-origin root" for `document`.
-/// Walks ancestor navigables from outermost down, returning the first ancestor
-/// active document that is same-origin and shares `document`'s relevant agent,
-/// or `document` itself if none matches.
+/// Long Animation Frames §3.2.1: "nearest same-origin root" for `document`:
+/// of its navigable's ancestor navigables, from the outermost down, the active
+/// document of the first that is same-origin and shares `document`'s relevant
+/// agent, or `document` itself if none is.
+///
+/// Every task of a page asks this twice, as it starts and as it ends, and most
+/// pages are in no frame: such a one is answered by its window having no
+/// container (GitHub #851).
 pub fn nearestSameOriginRoot(document: *Instance) *Instance {
-    // 1. Collect ancestor documents from innermost to outermost.
-    var ancestors: [64]*Instance = undefined;
-    var count: usize = 0;
-    var current = document;
-    while (count < ancestors.len) {
-        const window = (interfaces.Document.get_defaultView(current) catch null) orelse break;
-        const container = navigable_container.of(window) orelse break;
-        const parent_doc = (interfaces.Node.get_ownerDocument(container) catch null) orelse break;
-        if (parent_doc == current) break;
-        ancestors[count] = parent_doc;
-        count += 1;
-        current = parent_doc;
+    const parent = parentDocument(document) orelse return document;
+    return sameOriginAncestor(document, parent);
+}
+
+/// The document `document`'s frame is in: its navigable's container's node
+/// document. Null for a document of a top-level navigable, and for one with no
+/// window.
+fn parentDocument(document: *Instance) ?*Instance {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    const container = navigable_container.of(window) orelse return null;
+    const parent = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
+    return if (parent == document) null else parent;
+}
+
+/// `nearestSameOriginRoot` of a document in a frame, whose parent document is
+/// `parent`. No list of the ancestors is kept: the outermost is asked first,
+/// as it is most often the answer, and then the ones below it, whose outermost
+/// match is the last one a walk up from `document` finds.
+fn sameOriginAncestor(document: *Instance, parent: *Instance) *Instance {
+    @branchHint(.unlikely);
+    var outermost = parent;
+    while (parentDocument(outermost)) |above| outermost = above;
+    if (sharesRoot(outermost, document)) return outermost;
+    var root = document;
+    var ancestor = parent;
+    while (ancestor != outermost) : (ancestor = parentDocument(ancestor) orelse break) {
+        if (sharesRoot(ancestor, document)) root = ancestor;
     }
-    // 2. Check outermost ancestor first (top-down order matches HTML's
-    //    "ancestor navigables" ordering).
-    var i = count;
-    while (i > 0) {
-        i -= 1;
-        const ancestor = ancestors[i];
-        if (ancestor.ctx.agent != document.ctx.agent) continue;
-        if (documentsSameOrigin(ancestor, document)) return ancestor;
-    }
-    // 3. Return document.
-    return document;
+    return root;
+}
+
+/// Whether `ancestor` may be `document`'s root: the same relevant agent, and
+/// the same origin.
+fn sharesRoot(ancestor: *Instance, document: *Instance) bool {
+    return ancestor.ctx.agent == document.ctx.agent and documentsSameOrigin(ancestor, document);
 }
 
 fn documentsSameOrigin(a: *Instance, b: *Instance) bool {

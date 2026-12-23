@@ -3279,4 +3279,12 @@ pub const Window = struct {
             return error.NotImplemented;
         }
     }
+
+    /// Operations that answer an object with no native half (codegen
+    /// held_results.zig): the function, the argument the object is of, and
+    /// the interface it is an object of.
+    pub const held_results = .{
+        .{ "call_getComputedStyle", 0, "CSSStyleProperties" },
+    };
+    pub const held_call_getComputedStyle = WindowImpl.held_call_getComputedStyle;
 };

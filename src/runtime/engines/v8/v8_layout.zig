@@ -22,6 +22,7 @@ pub fn MovedReads(comptime moved: Moved) type {
 const reads = reads_mod.Reads(null);
 pub const isolateOf = reads.isolateOf;
 pub const argumentCount = reads.argumentCount;
+pub const runsInContext = reads.runsInContext;
 pub const isolateData = reads.isolateData;
 pub const setIsolateData = reads.setIsolateData;
 pub const receiverAddress = reads.receiverAddress;
@@ -43,6 +44,8 @@ pub const wrappedArgument = reads.wrappedArgument;
 pub const receiverWrapped = reads.receiverWrapped;
 pub const PlatformLink = reads.PlatformLink;
 pub const receiverPlatformLink = reads.receiverPlatformLink;
+pub const Held = reads.Held;
+pub const receiverHeld = reads.receiverHeld;
 pub const returnLinkedChild = reads.returnLinkedChild;
 pub const isolateOfProperty = reads.isolateOfProperty;
 pub const holderWrapped = reads.holderWrapped;

@@ -178,6 +178,9 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
+| `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
+| `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
 | `dom.node-type-kinds-used` | `el.nodeType` over elements of eight kinds in turn, which is what a walk of a page's tree gives a read: each kind is a shape of object of its own to the engine, and it compiles a read for a few shapes only. In a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, a form has a property of a script's own and a control elsewhere names it (GitHub #621; workloads/used-page-kinds.html) | |
 | `dom.first-child-kinds-used` | `el.firstChild`, over the same elements | |
 | `dom.get-attribute-kinds-used` | `el.getAttribute('role')`, over the same elements | |
@@ -1968,7 +1971,9 @@ figure stays macOS's**:
   count. linux-1 and linux-2 are set to 2 (`/etc/sysctl.d/60-crane-perf.conf`); a host that refuses
   the counters (3 or more, as Ubuntu ships) runs as before, its records carry no instructions, and
   each launch's log says `perf_bench: instructions not counted`. The sampler reads memory only (a
-  read of an inherited counter reaches every thread of the engine). What the counts are worth,
+  read of an inherited counter reaches every thread of the engine). On a machine with more than one
+  kind of core (arm64's big and little ones) each kind has counters of its own, and one event counts
+  on one kind alone: there every counter is one for each kind, added up (GitHub #833). What the counts are worth,
   measured: lesson testing-instruction-counts-carry-between-hosts-time-does-not.md;
 - the process set: the launched process and its descendants, from every thread's
   `/proc/<pid>/task/<tid>/children`;

@@ -431,7 +431,7 @@ pub const Bits = packed struct(u64) {
     /// walk's trace_held_nodes) - not a strong hold. A realm's global and a
     /// lazily made entry keep strong holds (EventTarget's `Kept`).
     traced: bool = false,
-    /// A listener's callback (`kind` listener only).
+    /// A listener's callback, or an event handler's compiled value.
     script: ScriptCallback = .unknown,
 };
 
@@ -832,9 +832,12 @@ pub const DispatchCounts = struct {
         /// (dom.script_timing.recordTimingInfoForEventListener): none that
         /// script of the listener's realm made.
         listener_entry_points: std.atomic.Value(u64) = .init(0),
+        /// Dispatches that asked whether script's own frame keeps the event's
+        /// wrapper (dom.event_dispatch.ActiveDispatch.event_kept).
+        keeper_questions: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads, listener_entry_points };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads, listener_entry_points, keeper_questions };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};

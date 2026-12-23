@@ -46,6 +46,8 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The button's own steps, dispatched by kind (dom.node_steps).
     pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    /// Nothing is freed for a button whose state nobody asked for: `deinit` below asks the same word.
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,

@@ -1882,16 +1882,20 @@ test "callable removed Window is terminal but a live navigable awaiting its docu
     var realm = try runtime.ContextData.init(allocator, .{ .engine_ctx = &dummy_engine });
     defer realm.deinit();
     realm.browser_scope = &scope;
-    // No engine operation reaches the fake context. These objects are only
-    // read as runtime identities, and no slab-generation check is needed.
-    var window: runtime.Instance = undefined;
-    const record = try runtime.Realm.init(allocator, .{ .global_object = &window });
+    // No engine operation reaches the fake context. The Window is one of the
+    // heap's: whether its cleanup has started is a flag of its stamp, and where
+    // an instance's stamp is, its span says (SlabAllocator.generationOf).
+    const vtable: runtime.VTable = .{ .name = "Window", .deinit = null, .methods_ptr = &dummy_engine };
+    const window = try scope.slab.alloc(&vtable);
+    defer scope.slab.free(window);
+    window.ctx = &realm;
+    const record = try runtime.Realm.init(allocator, .{ .global_object = window });
     defer record.deinit();
     realm.setRealm(record);
     defer realm.clearRealm();
     const navigable = try html_mod.window.BrowsingContext.init(allocator, try scope.table(.navigables, html_mod.Navigables));
     defer navigable.deinit();
-    navigable.active_window = &window;
+    navigable.active_window = window;
     try std.testing.expectEqual(Disposition.deferred, disposition(&realm));
     navigable.is_closed = true;
     try std.testing.expectEqual(Disposition.terminal, disposition(&realm));

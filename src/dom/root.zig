@@ -261,6 +261,7 @@ pub const CallNodes = call_lists.CallNodes;
 pub const CallTexts = call_lists.CallTexts;
 pub const name_answers = @import("name_answers.zig");
 pub const form_watch = @import("form_watch.zig");
+pub const parser_form_owners = @import("parser_form_owners.zig");
 /// An element's qualified name as one shared record: static for known
 /// names, else its Browser's interned one (lane nd2 N2; Blink's QualifiedName).
 pub const element_name = @import("element_name.zig");
@@ -279,6 +280,8 @@ pub const node_rare_data = @import("node_rare_data.zig");
 pub const child_index = @import("child_index.zig");
 /// What "clone a node" gives a copy made from its source (#758).
 pub const node_copy = @import("node_copy.zig");
+/// An element made the way the document's last one of its tag was (#650).
+pub const prepared_elements = @import("prepared_elements.zig");
 /// HTML's algorithms for reflecting content attributes in IDL attributes.
 pub const reflection = @import("reflection.zig");
 /// The generated [SameObject] caches' edges: an owner keeps the child it
@@ -316,6 +319,7 @@ pub const selector_matching = @import("selector_matching.zig");
 pub const query_index = @import("query_index.zig");
 /// A std hash map's look-up, in line (lane sel667).
 pub const map_probe = @import("map_probe.zig");
+pub const place_table = @import("place_table.zig");
 /// The elements below a node, for a live collection's list (lane sel667).
 pub const descendant_elements = @import("descendant_elements.zig");
 /// A document's image maps: an <img>'s map, an <area>'s image (GitHub #624).

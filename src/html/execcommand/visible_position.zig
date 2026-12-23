@@ -1162,23 +1162,28 @@ const InlineBuilder = struct {
         }
     }
 
+    /// `node` when it is in flow; for one with display: contents, the last
+    /// node in flow under it. One loop, however many such elements are in one
+    /// another (GitHub #796).
     fn lastInFlowOf(self: *InlineBuilder, node: *Instance) !?*Instance {
-        if (isTextNode(node)) {
-            const info = self.texts.get(node) orelse return null;
-            return if (info.has_layout) node else null;
-        }
-        if (!isElement(node)) return null;
-        const facts = try self.factsOf(node);
-        if (facts.box == .none) {
-            if (!facts.display_contents) return null;
-            var child = lastChildOf(node);
-            while (child) |c| : (child = previousSiblingOf(c)) {
-                if (try self.lastInFlowOf(c)) |found| return found;
+        var current = node;
+        while (true) {
+            if (isTextNode(current)) {
+                if (self.texts.get(current)) |info| if (info.has_layout) return current;
+            } else if (isElement(current)) {
+                const facts = try self.factsOf(current);
+                if (facts.box == .none) {
+                    if (facts.display_contents) if (lastChildOf(current)) |child| {
+                        current = child;
+                        continue;
+                    };
+                } else if (!facts.out_of_flow) return current;
             }
-            return null;
+            current = while (current != node) {
+                if (previousSiblingOf(current)) |sibling| break sibling;
+                current = parentOf(current) orelse return null;
+            } else return null;
         }
-        if (facts.out_of_flow) return null;
-        return node;
     }
 };
 

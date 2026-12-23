@@ -564,17 +564,21 @@ pub const DocumentCounts = struct {
     /// tree, after a class was set anywhere in the page (lane bind621, GitHub #621). Watched only while something is kept:
     /// a page that asks no form for anything looks at no mutation.
     forms: u32 = 0,
+    /// With the forms watch: a bit for each ID a control names its form by (dom.form_watch.idBit). An element of such an ID that
+    /// comes, goes or is given it may give the control another form.
+    forms_ids: u32 = 0,
 
     pub const Version = packed struct(u64) {
         rendering_watch: bool = false,
         layout_watch: bool = false,
         query_watch: bool = false,
         forms_watch: bool = false,
-        /// With the forms watch: a control names its form by an ID, so an ID's change anywhere may give it another.
-        forms_by_id: bool = false,
         /// With the forms watch: a form that was asked is in a shadow tree, or in no document, so a change of any tree may be
         /// one of its own. While none is, what a page builds before it shows it is asked nothing.
         forms_elsewhere: bool = false,
+        /// With the forms watch, which it keeps on: each form of the document's own tree that holds an element from outside it
+        /// is marked, so a form with no mark is searched and nothing else is (html.forms.held_elements).
+        forms_known: bool = false,
         /// With the query watch: the attribute names a list is of, `class` for
         /// a class token's, each the bit its id chooses. A change of any other
         /// attribute - most changes, on a page that sets styles and titles -
@@ -605,13 +609,26 @@ pub const DocumentCounts = struct {
         }
     };
 
-    /// What the forms hold may be another from here on.
-    inline fn formsMoved(self: *DocumentCounts) void {
+    /// What the forms watch asks a change by.
+    inline fn formsWatch(self: *const DocumentCounts) form_watch.Watch {
+        return .{ .ids = self.forms_ids, .elsewhere = self.version.forms_elsewhere, .known = self.version.forms_known };
+    }
+
+    /// A change was asked what it can do to what the forms hold.
+    inline fn formsChanged(self: *DocumentCounts, effect: form_watch.Effect) void {
+        if (effect != .none) self.formsMoved(effect);
+    }
+
+    /// What the forms hold may be another from here on. The watch ends with the kept answers it was for, unless it is known which
+    /// forms hold an element from outside: that stands until a control may be given another form (`.names_form`).
+    fn formsMoved(self: *DocumentCounts, effect: form_watch.Effect) void {
         if (!self.version.forms_watch) return;
         self.forms +%= 1;
-        self.version.forms_watch = false;
-        self.version.forms_by_id = false;
         self.version.forms_elsewhere = false;
+        if (self.version.forms_known and effect == .moves) return;
+        self.version.forms_known = false;
+        self.version.forms_watch = false;
+        self.forms_ids = 0;
     }
 
     /// The query index has a list of the attribute `name`: its changes are reported from here on.
@@ -645,7 +662,7 @@ inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Lay
 fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
     counts.version.move();
     if (counts.version.unwatched()) return;
-    if (counts.version.forms_watch and form_watch.linkMatters(parent, child, counts.version.forms_by_id, counts.version.forms_elsewhere)) counts.formsMoved();
+    if (counts.version.forms_watch) counts.formsChanged(form_watch.linkMatters(parent, child, counts.formsWatch()));
     if (counts.version.query_watch and parent.isConnected()) queryChanged(counts, .{ .node = parent }, .{ .child = .{ .parent = parent, .node = child, .came = layout == .inserted } });
     if (counts.version.layout_watch) layoutChildChanged(parent, child, layout);
     if (!counts.version.rendering_watch) return;
@@ -743,13 +760,34 @@ pub fn formsVersion(document: *runtime.Instance) ?u32 {
 }
 
 /// `formsVersion`, for something found now of the form or the fieldset `of`, that will be kept: a mutation that can change it
-/// moves the number from here on. `by_id`: a control's form attribute was asked for.
-pub fn watchForms(document: *runtime.Instance, of: ?*const NodeBase, by_id: bool) ?u32 {
+/// moves the number from here on. `ids`: those that the controls the walk passed name their forms by (dom.form_watch.idBit).
+pub fn watchForms(document: *runtime.Instance, of: ?*const NodeBase, ids: u32) ?u32 {
     const counts = documentCounts(document) orelse return null;
     counts.version.forms_watch = true;
-    if (by_id) counts.version.forms_by_id = true;
+    counts.forms_ids |= ids;
     if (!inDocumentTree(of)) counts.version.forms_elsewhere = true;
     return counts.forms;
+}
+
+/// A walk of `document`'s whole tree marked each form there that holds an element from outside it; `ids` as `watchForms`' are.
+pub fn knowForms(document: *runtime.Instance, ids: u32) void {
+    const counts = documentCounts(document) orelse return;
+    counts.version.forms_watch = true;
+    counts.version.forms_known = true;
+    counts.forms_ids |= ids;
+}
+
+/// Whether such a walk's marks stand (`DocumentCounts.Version.forms_known`).
+pub fn formsKnown(document: *runtime.Instance) bool {
+    const counts = documentCounts(document) orelse return false;
+    return counts.version.forms_known;
+}
+
+/// Debug: whether what a form of `document` keeps is compared with a walk of the whole document at the first read after each change:
+/// not in a large one, where a test counts what a read costs.
+pub fn comparesForms(document: *runtime.Instance) bool {
+    const counts = documentCounts(document) orelse return false;
+    return counts.referencing_nodes <= 4096;
 }
 
 /// Whether `node` is in its document's own tree: in no shadow tree, and in no tree of its own.
@@ -783,7 +821,7 @@ pub fn treeVersion(document: *runtime.Instance) ?u64 {
 pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
     const counts = countsOfDocumentNode(document orelse return) orelse return;
     const node = @import("node_base.zig").ofState(element.state);
-    if (counts.version.forms_watch and form_watch.attributeMatters(node, name, counts.version.forms_by_id, counts.version.forms_elsewhere)) counts.formsMoved();
+    if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
     const change: QueryChange = if (counts.version.mayList(name)) .{ .attribute = .{ .element = node, .name = name, .old = old } } else .none;
     bumpTreeVersion(counts, .{ .instance = element }, .attribute, change);
 }
@@ -813,7 +851,7 @@ pub inline fn characterDataChangedIn(node: *NodeBase, counts: *DocumentCounts) v
 /// the form's listed elements and collections the same way.
 pub fn formAssociationChanged(element: *runtime.Instance) void {
     if (countsOfNodeDocument(@import("node_base.zig").ofState(element.state))) |counts| {
-        counts.formsMoved();
+        counts.formsMoved(.names_form);
         bumpTreeVersion(counts, .{ .instance = element }, .attribute, .none);
     }
 }
@@ -955,7 +993,31 @@ pub inline fn wrapperTakes(node: *NodeBase) void {
 /// what it writes after the platform's layout or a rendering request was told -
 /// a document's foreign holds - is about a root whose word this leaves as it
 /// was.
-pub fn wrapperLeaves(node: *NodeBase) bool {
+pub inline fn wrapperLeaves(node: *NodeBase) bool {
+    return wrapperLeavesHere(node) orelse wrapperLeavesAny(node);
+}
+
+/// `wrapperLeaves` for the two kinds of node nearly every wrapper a page drops
+/// is one's; null, with nothing changed, for any other (`wrapperLeavesAny`).
+/// Each has its wrapper's reference alone, and nothing held below it.
+pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
+    if (node.subtree_holds != 1) return null;
+    // The root of its tree, which that reference is the last hold of: an
+    // element made, looked at and dropped. (Of a shadow root whose host
+    // something keeps it is not the last; the safe point finds that.)
+    if (node.rc == NodeBase.rc_one) return false;
+    // With a parent something else keeps: a child of a tree script walked
+    // (`takeReference`'s one step).
+    if (node.rc == NodeBase.rc_one | NodeBase.rc_parent_bit) if (node.parent_node) |parent| if (parent.subtree_holds > 1) {
+        node.rc = NodeBase.rc_parent_bit;
+        node.subtree_holds = 0;
+        parent.subtree_holds -= 1;
+        return true;
+    };
+    return null;
+}
+
+pub noinline fn wrapperLeavesAny(node: *NodeBase) bool {
     const count_before = node.rc;
     if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
     if (count_before >= 2 * NodeBase.rc_one) {
@@ -1072,6 +1134,12 @@ pub inline fn holderDeref(node: *NodeBase) void {
     lastHolderDeref(node);
 }
 
+/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
+/// nothing. Never said of a Document, whose every end is looked at.
+pub inline fn isHeldBesides(node: *const NodeBase) bool {
+    return node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE;
+}
+
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }
@@ -1121,7 +1189,15 @@ inline fn unledgeredRefIn(node: *NodeBase, comptime who: []const u8, document: ?
 inline fn takeReference(node: *NodeBase, document: ?SharedDocument) void {
     const was_held = isHeld(node);
     node.rc += NodeBase.rc_one;
-    if (!was_held) if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
+    if (was_held) return;
+    // The climb's one step, for a node nothing held at or below whose parent
+    // keeps something already: a child of a tree script walks.
+    if (node.subtree_holds == 0) if (node.parent_node) |parent| if (parent.subtree_holds != 0) {
+        node.subtree_holds = 1;
+        parent.subtree_holds += 1;
+        return;
+    };
+    if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
 }
 
 /// `deref` without a ledger (see `unledgeredRef`).
@@ -1563,6 +1639,14 @@ pub fn copiesMade(counts: *DocumentCounts, copies: usize) void {
     addTo(&counts.referencing_nodes, @intCast(copies), "referencing_nodes");
 }
 
+/// A node just made as its document's others are (dom.prepared_elements), its own flags written: `copiesMade` and
+/// `copyStandsAlone` of one node its creator holds.
+pub inline fn detachedNodeMade(counts: *DocumentCounts) void {
+    counts.referencing_nodes += 1;
+    counts.foreign_holds += 1;
+    counts.foreign_roots += 1;
+}
+
 /// The copy `node`, just made, is not linked at once: the root of a detached tree of its document.
 pub fn copyStandsAlone(node: *NodeBase, counts: *DocumentCounts) void {
     node.rc_flags.foreign = true;
@@ -1717,7 +1801,7 @@ pub fn moveChild(node: *NodeBase, new_parent: *NodeBase) void {
     const moves = node.subtree_holds != 0 and old_parent != new_parent;
     const now_held: ?*NodeBase = if (moves) raise(null, new_parent) else null;
     if (countsOfParent(new_parent)) |counts| {
-        if (counts.version.forms_watch and form_watch.linkMatters(new_parent, node, counts.version.forms_by_id, counts.version.forms_elsewhere)) counts.formsMoved();
+        if (counts.version.forms_watch) counts.formsChanged(form_watch.linkMatters(new_parent, node, counts.formsWatch()));
         bumpTreeVersion(counts, .{ .node = new_parent }, .tree, .all);
         // The old parent's children changed too (a move is one version move).
         if (counts.version.layout_watch and old_parent != new_parent) layoutChanged(.{ .node = old_parent }, .tree);
@@ -1882,16 +1966,19 @@ pub fn nodeDocumentChanged(node: *NodeBase, old: ?*DocumentCounts, new: ?*Docume
 pub fn nodesChangedDocument(node: *NodeBase, nodes: u32, old: ?*DocumentCounts, new: ?*DocumentCounts) void {
     // Adoption takes a node out of its tree first (DOM "adopt" step 2), so
     // it is in none of a query's lists.
-    const lists: QueryChange = if (node.isConnected()) .all else .none;
+    const connected = node.isConnected();
+    const lists: QueryChange = if (connected) .all else .none;
+    // A form in no document that was asked goes with its tree; no control in one names a form.
+    const forms: form_watch.Effect = if (connected) .names_form else .moves;
     if (old) |counts| {
         addTo(&counts.referencing_nodes, -@as(i64, nodes), "referencing_nodes");
-        counts.formsMoved();
+        if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
         bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
     }
     if (new) |counts| {
         addTo(&counts.referencing_nodes, nodes, "referencing_nodes");
         if (old != null) {
-            counts.formsMoved();
+            if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
             bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
         }
     }

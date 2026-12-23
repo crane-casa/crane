@@ -292,11 +292,18 @@ pub const NodeBase = extern struct {
         /// A childNodes list asks the parent's kept count
         /// (dom.child_index).
         elements_known: bool = false,
-        /// On a Document: it is an HTML document (DOM 4.5 "type"), what the
-        /// Document's state says (document_state doc_type), kept here for a
-        /// read of an element's node document (Element.tagName). False on
-        /// every other node.
-        html_document: bool = false,
+        /// One fact of the node's own type, which says what it is a fact of;
+        /// false on every node not named here.
+        of_type: packed union(u1) {
+            /// On a Document: it is an HTML document (DOM 4.5 "type"), what
+            /// the Document's state says (document_state doc_type), kept here
+            /// for a read of an element's node document (Element.tagName).
+            html_document: bool,
+            /// On a form: it holds, or held, a control or an image that is
+            /// not below it - one that named it, or one the parser gave it
+            /// (html.forms.held_elements; never cleared).
+            holds_outside: bool,
+        } = .{ .html_document = false },
         /// On an element: its style state was made (dom.style.element_style.of), so its removal
         /// has a style and transitions to end. `DocumentBits.element_styles_seen` says that some
         /// element of the document has one. Never cleared, like the document's.
@@ -629,7 +636,14 @@ pub const NodeBase = extern struct {
         /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
         /// noteObserved; never cleared.
         observed: bool = false,
-        _: u3 = 0,
+        /// The node keeps an object for script that the engine alone has
+        /// (node_rare_data's `style_object`), traced from it
+        /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
+        /// the node's wrapper, so this asks nothing of a young collection: a
+        /// wrapper one takes had no object that anything could tell from the
+        /// next.
+        objects: bool = false,
+        _: u2 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
@@ -1009,9 +1023,27 @@ pub const NodeBase = extern struct {
     /// one young collections leave alone, and nothing waits for one. False is
     /// the safe answer: the long way finds out what there is to do.
     pub inline fn wrapsPlainly(self: *const NodeBase) bool {
-        return self.stands() and !self.traces_held.values and !self.traces_held.waits and
-            !self.rc_flags.destroying and self.wrapper.isEmpty();
+        self.checkBlockNotFreed();
+        // The flags are bytes of one word: one read and one comparison.
+        const word: u64 = @bitCast(@as(*const [8]u8, @ptrCast(&self.node_type)).*);
+        const plainly = word & wraps_plainly.asked == wraps_plainly.answer and self.wrapper.isEmpty();
+        if (comptime builtin.mode == .debug) invariant.assert(plainly == (self.stands() and !self.traces_held.values and
+            !self.traces_held.waits and !self.rc_flags.destroying and self.wrapper.isEmpty()), @src());
+        return plainly;
     }
+
+    /// `wrapsPlainly`'s flags in the word that starts at `node_type`: the bits it asks, and what they are for yes.
+    const wraps_plainly = flags: {
+        var asked: [8]u8 = @splat(0);
+        var answer: [8]u8 = @splat(0);
+        const start = @offsetOf(NodeBase, "node_type");
+        answer[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
+        asked[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
+        asked[@offsetOf(NodeBase, "traces_held") - start] = @bitCast(TracesHeld{ .values = true, .waits = true });
+        // A new node's `creator` is set by default: it is not asked.
+        asked[@offsetOf(NodeBase, "rc_flags") - start] = @bitCast(RcFlags{ .destroying = true, .creator = false });
+        break :flags .{ .asked = @as(u64, @bitCast(asked)), .answer = @as(u64, @bitCast(answer)) };
+    };
 
     /// DOM 2.7: the node's event listener list, BY VALUE - the list is the
     /// address of its one block (dom.event_listener_list.List), kept in a

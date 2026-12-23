@@ -46,6 +46,7 @@ const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
+const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
 const string_caches = @import("string_caches.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -1858,6 +1859,44 @@ pub fn argumentInterface(comptime Interface: type, comptime fn_name: []const u8,
     }
 }
 
+/// What operation `fn_name` answers when its object may have no native half
+/// (codegen's `held_results`): the argument the object is of, and the
+/// interface it is an object of. Null for every other operation.
+fn heldResultOf(comptime Interface: type, comptime fn_name: []const u8) ?struct { argument: c_int, Result: type } {
+    comptime {
+        // hasdecl: codegen writes the table pub into every interface that has
+        // such an operation (codegen/writer.zig writeHeldResults).
+        if (!@hasDecl(Interface, "held_results")) return null;
+        for (Interface.held_results) |row| {
+            if (std.mem.eql(u8, row[0], fn_name)) return .{ .argument = row[1], .Result = conv.interfaceNamed(row[2]) };
+        }
+        return null;
+    }
+}
+
+/// Whether `Interface` is a view of one: its members for the objects with no
+/// native half (codegen's `held` and `kept`; held_objects.zig).
+fn isHeldView(comptime Interface: type) bool {
+    return @hasDecl(Interface, "held_view") or @hasDecl(Interface, "kept_view");
+}
+
+/// The [SameObject] attribute whose getter is `getter_name`, when the engine
+/// keeps its object for the node (codegen's `kept_objects`); null for every
+/// other.
+fn keptAttributeOf(comptime Interface: type, comptime getter_name: []const u8) ?held_objects.KeptAttribute {
+    comptime {
+        if (!@hasDecl(Interface, "kept_objects")) return null;
+        for (Interface.kept_objects) |row| if (std.mem.eql(u8, row[0], getter_name)) return .{
+            .Owner = Interface,
+            .getter = getter_name,
+            .Interface = conv.interfaceNamed(row[1]),
+            .field = @field(@import("dom").node_rare_data.Field, row[2]),
+            .own = @field(@import("dom").node_rare_data.Kept, row[3]),
+        };
+        return null;
+    }
+}
+
 /// `argumentInterface` for a constructor's argument `index`: of the
 /// ConstructorArgs variant `variant` for an overloaded constructor, of the
 /// constructor ("") otherwise (`constructor_interface_arguments`).
@@ -2523,7 +2562,9 @@ pub fn specialBinding(comptime Interface: type) SpecialBinding {
         var binding: SpecialBinding = .{};
         binding.indexed_getter = boundSpecialOperation(Interface, ops.indexed_getter, .index);
         if (binding.indexed_getter != null) binding.indexed_setter = boundSpecialOperation(Interface, ops.indexed_setter, .index_value);
-        if (!isGlobalInterface(Meta)) {
+        // A held object has no named properties (codegen's held_results.zig):
+        // its interface's are accessors of the prototype.
+        if (!isGlobalInterface(Meta) and !isHeldView(Interface)) {
             binding.named_getter = boundSpecialOperation(Interface, ops.named_getter, .name);
             if (binding.named_getter != null) {
                 if (!@hasDecl(Interface, "getSupportedPropertyNames"))
@@ -2626,6 +2667,15 @@ pub fn V8Interface(comptime Interface: type) type {
     // WebIDL 2.5.11: a maplike declaration's members are this binding's
     // (3.7.11), over the impl's map entries.
     const has_maplike = comptime @hasDecl(Meta, "maplike");
+    // This interface's members for an object with no instance, whose members
+    // are functions of the platform object it is of (held_objects.zig;
+    // codegen's `held`, and `kept` for one a node keeps) - or void.
+    const HeldView = if (@hasDecl(Interface, "held")) V8Interface(Interface.held) else void;
+    const KeptView = if (@hasDecl(Interface, "kept")) V8Interface(Interface.kept) else void;
+    const has_held_view = HeldView != void or KeptView != void;
+    // This is such a view.
+    const is_held_view = isHeldView(Interface);
+
     // CSSOM 6.6.2: CSSStyleProperties' CSS property attributes, one accessor
     // each on the prototype, over the generated delegates.
     const has_css_property_attributes = comptime @hasDecl(Interface, "css_property_attributes");
@@ -3698,6 +3748,40 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// Core template creation logic
+        /// The template of this interface's objects with no instance in
+        /// `isolate` (held_objects.zig): those a node keeps, or the others.
+        /// Its instances are the interface's to script: `own`, the
+        /// interface's template, provides their prototype - the realm's
+        /// interface prototype object itself. Of their own are the internal
+        /// fields and the indexed interceptors, which read the first. OWNED.
+        pub fn createHeldTemplate(isolate: *v8.Isolate, own: *v8.FunctionTemplate, comptime kept: bool) *v8.FunctionTemplate {
+            const View = if (kept) KeptView else HeldView;
+            const view = if (kept) Interface.kept else Interface.held;
+            const template = v8.v8_FunctionTemplate_New(isolate, nonConstructorCallback, null).?;
+            const name_str = v8.v8_String_NewFromUtf8(isolate, name.ptr, @intCast(name.len)).?;
+            defer v8.v8_String_Dispose(name_str);
+            v8.v8_FunctionTemplate_SetClassName(template, name_str);
+            v8.v8_FunctionTemplate_SetPrototypeProviderTemplate(template, own);
+            const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
+            defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
+            // A kept one's second is its hold's number.
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (kept) 2 else 1);
+            // Such an object has an interceptor whatever its interface has: V8
+            // gives its map the type held_objects.receiver asks for.
+            comptime std.debug.assert(specialBinding(view).indexed_getter != null and exposes(view, "get_length"));
+            v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+                instance_tmpl,
+                View.indexedPropertyGetter,
+                View.indexedPropertySetterReadOnly,
+                View.indexedPropertyQuery,
+                View.indexedPropertyDeleter,
+                View.indexedPropertyEnumerator,
+                View.indexedPropertyDefiner,
+                View.indexedPropertyDescriptor,
+            );
+            return template;
+        }
+
         fn createTemplateCore(isolate: *v8.Isolate) *v8.FunctionTemplate {
             @setEvalBranchQuota(20000);
             const isolate_templates = @import("isolate_templates.zig");
@@ -4328,6 +4412,15 @@ pub fn V8Interface(comptime Interface: type) type {
                     // rejects the promise it returns. Chosen here, at
                     // comptime, so no other getter pays a branch.
                     if (comptime returns_promise) return binding_plumbing.promiseAttributeGetter(info, &plumbing);
+                    // A [SameObject] attribute whose object the engine keeps
+                    // for the node, with no native half (held_objects.zig).
+                    if (comptime keptAttributeOf(Interface, getter_name)) |kept| if (held_objects.returnedKept(kept, info)) return;
+                    // A member of an object with none.
+                    if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
+                        if (comptime KeptView != void) if (held.kept)
+                            return binding_plumbing.heldGetter(info, &KeptView.PropertyGetterCallback(iface_name, getter_name).plumbing, held.of);
+                        if (comptime HeldView != void) return binding_plumbing.heldGetter(info, &HeldView.PropertyGetterCallback(iface_name, getter_name).plumbing, held.of);
+                    };
                     // Lane lean1 (GitHub #621): a simple node attribute on a
                     // node's own wrapper, its steps without the generic
                     // callback's plumbing (binding_plumbing, "The lean member
@@ -4699,6 +4792,18 @@ pub fn V8Interface(comptime Interface: type) type {
                             if (direct_members.write(Interface, member, if (has_variadic_param) .any_number else .declared, info)) return;
                         } else if (direct_members.answer(Interface, member, info)) return;
                     }
+                    // An operation that answers a held object, called with
+                    // nothing to convert (held_objects.zig).
+                    if (comptime heldResultOf(Interface, zig_name)) |held| {
+                        const Of = comptime argumentInterface(Interface, zig_name, held.argument).?;
+                        const arguments = comptime @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len - 1;
+                        if (held_objects.returnedAtOnce(held.Result, Of, info, held.argument, arguments)) return;
+                    }
+                    if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
+                        if (comptime KeptView != void) if (held.kept)
+                            return binding_plumbing.heldOperation(info, &KeptView.MethodCallback(zig_name).plumbing, held.of);
+                        if (comptime HeldView != void) return binding_plumbing.heldOperation(info, &HeldView.MethodCallback(zig_name).plumbing, held.of);
+                    };
                     if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
                 }
@@ -4803,8 +4908,29 @@ pub fn V8Interface(comptime Interface: type) type {
                     frame: *CallFrame,
                     result_owned: *bool,
                 ) anyerror!?*v8.Value {
+                    // An operation whose object may have no native half runs
+                    // the function that says so where the realm keeps such
+                    // objects (held_objects.zig).
+                    if (comptime heldResultOf(Interface, zig_name)) |held| {
+                        if (held_objects.preparedFor(held.Result, isolate, info, held.argument, instance.ctx) != null)
+                            return invokeAs("held_" ++ zig_name, instance, info, allocator, isolate, frame, result_owned);
+                    }
+                    return invokeAs(zig_name, instance, info, allocator, isolate, frame, result_owned);
+                }
+
+                /// `invoke` with the interface's function `fn_name`, which
+                /// takes this operation's arguments.
+                inline fn invokeAs(
+                    comptime fn_name: []const u8,
+                    instance: *runtime.Instance,
+                    info: *const v8.FunctionCallbackInfo,
+                    allocator: std.mem.Allocator,
+                    isolate: *v8.Isolate,
+                    frame: *CallFrame,
+                    result_owned: *bool,
+                ) anyerror!?*v8.Value {
                     // Get the method function at comptime
-                    const method_fn = @field(Interface, zig_name);
+                    const method_fn = @field(Interface, fn_name);
                     const fn_info = @typeInfo(@TypeOf(method_fn)).@"fn";
                     const params = zig017ParamsOf(fn_info);
                     const ReturnType = fn_info.return_type.?;
@@ -5339,6 +5465,20 @@ pub fn V8Interface(comptime Interface: type) type {
                     }
                     break :blk try @call(.auto, method_fn, call_args);
                 }
+            };
+
+            if (comptime binding_plumbing.OperationPayload(ReturnType) == runtime.HeldResult) switch (zig_result) {
+                // The object is the argument's, and the engine's alone. Asked
+                // again: converting an argument may have run script, and
+                // script may have ended the realm (undefined, as a wrap there).
+                .of => |of| {
+                    const held = comptime heldResultOf(Interface, modes.fn_name).?;
+                    const prepared = held_objects.preparedFor(held.Result, isolate, raw_info, held.argument, instance.ctx) orelse return null;
+                    if (held_objects.returned(isolate, raw_info, prepared, held.argument)) return null;
+                    result_owned.* = true;
+                    return @ptrCast(held_objects.make(isolate, prepared, of) orelse return null);
+                },
+                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name)),
             };
 
             // The result's cleanup and conversion depend on its type alone:
@@ -5881,7 +6021,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // the list), read from its anchor without a handle - a
             // Global for `this`, made and disposed per read, was a third of
             // `list[i]` (gc_bench profile, 2026-10-11).
-            const instance_ptr = info.holderInstance();
+            const instance_ptr = holderPointer(info);
             if (instance_ptr == null) {
                 // Called on prototype, not an instance - let V8 continue normal lookup
                 return .kNo;
@@ -6040,7 +6180,7 @@ pub fn V8Interface(comptime Interface: type) type {
             defer v8.v8_Object_Dispose(this_obj);
 
             // The holder's instance (its wrapper's anchor's)
-            const instance_ptr = platform_anchor.instanceOf(this_obj);
+            const instance_ptr = objectPointer(isolate, this_obj);
             if (instance_ptr == null) {
                 // Called on prototype, not an instance - return empty array
                 const empty_arr = v8.v8_Array_New(isolate, 0);
@@ -6123,7 +6263,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // The instance: the object that has the interceptor (`i in list`,
             // and `i in heir` for an object whose prototype is the list),
             // read without a handle, as the getter reads it.
-            const instance_ptr = info.holderInstance();
+            const instance_ptr = holderPointer(info);
             if (instance_ptr == null) {
                 return .kNo;
             }
@@ -6179,7 +6319,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // [[HasProperty]] that answers false asks this too (its
             // invariant check, ES 10.5.7 step 9), for every index past the
             // end of an HTMLCollection.
-            const instance_ptr = info.holderInstance();
+            const instance_ptr = holderPointer(info);
             if (instance_ptr == null) {
                 return .kNo;
             }
@@ -6308,7 +6448,7 @@ pub fn V8Interface(comptime Interface: type) type {
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) return .kNo;
-            const instance = instanceOf(info.holderInstance()) orelse return .kNo;
+            const instance = instanceOf(holderPointer(info)) orelse return .kNo;
             const length = Interface.get_length(instance) catch return .kNo;
             if (index >= length) {
                 info.setReturnValueBool(true);
@@ -6344,7 +6484,7 @@ pub fn V8Interface(comptime Interface: type) type {
             defer v8.v8_Object_Dispose(this_obj);
 
             // The holder's instance (its wrapper's anchor's)
-            const instance_ptr = platform_anchor.instanceOf(this_obj);
+            const instance_ptr = objectPointer(isolate, this_obj);
             if (instance_ptr == null) {
                 return .kNo;
             }
@@ -6697,6 +6837,18 @@ pub fn V8Interface(comptime Interface: type) type {
                 return std.fmt.bufPrint(&self.buffer, "{d}", .{index}) catch |err| invariant.unexpected(err, @src());
             }
         };
+
+        /// O's instance, for an indexed interceptor: its holder's - or, in the
+        /// view of held objects, that of the platform object the holder is of
+        /// (held_objects.zig).
+        inline fn holderPointer(info: *const v8.PropertyCallbackInfo) ?*anyopaque {
+            return if (comptime is_held_view) v8.v8_PropertyCallbackInfo_HolderHeldInstance(info) else info.holderInstance();
+        }
+
+        /// `holderPointer`, of a handle on the holder.
+        inline fn objectPointer(isolate: *v8.Isolate, object: *v8.Object) ?*anyopaque {
+            return if (comptime is_held_view) v8.v8_Object_HeldInstance(isolate, object) else platform_anchor.instanceOf(object);
+        }
 
         /// The instance behind `object` - O - or null for a prototype or a
         /// wrapper whose instance has gone.
@@ -9383,10 +9535,18 @@ pub fn V8Interface(comptime Interface: type) type {
         };
 
         fn cssPropertyAttributeGetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
+                if (comptime KeptView != void) if (held.kept) return binding_plumbing.heldGetter(info, &KeptView.css_getter_plumbing, held.of);
+                if (comptime HeldView != void) return binding_plumbing.heldGetter(info, &HeldView.css_getter_plumbing, held.of);
+            };
             binding_plumbing.attributeGetter(info, &css_getter_plumbing);
         }
 
         fn cssPropertyAttributeSetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
+                if (comptime KeptView != void) if (held.kept) return binding_plumbing.heldSetter(info, &KeptView.css_setter_plumbing, held.of);
+                if (comptime HeldView != void) return binding_plumbing.heldSetter(info, &HeldView.css_setter_plumbing, held.of);
+            };
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
         }
 
@@ -9607,11 +9767,19 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Generate a property setter callback for a specific property at comptime.
         /// The iface_name parameter ensures uniqueness of the function object per interface.
         fn makeSetterCallback(comptime iface_name: []const u8, comptime setter_name_param: []const u8) v8.FunctionCallback {
-            _ = iface_name; // Used only for uniqueness of instantiation
+            return SetterCallback(iface_name, setter_name_param).callback;
+        }
+
+        fn SetterCallback(comptime iface_name: []const u8, comptime setter_name_param: []const u8) type {
             return struct {
                 /// A [CEReactions] attribute's setter is dispatched in a
                 /// binding catch scope (engine.withPendingExceptionSetAside).
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
+                        if (comptime KeptView != void) if (held.kept)
+                            return binding_plumbing.heldSetter(info, &KeptView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
+                        if (comptime HeldView != void) return binding_plumbing.heldSetter(info, &HeldView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
+                    };
                     // Lane ins653: a write that nothing is told of, by the
                     // direct member (direct_members.zig); any other from its
                     // first step.
@@ -9853,7 +10021,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Setter succeeded - return undefined
                     conv.setReturnUndefined(info);
                 }
-            }.callback;
+            };
         }
 
         /// [PutForwards] setter callback generator

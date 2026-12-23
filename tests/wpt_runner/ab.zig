@@ -59,10 +59,24 @@
 //! the SHARED BASE section after THE A/B block names it. The verdict is
 //! strict as before: a loss against the base still needs a ruling.
 //!
+//! A CRASH IS NEVER CHANCE (GitHub #853). A page often crashes for what the
+//! page before it left, so a crashed file run again alone passes. Each crash
+//! of a run is run again `--reruns` times on both sides, in one process, after
+//! the last files its runner ran before it (`files_before_crash`, from the
+//! runner's own journal, journal.shard<i>.jsonl), and so is a process that
+//! ended between two files, which the journal blames on none. The CRASHES
+//! sections of ab-compare.txt name each one, those files, and in how many of
+//! the re-runs it came again; merge_gate asks for the issue that owns it.
+//!
+//! A LOSS THAT COMES BACK IS NOT CHANCE either. The LOST AGAIN section names
+//! every lost file and subtest and in how many of the re-runs it was lost
+//! again; merge_gate then takes a ruling on one only with the open issue that
+//! owns it.
+//!
 //! Exit: 0 no loss and every gate held; 1 a finding (a file that lost
 //! subtests, a subtest that lost its PASS - in a file that gained too -, a
-//! new blocking file or crash, the bug-finding gate, a verify that is not
-//! stable) - the report names each, the ruling is the
+//! new blocking file, any crash of the tip, the bug-finding gate, a verify
+//! that is not stable) - the report names each, the ruling is the
 //! integrator's; 2 an input check; 3 a STOP file; 4 a run is incomplete
 //! (its records are not the list: no verdict).
 
@@ -423,7 +437,14 @@ pub fn subtestChanges(arena: Allocator, base: *const build_compare.Run, tip: *co
 /// A change on its line of the report: a break in the subtest's name is written `\n`, `\r` or `\t`, because merge_gate
 /// reads the report line by line and counts them (GitHub #809).
 pub fn writeSubtestChange(w: *Io.Writer, s: SubtestChange) !void {
-    try w.print("    {s} :: ", .{s.test_id});
+    try w.writeAll("    ");
+    try writeSubtestName(w, s);
+    try w.print("  {s} -> {s}\n", .{ s.base, s.tip });
+}
+
+/// `<test id> :: <subtest>`, as merge_gate keys a ruling by it.
+fn writeSubtestName(w: *Io.Writer, s: SubtestChange) !void {
+    try w.print("{s} :: ", .{s.test_id});
     const name = if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>";
     for (name) |c| switch (c) {
         '\n' => try w.writeAll("\\n"),
@@ -431,7 +452,61 @@ pub fn writeSubtestChange(w: *Io.Writer, s: SubtestChange) !void {
         '\t' => try w.writeAll("\\t"),
         else => try w.writeByte(c),
     };
-    try w.print("  {s} -> {s}\n", .{ s.base, s.tip });
+}
+
+/// One re-run of the files the A/B changed: each side's records and results. Against a generation, which froze no runner,
+/// the base's are its full run's.
+pub const Rerun = struct { base: []const journal.Record, tip: []const journal.Record, base_run: *const build_compare.Run, tip_run: *const build_compare.Run };
+
+/// In how many of `reruns` the listed file of `f`, a loss, was lost, newly blocking or crashing again.
+pub fn fileLostAgain(arena: Allocator, f: FileChange, reruns: []const Rerun) !u32 {
+    var n: u32 = 0;
+    for (reruns) |r| for (try fileChanges(arena, r.base, r.tip, &.{f.path})) |c| {
+        n += @intFromBool(c.lost() or c.newlyBlocking() or c.newCrash());
+    };
+    return n;
+}
+
+/// In how many of `reruns` the subtest of `s`, a loss, passed on the base and not on the tip again.
+pub fn subtestLostAgain(s: SubtestChange, reruns: []const Rerun) u32 {
+    const resultIn = struct {
+        fn f(results: *const build_compare.Run, c: SubtestChange) []const u8 {
+            const t = results.tests.get(c.test_id) orelse return build_compare.missing;
+            return t.subtests.get(c.subtest) orelse build_compare.missing;
+        }
+    }.f;
+    var n: u32 = 0;
+    for (reruns) |r| {
+        const again: SubtestChange = .{ .source = s.source, .test_id = s.test_id, .subtest = s.subtest, .base = resultIn(r.base_run, s), .tip = resultIn(r.tip_run, s) };
+        n += @intFromBool(again.lost());
+    }
+    return n;
+}
+
+/// The LOST AGAIN section of ab-compare.txt: every loss of the A/B, and in how many of the re-runs it was lost again. A loss
+/// that comes back is a regression, not chance, and "3 of the files differ again" did not say which it was: on 2026-12-22
+/// trusted-types/trusted-types-event-handlers.html passed 119 of 121 in the run and in each re-run, and was read as chance
+/// (GitHub #853). Its first line is not indented, so it ends THE A/B block for a reader of that.
+pub fn writeLostAgain(arena: Allocator, w: *Io.Writer, files: []const FileChange, subtests: []const SubtestChange, reruns: []const Rerun) !void {
+    var lines: Io.Writer.Allocating = .init(arena);
+    var losses: u32 = 0;
+    var back: u32 = 0;
+    for (files) |f| if (f.lost() or f.newlyBlocking() or f.newCrash()) {
+        const n = try fileLostAgain(arena, f, reruns);
+        losses += 1;
+        back += @intFromBool(n > 0);
+        try lines.writer.print("  LOST-AGAIN {d}/{d} {s}\n", .{ n, reruns.len, f.path });
+    };
+    for (subtests) |s| if (s.lost()) {
+        const n = subtestLostAgain(s, reruns);
+        losses += 1;
+        back += @intFromBool(n > 0);
+        try lines.writer.print("    LOST-AGAIN {d}/{d} ", .{ n, reruns.len });
+        try writeSubtestName(&lines.writer, s);
+        try lines.writer.writeByte('\n');
+    };
+    if (losses == 0) return;
+    try w.print("==== LOST AGAIN: {d} of the A/B's {d} lost files and subtests were lost again in a re-run (of {d}), and are no chance (GitHub #853)\n{s}", .{ back, losses, reruns.len, lines.written() });
 }
 
 /// The listed files with a result that the production run passed and the bug-finding run did not, in list order. They are
@@ -583,6 +658,147 @@ pub fn writeAdded(arena: Allocator, w: *Io.Writer, added: []const []const u8, ti
 /// "+" before a delta that is not negative (a negative one prints its own)./// "+" before a delta that is not negative (a negative one prints its own).
 fn sign(d: i64) []const u8 {
     return if (d >= 0) "+" else "";
+}
+
+// ---------------------------------------------------------------------------
+// Crashes.
+
+/// How many of a runner's files before a crashed one its re-runs take. A page often crashes for what the page before it
+/// left behind - its documents are freed at the start of the next one - so alone it passes every time: on 2026-12-22
+/// css/selectors/invalidation/has-sibling.html crashed once in 17,732 files and passed its three re-runs, and in one
+/// process after has-css-nesting-shared.html it crashed every time (GitHub #853).
+pub const files_before_crash = 10;
+
+/// How many crashes of one step are run again: a tip that crashes everywhere has each of them named, and these replayed.
+pub const replayed_crashes = 10;
+
+/// What a crash is named by when neither the journals nor the queue say which file it was.
+pub const no_file = "-";
+
+/// A crash of one run.
+pub const Crash = struct {
+    path: []const u8,
+    /// The last files its runner ran before it, in the order it ran them; null when no runner's journal holds it (a
+    /// frozen generation's run).
+    before: ?[]const []const u8 = null,
+    /// The process ended after this file, its last, and before the next: the run's journal blames no file.
+    ended_after: bool = false,
+};
+
+/// The last `files_before_crash` files of `ran` (a runner's records, in the order it ran them), each once, without `path`.
+fn lastFiles(arena: Allocator, ran: []const journal.Record, path: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i = ran.len;
+    next: while (i > 0 and out.items.len < files_before_crash) {
+        i -= 1;
+        const p = ran[i].path;
+        if (std.mem.eql(u8, p, path)) continue;
+        for (out.items) |x| if (std.mem.eql(u8, x, p)) continue :next;
+        try out.append(arena, p);
+    }
+    std.mem.reverse([]const u8, out.items);
+    return out.items;
+}
+
+/// The number after `key` in `text`, or null.
+fn numberAfter(text: []const u8, key: []const u8) ?u32 {
+    const at = (std.mem.indexOf(u8, text, key) orelse return null) + key.len;
+    var end = at;
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    return std.fmt.parseInt(u32, text[at..end], 10) catch null;
+}
+
+/// The worklist index of the last file that runner `runner`'s child `spawn` claimed, by a run's queue.txt: its lines are
+/// `<index> <state> <runner> <spawn> <pid>` in run order (work_queue.zig).
+fn lastClaim(queue: []const u8, runner: u32, spawn: u32) ?usize {
+    var last: ?usize = null;
+    var lines = std.mem.tokenizeScalar(u8, queue, '\n');
+    while (lines.next()) |l| {
+        var it = std.mem.tokenizeScalar(u8, l, ' ');
+        const index = std.fmt.parseInt(usize, it.next() orelse continue, 10) catch continue;
+        if (!std.mem.eql(u8, it.next() orelse continue, "C")) continue;
+        if ((std.fmt.parseInt(u32, it.next() orelse continue, 10) catch continue) != runner) continue;
+        if ((std.fmt.parseInt(u32, it.next() orelse continue, 10) catch continue) != spawn) continue;
+        last = index;
+    }
+    return last;
+}
+
+/// The crashes of one run, each once: `records` is the run's journal, `runners` its runners' journals (each in the order that
+/// runner ran its files), `queue` its queue.txt and `log` its output, which alone says that a process ended between files.
+pub fn crashesOf(arena: Allocator, records: []const journal.Record, runners: []const []const journal.Record, queue: []const u8, log: []const u8) ![]const Crash {
+    var out: std.ArrayList(Crash) = .empty;
+    for (records) |r| if (r.status == .crash) {
+        const before: ?[]const []const u8 = found: for (runners) |ran| {
+            for (ran, 0..) |x, i| if (x.status == .crash and std.mem.eql(u8, x.path, r.path)) break :found try lastFiles(arena, ran[0..i], r.path);
+        } else null;
+        try out.append(arena, .{ .path = r.path, .before = before });
+    };
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |l| {
+        // work_queue.zig: "[runner 3] !!! child 2 ended between files (signal 6); no file blamed".
+        if (std.mem.indexOf(u8, l, " ended between files (") == null) continue;
+        const runner = numberAfter(l, "[runner ") orelse continue;
+        var crash: Crash = .{ .path = no_file, .ended_after = true };
+        if (lastClaim(queue, runner, numberAfter(l, "!!! child ") orelse continue)) |last| for (runners) |ran| {
+            for (ran, 0..) |x, i| if (x.index == last) {
+                crash.path = x.path;
+                crash.before = try lastFiles(arena, ran[0..i], x.path);
+            };
+        };
+        try out.append(arena, crash);
+    }
+    return out.items;
+}
+
+/// The list a crash's re-runs take, in one process: the files before it, then the file itself. Empty when no file is known.
+pub fn replayList(arena: Allocator, crash: Crash) ![]const []const u8 {
+    if (std.mem.eql(u8, crash.path, no_file)) return &.{};
+    return std.mem.concat(arena, []const u8, &.{ crash.before orelse &.{}, &.{crash.path} });
+}
+
+/// What the re-runs of one side say of a crash.
+pub const Again = struct {
+    /// The side as the report names it: "the tip", "the base", "the tip's production build".
+    side: []const u8,
+    runs: u32 = 0,
+    crashed: u32 = 0,
+    /// Files the re-runs charged a crash to, other than the crash's own.
+    others: []const []const u8 = &.{},
+};
+
+/// A crash of a run of this window or of the store, and what its re-runs say.
+pub const FoundCrash = struct {
+    tip: bool,
+    build: journal.Build,
+    /// The run it crashed in: ab-tip, bug-tip, timers2-tip.
+    run: []const u8,
+    crash: Crash,
+    /// The re-runs, a side each; empty when it was not run again.
+    again: []const Again = &.{},
+};
+
+/// The CRASHES section of ab-compare.txt for one step. Its first line is not indented, so it ends THE A/B block for a reader
+/// of that (tools/merge_gate.zig parseCompare); merge_gate asks who owns each CRASHED line of the tip's (parseCrashes).
+pub fn writeCrashes(w: *Io.Writer, step: []const u8, crashes: []const FoundCrash) !void {
+    var tips: usize = 0;
+    for (crashes) |c| tips += @intFromBool(c.tip);
+    try w.print("==== CRASHES in the {s} step: {d} of the tip, {d} of the base. A crash is never chance (GitHub #853): each is run again in one process after the files that its runner ran before it\n", .{ step, tips, crashes.len - tips });
+    for (crashes) |c| {
+        try w.print("  CRASHED {s} {s} {s} {s}: ", .{ if (c.tip) "tip" else "base", c.build.toString(), c.run, c.crash.path });
+        if (c.crash.ended_after) try w.writeAll("the process ended after it, before its next file; ");
+        if (c.again.len == 0) try w.writeAll("not run again");
+        for (c.again, 0..) |a, i| {
+            try w.print("{s}{d} of {d} re-runs of {s}", .{ if (i == 0) "again in " else ", in ", a.crashed, a.runs, a.side });
+            for (a.others, 0..) |o, k| try w.print("{s}{s}{s}", .{ if (k == 0) " (charged to " else ", ", o, if (k + 1 == a.others.len) ")" else "" });
+        }
+        const before = c.crash.before orelse {
+            try w.writeAll("; the files before it are not known\n");
+            continue;
+        };
+        try w.print("; {d} files before it on its runner\n", .{before.len});
+        for (before) |p| try w.print("    before it: {s}\n", .{p});
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,7 +1315,7 @@ pub fn replaceTests(arena: Allocator, dst: *build_compare.Run, src: *const build
 /// The base side from the store: the files it lacks run now on its runner
 /// and are added as a new part; then every compared file's record and result
 /// streams come from the part that holds its current run.
-fn sharedBase(w: *Window, sh: *SharedBase, b: Frozen, compared: []const []const u8) !struct { complete: bool, records: []const journal.Record, run: build_compare.Run } {
+fn sharedBase(w: *Window, sh: *SharedBase, b: Frozen, compared: []const []const u8) !struct { complete: bool, records: []const journal.Record, run: build_compare.Run, crashes: []const Crash = &.{} } {
     const arena = w.arena;
     const io = w.io;
     var part_of: std.StringHashMapUnmanaged([]const u8) = .empty;
@@ -1151,6 +1367,7 @@ fn sharedBase(w: *Window, sh: *SharedBase, b: Frozen, compared: []const []const 
     }
     // Each part's journal and streams, read once.
     var records: std.ArrayList(journal.Record) = .empty;
+    var crashes: std.ArrayList(Crash) = .empty;
     var combined: build_compare.Run = .{};
     var read: std.StringHashMapUnmanaged(void) = .empty;
     for (compared) |p| {
@@ -1160,10 +1377,12 @@ fn sharedBase(w: *Window, sh: *SharedBase, b: Frozen, compared: []const []const 
         const dir = try std.fs.path.join(arena, &.{ sh.dir, "parts", id });
         var part_run: build_compare.Run = .{};
         try build_compare.loadRun(arena, &part_run, dir);
+        const first = records.items.len;
         for (try w.readRecords(dir)) |r| {
             const owner = part_of.get(r.path) orelse continue;
             if (std.mem.eql(u8, owner, id)) try records.append(arena, r);
         }
+        try crashes.appendSlice(arena, try w.crashesIn(dir, records.items[first..], null));
         for (part_run.tests.keys(), part_run.tests.values()) |tid, t| {
             const owner = part_of.get(try sourceOf(arena, tid)) orelse continue;
             if (std.mem.eql(u8, owner, id) and !combined.tests.contains(tid)) try combined.tests.put(arena, tid, t);
@@ -1174,7 +1393,7 @@ fn sharedBase(w: *Window, sh: *SharedBase, b: Frozen, compared: []const []const 
     try counted.count.write(&line.writer);
     const split = try splitSide(arena, records.items, compared);
     w.say("-- ab-base (the store: {d} files read, {d} run now): {s}; upstream WPT: OK {d}, CRASH {d}, blocking {d}, passed subtests {d}; Crane's own tests: passed subtests {d}", .{ sh.coverage.covered.len, sh.coverage.lacking.len, line.written(), split.upstream.ok, split.upstream.crash, split.upstream.blocking, split.upstream.passed, split.crane.passed });
-    return .{ .complete = counted.count.complete(), .records = records.items, .run = combined };
+    return .{ .complete = counted.count.complete(), .records = records.items, .run = combined, .crashes = crashes.items };
 }
 
 // ---------------------------------------------------------------------------
@@ -1188,6 +1407,10 @@ const Window = struct {
     wpt_root: []const u8,
     log: ?Io.File = null,
     findings: bool = false,
+    /// Every crash that has had its section.
+    crashes: std.ArrayList(FoundCrash) = .empty,
+    /// A test's window prints nothing: its launcher reads its standard output.
+    quiet: bool = false,
 
     fn nowS(w: *const Window) i64 {
         return @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_s));
@@ -1200,7 +1423,7 @@ const Window = struct {
 
     fn say(w: *Window, comptime fmt: []const u8, args: anytype) void {
         const text = std.fmt.allocPrint(w.arena, fmt ++ "\n", args) catch return;
-        Io.File.stdout().writeStreamingAll(w.io, text) catch {};
+        if (!w.quiet) Io.File.stdout().writeStreamingAll(w.io, text) catch {};
         if (w.log) |f| f.writeStreamingAll(w.io, text) catch {};
     }
 
@@ -1275,6 +1498,110 @@ const Window = struct {
         return log.records;
     }
 
+    /// The crashes of the run in `dir` among `records` (its journal, or the part of it the window reads). `log_path` is the
+    /// run's output, when this window has it.
+    fn crashesIn(w: *Window, dir: []const u8, records: []const journal.Record, log_path: ?[]const u8) ![]const Crash {
+        const log = if (log_path) |p| Io.Dir.cwd().readFileAlloc(w.io, p, w.arena, .limited(1 << 30)) catch "" else "";
+        const any = for (records) |r| {
+            if (r.status == .crash) break true;
+        } else std.mem.indexOf(u8, log, " ended between files (") != null;
+        if (!any) return &.{};
+        // A run's journals of its runners are in its directory; a sweep's in chunks/queue/, an older runner's in chunks/<chunk>/.
+        var dirs: std.ArrayList([]const u8) = .empty;
+        try dirs.append(w.arena, dir);
+        const chunks = try std.fs.path.join(w.arena, &.{ dir, "chunks" });
+        if (Io.Dir.cwd().openDir(w.io, chunks, .{ .iterate = true })) |opened| {
+            var d = opened;
+            defer d.close(w.io);
+            var it = d.iterate();
+            while (try it.next(w.io)) |e| if (e.kind == .directory) try dirs.append(w.arena, try std.fs.path.join(w.arena, &.{ chunks, e.name }));
+        } else |_| {}
+        var runners: std.ArrayList([]const journal.Record) = .empty;
+        var queue: []const u8 = "";
+        for (dirs.items) |in| {
+            var d = Io.Dir.cwd().openDir(w.io, in, .{ .iterate = true }) catch continue;
+            defer d.close(w.io);
+            var it = d.iterate();
+            while (try it.next(w.io)) |e| {
+                const p = try std.fs.path.join(w.arena, &.{ in, e.name });
+                if (std.mem.eql(u8, e.name, "queue.txt")) queue = try Io.Dir.cwd().readFileAlloc(w.io, p, w.arena, .limited(1 << 30));
+                if (!std.mem.startsWith(u8, e.name, "journal.shard") or !std.mem.endsWith(u8, e.name, ".jsonl") or std.mem.endsWith(u8, e.name, ".wptreport.jsonl")) continue;
+                try runners.append(w.arena, (try journal.read(w.arena, p)).records);
+            }
+        }
+        return crashesOf(w.arena, records, runners.items, queue, log);
+    }
+
+    /// The crashes of one of this window's runs join `to`, each file of a side and a build once.
+    fn addCrashes(w: *Window, to: *std.ArrayList(FoundCrash), tip: bool, build: journal.Build, name: []const u8, crashes: []const Crash) !void {
+        next: for (crashes) |c| {
+            for ([_][]const FoundCrash{ w.crashes.items, to.items }) |known| for (known) |x| {
+                if (x.tip == tip and x.build == build and std.mem.eql(u8, x.crash.path, c.path)) continue :next;
+            };
+            try to.append(w.arena, .{ .tip = tip, .build = build, .run = name, .crash = c });
+        }
+    }
+
+    /// A side of a crash's re-runs.
+    const Replay = struct { side: []const u8, suffix: []const u8, runner: []const u8 };
+
+    /// Runs each crash of `found` again `--reruns` times on each of `sides`, in one process after the files its runner ran
+    /// before it, and adds the step's CRASHES section to ab-compare.txt and the log (GitHub #853).
+    fn replayCrashes(w: *Window, step: []const u8, found: []FoundCrash, sides: []const Replay) !void {
+        if (found.len == 0) return;
+        for (found, 0..) |*c, n| {
+            if (c.tip) w.findings = true;
+            const list = try replayList(w.arena, c.crash);
+            if (n >= replayed_crashes or list.len == 0 or w.opts.reruns == 0) continue;
+            const again = try w.arena.alloc(Again, sides.len);
+            for (sides, again) |side, *a| {
+                a.* = .{ .side = side.side };
+                var others: std.ArrayList([]const u8) = .empty;
+                var i: u32 = 1;
+                while (i <= w.opts.reruns) : (i += 1) {
+                    if (w.stopFile() != null) break;
+                    const name = try std.fmt.allocPrint(w.arena, "crash{d}-rerun{d}-{s}", .{ w.crashes.items.len + n + 1, i, side.suffix });
+                    const r = try w.sweep(name, side.runner, list, 1, &.{});
+                    const records = try w.readRecords(r.dir);
+                    // A re-run that did not finish says nothing.
+                    if (!(try w.endLine(name, r.rc, records, list)).complete) continue;
+                    a.runs += 1;
+                    const crashed = try w.crashesIn(r.dir, records, try w.path(try std.fmt.allocPrint(w.arena, "{s}.log", .{name})));
+                    if (crashed.len > 0) a.crashed += 1;
+                    for (crashed) |x| if (!std.mem.eql(u8, x.path, c.crash.path)) try others.append(w.arena, x.path);
+                }
+                a.others = try sortUnique(w.arena, others.items);
+            }
+            c.again = again;
+        }
+        try w.crashes.appendSlice(w.arena, found);
+        var section: Io.Writer.Allocating = .init(w.arena);
+        try writeCrashes(&section.writer, step, found);
+        try w.addSection(section.written());
+    }
+
+    /// Adds a section to ab-compare.txt, and says it.
+    fn addSection(w: *Window, text: []const u8) !void {
+        w.say("{s}", .{std.mem.trimEnd(u8, text, "\n")});
+        const compare = try w.path("ab-compare.txt");
+        const before = Io.Dir.cwd().readFileAlloc(w.io, compare, w.arena, .limited(1 << 30)) catch "";
+        try Io.Dir.cwd().writeFile(w.io, .{ .sub_path = compare, .data = try std.mem.concat(w.arena, u8, &.{ before, text }) });
+    }
+
+    /// One side of a re-run: `records`, and its result streams in `dir`.
+    fn rerunSide(w: *Window, dir: []const u8, records: []const journal.Record) !RerunSide {
+        const results = try w.arena.create(build_compare.Run);
+        results.* = .{};
+        try build_compare.loadRun(w.arena, results, dir);
+        return .{ .records = records, .run = results };
+    }
+
+    fn sayLostAgain(w: *Window, files: []const FileChange, subtests: []const SubtestChange, reruns: []const Rerun) !void {
+        var section: Io.Writer.Allocating = .init(w.arena);
+        try writeLostAgain(w.arena, &section.writer, files, subtests, reruns);
+        if (section.written().len > 0) try w.addSection(section.written());
+    }
+
     /// A run's records against its list, on its END line; false when it is
     /// not the list.
     fn endLine(w: *Window, name: []const u8, rc: u8, records: []const journal.Record, list: []const []const u8) !struct { complete: bool, side: Side } {
@@ -1286,6 +1613,9 @@ const Window = struct {
         return .{ .complete = counted.count.complete(), .side = counted.side };
     }
 };
+
+/// One side of a re-run of the changed files.
+const RerunSide = struct { records: []const journal.Record, run: *const build_compare.Run };
 
 /// The whole A/B; its exit status.
 pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
@@ -1456,6 +1786,14 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     }.f;
     var changed: []const []const u8 = &.{};
     var tip_ab_dir: ?[]const u8 = null;
+    // The A/B's losses, and its re-runs of the changed files: made in the ab step against a shared base, else in rerun.
+    var ab_files: []const FileChange = &.{};
+    var ab_subs: []const SubtestChange = &.{};
+    var ab_base_run: build_compare.Run = .{};
+    var reruns: std.ArrayList(Rerun) = .empty;
+    // What a production crash is run again on: both sides, or the tip alone against a generation, which froze no runner.
+    const both = [_]Window.Replay{ .{ .side = "the tip", .suffix = "tip", .runner = tip.runner }, .{ .side = "the base", .suffix = "base", .runner = if (base) |b| b.runner else "" } };
+    const sides: []const Window.Replay = if (base != null) &both else both[0..1];
     for (opts.steps) |step| {
         if (w.stopFile()) |f| {
             w.say("STOP ({s}) before {t}", .{ f, step });
@@ -1465,17 +1803,20 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
             .ab => {
                 var base_records: []const journal.Record = &.{};
                 var base_run: build_compare.Run = .{};
+                var crashed: std.ArrayList(FoundCrash) = .empty;
                 if (shared) |*sh| {
                     const got = try sharedBase(&w, sh, base.?, compared);
                     if (!got.complete) return ended(&w, .incomplete);
                     base_records = got.records;
                     base_run = got.run;
+                    try w.addCrashes(&crashed, false, .production, "ab-base", got.crashes);
                 } else if (base) |b| {
                     const r = try w.sweep("ab-base", b.runner, compared, opts.runners, &.{});
                     base_records = try w.readRecords(r.dir);
                     const e = try w.endLine("ab-base", r.rc, base_records, compared);
                     if (!e.complete) return ended(&w, .incomplete);
                     try build_compare.loadRun(arena, &base_run, r.dir);
+                    try w.addCrashes(&crashed, false, .production, "ab-base", try w.crashesIn(r.dir, base_records, try w.path("ab-base.log")));
                 } else {
                     base_records = try w.readRecords(generation.?);
                     const counted = try countSide(arena, base_records, compared, true);
@@ -1484,6 +1825,9 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     w.say("-- ab-base (the generation's full run): {s}", .{line.written()});
                     if (!counted.count.complete()) return ended(&w, .incomplete);
                     try build_compare.loadRun(arena, &base_run, generation.?);
+                    var base_crashed: std.ArrayList(journal.Record) = .empty;
+                    for (base_records) |r| for (compared) |p| if (r.status == .crash and std.mem.eql(u8, r.path, p)) try base_crashed.append(arena, r);
+                    try w.addCrashes(&crashed, false, .production, "ab-base", try w.crashesIn(generation.?, base_crashed.items, null));
                 }
                 // Against a generation, the tip retries its failures as the
                 // generation's sweep did (gen-sweep.sh; hard1's abfull.sh).
@@ -1493,6 +1837,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 const e = try w.endLine("ab-tip", r.rc, tip_records, list);
                 if (!e.complete) return ended(&w, .incomplete);
                 tip_ab_dir = r.dir;
+                try w.addCrashes(&crashed, true, .production, "ab-tip", try w.crashesIn(r.dir, tip_records, try w.path("ab-tip.log")));
                 var tip_run: build_compare.Run = .{};
                 try build_compare.loadRun(arena, &tip_run, r.dir);
                 // A shared base ran at another time: every file that changed is
@@ -1510,20 +1855,21 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                         var first_base: ?build_compare.Run = null;
                         var i: u32 = 1;
                         while (i <= opts.reruns) : (i += 1) {
+                            var pair: [2]RerunSide = undefined;
                             for ([_]bool{ false, true }) |is_tip| {
                                 const name = try std.fmt.allocPrint(arena, "rerun{d}-{s}", .{ i, if (is_tip) "tip" else "base" });
                                 const rr = try w.sweep(name, if (is_tip) tip.runner else base.?.runner, pre, opts.runners, &.{});
                                 const rows = try w.readRecords(rr.dir);
                                 const ee = try w.endLine(name, rr.rc, rows, pre);
                                 if (!ee.complete) return ended(&w, .incomplete);
+                                try w.addCrashes(&crashed, is_tip, .production, name, try w.crashesIn(rr.dir, rows, try w.path(try std.fmt.allocPrint(arena, "{s}.log", .{name}))));
+                                pair[@intFromBool(is_tip)] = try w.rerunSide(rr.dir, rows);
                                 if (!is_tip) {
                                     try base_rows.append(arena, rows);
-                                    if (first_base == null) {
-                                        first_base = .{};
-                                        try build_compare.loadRun(arena, &first_base.?, rr.dir);
-                                    }
+                                    if (first_base == null) first_base = pair[0].run.*;
                                 }
                             }
+                            try reruns.append(arena, .{ .base = pair[0].records, .tip = pair[1].records, .base_run = pair[0].run, .tip_run = pair[1].run });
                         }
                         sh.reruns_done = true;
                         stale = try staleRecords(arena, pre, base_records, base_rows.items);
@@ -1539,6 +1885,9 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 const files = try fileChanges(arena, base_records, tip_records, compared);
                 const subs = try subtestChanges(arena, &base_run, &tip_run, compared);
                 changed = try changedFiles(arena, files, subs);
+                ab_files = files;
+                ab_subs = subs;
+                ab_base_run = base_run;
                 _ = try w.writeList("changed.txt", changed);
                 const findings = Findings.of(files, subs);
                 var report: Io.Writer.Allocating = .init(arena);
@@ -1570,6 +1919,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 // The whole comparison is in ab-compare.txt; the log takes its head.
                 w.say("{s}", .{text[0..@min(text.len, 64 * 1024)]});
                 if (findings.any()) w.findings = true;
+                if (reruns.items.len > 0) try w.sayLostAgain(files, subs, reruns.items);
+                try w.replayCrashes("ab", crashed.items, sides);
             },
             .bug => {
                 const tip_dir = tip_ab_dir orelse {
@@ -1584,6 +1935,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 const text = Io.Dir.cwd().readFileAlloc(io, try w.path("bug-compare.txt"), arena, .limited(64 << 20)) catch "";
                 w.say("==== the bug-finding gate (wpt_build_compare) rc={d}:\n{s}", .{ rc, lastLines(text, 30) });
                 if (rc != 0) w.findings = true;
+                var crashed: std.ArrayList(FoundCrash) = .empty;
+                try w.addCrashes(&crashed, true, .bug_finding, "bug-tip", try w.crashesIn(r.dir, records, try w.path("bug-tip.log")));
                 var production: build_compare.Run = .{};
                 var bug_finding: build_compare.Run = .{};
                 try build_compare.loadRun(arena, &production, tip_dir);
@@ -1594,10 +1947,17 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     while (i <= opts.reruns) : (i += 1) {
                         const name = try std.fmt.allocPrint(arena, "bug-rerun{d}-tip", .{i});
                         const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, &.{});
-                        const ee = try w.endLine(name, rr.rc, try w.readRecords(rr.dir), again);
+                        const rows = try w.readRecords(rr.dir);
+                        const ee = try w.endLine(name, rr.rc, rows, again);
                         if (!ee.complete) return ended(&w, .incomplete);
+                        try w.addCrashes(&crashed, true, .bug_finding, name, try w.crashesIn(rr.dir, rows, try w.path(try std.fmt.allocPrint(arena, "{s}.log", .{name}))));
                     }
                 }
+                // Main's bug-finding runner is not frozen: the other side is the tip's own production build.
+                try w.replayCrashes("bug", crashed.items, &.{
+                    .{ .side = "the tip's bug-finding build", .suffix = "tip-bug", .runner = tip.bug_runner },
+                    .{ .side = "the tip's production build", .suffix = "tip", .runner = tip.runner },
+                });
             },
             .rerun => {
                 if (shared) |sh| if (sh.reruns_done) {
@@ -1608,41 +1968,52 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     w.say("== {s}", .{p});
                     continue;
                 }
+                var crashed: std.ArrayList(FoundCrash) = .empty;
                 var i: u32 = 1;
                 while (i <= opts.reruns) : (i += 1) {
                     var rows: [2][]const journal.Record = undefined;
+                    var pair: [2]RerunSide = undefined;
                     for ([_]bool{ false, true }, 0..) |is_tip, k| {
                         const name = try std.fmt.allocPrint(arena, "rerun{d}-{s}", .{ i, if (is_tip) "tip" else "base" });
                         const runner = if (is_tip) tip.runner else if (base) |b| b.runner else {
                             rows[k] = try w.readRecords(generation.?);
+                            pair[k] = .{ .records = rows[k], .run = &ab_base_run };
                             continue;
                         };
                         const r = try w.sweep(name, runner, changed, opts.runners, &.{});
                         rows[k] = try w.readRecords(r.dir);
                         const e = try w.endLine(name, r.rc, rows[k], changed);
                         if (!e.complete) return ended(&w, .incomplete);
+                        try w.addCrashes(&crashed, is_tip, .production, name, try w.crashesIn(r.dir, rows[k], try w.path(try std.fmt.allocPrint(arena, "{s}.log", .{name}))));
+                        pair[k] = try w.rerunSide(r.dir, rows[k]);
                     }
+                    try reruns.append(arena, .{ .base = pair[0].records, .tip = pair[1].records, .base_run = pair[0].run, .tip_run = pair[1].run });
                     const files = try fileChanges(arena, rows[0], rows[1], changed);
                     const f = Findings.of(files, &.{});
                     w.say("   rerun {d}: {d} of the {d} changed files differ again ({d} lost subtests, {d} newly blocking, {d} new crashes)", .{ i, files.len, changed.len, f.lost_files, f.newly_blocking, f.new_crashes });
                 }
+                try w.sayLostAgain(ab_files, ab_subs, reruns.items);
+                try w.replayCrashes("rerun", crashed.items, sides);
             },
             .timers => {
                 if (try emptyListProblem(arena, "timers", timers, "the worklist has no " ++ timers_dir ++ "/ file")) |p| {
                     w.say("== {s}", .{p});
                     continue;
                 }
+                var crashed: std.ArrayList(FoundCrash) = .empty;
                 var i: u32 = 1;
                 while (i <= opts.timers) : (i += 1) {
                     for ([_]bool{ false, true }) |is_tip| {
                         const runner = if (is_tip) tip.runner else if (base) |b| b.runner else continue;
                         const name = try std.fmt.allocPrint(arena, "timers{d}-{s}", .{ i, if (is_tip) "tip" else "base" });
                         const r = try w.sweep(name, runner, timers, 3, &.{});
-                        const e = try w.endLine(name, r.rc, try w.readRecords(r.dir), timers);
+                        const rows = try w.readRecords(r.dir);
+                        const e = try w.endLine(name, r.rc, rows, timers);
                         if (!e.complete) return ended(&w, .incomplete);
-                        if (is_tip and e.side.crash > 0) w.findings = true;
+                        try w.addCrashes(&crashed, is_tip, .production, name, try w.crashesIn(r.dir, rows, try w.path(try std.fmt.allocPrint(arena, "{s}.log", .{name}))));
                     }
                 }
+                try w.replayCrashes("timers", crashed.items, sides);
             },
             .verify, .verifybase => {
                 const on_base = step == .verifybase;
@@ -1986,6 +2357,163 @@ test "what the production run passed and the bug-finding run did not is run agai
     try testing.expectEqualStrings("dom/file.html", again[0]);
     try testing.expectEqualStrings("url/sub.any.js", again[1]);
     try testing.expectEqual(@as(usize, 0), (try bugOnlyFiles(a, &production, &production, &list)).len);
+}
+
+/// Runner `index`'s record of `path`, for the crash tests.
+fn ranFile(index: usize, path: []const u8, status: journal.Status) journal.Record {
+    return .{ .index = index, .path = path, .status = status, .passed = if (status == .ok) 1 else 0 };
+}
+
+test "a crash is named with the files its runner ran before it, in their order, and so is a process that ended between two files (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Two runners took twenty files in turn: runner 0 the even ones, runner 1 the odd ones.
+    var runs: [2]std.ArrayList(journal.Record) = .{ .empty, .empty };
+    var records: std.ArrayList(journal.Record) = .empty;
+    for (0..20) |i| {
+        const r = ranFile(i, try std.fmt.allocPrint(a, "css/{d:0>2}.html", .{i}), if (i == 5 or i == 19) .crash else .ok);
+        try runs[i % 2].append(a, r);
+        try records.append(a, r);
+    }
+    const runners = [_][]const journal.Record{ runs[0].items, runs[1].items };
+    const crashes = try crashesOf(a, records.items, &runners, "", "");
+    try testing.expectEqual(@as(usize, 2), crashes.len);
+    // Fewer than the re-runs take: all there are, the nearest last.
+    try testing.expectEqualStrings("css/05.html", crashes[0].path);
+    try testing.expectEqual(@as(usize, 2), crashes[0].before.?.len);
+    try testing.expectEqualStrings("css/01.html", crashes[0].before.?[0]);
+    try testing.expectEqualStrings("css/03.html", crashes[0].before.?[1]);
+    try testing.expectEqualStrings("css/19.html", crashes[1].path);
+    try testing.expectEqualStrings("css/17.html", crashes[1].before.?[crashes[1].before.?.len - 1]);
+    try testing.expect(files_before_crash >= 5);
+    const list = try replayList(a, crashes[0]);
+    try testing.expectEqual(@as(usize, 3), list.len);
+    try testing.expectEqualStrings("css/05.html", list[2]);
+
+    // Runner 0's second child took 08 and 10 and died after 10, which had its result: the journal blames no file.
+    var queue: Io.Writer.Allocating = .init(a);
+    for (0..20) |i| try queue.writer.print("{d:0>9} C {d:0>3} {d:0>6} 0000004242\n", .{ i, i % 2, if (i % 2 == 0 and i >= 8 and i <= 10) @as(u32, 2) else 1 });
+    const log = "[runner 0] child 2 claims from o/queue.txt\n[runner 0] !!! child 2 ended between files (.{ .signal = .ABRT }); no file blamed\n";
+    const after = try crashesOf(a, records.items[6..19], &runners, queue.written(), log);
+    try testing.expectEqual(@as(usize, 1), after.len);
+    try testing.expect(after[0].ended_after);
+    try testing.expectEqualStrings("css/10.html", after[0].path);
+    try testing.expectEqualStrings("css/08.html", after[0].before.?[after[0].before.?.len - 1]);
+    // With no queue to say what the child ran it is a crash still, of no file, and there is nothing to run again.
+    const lost = try crashesOf(a, records.items[6..19], &runners, "", log);
+    try testing.expectEqualStrings(no_file, lost[0].path);
+    try testing.expectEqual(@as(usize, 0), (try replayList(a, lost[0])).len);
+    // A generation's run keeps no runner's journal: the file alone.
+    const alone = try crashesOf(a, records.items, &.{}, "", "");
+    try testing.expect(alone[0].before == null);
+    try testing.expectEqual(@as(usize, 1), (try replayList(a, alone[0])).len);
+}
+
+test "a crash that the file before it caused comes again in every re-run: they take the runner's files before it, in one process, on both sides (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // `<measure> run <label> <n> <runner> ...` with /bin/sh as the wrapper runs this script: a runner whose tip dies on
+    // has-sibling.html when its process ran nesting.html before.
+    try tmp.dir.writeFile(io, .{ .sub_path = "run", .data =
+        \\for x in "$@"; do case "$x" in --output=*) out=${x#--output=} ;; --from-file=*) list=${x#--from-file=} ;; --parallel=*) n=${x#--parallel=} ;; esac; done
+        \\mkdir -p "$out"; i=0; ill=0
+        \\while read -r p; do
+        \\  s=OK
+        \\  if [ "$p" = css/has-sibling.html ] && [ $ill = 1 ] && [ "$n" = 1 ]; then s=CRASH; fi
+        \\  if [ "$p" = css/nesting.html ] && [ "$3" = tip ]; then ill=1; fi
+        \\  echo "{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"$s\",\"passed\":1}" >> "$out/journal.shard0.jsonl"
+        \\  i=$((i+1))
+        \\done < "$list"
+        \\cp "$out/journal.shard0.jsonl" "$out/journal.jsonl"
+        \\
+    });
+    try tmp.dir.createDirPath(io, "out");
+    var w: Window = .{ .arena = a, .io = io, .opts = .{ .tip = "", .tip_commit = "", .out = try std.fs.path.join(a, &.{ root, "out" }) }, .measure = "/bin/sh", .wpt_root = root, .quiet = true };
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try w.path("ab-compare.txt"), .data = ab_compare_fixture });
+
+    // The A/B's own run: the crash, and the files before it from the runner's journal.
+    const r = try w.sweep("ab-tip", "tip", &.{ "css/a.html", "css/nesting.html", "css/has-sibling.html", "css/z.html" }, 1, &.{});
+    const records = try w.readRecords(r.dir);
+    var crashed: std.ArrayList(FoundCrash) = .empty;
+    try w.addCrashes(&crashed, true, .production, "ab-tip", try w.crashesIn(r.dir, records, try w.path("ab-tip.log")));
+    try testing.expectEqual(@as(usize, 1), crashed.items.len);
+    try w.replayCrashes("ab", crashed.items, &.{ .{ .side = "the tip", .suffix = "tip", .runner = "tip" }, .{ .side = "the base", .suffix = "base", .runner = "base" } });
+    try testing.expect(w.findings);
+    const text = try Io.Dir.cwd().readFileAlloc(io, try w.path("ab-compare.txt"), a, .limited(1 << 20));
+    try testing.expectEqualStrings(ab_compare_fixture ++
+        "==== CRASHES in the ab step: 1 of the tip, 0 of the base. A crash is never chance (GitHub #853): each is run again in one process after the files that its runner ran before it\n" ++
+        "  CRASHED tip production ab-tip css/has-sibling.html: again in 3 of 3 re-runs of the tip, in 0 of 3 re-runs of the base; 2 files before it on its runner\n" ++
+        "    before it: css/a.html\n" ++
+        "    before it: css/nesting.html\n", text);
+    // The same file's crash in a later step is that crash: it has its section.
+    var later: std.ArrayList(FoundCrash) = .empty;
+    try w.addCrashes(&later, true, .production, "timers1-tip", &.{.{ .path = "css/has-sibling.html" }});
+    try testing.expectEqual(@as(usize, 0), later.items.len);
+}
+
+test "the CRASHES section: what was not run again, a crash that a re-run charged to another file, and a crash of the base" {
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try writeCrashes(&out.writer, "bug", &.{
+        .{ .tip = true, .build = .bug_finding, .run = "bug-tip", .crash = .{ .path = "css/nesting.html", .before = &.{"css/a.html"}, .ended_after = true }, .again = &.{ .{ .side = "the tip's bug-finding build", .runs = 3, .crashed = 3, .others = &.{"css/a.html"} }, .{ .side = "the tip's production build", .runs = 3 } } },
+        .{ .tip = true, .build = .bug_finding, .run = "bug-tip", .crash = .{ .path = no_file, .ended_after = true } },
+        .{ .tip = false, .build = .production, .run = "ab-base", .crash = .{ .path = "dom/b.html" }, .again = &.{.{ .side = "the tip", .runs = 3 }} },
+    });
+    try testing.expectEqualStrings("==== CRASHES in the bug step: 2 of the tip, 1 of the base. A crash is never chance (GitHub #853): each is run again in one process after the files that its runner ran before it\n" ++
+        "  CRASHED tip bug-finding bug-tip css/nesting.html: the process ended after it, before its next file; again in 3 of 3 re-runs of the tip's bug-finding build (charged to css/a.html), in 0 of 3 re-runs of the tip's production build; 1 files before it on its runner\n" ++
+        "    before it: css/a.html\n" ++
+        "  CRASHED tip bug-finding bug-tip -: the process ended after it, before its next file; not run again; the files before it are not known\n" ++
+        "  CRASHED base production ab-base dom/b.html: again in 0 of 3 re-runs of the tip; the files before it are not known\n", out.written());
+}
+
+test "every loss says in how many of the re-runs it was lost again, against the base's re-run beside it (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The first tree of train 11: two subtests lost in the run and in each re-run; and a file that lost one by chance.
+    const stream = struct {
+        fn f(alloc: Allocator, change: []const u8, error_: []const u8, late: []const u8) !*build_compare.Run {
+            const r = try alloc.create(build_compare.Run);
+            r.* = .{};
+            try r.addStream(alloc, try std.fmt.allocPrint(alloc, "{{\"test\": \"/tt/handlers.html\", \"status\": \"OK\", \"message\": null, \"duration\": 1, \"subtests\": [{{\"name\": \"on\\nchange\", \"status\": \"{s}\", \"message\": null}}, {{\"name\": \"onerror\", \"status\": \"{s}\", \"message\": null}}]}}\n" ++
+                "{{\"test\": \"/sw/late.html\", \"status\": \"OK\", \"message\": null, \"duration\": 1, \"subtests\": [{{\"name\": \"late\", \"status\": \"{s}\", \"message\": null}}]}}\n", .{ change, error_, late }));
+            return r;
+        }
+    }.f;
+    const good = try stream(a, "PASS", "PASS", "PASS");
+    const good_rows = [_]journal.Record{ rec("tt/handlers.html", .ok, 121, 0), rec("sw/late.html", .ok, 1, 0) };
+    const lost_rows = [_]journal.Record{ rec("tt/handlers.html", .ok, 119, 2), rec("sw/late.html", .ok, 0, 1) };
+    const back_rows = [_]journal.Record{ rec("tt/handlers.html", .ok, 119, 2), rec("sw/late.html", .ok, 1, 0) };
+    const half_rows = [_]journal.Record{ rec("tt/handlers.html", .ok, 120, 1), rec("sw/late.html", .ok, 1, 0) };
+    const list = [_][]const u8{ "tt/handlers.html", "sw/late.html" };
+    const files = try fileChanges(a, &good_rows, &lost_rows, &list);
+    const subs = try subtestChanges(a, good, try stream(a, "FAIL", "FAIL", "FAIL"), &list);
+    try testing.expectEqual(@as(usize, 3), subs.len);
+    const both = try stream(a, "FAIL", "FAIL", "PASS");
+    const reruns = [_]Rerun{
+        .{ .base = &good_rows, .tip = &back_rows, .base_run = good, .tip_run = both },
+        .{ .base = &good_rows, .tip = &back_rows, .base_run = good, .tip_run = both },
+        // The base lost onerror too in the third: that one is no loss of the tip's there.
+        .{ .base = &half_rows, .tip = &back_rows, .base_run = try stream(a, "PASS", "FAIL", "PASS"), .tip_run = both },
+    };
+    var out: Io.Writer.Allocating = .init(a);
+    try writeLostAgain(a, &out.writer, files, subs, &reruns);
+    try testing.expectEqualStrings("==== LOST AGAIN: 3 of the A/B's 5 lost files and subtests were lost again in a re-run (of 3), and are no chance (GitHub #853)\n" ++
+        "  LOST-AGAIN 3/3 tt/handlers.html\n" ++
+        "  LOST-AGAIN 0/3 sw/late.html\n" ++
+        "    LOST-AGAIN 3/3 /tt/handlers.html :: on\\nchange\n" ++
+        "    LOST-AGAIN 2/3 /tt/handlers.html :: onerror\n" ++
+        "    LOST-AGAIN 0/3 /sw/late.html :: late\n", out.written());
+    // Nothing lost, no section.
+    var none: Io.Writer.Allocating = .init(a);
+    try writeLostAgain(a, &none.writer, &.{}, &.{}, &reruns);
+    try testing.expectEqual(@as(usize, 0), none.written().len);
 }
 
 test "a subtest that loses its PASS is a finding even when its file's passed count rises (lesson workflow-a-per-file-ab-hides-subtest-losses)" {

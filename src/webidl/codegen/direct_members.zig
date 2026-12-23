@@ -17,6 +17,18 @@
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.
 //!
+//! An operation that MAKES a node, from a name or after a node, says so (`Entry.makes`), and declares
+//!
+//!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase                    a name; its other arguments
+//!                                                                                 are optional, and a call that passes any is
+//!                                                                                 the generic callback's
+//!     fn (node: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase                            one optional `boolean`,
+//!                                                                                 false where the call has none
+//!     fn (node: *const NodeBase, other: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase    ... after a `Node`
+//!
+//! which answers the node it made, or `error.AskGeneric` with nothing made. The binding gives the node its wrapper as the
+//! call's last step.
+//!
 //! A WRITER (lane ins653, GitHub #653) takes `node: *NodeBase`: it changes its node, where nothing is told of the change - no
 //! script, no observer, no custom element - and an attribute's SETTER is an entry of its own (`Entry.setter`):
 //!
@@ -38,6 +50,8 @@
 //!     fn (state: *State, text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool        two of them
 //!     fn (state: *State, text: *dom.CallText, force: ?bool) error{AskGeneric}!bool        a `DOMString` and an optional
 //!                                                                                 `boolean`, null where the call has none
+//!     fn (state: *State) error{AskGeneric}!?*const NodeBase                       an operation with no argument that takes its
+//!                                                                                 object to another node (GitHub #785)
 //!
 //! The setter of an attribute that reflects a content attribute has no entry: codegen writes it from the IDL (writer.zig
 //! writeReflectingSetters, dom.reflection.directSetter), with an integer for its value too.
@@ -49,15 +63,6 @@
 //! nothing was done, and the generic callback does all of it. A String, a number and a boolean are the values whose conversion
 //! to a text runs no script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first
 //! half too).
-//!
-//! An operation that MAKES a node after another says so (`Entry.makes`), and declares
-//!
-//!     fn (node: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase                         one optional `boolean`, false
-//!                                                                                                 where the call has none
-//!     fn (node: *const NodeBase, other: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase    ... after a `Node`
-//!
-//! which answers the node it made, or `error.AskGeneric` with nothing made. The binding gives the node its wrapper as the
-//! call's last step.
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
@@ -82,10 +87,10 @@ pub const Entry = struct {
     /// The interface or mixin that declares the member.
     definer: []const u8,
     member: []const u8,
-    /// The attribute's setter, `direct_set_<member>`; its getter is an entry of its own.
-    setter: bool = false,
     /// The member is an operation that makes the node it answers.
     makes: bool = false,
+    /// The attribute's setter, `direct_set_<member>`; its getter is an entry of its own.
+    setter: bool = false,
 };
 
 pub const entries = [_]Entry{
@@ -149,6 +154,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
+    .{ .definer = "Document", .member = "createElement", .makes = true },
     .{ .definer = "Document", .member = "importNode", .makes = true },
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
@@ -190,6 +196,13 @@ pub const entries = [_]Entry{
     .{ .definer = "MutationRecord", .member = "target" },
     .{ .definer = "TreeWalker", .member = "root" },
     .{ .definer = "TreeWalker", .member = "currentNode" },
+    .{ .definer = "TreeWalker", .member = "parentNode" },
+    .{ .definer = "TreeWalker", .member = "firstChild" },
+    .{ .definer = "TreeWalker", .member = "lastChild" },
+    .{ .definer = "TreeWalker", .member = "previousSibling" },
+    .{ .definer = "TreeWalker", .member = "nextSibling" },
+    .{ .definer = "TreeWalker", .member = "previousNode" },
+    .{ .definer = "TreeWalker", .member = "nextNode" },
     .{ .definer = "NodeIterator", .member = "root" },
     .{ .definer = "NodeIterator", .member = "referenceNode" },
     .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },
@@ -324,27 +337,6 @@ fn changesListeners(op: types.Operation) bool {
 /// `boolean`, and the union whose other member, a dictionary, is the generic callback's.
 const flag_types = [_][]const u8{ "boolean", "BooleanOrImportNodeOptions" };
 
-/// Why the operation `op` cannot be a direct member that makes the node it answers (`Entry.makes`), or null when it can.
-pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
-    if (op.static) return "it is static";
-    if (overloads != 1) return "it is overloaded";
-    var new_object = false;
-    for (op.extAttrs) |ext| {
-        if (std.mem.eql(u8, ext.name, "NewObject")) new_object = true;
-        if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
-    }
-    if (!new_object) return "it makes no [NewObject]";
-    if (!std.mem.eql(u8, op.idlType.type, "Node") or op.idlType.nullable) return "its result is not a node";
-    const flag = switch (op.arguments.len) {
-        1 => op.arguments[0],
-        2 => if (takesNode(op.arguments[0]) and !op.arguments[0].idlType.nullable and !op.arguments[0].optional) op.arguments[1] else return "its first argument is not a required `Node`",
-        else => return "it takes no optional `boolean`, or more than a `Node` before it",
-    };
-    if (!flag.optional or flag.variadic or flag.idlType.nullable or flag.extAttrs.len != 0) return "its last argument is not an optional `boolean`";
-    for (flag_types) |name| if (std.mem.eql(u8, flag.idlType.type, name)) return null;
-    return "its last argument is not an optional `boolean`";
-}
-
 /// The types whose value a String is the text of: `DOMString`, and the union with a member of it that a direct member
 /// takes, by the name argument_unions.zig gives it.
 const text_types = [_][]const u8{ "DOMString", "TrustedTypeOrDOMString" };
@@ -371,8 +363,39 @@ fn takesText(argument: types.Argument) bool {
     return false;
 }
 
-/// Every entry of `definer`, checked against its own members: each that names one names one `refusal`, `setterRefusal` or
-/// `operationRefusal` allows. `types_of` answers an attribute's getter return type (`returnType(attr)`).
+/// Why the operation `op` cannot be a direct member that makes the node it answers (`Entry.makes`), or null when it can: it
+/// answers a node of its own making ([NewObject]) for a name, its one required argument, or after a node - its object, or its
+/// one required argument - with an optional `boolean` last.
+pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
+    if (op.static) return "it is static";
+    if (overloads != 1) return "it is overloaded";
+    var new_object = false;
+    for (op.extAttrs) |ext| {
+        if (std.mem.eql(u8, ext.name, "NewObject")) new_object = true;
+        if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
+    }
+    if (!new_object) return "it makes no [NewObject]";
+    const node = std.mem.eql(u8, op.idlType.type, "Node") or std.mem.eql(u8, op.idlType.type, "Element");
+    if (!node or op.idlType.nullable) return "its result is not a node";
+    if (op.arguments.len == 0) return "it takes no name, and no `boolean`";
+    const first = op.arguments[0];
+    if (takesPlain(first, "DOMString") and !first.optional and !first.variadic) {
+        // The rest is the generic callback's when a call has any of it.
+        for (op.arguments[1..]) |argument| if (!argument.optional) return "it takes more than one required argument";
+        return null;
+    }
+    const flag = switch (op.arguments.len) {
+        1 => first,
+        2 => if (takesNode(first) and !first.idlType.nullable and !first.optional) op.arguments[1] else return "its first argument is no required `DOMString` or `Node`",
+        else => return "it takes no name, and more than a `Node` before a `boolean`",
+    };
+    if (!flag.optional or flag.variadic or flag.idlType.nullable or flag.extAttrs.len != 0) return "its last argument is not an optional `boolean`";
+    for (flag_types) |name| if (std.mem.eql(u8, flag.idlType.type, name)) return null;
+    return "its last argument is not an optional `boolean`";
+}
+
+/// Every entry of `definer`, checked against its own members: each that names one names one `refusal`, `setterRefusal`,
+/// `operationRefusal` or `makerRefusal` allows. `types_of` answers an attribute's getter return type (`returnType(attr)`).
 pub fn check(
     definer: []const u8,
     own_attributes: []const types.Attribute,
@@ -395,7 +418,7 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
         if (entry.setter) return setterRefusal(attr);
         // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere.
         if (same_object_children.isHeldNode(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
-        return refusal(attr, types_of.returnType(attr));
+        return if (entry.makes) "an attribute makes no node" else refusal(attr, types_of.returnType(attr));
     }
     var found: ?types.Operation = null;
     var overloads: usize = 0;
@@ -539,13 +562,13 @@ test "an operation that makes a node can be a direct member when it takes an opt
     var required = [_]types.Argument{.{ .name = "subtree", .idlType = .{ .type = "boolean" } }};
     var after_node = [_]types.Argument{ .{ .name = "node", .idlType = .{ .type = "Node" } }, .{ .name = "options", .idlType = .{ .type = "BooleanOrImportNodeOptions" }, .optional = true } };
     var after_null = [_]types.Argument{ .{ .name = "node", .idlType = .{ .type = "Node", .nullable = true } }, flag[0] };
-    var after_text = [_]types.Argument{ .{ .name = "name", .idlType = .{ .type = "DOMString" } }, flag[0] };
+    var after_number = [_]types.Argument{ .{ .name = "number", .idlType = .{ .type = "long" } }, flag[0] };
     const node: types.IDLType = .{ .type = "Node" };
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 1));
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_node }, 1));
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &required }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_null }, 1) != null);
-    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_text }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_number }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 2) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .arguments = &flag }, 1) != null);
@@ -579,6 +602,28 @@ test "a setter can be a direct member when its value is a `DOMString` or a `bool
     try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &list, Typed{ .answer = "runtime.DOMString" }));
     const ops = [_]types.Operation{.{ .name = "title", .idlType = .{ .type = "undefined" } }};
     try testing.expectError(error.DirectMember, check("Box", &.{}, &ops, &list, Typed{ .answer = "runtime.DOMString" }));
+}
+
+test "an operation that makes a node is a direct member of its own kind: a [NewObject] for one name, whatever is optional" {
+    var made = [_]types.ExtendedAttribute{ .{ .name = "CEReactions" }, .{ .name = "NewObject" } };
+    const name: types.Argument = .{ .name = "localName", .idlType = .{ .type = "DOMString" } };
+    const options: types.Argument = .{ .name = "options", .idlType = .{ .type = "ElementCreationOptions" }, .optional = true };
+    var name_and_options = [_]types.Argument{ name, options };
+    var two_names = [_]types.Argument{ name, name };
+    var maybe_name = [_]types.Argument{options};
+    const element: types.IDLType = .{ .type = "Element" };
+    const op: types.Operation = .{ .name = "make", .idlType = element, .extAttrs = &made, .arguments = &name_and_options };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(op, 1));
+    try testing.expect(makerRefusal(op, 2) != null);
+    // It is no direct member of the other kind, nor is one of that kind a maker.
+    try testing.expect(operationRefusal(op, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .arguments = &name_and_options }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &two_names }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &maybe_name }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
+    try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "make", .makes = true }}, Typed{ .answer = "" });
 }
 
 test "an entry is checked against its definer's own member, and one that names none is no error" {

@@ -270,7 +270,19 @@ crane-pool.sh queue linux-1 <mirror> ab --est <min> \
   - `rerun`: the changed files `--reruns` times on each side.
   - `timers`: `--timers` times on each side, crashes counted.
   - `verify` (and `verifybase`): `--repeat=10 --verify` over the Crane tests and the changed files.
-- **Exit:** 0 clean; 1 a finding (a file that lost subtests, a newly blocking file or new crash, the
+- **A crash is never chance** (GitHub #853). A page often crashes for what the page before it left, so a
+  crashed file run again alone passes. Each step runs every crash of its runs again, `--reruns` times on
+  both sides, in one process after the last ten files its runner ran before it (from the runner's own
+  `journal.shard<i>.jsonl`), and so it does for a process that ended between two files, which the run's
+  journal blames on none. The CRASHES sections of `ab-compare.txt` name each crash, those files, and in how
+  many of the re-runs it came again. Whatever they say, merge_gate asks for the issue that owns the crash:
+  main's ruling `<id>\tcrash\t<path>\t#<issue>`, with the issue open. No `wpt-loss`, `bug-gate` or `verify`
+  ruling stands in for it.
+- **A loss that comes back is not chance** (GitHub #853). The LOST AGAIN section of `ab-compare.txt` says of
+  every lost file and subtest in how many of the re-runs it was lost again, against the base's re-run beside
+  it. Read it before you ask for a ruling: a `wpt-loss` line for one that came back in any re-run counts only
+  with the open issue that owns it, `<id>\twpt-loss\t<key>\t#<issue>`.
+- **Exit:** 0 clean; 1 a finding (a file that lost subtests, a newly blocking file, any crash of the tip, the
   bug-finding gate, an unstable verify), each named in the report, the ruling the integrator's;
   2 an input check; 3 STOP; 4 incomplete. Every START/END line is 12-hour US Eastern from the
   clock.

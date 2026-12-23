@@ -2176,6 +2176,7 @@ fn setCustomElementRegistry(instance: *runtime.Instance, registry: ?*runtime.Ins
     const native = if (previous != registry and internal.owns_native_global_registry and !internal.custom_element_registry.traced) previous else null;
     try internal.custom_element_registry.set(instance, registry);
     if (previous != registry) {
+        @import("dom").prepared_elements.forget(instance);
         if (native) |old| runtime.Instance.deinit(old);
         internal.owns_native_global_registry = false;
     }
@@ -2205,6 +2206,7 @@ fn ensureGlobalRegistry(instance: *runtime.Instance) !*runtime.Instance {
         return err;
     };
     internal.owns_native_global_registry = !instance.ctx.hasEngine();
+    @import("dom").prepared_elements.forget(instance);
     return registry;
 }
 
@@ -2867,6 +2869,16 @@ pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerr
     return @import("dom").retarget.retargetAgainst(hits[0], instance);
 }
 
+/// `document.createElement(name)`, answered from the call's own words (engines/v8 direct_members.zig): another element of
+/// a name this document prepared one of (dom.prepared_elements). Every other call is `call_createElement`'s: a first
+/// element of its name, a name that is none of HTML's tag names exactly as written, and a document that is not HTML,
+/// which prepares nothing. In line where it is asked: its answer is two words, which a call hands over in memory, written
+/// one by one and read back as one.
+pub inline fn direct_createElement(document: *const NodeBase, name: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    const tag = name.htmlTag(@import("html_core").tag_name_intern.htmlTagPlace) orelse return error.AskGeneric;
+    return @import("dom").prepared_elements.make(document, tag) orelse error.AskGeneric;
+}
+
 /// Operation: createElement
 /// DOM §4.6 - Creates an element with the given local name
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createelement
@@ -2909,6 +2921,10 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
     // steps below make, with no lowered copy and no definition lookup.
     if (internal.doc_type == .html and !options.was_passed) {
         const custom_element_creation = @import("html").custom_element_creation;
+        // Made as the document's last one of the name was (dom.prepared_elements), or by those steps.
+        if (nodeOf(instance)) |document| if (@import("html_core").tag_name_intern.htmlTagPlace(localName.asSlice())) |tag| {
+            if (@import("dom").prepared_elements.make(document, tag)) |element| return element.instance();
+        };
         if (custom_element_creation.knownHtmlTag(localName.asSlice())) |which| {
             return custom_element_creation.createKnownHtml(instance, which, localName.asSlice());
         }
@@ -3362,26 +3378,13 @@ pub fn call_open__1(instance: *runtime.Instance, url: runtime.USVString, name: r
     );
 }
 
-/// document.open() step 9: "erase all event listeners and handlers" of
-/// `document` and each of its descendants, in tree order.
+/// document.open() step 9: "erase all event listeners and handlers" of each
+/// shadow-including inclusive descendant of `document`. One loop, no frame for
+/// a shadow tree in a shadow tree (GitHub #796).
 fn eraseListenersOfTree(document: *runtime.Instance) void {
-    var node: ?*runtime.Instance = document;
-    while (node) |current| {
-        @import("dom").event_handlers.eraseAll(current);
-        if (@import("dom").shadow_hosts.rootForHost(current)) |shadow| {
-            eraseListenersOfTree(shadow);
-        }
-        if (interfaces.Node.get_firstChild(current) catch null) |first| {
-            node = first;
-            continue;
-        }
-        var cursor = current;
-        node = while (true) {
-            if (cursor == document) break null;
-            if (interfaces.Node.get_nextSibling(cursor) catch null) |next| break next;
-            cursor = (interfaces.Node.get_parentNode(cursor) catch null) orelse break null;
-        };
-    }
+    const dom = @import("dom");
+    var walk = dom.tree_helpers.ShadowIncludingWalk.init(dom.instance_bridge.getNodeBase(document) orelse return);
+    while (walk.next()) |node| dom.event_handlers.eraseAll(node.registeredInstance() orelse continue);
 }
 
 /// Operation: hasUnpartitionedCookieAccess
@@ -6547,12 +6550,10 @@ pub fn call_createNodeIterator(instance: *runtime.Instance, root: *runtime.Insta
     const iterator = try interfaces.NodeIterator.init(internal.allocator, instance.ctx);
     errdefer interfaces.NodeIterator.deinit(iterator);
 
-    // Steps 2-6: the iterator's own state, set through dom.traversal.
+    // Steps 2-6: the iterator's own state, set through dom.traversal, and its
+    // place among the document's iterators.
     const what_to_show: u32 = if (whatToShow.was_passed) whatToShow.value else 0xFFFFFFFF;
     try traversal.setUpNodeIterator(iterator, root, what_to_show, filter_value, root_document);
-
-    // Register in the same document recorded for generation-safe teardown.
-    try @import("dom").document_internals.registerNodeIterator(root_document, iterator);
 
     // Step 7: Return iterator
     return iterator;

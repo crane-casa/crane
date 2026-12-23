@@ -435,6 +435,8 @@ pub const Table = struct {
     /// table whose names come and go would otherwise walk them on every
     /// miss.
     tombstones: infra.tombstones.TombstoneGuard = .{},
+    /// How many of the records are names with a prefix in the HTML namespace (`mayNameHtml`).
+    prefixed_html: u32 = 0,
 
     const Map = std.HashMapUnmanaged(*const ElementName, void, RecordContext, 80);
 
@@ -482,7 +484,16 @@ pub const Table = struct {
         try self.records.ensureUnusedCapacity(self.allocator, 1);
         const record = try create(self.allocator, namespace_uri, prefix, local_name);
         self.records.putAssumeCapacityNoClobber(record, {});
+        if (record.isHtml() and prefix != null) self.prefixed_html += 1;
         return record;
+    }
+
+    /// Whether an element may have the local name `local_name` in the HTML namespace, by the records: one with a prefix may be
+    /// that name's.
+    fn mayNameHtml(self: *const Table, local_name: []const u8) bool {
+        if (self.prefixed_html != 0) return true;
+        const key: Key = .{ .namespace_uri = internNamespace("http://www.w3.org/1999/xhtml"), .prefix = null, .local_name = local_name };
+        return self.records.containsAdapted(key, KeyAdapter{});
     }
 
     /// Drop one reference to `record`, one of this table's; the last
@@ -495,6 +506,7 @@ pub const Table = struct {
         if (counted.references != 0) return;
         const removed = self.records.remove(record);
         if (debug_checks and !removed) @panic("a released element name record was not in its Browser's table");
+        if (record.isHtml() and record.prefix != null) self.prefixed_html -= 1;
         destroy(self.allocator, record);
         self.afterRemove();
     }
@@ -647,6 +659,16 @@ pub fn intern(scope: *runtime.BrowserScope, namespace_uri: ?[]const u8, prefix: 
     checkOwnerThread(scope);
     const table = try scope.table(.element_names, Table);
     return table.intern(namespace_uri, prefix, local_name);
+}
+
+/// Whether an element of `scope`'s Browser may be one of a custom element's name, `local_name`, in the HTML namespace: every
+/// element keeps the record of its name, so where there is none there is no such element. A name with no hyphen may be a static
+/// one, which no table has: a customized built-in element's.
+pub fn mayNameHtml(scope: *runtime.BrowserScope, local_name: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, local_name, '-') == null) return true;
+    const table = scope.existingTable(.element_names, Table) orelse return false;
+    checkOwnerThread(scope);
+    return table.mayNameHtml(local_name);
 }
 
 /// Drop a reference `intern` gave - or nothing, for a static record. The

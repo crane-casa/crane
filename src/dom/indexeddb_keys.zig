@@ -7,25 +7,10 @@ const storage = @import("storage");
 const typedefs = @import("typedefs");
 const Key = storage.indexeddb.IDBKey;
 pub const Result = union(enum) { key: Key, invalid_value, invalid_type };
-const Seen = struct {
-    allocator: std.mem.Allocator,
-    values: std.ArrayList(engine.Owned) = .empty,
-    fn deinit(self: *Seen) void {
-        for (self.values.items) |value| value.release();
-        self.values.deinit(self.allocator);
-    }
-    fn add(self: *Seen, realm: runtime.Context, value: runtime.JSValue) engine.Error!void {
-        const root = try engine.retainValue(realm, value);
-        errdefer root.release();
-        try self.values.append(self.allocator, root);
-    }
-};
 
+/// ED 7.4 "convert a value to a key", steps 1-3 (step 1's empty set: `convertIn`).
 pub fn convert(realm: runtime.Context, input: runtime.JSValue, allocator: std.mem.Allocator) engine.Error!Result {
-    // Step 1: new seen set. Its temporary roots last for the whole conversion.
-    var seen = Seen{ .allocator = allocator };
-    defer seen.deinit();
-    return convertSeen(realm, input, &seen);
+    return convertIn(realm, input, null, allocator);
 }
 pub fn require(realm: runtime.Context, input: runtime.JSValue, allocator: std.mem.Allocator) !Key {
     return switch (try convert(realm, input, allocator)) {
@@ -33,71 +18,132 @@ pub fn require(realm: runtime.Context, input: runtime.JSValue, allocator: std.me
         else => error.DataError,
     };
 }
-fn convertSeen(realm: runtime.Context, input: runtime.JSValue, seen: *Seen) engine.Error!Result {
-    // Step 2: seen is never popped; repeated nested arrays are invalid too.
-    for (seen.values.items) |value| if (engine.sameValue(realm, input, value.value)) return .invalid_value;
-    // Step 3, Number.
+
+/// An array whose entries are under conversion.
+const OpenArray = struct {
+    array: engine.Owned,
+    length: u64,
+    next: u64 = 0,
+    keys: std.ArrayList(Key) = .empty,
+
+    fn deinit(self: *OpenArray, allocator: std.mem.Allocator) void {
+        for (self.keys.items) |*key| key.deinit();
+        self.keys.deinit(allocator);
+        self.array.release();
+    }
+};
+
+/// Steps 2-3 for `input`, which is an entry of the array `around` (a multiEntry
+/// key's; null: of none).
+///
+/// Step 3 converts an array's entries by these steps again. Here the arrays
+/// that are open are a list, as in Blink's CreateIDBKeyFromValue ("Recursion is
+/// done on the heap rather than the stack", third_party/blink/renderer/bindings/
+/// modules/v8/v8_binding_for_modules.cc): a page's script nests as many as it
+/// likes, and a call for each ended the process (GitHub #835).
+///
+/// Two departures from the text, both what Blink and WebKit do
+/// (docs/deviations.md): an array in more arrays than a key nests is an invalid
+/// value, and step 2's `seen` is the arrays that are open, not every array met.
+/// An array that is not in itself makes a key however often it stands in it.
+fn convertIn(realm: runtime.Context, input: runtime.JSValue, around: ?runtime.JSValue, allocator: std.mem.Allocator) engine.Error!Result {
+    var open: std.ArrayList(OpenArray) = .empty;
+    defer {
+        for (open.items) |*array| array.deinit(allocator);
+        open.deinit(allocator);
+    }
+    // The value to convert, and what holds it when it is an entry.
+    var value = input;
+    var held: ?engine.Owned = null;
+    defer if (held) |entry| entry.release();
+    while (true) {
+        var made: ?Key = null;
+        if (try convertUnlessArray(realm, value, allocator)) |result| {
+            if (result != .key) return if (open.items.len == 0) result else .invalid_value;
+            made = result.key;
+        } else {
+            // Step 2.
+            if (around) |array| if (engine.sameValue(realm, value, array)) return .invalid_value;
+            for (open.items) |array| if (engine.sameValue(realm, value, array.array.value)) return .invalid_value;
+            if (open.items.len + @intFromBool(around != null) >= storage.indexeddb.max_key_nesting) return .invalid_value;
+            // Step 3, Array, steps 1-4.
+            const length = try arrayLength(realm, value);
+            try open.ensureUnusedCapacity(allocator, 1);
+            open.appendAssumeCapacity(.{ .array = held orelse try engine.retainValue(realm, value), .length = length });
+            held = null;
+        }
+        // Step 5, for the innermost array, up to its next entry; `made` is the
+        // key of the entry before it.
+        while (true) {
+            if (open.items.len == 0) return .{ .key = made.? };
+            const array = &open.items[open.items.len - 1];
+            if (made) |key| {
+                // Steps 5.7-5.8.
+                made = null;
+                var owned = key;
+                errdefer owned.deinit();
+                try array.keys.append(allocator, owned);
+            }
+            if (array.next < array.length) {
+                // Steps 5.1-5.3.
+                var name: [24]u8 = undefined;
+                const property = std.fmt.bufPrint(&name, "{d}", .{array.next}) catch |err| invariant.unexpected(err, @src());
+                array.next += 1;
+                if (!try hasOwnProperty(realm, array.array.value, property)) return .invalid_value;
+                const entry = try engine.getProperty(realm, array.array.value, property);
+                if (held) |last| last.release();
+                held = entry;
+                value = entry.value;
+                break;
+            }
+            // Step 6.
+            const elements = try array.keys.toOwnedSlice(allocator);
+            made = .{ .key_type = .array, .value = .{ .array = elements }, .allocator = allocator };
+            var done = open.pop().?;
+            done.deinit(allocator);
+        }
+    }
+}
+
+/// Step 3 for `input`, or null when it is an Array exotic object.
+fn convertUnlessArray(realm: runtime.Context, input: runtime.JSValue, allocator: std.mem.Allocator) engine.Error!?Result {
+    // Number.
     if (engine.typeOf(realm, input) == .number) {
         const number = try engine.convertToUnrestrictedDouble(realm, input);
         return if (std.math.isNan(number)) .invalid_value else .{ .key = Key.number(number) };
     }
-    // Step 3, Date: read the internal slot, never a user-overridden valueOf.
+    // Date: read the internal slot, never a user-overridden valueOf.
     if (thisTimeValue(realm, input)) |time| {
         return if (std.math.isNan(time)) .invalid_value else .{ .key = Key.date(@intFromFloat(time)) };
     }
     if (engine.typeOf(realm, input) == .string) {
-        const bytes = try engine.convertToDOMString(realm, input, seen.allocator);
-        return .{ .key = .{ .key_type = .string, .value = .{ .string = bytes }, .allocator = seen.allocator } };
+        const bytes = try engine.convertToDOMString(realm, input, allocator);
+        return .{ .key = .{ .key_type = .string, .value = .{ .string = bytes }, .allocator = allocator } };
     }
-    // Step 3, buffer source, steps 1-3. A view description includes the
+    // Buffer source, steps 1-3. A view description includes the
     // viewed buffer's detached state, including views over shared buffers.
     if (engine.describeArrayBufferView(realm, input)) |view| {
         if (view.detached) return .invalid_value;
-        const bytes = (try copyBufferSourceBytes(realm, input, seen.allocator)).?;
-        return binaryKey(bytes, seen.allocator);
+        const bytes = (try copyBufferSourceBytes(realm, input, allocator)).?;
+        return binaryKey(bytes, allocator);
     }
     // With views excluded, BufferSource conversion identifies an ordinary
     // ArrayBuffer. IsDetachedBuffer requires that type; applying it to an
     // arbitrary object incorrectly rejects arrays before their own branch.
     // Copying a detached buffer yields an empty allocation, which we release.
-    if (try engine.getCopyOfBufferSourceBytes(realm, input, seen.allocator)) |bytes| {
+    if (try engine.getCopyOfBufferSourceBytes(realm, input, allocator)) |bytes| {
         if (engine.isDetachedBuffer(realm, input)) {
-            seen.allocator.free(bytes);
+            allocator.free(bytes);
             return .invalid_value;
         }
-        return binaryKey(bytes, seen.allocator);
+        return binaryKey(bytes, allocator);
     }
     // The remaining buffer-source type is SharedArrayBuffer, which cannot
     // be detached. Other objects return null without invoking script.
-    if (try copyBufferSourceBytes(realm, input, seen.allocator)) |bytes| {
-        return binaryKey(bytes, seen.allocator);
+    if (try copyBufferSourceBytes(realm, input, allocator)) |bytes| {
+        return binaryKey(bytes, allocator);
     }
-    if (!isArrayExoticObject(realm, input)) return .invalid_type;
-    // Array steps 1-6.
-    const length = try arrayLength(realm, input);
-    try seen.add(realm, input);
-    var keys: std.ArrayList(Key) = .empty;
-    defer {
-        for (keys.items) |*key| key.deinit();
-        keys.deinit(seen.allocator);
-    }
-    var index: u64 = 0;
-    while (index < length) : (index += 1) {
-        var name: [24]u8 = undefined;
-        const property = std.fmt.bufPrint(&name, "{d}", .{index}) catch |err| invariant.unexpected(err, @src());
-        if (!try hasOwnProperty(realm, input, property)) return .invalid_value;
-        const entry = try engine.getProperty(realm, input, property);
-        defer entry.release();
-        switch (try convertSeen(realm, entry.value, seen)) {
-            .key => |key| {
-                var owned = key;
-                errdefer owned.deinit();
-                try keys.append(seen.allocator, owned);
-            },
-            else => return .invalid_value,
-        }
-    }
-    return .{ .key = .{ .key_type = .array, .value = .{ .array = try keys.toOwnedSlice(seen.allocator) }, .allocator = seen.allocator } };
+    return if (isArrayExoticObject(realm, input)) null else .invalid_type;
 }
 fn binaryKey(bytes: []u8, allocator: std.mem.Allocator) Result {
     return .{ .key = .{ .key_type = .binary, .value = .{ .binary = bytes }, .allocator = allocator } };
@@ -112,11 +158,9 @@ fn arrayLength(realm: runtime.Context, input: runtime.JSValue) engine.Error!u64 
 
 pub fn multiEntry(realm: runtime.Context, input: runtime.JSValue, allocator: std.mem.Allocator) engine.Error!Result {
     if (!isArrayExoticObject(realm, input)) return convert(realm, input, allocator);
-    // Steps 1.1-1.4: length failures propagate, and seen begins with input.
+    // Steps 1.1-1.4: length failures propagate, and seen begins with input
+    // (EntryConversion's).
     const length = try arrayLength(realm, input);
-    var seen = Seen{ .allocator = allocator };
-    defer seen.deinit();
-    try seen.add(realm, input);
     var keys: std.ArrayList(Key) = .empty;
     defer {
         for (keys.items) |*key| key.deinit();
@@ -126,7 +170,7 @@ pub fn multiEntry(realm: runtime.Context, input: runtime.JSValue, allocator: std
     while (index < length) : (index += 1) {
         var name: [24]u8 = undefined;
         const property = std.fmt.bufPrint(&name, "{d}", .{index}) catch |err| invariant.unexpected(err, @src());
-        var entry = EntryConversion{ .realm = realm, .input = input, .property = property, .seen = &seen };
+        var entry = EntryConversion{ .realm = realm, .input = input, .property = property, .allocator = allocator };
         // Steps 1.5.1-2: consume an abrupt Get OR recursive conversion.
         if (try engine.completionOf(realm, EntryConversion.steps, &entry)) |thrown| {
             thrown.release();
@@ -153,13 +197,13 @@ const EntryConversion = struct {
     realm: runtime.Context,
     input: runtime.JSValue,
     property: []const u8,
-    seen: *Seen,
+    allocator: std.mem.Allocator,
     result: Result = .invalid_value,
     fn steps(data: ?*anyopaque) engine.Error!void {
         const self: *EntryConversion = @ptrCast(@alignCast(data.?));
         const value = try engine.getProperty(self.realm, self.input, self.property);
         defer value.release();
-        self.result = try convertSeen(self.realm, value.value, self.seen);
+        self.result = try convertIn(self.realm, value.value, self.input, self.allocator);
     }
 };
 

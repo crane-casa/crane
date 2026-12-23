@@ -32,13 +32,14 @@ const testing = std.testing;
 const BrowserScope = runtime.BrowserScope;
 const heap = runtime.heap;
 
+/// A node's State, and the bytes of its block: 112, with the place of its Instance (heap.node_head_bytes).
 const ElementInternal = struct {
     pub const counted_node = true;
     pub const heap_kind: heap.NodeKind = .element;
-    words: [14]u64 = @splat(0),
+    words: [10]u64 = @splat(0),
 };
 const ElementState = struct { _embedded: ElementInternal };
-const state_bytes = @sizeOf(ElementState);
+const state_bytes = heap.node_head_bytes + @sizeOf(ElementState);
 
 const cap = heap.Config.production_quarantine_cap;
 const interval = cap / 8;

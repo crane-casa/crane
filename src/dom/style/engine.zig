@@ -80,6 +80,7 @@ const held_style = @import("held_style.zig");
 const read_environment = @import("read_environment.zig");
 const text_facts = @import("text_facts.zig");
 const TextFacts = text_facts.TextFacts;
+const custom_names = @import("custom_names.zig");
 pub const HeldStyle = held_style.HeldStyle;
 // H-R3-ENGINE-KEY / H-R3-ENGINE-RESOLVE (lane rendering3): Web Animations.
 const animations = struct {
@@ -115,6 +116,9 @@ const svg_namespace = "http://www.w3.org/2000/svg";
 const mathml_namespace = "http://www.w3.org/1998/Math/MathML";
 
 pub const Error = Allocator.Error;
+
+/// A document's MediaQueryLists (CSSOM View 4.2).
+pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 
 /// A registered sheet owner: an element that may have a sheet.
 const Owner = struct {
@@ -298,10 +302,10 @@ pub const StyleEngine = struct {
         face_counts: std.StringHashMapUnmanaged(u32) = .empty,
         face_counts_valid: bool = false,
         /// CSSOM View 4.2: the MediaQueryList objects whose document this
-        /// is, in the order they were created - raw back links each list
-        /// removes in its own teardown, the generation a teardown net. The
-        /// engine never keeps a list alive.
-        media_query_lists: std.ArrayList(Owner) = .empty,
+        /// is, in the order they were created - raw back links, by a link in
+        /// each list, which takes itself out in its own teardown. The engine
+        /// never keeps a list alive.
+        media_query_lists: MediaQueryLists = .empty,
         /// Shadow roots whose adoptedStyleSheets were set (a shadow tree with
         /// no style element is a scope only through them): raw back links
         /// with their generation, never holds.
@@ -424,6 +428,10 @@ pub const StyleEngine = struct {
         /// that found its style cached: null in a document whose styles no
         /// script read twice. Owned.
         read_proof: ?*ReadProof = null,
+        /// The custom-property names of the computed style a `length` or an
+        /// `item(i)` asked for last (`customNames`; GitHub #424, #598). Made
+        /// at the first that has any. Owned.
+        custom_names: ?*custom_names.Kept = null,
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
@@ -519,6 +527,10 @@ pub const StyleEngine = struct {
         fn deinit(self: *Rare, allocator: Allocator) void {
             self.has_cache.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
+            if (self.custom_names) |kept| {
+                kept.clear(allocator);
+                allocator.destroy(kept);
+            }
             if (self.mentions) |*mentions| mentions.deinit();
             self.invalidation.dropFeatures(allocator);
             // Hints its elements still hold live on, uncached.
@@ -535,7 +547,6 @@ pub const StyleEngine = struct {
             if (self.registered) |snapshot| snapshot.release();
             self.view_transitions.deinit(allocator);
             if (self.view_transition_sheet) |contents| contents.destroy();
-            self.media_query_lists.deinit(allocator);
             self.adopting_roots.deinit(allocator);
             clearFaceCounts(&self.face_counts, allocator);
             self.face_counts.deinit(allocator);
@@ -954,23 +965,15 @@ pub const StyleEngine = struct {
     }
 
     /// A MediaQueryList whose document this is was made (matchMedia).
-    pub fn addMediaQueryList(self: *StyleEngine, list: *runtime.Instance) Error!void {
+    pub fn addMediaQueryList(self: *StyleEngine, list: *runtime.Instance, link: *MediaQueryLists.Link) Error!void {
         const rare = try self.ensureRare();
-        try rare.media_query_lists.append(self.allocator, .{ .element = list, .generation = runtime.SlabAllocator.generationOf(list) });
+        rare.media_query_lists.add(link, list);
     }
 
-    /// The MediaQueryList `list` is going.
-    pub fn removeMediaQueryList(self: *StyleEngine, list: *runtime.Instance) void {
+    /// The MediaQueryList whose `link` this is is going.
+    pub fn removeMediaQueryList(self: *StyleEngine, link: *MediaQueryLists.Link) void {
         const rare = self.rare orelse return;
-        var i: usize = 0;
-        while (i < rare.media_query_lists.items.len) {
-            const entry = rare.media_query_lists.items[i];
-            if (entry.element == list or !entry.live()) {
-                _ = rare.media_query_lists.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
+        rare.media_query_lists.remove(link);
     }
 
     /// `element` (a style or link element of this document) may own a
@@ -1840,18 +1843,23 @@ fn isQuirks(document: *runtime.Instance) bool {
 fn precedes(a: *NodeBase, b: *NodeBase, steps: ?*usize) bool {
     if (steps) |count| count.* += 1;
     if (a == b) return false;
-    var chain_a: [256]*NodeBase = undefined;
-    var chain_b: [256]*NodeBase = undefined;
-    const la = shadowIncludingChain(a, &chain_a);
-    const lb = shadowIncludingChain(b, &chain_b);
-    if (chain_a[la - 1] != chain_b[lb - 1]) return false;
-    // Walk down from the root while the chains agree.
-    var i: usize = 0;
-    while (i < la and i < lb and chain_a[la - 1 - i] == chain_b[lb - 1 - i]) i += 1;
-    if (i == la) return true; // a is an ancestor of b
-    if (i == lb) return false;
-    const sa = chain_a[la - 1 - i];
-    const sb = chain_b[lb - 1 - i];
+    // Up from the deeper one to the level of the other, then up from both to
+    // the children of their common node (a list of 256 ancestors each stood
+    // here, and two nodes deeper than that had no order: GitHub #796).
+    var depth_a = shadowIncludingDepth(a);
+    var depth_b = shadowIncludingDepth(b);
+    var sa = a;
+    var sb = b;
+    while (depth_a > depth_b) : (depth_a -= 1) sa = shadowIncludingParent(sa).?;
+    while (depth_b > depth_a) : (depth_b -= 1) sb = shadowIncludingParent(sb).?;
+    if (sa == sb) return sa == a; // a is an ancestor of b, or b of a
+    while (true) {
+        const pa = shadowIncludingParent(sa) orelse return false;
+        const pb = shadowIncludingParent(sb) orelse return false;
+        if (pa == pb) break;
+        sa = pa;
+        sb = pb;
+    }
     // Below their common node, one may be its shadow root: first.
     if (sa.parent_node == null) return true;
     if (sb.parent_node == null) return false;
@@ -1875,30 +1883,26 @@ fn precedes(a: *NodeBase, b: *NodeBase, steps: ?*usize) bool {
 /// Debug builds: `owners` (one tree's, connected) are in tree order - the
 /// order `insertOwner` keeps and the cascade reads. A miss is a bookkeeping
 /// bug: a registered owner moved without its removing and insertion steps.
-/// A node deeper than `precedes` reads (256 ancestors) has no checked order.
 fn checkTreeOrder(owners: []const *runtime.Instance) void {
     if (owners.len < 2) return;
-    var chain: [256]*NodeBase = undefined;
     for (owners[0 .. owners.len - 1], owners[1..]) |a, b| {
         const na = instance_bridge.getNodeBase(a) orelse continue;
         const nb = instance_bridge.getNodeBase(b) orelse continue;
-        if (shadowIncludingChain(na, &chain) == chain.len or shadowIncludingChain(nb, &chain) == chain.len) continue;
         if (!precedes(na, nb, null)) @panic("dom.style: a document's sheet owners are out of tree order");
     }
 }
 
-/// `node` and its shadow-including ancestors (a shadow root's parent is its
-/// host), nearest first, at most `out.len`.
-fn shadowIncludingChain(node: *NodeBase, out: *[256]*NodeBase) usize {
-    var n: usize = 0;
-    var current: ?*NodeBase = node;
-    while (current) |c| {
-        if (n == out.len) break;
-        out[n] = c;
-        n += 1;
-        current = c.parent_node orelse shadowHostOf(c);
-    }
-    return n;
+/// `node`'s parent, a shadow root's its host.
+fn shadowIncludingParent(node: *NodeBase) ?*NodeBase {
+    return node.parent_node orelse shadowHostOf(node);
+}
+
+/// How many shadow-including ancestors `node` has.
+fn shadowIncludingDepth(node: *NodeBase) usize {
+    var depth: usize = 0;
+    var current = shadowIncludingParent(node);
+    while (current) |c| : (current = shadowIncludingParent(c)) depth += 1;
+    return depth;
 }
 
 /// The host of `node` when it is a shadow root, else null.
@@ -2445,6 +2449,25 @@ pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldS
     if (!try hasComputedStyle(element)) return null;
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
     return try held_style.hold(element.ctx, style);
+}
+
+/// The names of the custom properties `style`, a computed style of `element`
+/// or of a pseudo-element of it, has a value for: what CSSOM 7.2 lists after
+/// every longhand, in code-point order. Its document keeps the list until
+/// another style's is asked for there (custom_names.Kept): valid until then.
+pub fn customNames(element: *runtime.Instance, style: *const ComputedStyle) Error![]const []const u8 {
+    if (style.custom == null and style.custom_own == null and style.registered == null) return &.{};
+    const node = instance_bridge.getNodeBase(element) orelse return &.{};
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return &.{};
+    const engine = hooks.engineOf(document) orelse return &.{};
+    const rare = try engine.ensureRare();
+    const kept = rare.custom_names orelse made: {
+        const kept = try engine.allocator.create(custom_names.Kept);
+        kept.* = .{};
+        rare.custom_names = kept;
+        break :made kept;
+    };
+    return kept.of(engine.allocator, style);
 }
 
 /// `provenRead`, checked in Debug builds.
@@ -4359,18 +4382,50 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!*const element_style.Cached {
+    if (currentPseudoStyle(res, element, state, p, animation_reader)) |cached| return cached;
+    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, null, animation_reader, generation);
+    // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
+    // highlight of its originating element's parent element: resolved first,
+    // from the root down, each cached as this one is. One loop up to the
+    // nearest ancestor whose highlight is current, and one down from it, with
+    // no frame a level (GitHub #796).
+    var stale: std.ArrayListUnmanaged(Originating) = .empty;
+    defer stale.deinit(res.allocator);
+    try stale.append(res.allocator, .{ .element = element, .node = node, .state = state });
+    var inherited: ?*const ComputedStyle = null;
+    while (highlightParent(stale.items[stale.items.len - 1].node)) |parent| {
+        if (currentPseudoStyle(res, parent.element, parent.state, p, animation_reader)) |cached| {
+            inherited = cached.style;
+            break;
+        }
+        try stale.append(res.allocator, parent);
+    }
+    while (true) {
+        const at = stale.pop().?;
+        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, inherited, animation_reader, generation);
+        if (stale.items.len == 0) return cached;
+        inherited = cached.style;
+    }
+}
+
+/// An element whose pseudo-element's style is asked for.
+const Originating = struct { element: *runtime.Instance, node: *NodeBase, state: *ElementStyle };
+
+/// The cached style of `element`'s pseudo-element `p`, when it is current.
+fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
+    const own = &state.cached.?;
+    const cached = &(state.pseudoCached(p) orelse return null).cached;
+    if (cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
+    return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) cached else null;
+}
+
+/// `pseudoStyle`, resolved again. `highlight_parent`: what a highlight
+/// pseudo-element inherits from (null: the root's, or no highlight).
+fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, highlight_parent: ?*const ComputedStyle, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!*const element_style.Cached {
     const own = &state.cached.?;
     const pseudo_animated = animation_reader.component(element, p);
-    if (state.pseudoCached(p)) |cached| {
-        if (!cached.cached.@"volatile" and !own.@"volatile" and cached.cached.validFor(res.key, false) and cached.cached.animations == pseudo_animated and cached.cached.parent_serial == own.serial) return &cached.cached;
-    }
     var reads: selector_matching.StateReads = .{};
-    // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
-    // highlight of its originating element's parent element (resolved
-    // first, from the root down, each cached as this one is).
-    const highlight = isHighlightPseudo(p);
-    const highlight_parent: ?*const ComputedStyle = if (highlight) try highlightParentStyle(res, node, p, animation_reader, generation) else null;
-    res.highlight = highlight;
+    res.highlight = isHighlightPseudo(p);
     res.highlight_parent = highlight_parent;
     defer {
         res.highlight = false;
@@ -4492,10 +4547,10 @@ fn isHighlightPseudo(p: []const u8) bool {
     return std.mem.startsWith(u8, p, "highlight(");
 }
 
-/// The highlight pseudo-element `p` of the flat-tree parent element of
-/// `node` (whose own style its lineage resolution cached), or null at the
-/// root: what a highlight of `node` inherits from (CSS Pseudo 4 §3.5).
-fn highlightParentStyle(res: *Resolution, node: *NodeBase, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!?*const ComputedStyle {
+/// The flat-tree parent element of `node` (whose own style its lineage
+/// resolution cached), or null at the root: whose highlight a highlight of
+/// `node` inherits from (CSS Pseudo 4 §3.5).
+fn highlightParent(node: *NodeBase) ?Originating {
     var slotted = false;
     const parent_node = switch (flatParent(node, &slotted)) {
         .element => |parent| parent,
@@ -4504,7 +4559,7 @@ fn highlightParentStyle(res: *Resolution, node: *NodeBase, p: []const u8, animat
     const parent = instanceOf(parent_node) orelse return null;
     const parent_state = element_style.existingOf(parent) orelse return null;
     if (parent_state.cached == null) return null;
-    return (try pseudoStyle(res, parent, parent_node, parent_state, p, animation_reader, generation)).style;
+    return .{ .element = parent, .node = parent_node, .state = parent_state };
 }
 
 fn hasPseudoElement(element: *runtime.Instance, name: []const u8) bool {
@@ -4939,8 +4994,7 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (r.parent_node) |p| r = p;
         break :start r;
     };
-    var hops: usize = 0;
-    while (hops < 64) : (hops += 1) {
+    while (true) {
         if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
         if (res.active.scopeOf(root)) |scope| if (keyframesIn(res, scope.sheets.items, name)) |rule| return .{ .rule = rule, .tree_scope = scopeSerial(root) };
         if (!isShadowRoot(root)) return null;
@@ -4949,7 +5003,6 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (next.parent_node) |p| next = p;
         root = next;
     }
-    return null;
 }
 
 /// The @keyframes rule named `name` among one tree's active `sheets`: "If
@@ -5001,8 +5054,7 @@ fn findFunction(res: *Resolution, node: *NodeBase, allocator: std.mem.Allocator,
         while (r.parent_node) |p| r = p;
         break :start r;
     };
-    var hops: usize = 0;
-    while (hops < 64) : (hops += 1) {
+    while (true) {
         if (root.node_type == NodeBase.DOCUMENT_NODE) return functionIn(res, res.active.sheets.items, allocator, name, 0);
         if (res.active.scopeOf(root)) |scope| if (try functionIn(res, scope.sheets.items, allocator, name, scopeSerial(root))) |found| return found;
         if (!isShadowRoot(root)) return null;
@@ -5011,7 +5063,6 @@ fn findFunction(res: *Resolution, node: *NodeBase, allocator: std.mem.Allocator,
         while (next.parent_node) |p| next = p;
         root = next;
     }
-    return null;
 }
 
 /// The @function rule named `name` among one tree's active `sheets`: "If
@@ -8516,9 +8567,14 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
 pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
-    if (rare.media_query_lists.items.len == 0) return;
-    const lists = engine.allocator.dupe(Owner, rare.media_query_lists.items) catch return;
+    if (rare.media_query_lists.isEmpty()) return;
+    const lists = engine.allocator.alloc(Owner, rare.media_query_lists.count()) catch return;
     defer engine.allocator.free(lists);
+    var taken = rare.media_query_lists.unlistedWalk();
+    for (lists) |*entry| {
+        const list = taken.nextEntry().?;
+        entry.* = .{ .element = list, .generation = runtime.SlabAllocator.generationOf(list) };
+    }
     for (lists) |entry| {
         if (!entry.live()) continue;
         hooks.reportMediaQueryList(entry.element);

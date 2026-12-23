@@ -668,12 +668,11 @@ const Serializer = struct {
     /// UnignoredChildrenSlow: an ignored child's unignored descendants take
     /// its place.
     fn unignoredChildren(self: *Serializer, index: Index, out: *std.ArrayListUnmanaged(Index)) !void {
-        for (self.tree.node(index).children.items) |child| {
-            if (self.tree.node(child).ignored) {
-                try self.unignoredChildren(child, out);
-            } else {
-                try out.append(self.arena, child);
-            }
+        var stack: std.ArrayListUnmanaged(Index) = .empty;
+        try pushReversed(self.arena, &stack, self.tree.node(index).children.items);
+        while (stack.pop()) |child| {
+            const object = self.tree.node(child);
+            if (object.ignored) try pushReversed(self.arena, &stack, object.children.items) else try out.append(self.arena, child);
         }
     }
 
