@@ -291,6 +291,14 @@ pub const CallbackFunction = struct {
     /// not look at what the function returns, so the engine may keep nothing
     /// of it and answer undefined.
     return_unread: bool = false,
+    /// For one call, with `realm`: CallbackInterface.script_function - the
+    /// function is a script's own, made in `realm`. Not a hint. An engine that
+    /// makes nothing of it calls the function as it calls any.
+    script_function: bool = false,
+    /// For one call: CallbackInterface.this_rooted - the caller keeps the
+    /// wrapper of a platform object `this`. An engine that makes nothing of it
+    /// keeps the wrapper itself, as for any.
+    this_rooted: bool = false,
 
     pub fn release(self: CallbackFunction) void {
         self.function.release();

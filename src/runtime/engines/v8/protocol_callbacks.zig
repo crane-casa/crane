@@ -2560,6 +2560,7 @@ fn callKnownFunction(
     const status = ffi.v8_Callback_CallKnownFunction(&call);
     if (comptime builtin.mode == .debug) if (status >= 0) {
         const counts = &record.read_path_counts;
+        counts.callback_known_calls += 1;
         counts.callback_one_call_invokes += 1;
         counts.callback_script_functions += 1;
         counts.callback_clean_ups_skipped += 1;

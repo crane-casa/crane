@@ -275,6 +275,9 @@ pub const ReadPathCounts = struct {
     /// object arguments as the wrappers they have too (engine.
     /// CallbackInterface.arguments_rooted).
     callback_arguments_lent: DebugCount = debug_zero,
+    /// Lane evt657 rounds 9 and 10: callbacks invoked by the short call
+    /// (protocol_callbacks.callKnownFunction).
+    callback_known_calls: DebugCount = debug_zero,
     /// Lane evt657 round 5: the functions queueMicrotask() queued in the
     /// record of the microtask itself (enqueueFunctionMicrotask).
     function_microtasks: DebugCount = debug_zero,
