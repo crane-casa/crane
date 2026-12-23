@@ -2694,6 +2694,47 @@ pub fn dictionaryArgument(
     return dictionaryFrom(D, Interface, allocator, &reader, 0);
 }
 
+/// Room for what `plainDictionaryArgument` reads of a dictionary of type `T`.
+pub fn PlainReads(comptime T: type) type {
+    return [dictionaryMemberCount(T)]v8.MemberRead;
+}
+
+/// Argument `index` of the call as its dictionary type `T`, whose members are booleans, numbers and `any`s, for a caller
+/// that has done nothing yet: null, and nothing done, for an argument the page's script may run for, or that may be
+/// refused (v8_FunctionCallbackInfo_ReadPlainDictionary). An `any` member's value is lent, its handle's word in `reads`:
+/// good as long as both the call and `reads`.
+pub fn plainDictionaryArgument(comptime T: type, info: *const v8.FunctionCallbackInfo, index: c_int, reads: *PlainReads(T)) ?T {
+    if (!v8.v8_FunctionCallbackInfo_ReadPlainDictionary(info, index, &DictionaryTable(T).dictionary, reads)) return null;
+    return plainDictionaryFrom(T, reads, 0);
+}
+
+inline fn plainDictionaryFrom(comptime T: type, reads: [*]v8.MemberRead, comptime first: usize) T {
+    var result: T = undefined;
+    inline for (comptime dictionaryMemberOrder(T), 0..) |field, field_index| {
+        const at = first + comptime dictionaryMemberOffset(T, field_index);
+        if (comptime isInheritedDictionaryField(field)) {
+            @field(result, field.name) = plainDictionaryFrom(field.type, reads, at);
+            continue;
+        }
+        const read = &reads[at];
+        const scalar = comptime scalarMemberRead(T, field);
+        comptime if (isRequiredMember(field) or isRestrictedMember(T, field.name) or (scalar == .none and !isAnyMember(T, field.name)) or
+            (scalar == .integer and memberIntegerConversion(T, field.name) == .enforce_range)) @compileError(@typeName(T) ++ "." ++ field.name ++ " may be refused, or its conversion may run script: no plain dictionary has it");
+        @field(result, field.name) = if (read.state == .undefined)
+            comptime memberDefault(field)
+        else if (comptime scalar != .none)
+            // A state of its kind, and a number any of whose values converts.
+            scalarMemberFrom(T, field, read.*) catch |err| invariant.unexpected(err, @src())
+        else switch (read.state) {
+            .null => runtime.JSValue.jsNull,
+            .false, .true => runtime.JSValue.fromBoolean(read.state == .true),
+            .number => runtime.JSValue.fromNumber(read.value.number),
+            else => .{ .handle = .{ .ptr = @ptrCast(&read.value.lent) } },
+        };
+    }
+    return result;
+}
+
 /// WebIDL 3.2.18 step 4: dictionary `T` from the members `reader` reads, its
 /// own first member being the reader's `first`th (an inherited dictionary's
 /// come before those of the dictionary that inherits it, and `reader` reads

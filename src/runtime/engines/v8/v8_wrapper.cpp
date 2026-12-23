@@ -13475,6 +13475,7 @@ struct MemberRead {
     union {
         double number;
         Global<Value>* handle;
+        uintptr_t lent;
     };
     int32_t state;
 };
@@ -13488,6 +13489,7 @@ enum MemberState : int32_t {
     kMemberRefused = 6,
     kMemberThrew = 7,
     kMemberString = 8,
+    kMemberLent = 9,
 };
 /// ffi.dictionary_is_*: the value is no object.
 static constexpr int kDictionaryIsUndefined = -1;
@@ -13927,6 +13929,61 @@ int v8_Dictionary_Read(Isolate* isolate, Global<Value>* value, Global<Context>* 
 int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, int first, MemberRead* reads) {
     Isolate* isolate = info->GetIsolate();
     return readDictionary(isolate, isolate->GetCurrentContext(), (*info)[index], dictionary, first, reads);
+}
+
+/// All of `dictionary`'s members, for a caller that has done nothing yet and can
+/// begin again another way: argument `index`, when it is undefined, null or an
+/// object whose members are known by its shape, each a data property whose value's
+/// conversion is certain and runs nothing - a boolean's, a number's of a primitive,
+/// an `any`'s. False, and nobody can tell that anything was asked, otherwise. No
+/// handle is made: the value of an `any` that is no plain data is lent from the
+/// call's own HandleScope, its place there in `reads`.
+bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, MemberRead* reads) {
+    static_assert(kMemberUndefined == 0);
+    memset(static_cast<void*>(reads), 0, static_cast<size_t>(dictionary->count) * sizeof(MemberRead));
+    Local<Value> value = (*info)[index];
+    if (!value->IsObject()) return value->IsNullOrUndefined();
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    DictionaryType* type = record ? record->dictionary_types.of(isolate, dictionary) : nullptr;
+    if (!type) return false;
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Object> object = value.As<Object>();
+    const DictionaryShape* shape = shapeOf(isolate, context, record, type, dictionary, object);
+    if (!shape || shape->accessors != 0 || (type->required & ~shape->data) != 0) return false;
+#if CRANE_FOR_TESTS
+    auditShape(isolate, context, *type, *shape, object, dictionary);
+#endif
+    for (uint64_t given = shape->data; given != 0; given &= given - 1) {
+        const int i = __builtin_ctzll(given);
+        const DictionaryMember& member = dictionary->members[i];
+        MemberRead& read = reads[i];
+        Local<Value> got;
+        if (!object->Get(context, type->keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) return false;
+        if (got->IsUndefined()) {
+            if (member.required) return false;
+        } else if (got->IsNull()) {
+            read.state = kMemberNull;
+        } else if (got->IsBoolean()) {
+            read.state = got->IsTrue() ? kMemberTrue : kMemberFalse;
+            // ToNumber of it.
+            if (member.kind == kDictionaryNumber) {
+                read.number = read.state == kMemberTrue ? 1 : 0;
+                read.state = kMemberNumber;
+            }
+        } else if (member.kind == kDictionaryBoolean) {
+            read.state = got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
+        } else if (got->IsNumber()) {
+            read.number = got.As<Number>()->Value();
+            read.state = kMemberNumber;
+        } else if (member.kind == kDictionaryAny) {
+            read.lent = reinterpret_cast<uintptr_t>(*got);
+            read.state = kMemberLent;
+        } else {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// The reads this isolate made of dictionaries (IsolateData.dictionary_reads).

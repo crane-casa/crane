@@ -1999,6 +1999,9 @@ pub const MemberRead = extern struct {
         /// `.value`, `.string`, and a `.null` of a member of `Kind.value` or
         /// `Kind.callback`: OWNED.
         handle: *Value,
+        /// `.lent`: the value's place in the call's HandleScope, which makes
+        /// this very word a handle of it for as long as the call.
+        lent: usize,
     },
     state: State,
 
@@ -2017,6 +2020,8 @@ pub const MemberRead = extern struct {
         threw = 7,
         /// A String, of a member of `Kind.any`: its handle, OWNED.
         string = 8,
+        /// Of `v8_FunctionCallbackInfo_ReadPlainDictionary` alone.
+        lent = 9,
     };
 };
 
@@ -2039,6 +2044,10 @@ pub extern fn v8_Dictionary_Read(isolate: *Isolate, value: *Value, context: *Con
 /// `v8_Dictionary_Read` of argument `index` of the call `info`, in the
 /// current context: no handle of the argument is made.
 pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallbackInfo, index: c_int, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
+/// All members of `dictionary` at once, for a caller that has done nothing yet: from argument `index` when it is undefined,
+/// null or a plain object whose every member converts for certain and with nothing of the page's run - a boolean, a number
+/// from a primitive, an `any`. False otherwise, and nobody can tell that anything was asked. No handle to dispose is made.
+pub extern fn v8_FunctionCallbackInfo_ReadPlainDictionary(info: *const FunctionCallbackInfo, index: c_int, dictionary: *const Dictionary, reads: [*]MemberRead) bool;
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
