@@ -33,7 +33,12 @@ test "a list by argument of an element or two takes no memory of the heap beside
     var warm: [12]*runtime.Instance = undefined;
     for (&warm, 0..) |*list, i| {
         var buffer: [8]u8 = undefined;
-        const name = if (i == 0) "cell" else try std.fmt.bufPrint(&buffer, "w{d}", .{i});
+        const name = switch (i) {
+            0 => "cell",
+            1 => "none",
+            2 => "exactly sixteen!",
+            else => try std.fmt.bufPrint(&buffer, "w{d}", .{i}),
+        };
         list.* = try interfaces.Element.call_getElementsByClassName(root, real_nodes.str(name));
         _ = try interfaces.HTMLCollection.get_length(list.*);
     }

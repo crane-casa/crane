@@ -194,13 +194,18 @@ pub const Table = struct {
         self.places.took(place);
     }
 
-    /// A table of no more places is put in order where it is.
+    /// A table of no more places is put in order where it is, and one of these few, which are half a kilobyte, gets no smaller.
     const small = 256;
+    const few = 32;
 
     /// The table is full: it goes on with the lists that stand, and with three times their number of places or more. It is never less than
     /// half of what it was, since a page that asks for a list of each row of a long table does so again.
     noinline fn makeRoom(self: *Table, allocator: Allocator) void {
-        if (self.places.len != 0 and self.places.len <= small and self.orderHere()) return;
+        if (self.places.len != 0 and self.places.len <= small and self.orderHere()) {
+            // Far more places than lists that stand: half of them go back. With no memory for that they stay.
+            if (self.places.len > few and self.places.count * 8 < self.places.len) self.places.resize(allocator, self.places.len / 2) catch {};
+            return;
+        }
         var stand: u32 = 0;
         for (self.places.items()) |*place| {
             if (place.isFree()) continue;
