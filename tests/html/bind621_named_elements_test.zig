@@ -199,9 +199,9 @@ fn wordsOf(comptime State: type, comptime at: usize) []const usize {
 fn expectAllWords(comptime Interface: type) !void {
     const words = comptime wordsOf(Interface.State, 0);
     const ends: *const dom.plain_teardown.Plain = @ptrCast(@alignCast(Interface.vtable.plain_teardown orelse return error.NotPlain));
-    try testing.expectEqual(words.len, @intFromBool(ends.object != 0) + ends.more.len);
+    try testing.expectEqual(words.len, @as(usize, @intFromBool(ends.object != 0)) + @intFromBool(ends.second != 0) + ends.more.len);
     for (words) |word| {
-        if (ends.object == word - dom.node_base.offset_in_state) continue;
+        if (ends.object == word - dom.node_base.offset_in_state or ends.second == word - dom.node_base.offset_in_state) continue;
         try testing.expect(std.mem.indexOfScalar(u32, ends.more, @intCast(word - dom.node_base.offset_in_state)) != null);
     }
 }
@@ -220,7 +220,7 @@ test "a type that ends the plain way is asked for every object its State can kee
         errdefer std.debug.print("{s}\n", .{name});
         const ends: *const dom.plain_teardown.Plain = @ptrCast(@alignCast(@field(interfaces, name).vtable.plain_teardown orelse continue));
         plain_types += 1;
-        try testing.expectEqual(0, ends.more.len);
+        try testing.expect(ends.second == 0 and ends.more.len == 0);
     };
     try testing.expect(plain_types > 20);
 }
