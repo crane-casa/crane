@@ -30,6 +30,10 @@
 //!     fn (node: *const NodeBase) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
+//!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) error{AskGeneric}!*runtime.Instance
+//!                                                                                 a walker of the nodes below one: a `Node` and
+//!                                                                                 an optional `unsigned long`, null where the
+//!                                                                                 call has none
 //!
 //! which answers the object it made, a node by its tree node, or `error.AskGeneric` with nothing made. The binding gives the
 //! object its wrapper as the call's last step.
@@ -209,6 +213,8 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createComment", .makes = true },
     .{ .definer = "Document", .member = "createDocumentFragment", .makes = true },
     .{ .definer = "Document", .member = "createRange", .makes = true },
+    .{ .definer = "Document", .member = "createNodeIterator", .makes = true },
+    .{ .definer = "Document", .member = "createTreeWalker", .makes = true },
     .{ .definer = "Window", .member = "matchMedia", .makes = true },
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
@@ -544,11 +550,12 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - after a node, its
-/// object or its one required argument, with an optional `boolean` last.
+/// object or its one required argument, with an optional `boolean` last; or - a walker - for a node, its one required argument,
+/// with an optional `unsigned long` next.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
@@ -562,7 +569,17 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range or a MediaQueryList";
+    if (!made) return "its result is not a node, a Range, a MediaQueryList or a walker of nodes";
+    if (std.mem.eql(u8, op.idlType.type, "NodeIterator") or std.mem.eql(u8, op.idlType.type, "TreeWalker")) {
+        if (op.arguments.len < 2) return "it takes no `Node` and no `unsigned long`";
+        const root = op.arguments[0];
+        if (!takesNode(root) or root.idlType.nullable or root.optional or root.variadic) return "its first argument is no required `Node`";
+        const number = op.arguments[1];
+        if (!number.optional or number.variadic or !takesPlain(number, "unsigned long")) return "its second argument is not an optional `unsigned long`";
+        // The rest is the generic callback's when a call has any of it.
+        for (op.arguments[2..]) |argument| if (!argument.optional or argument.variadic) return "it takes more than one required argument";
+        return null;
+    }
     const node = std.mem.eql(u8, op.idlType.type, "Node") or std.mem.eql(u8, op.idlType.type, "Element");
     if (op.arguments.len == 0) return if (node) "it takes no name, and no `boolean`" else null;
     const first = op.arguments[0];

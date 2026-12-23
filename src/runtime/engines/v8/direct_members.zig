@@ -335,7 +335,8 @@ fn makes(comptime Read: type) bool {
     };
 }
 
-/// Answer the call `info` is, of an operation of `Interface` that makes an object, from a text or from nothing, with `make`.
+/// Answer the call `info` is, of an operation of `Interface` that makes an object, with `make`: from a text, from nothing, or - a
+/// walker - from a node and a number that may be missing.
 ///
 /// The optional arguments are the generic callback's, whatever they are: their conversion can run script. So is an object of
 /// another realm than the function's, and one of a realm that has ended or is detached. `make` runs no script and starts no
@@ -343,7 +344,12 @@ fn makes(comptime Read: type) bool {
 inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     const takes = @typeInfo(@TypeOf(make)).@"fn".param_types;
-    if (layout.argumentCount(info) != @intFromBool(takes.len > 1)) return error.AskGeneric;
+    // (Its last one is dom.Omitted: a filter.)
+    const walks = comptime takes.len == 4;
+    const given = layout.argumentCount(info);
+    if (if (comptime walks) given < 1 or given > 3 else given != @intFromBool(takes.len > 1)) return error.AskGeneric;
+    // `createTreeWalker(root, whatToShow, filter)`: a filter, or what is none, but null and undefined.
+    if (comptime walks) if (layout.nullishArgument(isolate, info, 2) == .other) return error.AskGeneric;
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const receiver = if (comptime takes[0].? == *const NodeBase)
         try nodeReceiver(Interface, checked, isolate, info)
@@ -353,7 +359,12 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     // (A realm that has ended, or is detached, has no open table.)
     if (plain_node_wrap.openTable(isolate, realm) == null) return error.AskGeneric;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
-    const made = if (comptime takes.len == 1) try make(receiver) else try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    const made = if (comptime takes.len == 1)
+        try make(receiver)
+    else if (comptime walks)
+        try make(receiver, try nodeToWrite(isolate, info, 0), try optionalNumber(isolate, info, 1), .omitted)
+    else
+        try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
     const instance = if (comptime @TypeOf(made) == *NodeBase) made.instance() else made;
     // Its interface's first wrapper in this realm takes the long way, as the first of any object's does.
     if (copyOfPrepared(isolate, instance)) |wrapper| {
@@ -873,7 +884,8 @@ pub fn dispatches(comptime direct: anytype) bool {
 
 /// Whether `direct`, a direct member, changes a node's listeners (`answerListener`).
 pub fn changesListeners(comptime direct: anytype) bool {
-    return @typeInfo(@TypeOf(direct)).@"fn".param_types.len == 4;
+    const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
+    return takes.len == 4 and takes[2].? == runtime.BorrowedCallbackInterface;
 }
 
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's
@@ -1153,6 +1165,23 @@ inline fn optionalBoolean(isolate: *ffi.Isolate, info: *const ffi.FunctionCallba
     if (layout.argumentCount(info) <= index) return null;
     if (layout.booleanArgument(isolate, info, index)) |given| return given;
     return if (layout.nullishArgument(isolate, info, index) == .undefined) null else error.AskGeneric;
+}
+
+/// Argument `index`, an optional `unsigned long`: null where the call has none, or undefined. (WebIDL 3.2.4.6: modulo 2^32.)
+inline fn optionalNumber(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!?u32 {
+    if (layout.argumentCount(info) <= index) return null;
+    if (layout.smiArgument(info, index)) |given| return @bitCast(given);
+    return if (layout.nullishArgument(isolate, info, index) == .undefined) null else try largeNumber(info, index);
+}
+
+/// ... a number that is no small integer: `NodeFilter.SHOW_ALL`, 2^32 - 1, is one.
+noinline fn largeNumber(info: *const ffi.FunctionCallbackInfo, index: c_int) AskGeneric!u32 {
+    var read: ffi.ArgumentRead = undefined;
+    var none: [1]u8 = undefined;
+    ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &none, none.len);
+    // Any other is the generic callback's to convert.
+    if (read.kind != .number or !(read.number >= 0 and read.number <= std.math.maxInt(u32)) or @trunc(read.number) != read.number) return error.AskGeneric;
+    return @intFromFloat(read.number);
 }
 
 /// Whether a direct member's result is a platform object, whose wrapper is one world's.
