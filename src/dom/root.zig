@@ -434,13 +434,22 @@ pub const InstanceStateMap = @import("instance_state_map.zig").InstanceStateMap;
 // Opaque handle types for breaking circular imports
 pub const handles = @import("handles.zig");
 
-// XPath 1.0: the grammar's types. Parsing and evaluation over platform nodes
-// are the XPathExpression interface's impl (its own parser and evaluator).
-// The old evaluator here, over NodeBase and the WithBase types, had no
-// caller and went with those types (lane wb1); the tokenizer and parser
-// that fed it had none either and went after it (lane mp1).
+/// XPath 1.0: the grammar, and its evaluation over the tree's own nodes. A page comes to it through html.xpath (XPathExpression,
+/// document.evaluate()).
 pub const xpath = struct {
-    pub const ast = @import("xpath/ast.zig");
+    const grammar = @import("xpath/parser.zig");
+    const evaluation = @import("xpath/evaluation.zig");
+    pub const Compiled = grammar.Compiled;
+    pub const Resolver = grammar.Resolver;
+    pub const Item = evaluation.Item;
+    pub const Memory = evaluation.Memory;
+    pub const evaluate = evaluation.evaluate;
+
+    test {
+        _ = @import("xpath/expression.zig");
+        _ = grammar;
+        _ = evaluation;
+    }
 };
 
 pub const boundary_points = @import("boundary_points.zig");

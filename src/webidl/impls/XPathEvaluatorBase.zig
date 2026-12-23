@@ -6,6 +6,8 @@ const std = @import("std");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
 const interfaces = @import("interfaces");
+const engine = @import("engine");
+const xpath = @import("html").xpath;
 const XPathEvaluatorBase = interfaces.XPathEvaluatorBase;
 
 pub const State = XPathEvaluatorBase.State;
@@ -30,12 +32,12 @@ pub fn call_createNSResolver(instance: *runtime.Instance, nodeResolver: *runtime
     return nodeResolver;
 }
 
-/// Operation: evaluate (DOM Level 3 XPath §1.4).
+/// Operation: evaluate (DOM Level 3 XPath §1.4): createExpression() and the expression's evaluate(), with no object made for the
+/// expression.
 pub fn call_evaluate(instance: *runtime.Instance, expression: runtime.DOMString, contextNode: *runtime.Instance, resolver: webidl.Opt(?runtime.BorrowedCallbackInterface), @"type": webidl.Opt(u16), result: webidl.Opt(?*runtime.Instance)) anyerror!*runtime.Instance {
-    const compiled = try interfaces.XPathExpression.initWith(instance.ctx.allocator, instance.ctx, .{
-        .expression = expression,
-        .resolver = resolver,
-    });
-    defer runtime.Instance.deinit(compiled);
-    return interfaces.XPathExpression.call_evaluate(compiled, contextNode, @"type", result);
+    _ = result;
+    const realm = instance.ctx;
+    var compiled = try xpath.compile(realm.allocator, realm, expression.asSlice(), resolver.getOrDefault(null));
+    defer compiled.deinit();
+    return xpath.evaluate(realm.allocator, engine.currentRealm() orelse realm, &compiled, contextNode, @"type".getOrDefault(0));
 }

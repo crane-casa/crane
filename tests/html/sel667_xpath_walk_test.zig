@@ -155,12 +155,13 @@ test "a step is one walk of the page, and ends where nothing more is asked for" 
         // Each li to the next one.
         .{ "of(7, '//li[last()]', (r) => r.snapshotLength === 100 && r.snapshotItem(0) === document.querySelector('li:last-child'))", nodes + 1000 },
         .{ "of(9, '//*[@id = \"wanted\"]', (r) => r.singleNodeValue === document.getElementById('wanted'))", 2 },
-        .{ "of(9, '//p[@id = \"nobody\"]', (r) => r.singleNodeValue === null)", 2 },
+        // Nobody has the ID, and no node is asked.
+        .{ "of(9, '//p[@id = \"nobody\"]', (r) => r.singleNodeValue === null)", 0 },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
         const visited = try nodesVisited(&fixture, case[0]);
         errdefer std.debug.print("{d} nodes, not {d}\n", .{ visited, case[1] });
-        try testing.expect(visited > 0 and visited <= case[1]);
+        try testing.expect(visited <= case[1] and (visited > 0 or case[1] == 0));
     }
 }
 
