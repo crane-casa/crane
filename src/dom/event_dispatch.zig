@@ -550,16 +550,21 @@ pub const Phase = struct {
     pub const bubbling: u8 = 3;
 };
 
-/// The member an event keeps its target in when the target is no node - a
-/// Window, an XMLHttpRequest (engine.traceChild): the target dispatch left it
-/// with, which script reads after dispatch (`event.target`, `srcElement`). A
-/// node is kept by the event's counted hold on it, which the event's wrapper
-/// names to the collector (`EventState.traceHeldNodes`; GitHub #785). Blink:
-/// Event::Trace visits target_ (core/dom/events/event.cc); WebKit:
+/// The member an event keeps its target in when the target is no node - an
+/// application's own EventTarget, an XMLHttpRequest, another realm's Window
+/// (engine.traceChild): the target dispatch left it with, which script reads
+/// after dispatch (`event.target`, `srcElement`). A node is kept by the event's
+/// counted hold on it, which the event's wrapper names to the collector
+/// (`EventState.traceHeldNodes`; GitHub #785). Blink: Event::Trace visits
+/// target_ (core/dom/events/event.cc); WebKit:
 /// JSEvent::visitAdditionalChildrenInGCThread. It was a bare pointer here
 /// once, and a held event read a freed node when the target's tree had been
 /// collected (lane ownerdoc, crane/od-event-keeps-its-targets.html).
-pub const target_slot: engine.TracedSlot = .{ .name = "target" };
+///
+/// Every event's wrapper has a place for it (`EventState.traced_fields`): a
+/// page sends most events once, and as a property the edge was 3,400
+/// instructions of each at a target that is no node (GitHub #873).
+pub const target_slot: engine.TracedSlot = .{ .name = "target", .field = 0 };
 
 /// The member an event keeps its relatedTarget in when that is no node, as
 /// `target_slot` its target. The relatedTarget is DOM's (2.2), one per
@@ -625,6 +630,10 @@ pub const TimeKept = enum(u8) { milliseconds, nanoseconds, nanoseconds_isolated 
 pub const EventState = struct {
     /// runtime.FlattenedState's `_embedded`: the event's State holds it.
     pub const embedded_in_state = true;
+
+    /// Every event's wrapper has a place for its target's edge, one of an
+    /// heir's too (`target_slot`; runtime.lifetime.tracedFieldsOf).
+    pub const traced_fields: u8 = 1;
 
     /// A type attribute value of up to `inline_type_capacity` bytes that is
     /// not a listed type (dom.event_construction.ownedTypeIn): the event's
@@ -766,7 +775,7 @@ pub const EventState = struct {
         if (self.traced_target) |kept| if (kept == self.target and self.target_generation == runtime.SlabAllocator.generationOf(kept)) return;
         self.target_hold.set(self.target);
         self.target_generation = if (self.target) |t| runtime.SlabAllocator.generationOf(t) else 0;
-        const by_edge = if (self.target_hold.keepsForScript()) null else self.target;
+        const by_edge = if (self.target_hold.keepsForScript() or isOwnGlobal(event, self.target)) null else self.target;
         if (by_edge == self.traced_target) return;
         if (by_edge) |t| {
             if (!engine.hasWrapper(event)) return;
@@ -779,6 +788,14 @@ pub const EventState = struct {
             self.traced_target = null;
             engine.forgetTracedChild(event, target_slot);
         }
+    }
+
+    /// Whether `target` is the global of `event`'s own realm, which a page's
+    /// events are most often sent at of all that is no node. The event's
+    /// wrapper is an object of that realm, and keeps it as any other does.
+    fn isOwnGlobal(event: *const runtime.Instance, target: ?*const runtime.Instance) bool {
+        const realm = event.ctx.getRealm() orelse return false;
+        return target != null and realm.global_object == @as(?*const anyopaque, @ptrCast(target));
     }
 
     /// The target attribute's value as script reads it (`target`,
