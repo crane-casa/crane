@@ -1976,11 +1976,12 @@ pub fn constructElement(comptime return_options: engine.ReturnOptions, realm: Co
     const record: *protocol_agents.AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return null));
     const queue = storage.deferred_teardown orelse return null;
     if (queue.algorithm_depth <= 1 and outermostCallbackCall(isolate)) return null;
-    if (record.stale_document_caches != 0 or record.hooks.recordTimingInfoForUserCallback != null) return null;
-    if (refusalOf(record, realm) != null) return null;
+    if (record.stale_document_caches != 0 or refusalOf(record, realm) != null) return null;
     if (keeper == .frame and storage.call_roots.frames == 0) return null;
     const function = support.handleOf(constructor.function.value) orelse return null;
     const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    // Long Animation Frames 4.1, just before the call, as the general way: nothing that a page's own call of a class opens.
+    protocol_agents.recordTimingInfoForUserCallback(isolate, realm, return_options.identifier, function);
 
     var construction: ElementConstruction = .{ .maker = maker, .function = function, .realm = realm, .context = context, .outer = storage.element_construction };
     storage.element_construction = &construction;
