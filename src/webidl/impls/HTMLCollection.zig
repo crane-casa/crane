@@ -878,8 +878,16 @@ inline fn unchangedElements(state: *const State) error{AskGeneric}![]const live_
     return internal.elements.toSlice();
 }
 
-pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    return @intCast((try unchangedElements(state)).len);
+/// It answers for every collection, and fills the one that has to be: filling one reaches nothing of V8's (NodeList.direct_length).
+pub inline fn direct_length(collection: dom.WithState(State)) u32 {
+    const elements = unchangedElements(collection.state) catch return refreshedLength(collection.instance);
+    return @intCast(elements.len);
+}
+
+noinline fn refreshedLength(collection: *const runtime.Instance) u32 {
+    const internal = getInternal(@constCast(collection)) orelse return 0;
+    _ = refresh(@constCast(collection), internal);
+    return @intCast(internal.elements.size());
 }
 
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {

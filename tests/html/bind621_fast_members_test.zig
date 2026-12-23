@@ -1,6 +1,9 @@
 //! Lane bind621 (GitHub #621): V8's optimized code calls a member that always has a number or a boolean for its object -
-//! `nodeType`, `isConnected`, `hasChildNodes()`, `childElementCount`, `event.bubbles` - with no binding callback: a function
+//! `nodeType`, `isConnected`, `hasChildNodes()`, `childElementCount`, `event.bubbles`, the length of a NodeList whatever it is a
+//! list of, though the list has to be filled first - with no binding callback: a function
 //! that takes the receiver and gives the answer in a register (v8-fast-api-calls.h; engines/v8 direct_members.fastOf).
+//! (An HTMLCollection's length has the function too, and V8 does not call it: an object with a named interceptor is read by its
+//! inline cache, compiled code or not.)
 //!
 //! Only optimized code makes that call, so each test runs its reads until V8 has optimized them - counted in a build that
 //! counts (`fast_member_calls`), a fixed number of rounds in one that does not. The answers are compared with ones that are not
@@ -36,15 +39,19 @@ const readers =
     \\  returnValue: [make('o.returnValue'), greeting, true],
     \\  defaultPrevented: [make('o.defaultPrevented'), greeting, false],
     \\  aborted: [make('o.aborted'), controller.signal, false],
+    \\  'childNodes.length': [make('o.length'), el.childNodes, 3],
+    \\  'the length of a static list': [make('o.length'), el.querySelectorAll('span, b'), 2],
+    \\  'the length of a list by name': [make('o.length'), doc.getElementsByName('none'), 0],
     \\};
     \\globalThis.hot = (name, times) => { const [read, object, want] = members[name]; return read(object, want, times); };
     \\'ok'
 ;
 
 const names = [_][]const u8{
-    "nodeType",                 "a document\\'s nodeType", "isConnected", "a loose isConnected", "hasChildNodes",
-    "a Text\\'s hasChildNodes", "childElementCount",       "bubbles",     "cancelable",          "composed",
-    "eventPhase",               "cancelBubble",            "returnValue", "defaultPrevented",    "aborted",
+    "nodeType",                 "a document\\'s nodeType",     "isConnected",                  "a loose isConnected", "hasChildNodes",
+    "a Text\\'s hasChildNodes", "childElementCount",           "bubbles",                      "cancelable",          "composed",
+    "eventPhase",               "cancelBubble",                "returnValue",                  "defaultPrevented",    "aborted",
+    "childNodes.length",        "the length of a static list", "the length of a list by name",
 };
 
 /// How many rounds V8 is given to compile a loop in: it compiles on threads of its own, which a busy machine gives little time.
@@ -106,20 +113,23 @@ test "what optimized code reads follows the object, change by change and across 
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(readers);
-    inline for (.{ "nodeType", "isConnected", "hasChildNodes", "childElementCount" }) |name| try heat(&fixture, name);
+    inline for (.{ "nodeType", "isConnected", "hasChildNodes", "childElementCount", "childNodes.length", "the length of a list by name" }) |name| try heat(&fixture, name);
     try fixture.expectOk(
         \\globalThis.grow = doc.createElement('div');
         \\globalThis.follow = (rounds) => {
         \\  const connected = members.isConnected[0], children = members.hasChildNodes[0], count = members.childElementCount[0], type = members.nodeType[0];
-        \\  let elements = 0;
+        \\  const length = members['childNodes.length'][0], byName = members['the length of a list by name'][0], lists = [grow.childNodes, grow.children, grow.getElementsByTagName('b'), doc.getElementsByName('grown')];
+        \\  let elements = 0, nodes = 0;
         \\  grow.textContent = '';
         \\  for (let i = 0; i < rounds; i++) {
-        \\    if (i % 3 === 0) { grow.append(doc.createElement('b')); elements++; } else if (i % 3 === 1) grow.append('t'); else if (i % 7 === 0) { grow.textContent = ''; elements = 0; }
+        \\    if (i % 3 === 0) { const b = doc.createElement('b'); b.setAttribute('name', 'grown'); grow.append(b); elements++; nodes++; } else if (i % 3 === 1) { grow.append('t'); nodes++; } else if (i % 7 === 0) { grow.textContent = ''; elements = nodes = 0; }
         \\    if (i % 5 === 0) doc.body.append(grow); else if (i % 5 === 3) grow.remove();
         \\    const root = grow.getRootNode() === doc, first = grow.firstChild !== null;
         \\    if (connected(grow, root, 50) !== 50) return 'isConnected in round ' + i;
         \\    if (children(grow, first, 50) !== 50) return 'hasChildNodes in round ' + i;
         \\    if (count(grow, elements, 50) !== 50) return 'childElementCount in round ' + i + ', not ' + elements;
+        \\    if (length(lists[0], nodes, 50) !== 50 || length(lists[1], elements, 50) !== 50 || length(lists[2], elements, 50) !== 50) return 'a length in round ' + i;
+        \\    if (byName(lists[3], root ? elements : 0, 50) !== 50) return 'the length of the list by name in round ' + i;
         \\    if (type(grow, 1, 50) !== 50 || type(grow.firstChild ?? doc, grow.firstChild ? grow.firstChild.nodeType : 9, 50) !== 50) return 'nodeType in round ' + i;
         \\  }
         \\  return 'ok';

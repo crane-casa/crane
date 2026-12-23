@@ -387,7 +387,9 @@ inline fn elementsState(state: *const State) error{AskGeneric}!*const interfaces
 }
 
 pub inline fn direct_length(form: *const NodeBase) error{AskGeneric}!u32 {
-    return interfaces.HTMLCollection.direct_length(try elementsState(form.instance().stateAs(State) orelse return error.AskGeneric));
+    const internal = (form.instance().stateAs(State) orelse return error.AskGeneric).own._internal orelse return error.AskGeneric;
+    const collection = internal.elements.live() orelse return error.AskGeneric;
+    return interfaces.HTMLCollection.direct_length(.{ .instance = collection, .state = collection.stateAs(interfaces.HTMLCollection.State) orelse return error.AskGeneric });
 }
 
 /// `form[index]`.

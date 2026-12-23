@@ -101,10 +101,6 @@ pub const Entry = struct {
     /// The interface or mixin that declares the member.
     definer: []const u8,
     member: []const u8,
-    /// The impl declares `direct_<member>__rarely` too, an attribute's second function of the same type, for objects few pages
-    /// read and that take more than a few loads: the binding asks it where the first says AskGeneric, out of line, and the
-    /// generic callback only then. The first makes no call, so it needs no frame.
-    rarely: bool = false,
     /// The member is an operation that makes the node it answers.
     makes: bool = false,
     /// The attribute's setter, `direct_set_<member>`; its getter is an entry of its own.
@@ -199,7 +195,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
     .{ .definer = "Document", .member = "getElementsByClassName" },
-    .{ .definer = "NodeList", .member = "length", .rarely = true },
+    .{ .definer = "NodeList", .member = "length" },
     .{ .definer = "NodeList", .member = "item" },
     .{ .definer = "HTMLCollection", .member = "length" },
     .{ .definer = "HTMLCollection", .member = "item" },

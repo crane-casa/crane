@@ -337,22 +337,23 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return @intCast(internal.held.holds.len);
 }
 
-// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds; a node's
+// The lists the direct members give an item of (codegen direct_members.zig): a static one, whose nodes it holds; a node's
 // childNodes, whose parent keeps the count and a place (dom.child_index); and getElementsByName's, while nothing has
-// changed since its items were counted. The other live lists walk or allocate: the generic callback's. `inline`: "an
+// changed since its items were counted. The other live lists' are the generic callback's. `inline`: "an
 // item, no item, or ask the generic callback" is three answers, which a function returns through memory.
 
-/// `get_length`, a direct member: a static list's and childNodes', and in its second function getElementsByName's.
-pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    const internal = state.own._internal orelse return error.AskGeneric;
+/// `get_length`, a direct member. It answers for every list, so V8's optimized code calls it with no callback of the binding's
+/// (engines/v8 direct_members.fastOf). What it does for a list that is walked - the walk, the array of what it found, the note of that
+/// array's size, a number added to another (engine.instanceStorageChanged) - reaches nothing of V8's.
+pub inline fn direct_length(list: dom.WithState(State)) u32 {
+    const internal = list.state.own._internal orelse return 0;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
     if (internal.live_type == .children) return dom.child_index.lengthHere(internal.root_hold.liveBase() orelse return 0);
-    return error.AskGeneric;
+    return walkedLength(list.instance, internal);
 }
 
-pub fn direct_length__rarely(state: *const State) error{AskGeneric}!u32 {
-    const counted = countedItems(state.own._internal orelse return error.AskGeneric) orelse return error.AskGeneric;
-    return @intCast(counted.items.items.len);
+noinline fn walkedLength(list: *const runtime.Instance, internal: *InternalState) u32 {
+    return getLiveLength(@constCast(list), internal);
 }
 
 /// `call_item`, a direct member.

@@ -4455,12 +4455,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// The attribute's steps when no direct member answered.
                 fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-                    // Its second function first, if it has one (codegen direct_members.zig `rarely`).
-                    if (comptime direct and @hasDecl(Interface, direct_members.declarationName(prop_name) ++ "__rarely")) return direct_members.answer(Interface, receiver, @field(Interface, direct_members.declarationName(prop_name) ++ "__rarely"), info, generic);
-                    return generic(info);
-                }
-
-                fn generic(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }

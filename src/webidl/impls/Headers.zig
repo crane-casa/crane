@@ -302,7 +302,7 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.ByteString, value: ru
 /// FetchHeaders::Iterator by an update counter, Gecko InternalHeaders'
 /// mSortedList).
 pub fn getEntriesInternal(instance: *runtime.Instance) ?[]const IterableEntry {
-    const internal = instance.getState(State).own._internal orelse return null;
+    const internal = (instance.stateAs(State) orelse return null).own._internal orelse return null;
     if (internal.sorted_list) |*sorted| {
         if (internal.sorted_at == internal.list.changes) return sorted.entries.items;
         sorted.deinit();

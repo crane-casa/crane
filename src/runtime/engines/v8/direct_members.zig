@@ -605,9 +605,10 @@ pub inline fn teardownQueue(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown
     return (isolate_templates.getTemplateStorage(isolate) orelse return null).deferred_teardown;
 }
 
-/// What a direct member is given of its object, which is no node: its State, or itself.
+/// What a direct member is given of its object, which is no node: its State, itself, or both (dom.WithState).
 pub inline fn partOf(comptime Of: type, object: anytype) Of {
-    return if (comptime Of == *const runtime.Instance) object.instance else object.state;
+    if (comptime Of == *const runtime.Instance) return object.instance;
+    return if (comptime @typeInfo(Of) == .@"struct") .{ .instance = object.instance, .state = object.state } else object.state;
 }
 
 /// What a direct member comes to: its answer, or AskGeneric whether or not it can say so itself.

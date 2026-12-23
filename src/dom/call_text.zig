@@ -203,6 +203,12 @@ pub const CallText = extern struct {
 /// leaves it out - `node.getRootNode()` - and the generic callback any other.
 pub const Omitted = enum { omitted };
 
+/// The object a direct member is asked of, for one that needs the object as well as its State: a getter that may have to do the
+/// work of the generic one, which is given the object.
+pub fn WithState(comptime State: type) type {
+    return struct { instance: *const @import("runtime").Instance, state: *const State };
+}
+
 /// The result of a direct member whose operation answers with a list of texts, which the member writes. Each is BORROWED, as a text
 /// result is: the binding makes a String of it before anything else runs.
 pub const TextList = struct {
