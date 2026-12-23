@@ -33,18 +33,21 @@ fn longFramesAfter(action: []const u8, expected: []const u8) !void {
     // The popup's own first update, if it has one, is over.
     for (0..10) |_| _ = try browser.runEventLoopBlocking(10);
     try page.runScript(action);
-    var turns: usize = 0;
-    while (turns < give_up.default_ms / 10) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the action's end")) {
         _ = try browser.runEventLoopBlocking(10);
-        const seen = try page.evaluateScriptToString("done + ' ' + show()", testing.allocator);
-        defer testing.allocator.free(seen);
-        if (std.mem.startsWith(u8, seen, "true") and turns >= 5) return testing.expectEqualStrings(expected, seen);
-    }
-    return error.TheActionNeverEnded;
+        const done = try page.evaluateScriptToString("done", testing.allocator);
+        defer testing.allocator.free(done);
+        if (std.mem.eql(u8, done, "true")) break;
+    } else return error.TheActionNeverEnded;
+    for (0..5) |_| _ = try browser.runEventLoopBlocking(10);
+    const seen = try page.evaluateScriptToString("show()", testing.allocator);
+    defer testing.allocator.free(seen);
+    try testing.expectEqualStrings(expected, seen);
 }
 
 test "a popup's long task is a long frame of its own while its opener has an update coming" {
-    try longFramesAfter("popup.setTimeout(busy)", "true user-callback");
+    try longFramesAfter("popup.setTimeout(busy)", "user-callback");
 }
 
 test "an event in a popup ends its frame, whatever its opener has coming: the long one after it is reported" {
@@ -53,5 +56,5 @@ test "an event in a popup ends its frame, whatever its opener has coming: the lo
         \\const form = popup.document.body.appendChild(popup.document.createElement('form'));
         \\form.reset();
         \\setTimeout(() => { form.addEventListener('reset', busy); form.reset(); });
-    , "true event-listener");
+    , "event-listener");
 }

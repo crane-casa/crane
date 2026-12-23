@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -62,8 +63,8 @@ const Fixture = struct {
     /// Turn the loop until `bc` shows a loaded document whose URL holds
     /// `needle`.
     fn waitFor(self: *Fixture, bc: *html.BrowsingContext, needle: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("document.readyState === 'complete' ? location.href : ''")) {
             if (activeRealm(bc)) |realm| {
                 const url = try evaluateIn(realm, "document.readyState === 'complete' ? location.href : ''");
                 defer testing.allocator.free(url);

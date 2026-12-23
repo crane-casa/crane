@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 const base_url = "http://web-platform.test:8000/a.html";
@@ -22,8 +23,8 @@ fn answer(browser: *Browser, script: []const u8) ![]u8 {
 /// Run the event loop until `script` evaluates to something other than
 /// "pending", and expect `expected`.
 fn awaitAnswer(browser: *Browser, script: []const u8, expected: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(script)) {
         const result = try answer(browser, script);
         defer testing.allocator.free(result);
         if (!std.mem.eql(u8, result, "pending")) {

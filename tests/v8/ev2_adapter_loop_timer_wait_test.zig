@@ -20,6 +20,7 @@
 //! testing-a-lateness-bound-in-milliseconds-measures-the-hosts-scheduler.md).
 
 const std = @import("std");
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const v8 = @import("v8");
 const runtime = @import("runtime");
@@ -71,8 +72,9 @@ test "the adapter's loop waits through a timer's last sub-millisecond: it does n
     // The caller's bound is far past every deadline: only a timer's
     // deadline ends a wait sooner than the backend's 1 ms slice.
     var turns: usize = 0;
+    const waiting: give_up.Deadline = .default();
     while (chain.fired < count) : (turns += 1) {
-        if (turns > 1_000_000) return error.ChainNeverEnded;
+        if (!waiting.on("the chain's end")) return error.ChainNeverEnded;
         _ = loop.runOnceBlocking(10_000);
     }
     const polls = mgr.probe.polls - polls_before;

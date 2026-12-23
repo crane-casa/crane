@@ -5,6 +5,7 @@
 //! preload is in flight joins its fetch. The load event still fires, and a
 //! module the map already holds is not fetched by a modulepreload again.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -23,7 +24,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 }
 
 fn waitForAnswer(browser: *Browser) ![]u8 {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("answer")) {
         const answer = try evaluate(browser, "answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         std.testing.allocator.free(answer);

@@ -13,6 +13,7 @@
 //!    combinator `:focus` on them, while `:focus`, `:focus-visible`, `:focus-within`,
 //!    `input:focus + label`, and `:has(:focus)` still update accurately.
 const std = @import("std");
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
@@ -452,7 +453,8 @@ fn dynamicStateStartsTransitions() !void {
         \\document.getElementById('cb').checked = true;
         \\document.getElementById('pop').showPopover();
     );
-    for (0..40) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(tRuns.length)")) {
         try page.turn();
         const count = try page.evaluate("String(tRuns.length)");
         defer std.testing.allocator.free(count);

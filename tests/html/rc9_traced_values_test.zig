@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -423,7 +424,8 @@ fn worldOnlyPermissionStatusSurvivesGC() !void {
 
     // Wait for query promise to settle.
     var ready = false;
-    for (0..50) |_| {
+    const for_ready: give_up.Deadline = .default();
+    while (for_ready.on("String(globalThis.ready)")) {
         _ = try browser.runEventLoopBlocking(20);
         const got = try engine.evaluateClassicScriptToString(world, .{ .utf8 = "String(globalThis.ready)" }, "", null, testing.allocator, NoReport.reporter);
         defer testing.allocator.free(got);
@@ -447,7 +449,8 @@ fn worldOnlyPermissionStatusSurvivesGC() !void {
 
     // Wait for the change event to fire in the isolated world.
     var saw_change = false;
-    for (0..50) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.changed)")) {
         _ = try browser.runEventLoopBlocking(20);
         const got = try engine.evaluateClassicScriptToString(world, .{ .utf8 = "String(globalThis.changed)" }, "", null, testing.allocator, NoReport.reporter);
         defer testing.allocator.free(got);

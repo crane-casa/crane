@@ -1,5 +1,6 @@
 //! FontFaceSet native membership and weak Document source lifetime.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -80,8 +81,8 @@ fn untilFontsReady(browser: *browser_mod.Browser) !void {
     const document = engine.convertToPlatformObject(realm, value.borrow()) orelse return error.NoDocument;
     const set = try interfaces.Document.get_fonts(document);
     const state = dom.style.hooks.fontSetOf(set) orelse return error.NoFontSetState;
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("document.fonts.ready")) {
         if (state.ready.fulfilled) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -261,7 +262,8 @@ fn automaticFacePromiseIsLazy() !void {
     // Completion requires queued tasks and a transport pump; a single
     // timed loop can return before they finish on the shared build host.
     // Bound the wait, as the shared-font transport regression does.
-    for (0..30) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("face.status != .loading and observed_face.status != .loading")) {
         if (face.status != .loading and observed_face.status != .loading) break;
         _ = try browser.runEventLoopBlocking(100);
     }
@@ -670,7 +672,8 @@ fn trustedSetEvents() !void {
     const ready_reaction = try browser.evaluateScript("document.fonts.ready.then(() => cr1SetOrder.push('ready')); true");
     ready_reaction.release();
     _ = try browser.runEventLoopBlocking(150);
-    for (0..30) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("cr1SetEvents.length === 3")) {
         const complete = try browser.evaluateScript("cr1SetEvents.length === 3");
         const done = engine.toBoolean(realm, complete.borrow());
         complete.release();

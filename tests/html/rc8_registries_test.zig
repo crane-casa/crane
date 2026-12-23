@@ -12,6 +12,7 @@
 //! hold (refcount step 5d) - the pending parsing-blocking script too, which
 //! an inline script waiting on a script-blocking style sheet took no hold for.
 const std = @import("std");
+const give_up = @import("give_up");
 const h = @import("refcount_holders_helpers.zig");
 const dom = h.dom;
 const runtime = h.runtime;
@@ -108,8 +109,8 @@ test "a form's named elements and past names are weak links: a garbage tree's el
 
 /// Turn the page's event loop until `done` (a script expression) is true.
 fn runUntil(page: h.Page, comptime done: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(done)) {
         page.run("if (!(" ++ done ++ ")) throw new Error('not yet');") catch {
             _ = try page.browser.runEventLoopBlocking(10);
             continue;

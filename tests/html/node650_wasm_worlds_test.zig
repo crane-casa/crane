@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const runtime = @import("runtime");
 const html = @import("html");
@@ -68,13 +69,13 @@ const Tab = struct {
 
     /// Turns of the event loop until `condition` holds in `where`, or in the document that the tab shows by then.
     fn until(self: *Tab, where: ?runtime.Context, condition: []const u8) !void {
-        for (0..2000) |_| {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on(condition)) {
             const got = try answer(where orelse try self.realm(), condition);
             defer testing.allocator.free(got);
             if (std.mem.eql(u8, got, "true")) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }
-        std.debug.print("never true: {s}\n", .{condition});
         return error.ConditionNeverMet;
     }
 

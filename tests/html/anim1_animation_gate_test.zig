@@ -7,11 +7,12 @@
 //! declares one does - and its mutations ask for one. Each case starts from
 //! a settled loop, so an unrelated frame cannot pass it.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn settle(page: helpers.Page) !void {
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("!page.browser.event_loop.?.renderingArmed()")) {
         _ = try page.browser.runEventLoopBlocking(5);
         if (!page.browser.event_loop.?.renderingArmed()) return;
     }

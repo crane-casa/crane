@@ -6,14 +6,15 @@
 //! with an element in fullscreen and events still pending, leave nothing
 //! behind under std.testing.allocator.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const html = @import("html");
 const dom = @import("dom");
 const runtime = @import("runtime");
 
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -55,7 +56,7 @@ fn enterAndExit() !void {
         \\div.requestFullscreen().then(() => { log.push('resolved'); entered = true; });
         \\log.push('after:' + document.fullscreenElement);
     );
-    try pumpUntil(page, "entered && log.length >= 3", 400);
+    try pumpUntil(page, "entered && log.length >= 3");
     try expectValue(page, "log.join()", "after:null,resolved,change:true:true:true:true");
     try expectValue(page, "String(document.fullscreen)", "true");
     try expectValue(page, "String(div.matches(':fullscreen'))", "true");
@@ -67,7 +68,7 @@ fn enterAndExit() !void {
         \\document.exitFullscreen().then(() => { log.push('exit-resolved:' + document.fullscreenElement); exited = true; });
         \\log.push('exit-after:' + (document.fullscreenElement === div));
     );
-    try pumpUntil(page, "exited && log.length >= 3", 400);
+    try pumpUntil(page, "exited && log.length >= 3");
     try expectValue(page, "log.join()", "exit-after:true,exit-resolved:null,change:true:true:true:false");
     try expectValue(page, "String(div.matches(':fullscreen'))", "false");
 }
@@ -87,7 +88,7 @@ fn deniedWithoutActivation() !void {
         \\document.createElement('dialog').requestFullscreen().catch(e => log.push('detached:' + e.name));
         \\document.exitFullscreen().catch(e => log.push('exit:' + e.name));
     );
-    try pumpUntil(page, "log.length >= 4", 400);
+    try pumpUntil(page, "log.length >= 4");
     try expectValue(page, "log.slice(0, 3).sort().join()", "detached:TypeError,exit:TypeError,rejected:TypeError");
     try expectValue(page, "log[3]", "error:true");
     try expectValue(page, "String(document.fullscreenElement)", "null");
@@ -106,7 +107,7 @@ fn removedFullscreenElement() !void {
     );
     activate(page);
     try page.run("div.requestFullscreen().then(() => { entered = true; })");
-    try pumpUntil(page, "entered && document.fullscreenElement === div", 400);
+    try pumpUntil(page, "entered && document.fullscreenElement === div");
     try page.run(
         \\globalThis.changes = [];
         \\document.onfullscreenchange = e => changes.push(e.target === document);
@@ -115,7 +116,7 @@ fn removedFullscreenElement() !void {
     // The removing steps exit fullscreen at once: the element is not in the
     // top layer, and the change event goes to the document.
     try expectValue(page, "String(document.fullscreenElement)", "null");
-    try pumpUntil(page, "changes.length === 1", 400);
+    try pumpUntil(page, "changes.length === 1");
     try expectValue(page, "String(changes[0])", "true");
     const state = (try dom.top_layer.ofDocument(document(page), false)).?;
     try std.testing.expectEqual(@as(usize, 0), state.fullscreenCount());
@@ -140,7 +141,7 @@ fn enterFullscreen(page: helpers.Page) !void {
     );
     activate(page);
     try page.run("div.requestFullscreen()");
-    try pumpUntil(page, "changed && document.fullscreenElement === div", 400);
+    try pumpUntil(page, "changed && document.fullscreenElement === div");
 }
 
 fn teardownInFullscreen() !void {

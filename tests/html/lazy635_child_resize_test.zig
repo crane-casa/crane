@@ -16,6 +16,7 @@
 //! passRanOutOfMemory; kit/html_layout lazy635_oom_pass_test.zig).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const html = @import("html");
 const platform = @import("platform");
@@ -67,8 +68,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 /// Turn the loop until `condition` answers "true": the loop settles each
 /// turn (no fixed short wait), and the bound is only a net.
 fn until(browser: *Browser, condition: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const got = try evaluate(browser, condition);
         defer testing.allocator.free(got);
         if (std.mem.eql(u8, got, "true")) return;

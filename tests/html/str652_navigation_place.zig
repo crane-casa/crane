@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -68,11 +69,11 @@ pub const Place = struct {
 
     /// Turn the loop until `condition` holds, or fail.
     pub fn until(self: Place, condition: []const u8) !void {
-        for (0..500) |_| {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on(condition)) {
             if (try self.holds(condition)) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }
-        std.debug.print("never true: {s}\n", .{condition});
         return error.NeverHappened;
     }
 
@@ -108,7 +109,8 @@ pub const Place = struct {
     pub fn askForHeld(self: Place) !void {
         const before = self.server.count("/held.html");
         try self.run("w.eval(\"location.href = '/held.html', ''\")");
-        for (0..500) |_| {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on("/held.html to be asked for")) {
             if (self.server.count("/held.html") > before) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }

@@ -7,6 +7,7 @@
 //! and the test takes its Reply (`takePendingGeolocationReply`).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const html = @import("html");
 const platform = @import("platform");
@@ -58,8 +59,8 @@ fn completedAfterBrowserEnd(completion: Completion) !void {
     defer testing.allocator.free(armed);
     try testing.expectEqualStrings("armed", armed);
     // The request reaches the platform from a task.
-    var turns: usize = 0;
-    while (platform.adapter.pendingGeolocationRequestCount(bp) == 0 and turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (platform.adapter.pendingGeolocationRequestCount(bp) == 0 and waiting.on("a request at the source")) {
         _ = try browser.runEventLoopBlocking(10);
     }
     const reply = platform.adapter.takePendingGeolocationReply(bp) orelse return error.NoPendingRequest;

@@ -15,6 +15,7 @@
 //! Each case runs on a thread of its own: a Browser's per-thread state.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -57,7 +58,8 @@ fn expectText(browser: *browser_mod.Browser, source: []const u8, expected: []con
 
 /// Run the page's event loop until `source` is not "pending".
 fn waitFor(browser: *browser_mod.Browser, source: []const u8, expected: []const u8) !void {
-    for (0..200) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const got = try text(browser, source);
         defer testing.allocator.free(got);
         if (!std.mem.eql(u8, got, "pending")) return testing.expectEqualStrings(expected, got);

@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -251,7 +252,8 @@ fn onFreshThread(comptime body: fn () anyerror!void) !void {
 }
 
 fn waitForServerPath(browser: *browser_mod.Browser, server: *Server, path: []const u8) !void {
-    for (0..400) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(path)) {
         if (server.hasPath(path)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -259,7 +261,8 @@ fn waitForServerPath(browser: *browser_mod.Browser, server: *Server, path: []con
 }
 
 fn waitForJsTrue(browser: *browser_mod.Browser, ctx: *browser_mod.Context, expr: []const u8) !void {
-    for (0..400) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(expr)) {
         const res = try ctx.evaluateScriptToString(expr, testing.allocator);
         defer testing.allocator.free(res);
         if (std.mem.eql(u8, res, "true")) return;
@@ -1021,7 +1024,8 @@ fn iconLoadsIn(ctx: *browser_mod.Context) usize {
 /// Runs the loop until `ctx`'s realm keeps no icon load: every icon fetch of
 /// its documents has ended and its load is released.
 fn waitForIconLoadsGone(browser: *browser_mod.Browser, ctx: *browser_mod.Context) !void {
-    for (0..400) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("iconLoadsIn(ctx) == 0")) {
         if (iconLoadsIn(ctx) == 0) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -1122,7 +1126,8 @@ fn evaluateIn(realm: runtime.Context, source: []const u8) ![]u8 {
 /// Turn `browser`'s loop until `source`, evaluated in the realm the popup
 /// shows, is "true": the popup's browsing context.
 fn waitForPopupTrue(browser: *browser_mod.Browser, source: []const u8) !*html.BrowsingContext {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (popupOf(browser)) |bc| if (activeRealmOf(bc)) |realm| {
             const answer = try evaluateIn(realm, source);
             defer testing.allocator.free(answer);

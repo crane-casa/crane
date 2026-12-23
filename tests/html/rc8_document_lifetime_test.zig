@@ -7,6 +7,7 @@
 //! freed. A document replaced in its Window, and a removed frame's document,
 //! must still go once script lets them go.
 const std = @import("std");
+const give_up = @import("give_up");
 const h = @import("refcount_holders_helpers.zig");
 const dom = h.dom;
 const runtime = h.runtime;
@@ -31,8 +32,8 @@ fn watch(page: h.Page, source: []const u8) !Watched {
 
 /// Turn the loop and collect until `watched` is freed, or give up.
 fn freedSoon(page: h.Page, watched: Watched) !bool {
-    var turns: usize = 0;
-    while (turns < 40) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the node to be freed")) {
         if (watched.freed()) return true;
         _ = try page.browser.runEventLoopBlocking(10);
         try page.collect();
@@ -64,8 +65,8 @@ fn replacedDocumentIsFreed() !void {
     // document" ends the window's keep.
     const initial = try watch(page, "frame.contentDocument");
     try page.run("frame.srcdoc = '<p id=next>next</p>'; 0;");
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the frame's next page")) {
         page.run("if (!frame.contentDocument || !frame.contentDocument.getElementById('next')) throw new Error('not yet'); 0;") catch {
             _ = try page.browser.runEventLoopBlocking(10);
             continue;

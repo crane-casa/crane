@@ -8,6 +8,7 @@
 //! (otherwise nanosecond monotonic clocks recurse infinitely -> stack overflow).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 /// 50 ms of 8 kHz mono 8-bit PCM: 44-byte RIFF/WAVE header + 400 silent samples.
@@ -49,13 +50,13 @@ fn runLoopScript(script_template: []const u8) !void {
             try page.loadHTML("<!doctype html><body></body>", .{ .base_url = "https://example.test/" });
 
             try page.runScript(script);
-            var waits: usize = 0;
-            while (true) : (waits += 1) {
+            const waiting: give_up.Deadline = .default();
+            while (true) {
                 _ = try browser.runEventLoopBlocking(25);
                 const pending = try page.evaluateScriptToString("String(globalThis.pending === true)", testing.allocator);
                 defer testing.allocator.free(pending);
                 if (!std.mem.eql(u8, pending, "true")) break;
-                if (waits == 250) {
+                if (!waiting.on("the test to settle")) {
                     std.debug.print("crane-red1 loop test never settled\n", .{});
                     return error.TestUnexpectedResult;
                 }

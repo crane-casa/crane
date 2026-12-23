@@ -61,6 +61,7 @@ const Fake = struct {
     }
     fn waitFor(f: *Fake, flag: *const std.atomic.Value(bool)) void {
         var waited: i64 = 0;
+        // counted wait: a schedule whose phases wait for each other goes on after it, and its order of events says so.
         while (!flag.load(.acquire) and waited < f.guard_ms) : (waited += 10) {
             f.io.sleep(.fromMilliseconds(10), .awake) catch {};
         }

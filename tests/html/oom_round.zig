@@ -19,6 +19,7 @@
 //! with memory again, after `disarm`. A loop whose work keeps failing would
 //! otherwise never go idle while the failure is armed.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
 
@@ -38,8 +39,8 @@ pub fn arm(failing: *FailingAllocator, index: usize) void {
 /// `loop_settle.bound_ms` in all is the net for a loop that never goes idle.
 pub fn run(browser: *browser_mod.Browser, failing: *const FailingAllocator) void {
     const event_loop = browser.event_loop orelse return;
-    var turns: usize = 0;
-    while (turns < loop_settle.bound_ms / turn_ms) : (turns += 1) {
+    const waiting: give_up.Deadline = .start(loop_settle.bound_ms);
+    while (waiting.on("the round to end")) {
         _ = browser.runEventLoopUntilIdle(turn_ms) catch return;
         if (failing.has_induced_failure) return;
         if (!event_loop.hasPendingWork()) return;

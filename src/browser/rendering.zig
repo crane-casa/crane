@@ -2190,8 +2190,8 @@ test "a container inside a container comes after it: an object's frame after the
             );
             var documents = try collectDocuments(std.testing.allocator, null, context.realm.?);
             defer documents.deinit(std.testing.allocator);
-            var turns: usize = 0;
-            while (documents.items.len != 4 and turns < 200) : (turns += 1) {
+            // A hang is the launcher's to end.
+            while (documents.items.len != 4) {
                 _ = try browser.runEventLoopBlocking(10);
                 documents.deinit(std.testing.allocator);
                 documents = .empty;

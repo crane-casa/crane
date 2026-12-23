@@ -24,6 +24,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -62,8 +63,8 @@ fn runUntilReady(browser: *browser_mod.Browser, script: []const u8) !void {
     const page = browser.current_context orelse return error.NoPage;
     try page.runScript("globalThis.ready = false;");
     try page.runScript(script);
-    var turns: usize = 0;
-    while (turns < 50) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.ready)")) {
         _ = try browser.runEventLoopBlocking(20);
         const done = try page.evaluateScriptToString("String(globalThis.ready)", testing.allocator);
         defer testing.allocator.free(done);
@@ -239,8 +240,8 @@ fn reusedWindow() !void {
         \\}
     );
     try page.runScript("frame.srcdoc = '<!doctype html><p id=loaded>srcdoc</p>';");
-    var turns: usize = 0;
-    while (turns < 50) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(!!(frame.contentDocument && frame.contentDocument.getElementById('loaded')))")) {
         _ = try browser.runEventLoopBlocking(20);
         const done = try page.evaluateScriptToString("String(!!(frame.contentDocument && frame.contentDocument.getElementById('loaded')))", testing.allocator);
         defer testing.allocator.free(done);

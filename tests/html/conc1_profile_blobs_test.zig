@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const html = @import("html");
@@ -78,8 +79,8 @@ fn openPageWith(host: *BrowserHost, source: []const u8) !void {
     if (job.failure) |err| return err;
     // The Browser's current realm is the new page's only from its loop's
     // next turn.
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(page_url)) {
         const href = try textOn(host, "location.href");
         defer testing.allocator.free(href);
         if (std.mem.eql(u8, href, page_url)) return;
@@ -108,8 +109,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 
 /// Until `source` answers true on `host`'s page (its loop runs meanwhile).
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 500) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }
@@ -173,8 +174,8 @@ const Gate = struct {
         const self: *Gate = @ptrCast(@alignCast(ctx.?));
         self.enter();
         // At most 30 s: a test that fails before opening it still ends.
-        var tries: u32 = 0;
-        while (self.opened.load(.acquire) == 0 and tries < 300) : (tries += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (self.opened.load(.acquire) == 0 and waiting.on("self.opened")) {
             testing.io.futexWaitTimeout(u32, &self.opened.raw, 0, tick) catch {};
         }
     }
@@ -193,9 +194,9 @@ const Gate = struct {
     /// Post the waiting task to `host` and return once its thread waits.
     fn hold(self: *Gate, host: *BrowserHost) !void {
         if (!host.post(self, run, drop)) return error.BrowserGone;
-        var tries: u32 = 0;
-        while (self.entered.load(.acquire) == 0) : (tries += 1) {
-            if (tries == 100) return error.Timeout;
+        const entering: give_up.Deadline = .default();
+        while (self.entered.load(.acquire) == 0) {
+            if (!entering.on("the job to be entered")) return error.Timeout;
             testing.io.futexWaitTimeout(u32, &self.entered.raw, 0, tick) catch {};
         }
         if (self.dropped) return error.BrowserGone;
