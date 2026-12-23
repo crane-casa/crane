@@ -1833,6 +1833,10 @@ inline fn idChanged(node: *dom.NodeBase, internal: *InternalState, instance: *ru
     // a step added there that asks getElementById must be given the old
     // ID, or it finds nothing where the maps expect the element and
     // degrades them.
+    //
+    // An element with no parent is in no tree scope (`nameChanged` says so
+    // first): most IDs are set before the element is put anywhere.
+    if (node.parent_node == null) return;
     dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = if (old_id == no_value) .empty else old_id });
 }
 
