@@ -6,6 +6,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
 const interfaces = @import("interfaces");
+const dom = @import("dom");
 const engine = @import("engine");
 const xpath = @import("html").xpath;
 const XPathEvaluatorBase = interfaces.XPathEvaluatorBase;
@@ -38,4 +39,11 @@ pub fn call_evaluate(instance: *runtime.Instance, expression: runtime.DOMString,
     _ = result;
     const realm = instance.ctx;
     return xpath.evaluateSource(realm, engine.currentRealm() orelse realm, expression.asSlice(), resolver.getOrDefault(null), contextNode, @"type".getOrDefault(0));
+}
+
+/// The same as a direct member of a document (codegen direct_members.zig): of a call with no resolver, which runs no script. What throws
+/// is asked of the one above.
+pub fn direct_evaluate(document: *const dom.NodeBase, expression: *dom.CallText, node: *dom.NodeBase, _: dom.Omitted, kind: ?u32, _: dom.Omitted) error{AskGeneric}!*runtime.Instance {
+    const realm = document.instance().ctx;
+    return xpath.evaluateSource(realm, realm, expression.bytes(), null, node.instance(), std.math.cast(u16, kind orelse 0) orelse return error.AskGeneric) catch error.AskGeneric;
 }

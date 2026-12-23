@@ -34,6 +34,9 @@
 //!                                                                                 a walker of the nodes below one: a `Node` and
 //!                                                                                 an optional `unsigned long`, null where the
 //!                                                                                 call has none
+//!     fn (node: *const NodeBase, text: *dom.CallText, other: *NodeBase, resolver: dom.Omitted, number: ?u32, result: dom.Omitted)
+//!         error{AskGeneric}!*runtime.Instance                                     what an expression gives of a node
+//!                                                                                 (`document.evaluate()`)
 //!
 //! which answers the object it made, a node by its tree node, or `error.AskGeneric` with nothing made. The binding gives the
 //! object its wrapper as the call's last step.
@@ -221,6 +224,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createNodeIterator", .makes = true },
     .{ .definer = "Document", .member = "createTreeWalker", .makes = true },
     .{ .definer = "Window", .member = "matchMedia", .makes = true },
+    .{ .definer = "XPathEvaluatorBase", .member = "evaluate", .makes = true },
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
     .{ .definer = "Document", .member = "getElementsByClassName" },
@@ -558,12 +562,12 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - after a node, its
 /// object or its one required argument, with an optional `boolean` last; or - a walker - for a node, its one required argument,
-/// with an optional `unsigned long` next.
+/// with an optional `unsigned long` next; or - an XPathResult - for a text and a node, its two required ones.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
@@ -572,12 +576,24 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (std.mem.eql(u8, ext.name, "NewObject")) new_object = true;
         if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
     }
-    if (!new_object) return "it makes no [NewObject]";
+    const evaluates = std.mem.eql(u8, op.idlType.type, "XPathResult");
+    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane.)
+    if (!new_object and !evaluates) return "it makes no [NewObject]";
     if (op.idlType.nullable) return "its result can be null";
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a MediaQueryList or a walker of nodes";
+    if (!made) return "its result is not a node, a Range, a MediaQueryList, a walker of nodes or an XPathResult";
+    if (evaluates) {
+        if (op.arguments.len < 2) return "it takes no text and no `Node`";
+        const text = op.arguments[0];
+        if (text.optional or text.variadic or !takesPlain(text, "DOMString")) return "its first argument is no required `DOMString`";
+        const node = op.arguments[1];
+        if (node.optional or node.variadic or node.idlType.nullable or !takesNode(node)) return "its second argument is no required `Node`";
+        // A number, or the generic callback's when a call has it.
+        for (op.arguments[2..]) |argument| if (!argument.optional or argument.variadic) return "it takes more than two required arguments";
+        return null;
+    }
     if (std.mem.eql(u8, op.idlType.type, "NodeIterator") or std.mem.eql(u8, op.idlType.type, "TreeWalker")) {
         if (op.arguments.len < 2) return "it takes no `Node` and no `unsigned long`";
         const root = op.arguments[0];

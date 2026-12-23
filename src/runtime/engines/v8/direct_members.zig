@@ -78,6 +78,10 @@
 //!     fn (node: *const NodeBase) AskGeneric!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) AskGeneric!*NodeBase
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) AskGeneric!*runtime.Instance
+//!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) AskGeneric!*runtime.Instance
+//!
+//! and, of five arguments, `document.evaluate()`: a member has a parameter for each argument, and dom.Omitted for one that it does not
+//! take.
 //!
 //! A CONSTRUCTOR with one string argument - `new Event('x')` - is direct when codegen's list names its interface:
 //!
@@ -335,21 +339,20 @@ fn makes(comptime Read: type) bool {
     };
 }
 
-/// Answer the call `info` is, of an operation of `Interface` that makes an object, with `make`: from a text, from nothing, or - a
-/// walker - from a node and a number that may be missing.
+/// Answer the call `info` is, of an operation of `Interface` that makes an object, with `make`: from nothing, from a text, from a node
+/// and a number that may be missing, from a text and a node (`madeFrom`).
 ///
 /// The optional arguments are the generic callback's, whatever they are: their conversion can run script. So is an object of
 /// another realm than the function's, and one of a realm that has ended or is detached. `make` runs no script and starts no
 /// collection; the wrapper's own allocation may, with the object whole and nothing else of the call in use.
 inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
-    const isolate = layout.isolateOf(info);
     const takes = @typeInfo(@TypeOf(make)).@"fn".param_types;
-    // (Its last one is dom.Omitted: a filter.)
-    const walks = comptime takes.len == 4;
+    // A mixin's member that is asked of a node, in the one interface of it that is none (XPathEvaluator).
+    if (comptime takes[0].? == *const NodeBase and runtime.lifetime.countedOf(Interface.State) == null) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
     const given = layout.argumentCount(info);
-    if (if (comptime walks) given < 1 or given > 3 else given != @intFromBool(takes.len > 1)) return error.AskGeneric;
-    // `createTreeWalker(root, whatToShow, filter)`: a filter, or what is none, but null and undefined.
-    if (comptime walks) if (layout.nullishArgument(isolate, info, 2) == .other) return error.AskGeneric;
+    const needed = comptime required(takes);
+    if (given < needed or given > takes.len - 1) return error.AskGeneric;
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const receiver = if (comptime takes[0].? == *const NodeBase)
         try nodeReceiver(Interface, checked, isolate, info)
@@ -359,12 +362,13 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     // (A realm that has ended, or is detached, has no open table.)
     if (plain_node_wrap.openTable(isolate, realm) == null) return error.AskGeneric;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
-    const made = if (comptime takes.len == 1)
-        try make(receiver)
-    else if (comptime walks)
-        try make(receiver, try nodeToWrite(isolate, info, 0), try optionalNumber(isolate, info, 1), .omitted)
-    else
-        try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    const made = try switch (comptime takes.len) {
+        1 => make(receiver),
+        2 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0)),
+        4 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2)),
+        6 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2), try madeFrom(takes[4].?, isolate, info, 3), try madeFrom(takes[5].?, isolate, info, 4)),
+        else => @compileError("a maker takes none, one, three or five arguments"),
+    };
     const instance = if (comptime @TypeOf(made) == *NodeBase) made.instance() else made;
     // Its interface's first wrapper in this realm takes the long way, as the first of any object's does.
     if (copyOfPrepared(isolate, instance)) |wrapper| {
@@ -376,6 +380,30 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
     // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
     teardown.returnToScript();
+}
+
+/// How many arguments a maker's call has to have.
+fn required(comptime takes: []const ?type) c_int {
+    comptime {
+        var count: c_int = 0;
+        for (takes[1..]) |Takes| if (Takes.? == *dom.CallText or Takes.? == *NodeBase) {
+            count += 1;
+        };
+        return count;
+    }
+}
+
+/// Argument `index` of a maker's call as its parameter takes it. One that script would have to convert, or that the member does not
+/// take, is the generic callback's.
+inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!Takes {
+    return switch (Takes) {
+        *dom.CallText => string_caches.textArgument(isolate, info, index) orelse error.AskGeneric,
+        *NodeBase => nodeToWrite(isolate, info, index),
+        ?u32 => optionalNumber(isolate, info, index),
+        // Left out, or null or undefined in its place.
+        dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
+        else => @compileError("a maker takes no " ++ @typeName(Takes)),
+    };
 }
 
 /// Whether a direct member makes the node it answers: it is given a tag.
