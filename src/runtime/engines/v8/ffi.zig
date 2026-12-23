@@ -143,6 +143,20 @@ pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackI
 pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
 pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
 pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
+pub extern fn v8_Debug_HeldSlot(isolate: *Isolate, address: usize, kept: *bool) ?*anyopaque;
+/// Held objects (held_objects.zig): the call returns a copy of `prepared` that keeps its argument `argument`.
+pub extern fn v8_FunctionCallbackInfo_ReturnHeld(info: *const FunctionCallbackInfo, prepared: *Object, argument: c_int) void;
+/// `v8_FunctionCallbackInfo_ReturnHeld` for a call in `context` whose `this` is that context's global; false, and
+/// nothing returned, for any other.
+pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCallbackInfo, context: *Context, prepared: *Object, argument: c_int) bool;
+/// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
+/// or by a new one: the hold, the node's; null, and nothing returned, without memory.
+pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque) ?*anyopaque;
+/// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
+pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
+/// The instance of the node that `object`, a held object, is of; null for any other object.
+pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
+pub extern fn v8_PropertyCallbackInfo_HolderHeldInstance(info: *const PropertyCallbackInfo) ?*anyopaque;
 pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
 
 /// string_caches.zig: the Strings an agent passes to DOM members and is given
@@ -5521,6 +5535,10 @@ pub const InspectorHooks = extern struct {
     /// descriptionForValueSubtype: UTF-8 written into `buffer` (at most
     /// `capacity` bytes); its length, 0 for none.
     description: ?*const fn (host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity: usize) callconv(.c) usize,
+    /// Whether `asks`, called with `data` and the BORROWED constructor
+    /// template of each interface the inspector's isolate has registered,
+    /// said yes to one: the others are not asked.
+    any_interface: ?*const fn (host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *FunctionTemplate) callconv(.c) bool) callconv(.c) bool,
 };
 pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;

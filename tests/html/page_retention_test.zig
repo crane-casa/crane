@@ -200,14 +200,17 @@ test "an ended page's Window, Location and load-time objects give back their slo
 fn keptChildren() !void {
     // Every [SameObject] child an owner keeps with same_object.KeptChild,
     // read by script - some kept in globals until the page ends, some
-    // dropped and collected with nothing else holding them.
+    // dropped and collected with nothing else holding them. (An element's
+    // style has no instance, GitHub #764: a rule's has.)
     try churn(empty_page,
         \\const d = document.body.appendChild(document.createElement('div'));
         \\d.style.color = 'red';
         \\const host = document.body.appendChild(document.createElement('div'));
         \\const root = host.attachShadow({ mode: 'open' });
         \\const canvas = document.body.appendChild(document.createElement('canvas'));
-        \\globalThis.kept = [document.styleSheets, document.fonts, getSelection(), root.styleSheets, canvas.getContext('2d')];
+        \\const sheet = document.head.appendChild(document.createElement('style'));
+        \\sheet.textContent = 'p { color: red }';
+        \\globalThis.kept = [document.styleSheets, document.fonts, getSelection(), root.styleSheets, canvas.getContext('2d'), sheet.sheet.cssRules[0].style];
         \\if (document.all.length < 1) failed = 'no document.all';
         \\for (let i = 0; i < 20; ++i) document.createElement('span').style.color = 'blue';
     , 4, &.{ "StyleSheetList", "FontFaceSet", "Selection", "CSSStyleProperties", "HTMLAllCollection", "CanvasRenderingContext2D" });

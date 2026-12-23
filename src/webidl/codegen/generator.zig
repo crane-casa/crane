@@ -18,6 +18,7 @@ const reflect = @import("reflect.zig");
 const argument_unions = @import("argument_unions.zig");
 const union_arms = @import("union_arms.zig");
 const special_operations = @import("special_operations.zig");
+const held_results = @import("held_results.zig");
 const host = @import("host");
 const format = @import("format.zig");
 const CodegenConfig = config_mod.CodegenConfig;
@@ -1939,6 +1940,15 @@ fn generateInterfaceFile(
     if (writer.isCSSPropertyAttributesInterface(interface.name)) {
         try writer.writeCSSPropertyAttributes(w, impl_name);
     }
+
+    // The objects the engine keeps with no native half (held_results.zig).
+    try writer.writeHeldResults(w, impl_name, interface.name, &held_results.entries);
+    if (held_results.ancestorsOnChain(&held_results.entries, interface.name)) |ancestors|
+        try writer.writeHeldMembers(w, .held, impl_name, interface.name, own_attrs.items, own_overload_ops.items, type_reg, ir, ancestors);
+    // A mixin has no objects: the row is in each interface that includes it.
+    if (!interface.mixin) try writer.writeKeptObjects(w, same_object_owner, own_attrs.items, &held_results.kept);
+    if (held_results.ancestorsOnChain(&held_results.kept, interface.name)) |ancestors|
+        try writer.writeHeldMembers(w, .kept, impl_name, interface.name, own_attrs.items, own_overload_ops.items, type_reg, ir, ancestors);
 
     // WebIDL 3.11 "call a user object's operation": typed invoke helpers for
     // callback interfaces (EventListener, NodeFilter, XPathNSResolver).

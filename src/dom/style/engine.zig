@@ -80,6 +80,7 @@ const held_style = @import("held_style.zig");
 const read_environment = @import("read_environment.zig");
 const text_facts = @import("text_facts.zig");
 const TextFacts = text_facts.TextFacts;
+const custom_names = @import("custom_names.zig");
 pub const HeldStyle = held_style.HeldStyle;
 // H-R3-ENGINE-KEY / H-R3-ENGINE-RESOLVE (lane rendering3): Web Animations.
 const animations = struct {
@@ -427,6 +428,10 @@ pub const StyleEngine = struct {
         /// that found its style cached: null in a document whose styles no
         /// script read twice. Owned.
         read_proof: ?*ReadProof = null,
+        /// The custom-property names of the computed style a `length` or an
+        /// `item(i)` asked for last (`customNames`; GitHub #424, #598). Made
+        /// at the first that has any. Owned.
+        custom_names: ?*custom_names.Kept = null,
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
@@ -522,6 +527,10 @@ pub const StyleEngine = struct {
         fn deinit(self: *Rare, allocator: Allocator) void {
             self.has_cache.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
+            if (self.custom_names) |kept| {
+                kept.clear(allocator);
+                allocator.destroy(kept);
+            }
             if (self.mentions) |*mentions| mentions.deinit();
             self.invalidation.dropFeatures(allocator);
             // Hints its elements still hold live on, uncached.
@@ -2440,6 +2449,25 @@ pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldS
     if (!try hasComputedStyle(element)) return null;
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
     return try held_style.hold(element.ctx, style);
+}
+
+/// The names of the custom properties `style`, a computed style of `element`
+/// or of a pseudo-element of it, has a value for: what CSSOM 7.2 lists after
+/// every longhand, in code-point order. Its document keeps the list until
+/// another style's is asked for there (custom_names.Kept): valid until then.
+pub fn customNames(element: *runtime.Instance, style: *const ComputedStyle) Error![]const []const u8 {
+    if (style.custom == null and style.custom_own == null and style.registered == null) return &.{};
+    const node = instance_bridge.getNodeBase(element) orelse return &.{};
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return &.{};
+    const engine = hooks.engineOf(document) orelse return &.{};
+    const rare = try engine.ensureRare();
+    const kept = rare.custom_names orelse made: {
+        const kept = try engine.allocator.create(custom_names.Kept);
+        kept.* = .{};
+        rare.custom_names = kept;
+        break :made kept;
+    };
+    return kept.of(engine.allocator, style);
 }
 
 /// `provenRead`, checked in Debug builds.

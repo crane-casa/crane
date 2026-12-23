@@ -206,6 +206,8 @@ pub const InternalState = struct {
             // past a null check: custom-elements/connected-callbacks.html's
             // exit SEGV).
             rare_data.keptReleaseOwned(rare, .named_node_map);
+            // The objects the engine alone keeps for it (`element.style`).
+            rare_data.releaseKeptObjects(rare);
 
             // The attributes' Attr nodes go before the list with the names.
             const attributes = self.data.view(scope);

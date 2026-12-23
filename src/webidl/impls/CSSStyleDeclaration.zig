@@ -8,15 +8,22 @@
 //!   `element.style`), which the element keeps in its style state
 //!   (dom.style.inline_style) - so the declarations outlive this object,
 //!   whose wrapper the collector may take - and which every change writes
-//!   back to the style attribute ("update style attribute for").
+//!   back to the style attribute ("update style attribute for"). The page's
+//!   object keeps nothing but its element, so an engine that can makes none of
+//!   this kind for it (codegen's held_results.zig "Kept objects"; GitHub
+//!   #764): its members are the `kept_` functions below. An isolated world's
+//!   is one of this kind.
 //! - `computed`: getComputedStyle()'s live, read-only view (CSSOM 7.2):
 //!   every member resolves the element's computed style now
 //!   (dom.style.computedStyle) and reads the resolved values of every
 //!   supported longhand, in lexicographic order, then its custom properties.
-//!   It holds its element, as Blink's CSSComputedStyleDeclaration holds its
-//!   Member<Element>, and keeps the list of its style's custom-property
-//!   names from one `length` or `item(i)` to the next while the style's
-//!   custom-property data is the same (InternalState.CustomNames).
+//!   One of an element keeps nothing else, so an engine that can keeps the
+//!   element in the JavaScript object alone (codegen's held_results.zig;
+//!   GitHub #598): no object of this kind is made, and its members are the
+//!   `held_` functions below. One of a pseudo-element is an object as the
+//!   others, which holds its element as Blink's CSSComputedStyleDeclaration
+//!   holds its Member<Element>. Both read through the same steps
+//!   (`Target`).
 //! - `rule`: a CSS rule's declaration block (CSSOM 6.4.3 CSSStyleRule
 //!   `style`), which the rule (dom.style.Rule, held) owns - every change
 //!   moves its sheet's version, so the sheet is compiled again for the
@@ -100,12 +107,13 @@ pub const InternalState = struct {
     const Computed = struct {
         /// The element, held.
         element: dom.node_holds.NodeMemberHold = .{},
-        /// Null for nearly every one: no pseudo-element, and nobody has
-        /// listed its custom properties.
+        /// Null for nearly every one: no pseudo-element.
         rare: ?*Rare = null,
 
-        fn pseudo(self: *const Computed) ?[]const u8 {
-            return if (self.rare) |rare| rare.pseudo else null;
+        /// What its members read; null when its declarations are empty.
+        fn target(self: *const Computed) ?Target {
+            if (self.rare) |rare| if (rare.no_object) return null;
+            return .{ .element = self.element.get() orelse return null, .pseudo = if (self.rare) |rare| rare.pseudo else null };
         }
 
         /// The rare part, made now when there is none.
@@ -120,76 +128,14 @@ pub const InternalState = struct {
 
     /// What few computed declarations have.
     const Rare = struct {
-        /// The allocator this block, `pseudo` and `custom_names` were made
-        /// with.
+        /// The allocator this block and `pseudo` were made with.
         allocator: std.mem.Allocator,
         pseudo: ?[]u8 = null,
         no_object: bool = false,
-        /// The custom-property names its style listed at the last read that
-        /// needed them (CustomNames).
-        custom_names: CustomNames = .{},
 
         fn destroy(self: *Rare) void {
-            self.custom_names.clear(self.allocator);
             if (self.pseudo) |p| self.allocator.free(p);
             self.allocator.destroy(self);
-        }
-    };
-
-    /// A computed declaration's list of its style's custom-property names
-    /// (ComputedStyle.customNames: code-point order), kept from one `length`
-    /// or `item(i)` to the next - GitHub #424: built on every call, it made
-    /// each call O(n) in the custom properties and an enumeration O(n^2)
-    /// (973 names, 529 custom, on each nytimes.com element). Blink keeps the
-    /// list on the style itself, built once (core/style/computed_style.cc
-    /// ComputedStyle::GetVariableNames, cached_data_->variable_names_, read
-    /// by CSSComputedStyleDeclaration::length() and item(); chromium
-    /// bd2f10e719cc), so a style that changes is a new list.
-    ///
-    /// The list is a function of three objects of the style: its inherited
-    /// and its own custom-property records and its registrations snapshot.
-    /// It is kept with a REFERENCE on each (both kinds are refcounted and
-    /// never changed after they are made), so the next read's style uses
-    /// the list only when it holds those very objects - an address compare
-    /// that is exact because nothing can free and reuse an object this
-    /// holds (lesson architecture-a-cache-keyed-by-address-must-exclude-
-    /// objects-their-owner-rewrites-in-place) - and the names, borrowed
-    /// from them, stay valid. Any other style builds the list again. The
-    /// records are made with their element's realm allocator, the Browser's
-    /// general memory every realm of it shares, on the window agent's
-    /// thread, like this object.
-    const CustomNames = struct {
-        custom: ?*css.custom_properties.CustomProperties = null,
-        custom_own: ?*css.custom_properties.CustomProperties = null,
-        registered: ?*css.registered_properties.Snapshot = null,
-        /// Null: no list kept.
-        names: ?[]const []const u8 = null,
-
-        /// The kept list, when `style` is made of the objects it was built
-        /// from.
-        fn of(self: *const CustomNames, style: *const ComputedStyle) ?[]const []const u8 {
-            const names = self.names orelse return null;
-            if (self.custom != style.custom or self.custom_own != style.custom_own or self.registered != style.registered) return null;
-            return names;
-        }
-
-        /// `style`'s list, kept in place of the one before.
-        fn rebuild(self: *CustomNames, allocator: std.mem.Allocator, style: *const ComputedStyle) ![]const []const u8 {
-            const names = try style.customNames(allocator);
-            self.clear(allocator);
-            if (style.custom) |r| r.retain();
-            if (style.custom_own) |r| r.retain();
-            if (style.registered) |s| s.retain();
-            self.* = .{ .custom = style.custom, .custom_own = style.custom_own, .registered = style.registered, .names = names };
-            return names;
-        }
-
-        fn clear(self: *CustomNames, allocator: std.mem.Allocator) void {
-            if (self.names) |names| allocator.free(names);
-            if (self.custom) |r| r.release();
-            if (self.custom_own) |r| r.release();
-            if (self.registered) |s| s.release();
-            self.* = .{};
         }
     };
 
@@ -203,8 +149,6 @@ pub const InternalState = struct {
         switch (self.kind) {
             .inline_style => {},
             .computed => |*computed| {
-                // The kept names' records first, while the element they came
-                // from is still held.
                 if (computed.rare) |rare| rare.destroy();
                 computed.rare = null;
                 computed.element.release(instance, element_slot);
@@ -331,38 +275,21 @@ fn changed(internal: *InternalState) !void {
     try dom.style.inline_style.updateStyleAttribute(owner);
 }
 
-/// A computed declaration's style, resolved now and HELD - release it
-/// (dom.style.HeldStyle); null when its declarations are empty (CSSOM 7.2
-/// step 5's conditions fail).
-fn heldStyleOf(internal: *InternalState) !?dom.style.HeldStyle {
-    if (internal.kind != .computed) return null;
-    const computed = &internal.kind.computed;
-    const no_object = if (computed.rare) |rare| rare.no_object else false;
-    if (!no_object) if (computed.element.get()) |element|
-        if (try dom.style.scriptStyle(element, computed.pseudo())) |held| return held;
-    // No style (the element left the document, or never had one): the kept
-    // custom names go, with the references on a style it no longer has.
-    if (computed.rare) |rare| rare.custom_names.clear(rare.allocator);
-    return null;
-}
+/// What a computed declaration's members read: its element and
+/// pseudo-element, wherever they are kept.
+const Target = struct {
+    element: *runtime.Instance,
+    /// Lowercase, without colons; null for the element itself. BORROWED for
+    /// the call.
+    pseudo: ?[]const u8 = null,
 
-/// A computed declaration's element, when it has a computed style.
-fn styledElementOf(computed: *const InternalState.Computed) !?*runtime.Instance {
-    if (computed.rare) |rare| if (rare.no_object) return null;
-    const element = computed.element.get() orelse return null;
-    if (!try dom.style.hasComputedStyle(element)) return null;
-    return element;
-}
-
-/// A computed declaration's custom-property names for `style`, the style
-/// its read holds: the kept list when `style` is made of the objects it was
-/// built from, else a new one, kept (InternalState.CustomNames). Valid
-/// until the next read of this declaration.
-fn customNamesOf(instance: *runtime.Instance, internal: *InternalState, style: *const ComputedStyle) ![]const []const u8 {
-    const rare = try internal.kind.computed.ensureRare(instance.ctx.allocator);
-    if (rare.custom_names.of(style)) |names| return names;
-    return rare.custom_names.rebuild(rare.allocator, style);
-}
+    /// Its style, resolved now and HELD - release it (dom.style.HeldStyle);
+    /// null when its declarations are empty (CSSOM 7.2 step 5's conditions
+    /// fail).
+    fn style(self: Target) !?dom.style.HeldStyle {
+        return dom.style.scriptStyle(self.element, self.pseudo);
+    }
+};
 
 fn ownedString(allocator: std.mem.Allocator, bytes: []const u8) !runtime.DOMString {
     if (bytes.len == 0) return runtime.DOMString.initEmpty();
@@ -377,7 +304,10 @@ fn ownedString(allocator: std.mem.Allocator, bytes: []const u8) !runtime.DOMStri
 /// string. Return the result of serializing the declarations."
 pub fn get_cssText(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
+    return blockText(instance, (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty());
+}
+
+fn blockText(instance: *runtime.Instance, block: *DeclarationBlock) !runtime.DOMString {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(block.allocator);
     try block.serialize(&out);
@@ -404,6 +334,7 @@ pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) any
         return;
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.kind == .inline_style) return kept_set_cssText(internal.inlineOwner() orelse return, value);
     const block = (try writableBlock(internal)) orelse return;
     var context = try parseOptions(instance, internal, value.asSlice());
     defer context.deinit();
@@ -417,14 +348,16 @@ pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) any
 /// the non-custom properties; integrator Q3).
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     const internal = getInternal(instance) orelse return 0;
-    if (internal.kind == .computed) {
-        const style_hold = (try heldStyleOf(internal)) orelse return 0;
-        defer style_hold.release();
-        const names = try customNamesOf(instance, internal, style_hold.style);
-        return @intCast(properties.Longhand.count + names.len);
-    }
+    if (internal.kind == .computed) return computedLength(internal.kind.computed.target() orelse return 0);
     const block = (try writableBlock(internal)) orelse return 0;
     return @intCast(block.length());
+}
+
+fn computedLength(target: Target) !u32 {
+    const style_hold = (try target.style()) orelse return 0;
+    defer style_hold.release();
+    const names = try dom.style.customNames(target.element, style_hold.style);
+    return @intCast(properties.Longhand.count + names.len);
 }
 
 /// parentRule: "the CSS rule the CSS declaration block is associated
@@ -444,19 +377,21 @@ pub fn get_parentRule(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 /// declaration at position index."
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    if (internal.kind == .computed) {
-        const style_hold = (try heldStyleOf(internal)) orelse return runtime.DOMString.initEmpty();
-        defer style_hold.release();
-        if (index < properties.Longhand.count) return runtime.DOMString.initInterned(properties.lexicographic[index].name());
-        // The custom properties follow, in code-point order.
-        const names = try customNamesOf(instance, internal, style_hold.style);
-        const at = index - properties.Longhand.count;
-        if (at >= names.len) return runtime.DOMString.initEmpty();
-        return ownedString(instance.ctx.allocator, names[at]);
-    }
+    if (internal.kind == .computed) return computedItem(instance.ctx.allocator, internal.kind.computed.target() orelse return .initEmpty(), index);
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     const name = block.item(index) orelse return runtime.DOMString.initEmpty();
     return ownedString(instance.ctx.allocator, name);
+}
+
+fn computedItem(allocator: std.mem.Allocator, target: Target, index: u32) !runtime.DOMString {
+    const style_hold = (try target.style()) orelse return .initEmpty();
+    defer style_hold.release();
+    if (index < properties.Longhand.count) return .initInterned(properties.lexicographic[index].name());
+    // The custom properties follow, in code-point order.
+    const names = try dom.style.customNames(target.element, style_hold.style);
+    const at = index - properties.Longhand.count;
+    if (at >= names.len) return .initEmpty();
+    return ownedString(allocator, names[at]);
 }
 
 /// getPropertyValue(property).
@@ -464,18 +399,7 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
     if (internal.ruleOf()) |rule| if (rule.kind() == .font_face)
         return ownedString(instance.ctx.allocator, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
-    if (internal.kind == .computed) {
-        // The resolved value is written into a buffer on the stack (a longer
-        // one moves to the heap): a list grown on the heap was an allocation
-        // and a free, or two, on every getComputedStyle read (GitHub #598).
-        var stack: [computed_value_stack_bytes]u8 = undefined;
-        var first: std.heap.BufferFirstAllocator = .init(&stack, instance.ctx.allocator);
-        const value_allocator = first.allocator();
-        var value: std.ArrayList(u8) = .empty;
-        defer value.deinit(value_allocator);
-        try computedValue(instance, internal, value_allocator, property.asSlice(), &value);
-        return ownedString(instance.ctx.allocator, value.items);
-    }
+    if (internal.kind == .computed) return computedPropertyValue(instance.ctx.allocator, internal.kind.computed.target() orelse return .initEmpty(), property.asSlice());
     // The block writes `out` with its own allocator.
     var out: std.ArrayList(u8) = .empty;
     if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
@@ -485,8 +409,13 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
         return ownedString(instance.ctx.allocator, out.items);
     };
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
+    return blockValue(instance, block, property.asSlice());
+}
+
+fn blockValue(instance: *runtime.Instance, block: *DeclarationBlock, name: []const u8) !runtime.DOMString {
+    var out: std.ArrayList(u8) = .empty;
     defer out.deinit(block.allocator);
-    try block.getPropertyValue(property.asSlice(), &out);
+    try block.getPropertyValue(name, &out);
     return ownedString(instance.ctx.allocator, out.items);
 }
 
@@ -495,15 +424,29 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
 /// list (a grid template, a transform list, a font family list) fits.
 const computed_value_stack_bytes = 256;
 
+/// A computed declaration's getPropertyValue, OWNED by `allocator`. The
+/// resolved value is written into a buffer on the stack (a longer one moves
+/// to the heap): a list grown on the heap was an allocation and a free, or
+/// two, on every getComputedStyle read (GitHub #598).
+fn computedPropertyValue(allocator: std.mem.Allocator, target: Target, name: []const u8) !runtime.DOMString {
+    var stack: [computed_value_stack_bytes]u8 = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&stack, allocator);
+    const value_allocator = first.allocator();
+    var value: std.ArrayList(u8) = .empty;
+    defer value.deinit(value_allocator);
+    try computedValue(allocator, target, value_allocator, name, &value);
+    return ownedString(allocator, value.items);
+}
+
 /// A computed declaration's getPropertyValue: a longhand's resolved value;
 /// a shorthand's serialization from its longhands' (6.6.1 step 2; every
 /// longhand of a supported shorthand is supported, so it always serializes
 /// unless the shorthand cannot represent them). `out` grows through
 /// `out_allocator`, which the serializers' temporaries also take (each freed
 /// before they return); the resolved values a shorthand keeps until it is
-/// serialized are its realm's allocator's.
-fn computedValue(instance: *runtime.Instance, internal: *InternalState, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
-    const style_hold = (try heldStyleOf(internal)) orelse return;
+/// serialized are `allocator`'s, the realm's.
+fn computedValue(allocator: std.mem.Allocator, target: Target, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
+    const style_hold = (try target.style()) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
     // CSS Variables 1 §2: a custom property's computed value, case-
@@ -529,13 +472,13 @@ fn computedValue(instance: *runtime.Instance, internal: *InternalState, out_allo
                 // (shorthands_custom.cc, IsCurrentColor) omits symbolic
                 // currentcolor from this shorthand, unlike an explicit color.
                 if (value == .color and !(s == .text_decoration and l == .text_decoration_color and value.color == .current)) {
-                    resolved[i] = .{ .color = try style.resolvedColor(l, instance.ctx.allocator) };
+                    resolved[i] = .{ .color = try style.resolvedColor(l, allocator) };
                 } else if (value == .gap_list) {
                     // Gaps 1 §4: a gap decoration list's colors, as the
                     // single-value arm above resolves one.
-                    resolved[i] = try style.resolvedGapList(l, instance.ctx.allocator);
+                    resolved[i] = try style.resolvedGapList(l, allocator);
                 } else if (value == .image or value == .layers or value == .content) {
-                    resolved[i] = try style.resolvedImageValue(l, instance.ctx.allocator);
+                    resolved[i] = try style.resolvedImageValue(l, allocator);
                 } else if (style.undrawnBorderWidth(l)) {
                     // Backgrounds 3 §3.3: an undrawn side's resolved width.
                     resolved[i] = css.style_values.Value.px(0);
@@ -562,8 +505,11 @@ pub fn call_getPropertyPriority(instance: *runtime.Instance, property: typedefs.
     if (internal.ruleOf()) |rule| if (rule.kind() == .page)
         return if (rule.data.page.descriptors.getPropertyPriority(property.asSlice())) runtime.DOMString.initInterned("important") else runtime.DOMString.initEmpty();
     if (internal.kind == .computed) return runtime.DOMString.initEmpty();
-    const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
-    return if (block.getPropertyPriority(property.asSlice())) runtime.DOMString.initInterned("important") else runtime.DOMString.initEmpty();
+    return blockPriority((try writableBlock(internal)) orelse return runtime.DOMString.initEmpty(), property.asSlice());
+}
+
+fn blockPriority(block: *DeclarationBlock, name: []const u8) runtime.DOMString {
+    return if (block.getPropertyPriority(name)) runtime.DOMString.initInterned("important") else runtime.DOMString.initEmpty();
 }
 
 /// setProperty(property, value, priority): "1. If the readonly flag is set,
@@ -587,8 +533,8 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
         return;
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.inlineOwner()) |owner| return kept_call_setProperty(owner, property, value, priority);
     const prio: []const u8 = if (priority.wasPassed()) priority.getValue().asSlice() else "";
-    if (internal.inlineOwner()) |owner| return dom.style.inline_style.setProperty(owner, property.asSlice(), value.asSlice(), prio);
     const block = (try writableBlock(internal)) orelse return;
     var context = try parseOptions(instance, internal, value.asSlice());
     defer context.deinit();
@@ -613,15 +559,145 @@ pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOM
         return ownedString(instance.ctx.allocator, old.items);
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
-    if (internal.inlineOwner()) |owner| {
-        const previous = try dom.style.inline_style.removeProperty(owner, property.asSlice(), instance.ctx.allocator);
-        return if (previous.len == 0) runtime.DOMString.initEmpty() else runtime.DOMString.initOwned(previous);
-    }
+    if (internal.inlineOwner()) |owner| return kept_call_removeProperty(owner, property);
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     var old: std.ArrayList(u8) = .empty;
     defer old.deinit(block.allocator);
     if (try block.removeProperty(property.asSlice(), &old)) try changed(internal);
     return ownedString(instance.ctx.allocator, old.items);
+}
+
+// ============================================================================
+// The members of an element's computed declaration that has no instance
+// (codegen's held_results.zig): its element's, given in the receiver's place
+// ============================================================================
+
+/// "If the computed flag is set, then return the empty string."
+pub fn held_get_cssText(element: *runtime.Instance) anyerror!typedefs.CSSOMString {
+    _ = element;
+    return .initEmpty();
+}
+
+/// "If the readonly flag is set, then throw a NoModificationAllowedError
+/// exception" - here and in each operation that would change it.
+pub fn held_set_cssText(element: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
+    _ = .{ element, value };
+    return error.NoModificationAllowedError;
+}
+
+pub fn held_get_length(element: *runtime.Instance) anyerror!u32 {
+    return computedLength(.{ .element = element });
+}
+
+/// Its parent CSS rule is null.
+pub fn held_get_parentRule(element: *runtime.Instance) anyerror!?*runtime.Instance {
+    _ = element;
+    return null;
+}
+
+pub fn held_call_item(element: *runtime.Instance, index: u32) anyerror!typedefs.CSSOMString {
+    return computedItem(element.ctx.allocator, .{ .element = element }, index);
+}
+
+/// The value is written into the realm's buffer for one, and the binding takes
+/// it from there.
+pub fn held_call_getPropertyValue(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
+    const realm = element.ctx;
+    const text = realm.memberText();
+    try computedValue(realm.allocator, .{ .element = element }, realm.allocator, property.asSlice(), text);
+    return memberAnswer(text);
+}
+
+/// A member's answer in its realm's buffer (runtime.ContextData.memberText).
+fn memberAnswer(text: *const std.ArrayList(u8)) runtime.DOMString {
+    return if (text.items.len == 0) .initEmpty() else .initInterned(text.items);
+}
+
+/// No declaration of it is important.
+pub fn held_call_getPropertyPriority(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
+    _ = .{ element, property };
+    return .initEmpty();
+}
+
+pub fn held_call_setProperty(element: *runtime.Instance, property: typedefs.CSSOMString, value: typedefs.CSSOMString, priority: webidl.Opt(typedefs.CSSOMString)) anyerror!void {
+    _ = .{ element, property, value, priority };
+    return error.NoModificationAllowedError;
+}
+
+pub fn held_call_removeProperty(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
+    _ = .{ element, property };
+    return error.NoModificationAllowedError;
+}
+
+// ============================================================================
+// The members of `element.style`, whose object the engine keeps for the
+// element with no instance (codegen's held_results.zig, "Kept objects"): its
+// element's, given in the receiver's place. An inline declaration that has an
+// instance runs the ones that change its block, too.
+// ============================================================================
+
+const inline_style = dom.style.inline_style;
+
+pub fn kept_get_cssText(element: *runtime.Instance) anyerror!typedefs.CSSOMString {
+    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const text = memberTextFor(element, block) orelse return blockText(element, block);
+    try block.serialize(text);
+    return memberAnswer(text);
+}
+
+/// The realm's buffer for a member's answer, when `block` writes texts with the
+/// realm's own allocator, as the element's block does while the element is in
+/// the realm it was made in.
+fn memberTextFor(element: *runtime.Instance, block: *const DeclarationBlock) ?*std.ArrayList(u8) {
+    const allocator = element.ctx.allocator;
+    if (block.allocator.ptr != allocator.ptr or block.allocator.vtable != allocator.vtable) return null;
+    return element.ctx.memberText();
+}
+
+/// The declarations are replaced by the parse of the value, and the style
+/// attribute updated.
+pub fn kept_set_cssText(element: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
+    const block = (try inline_style.blockOf(element)) orelse return;
+    var context = try inline_style.parseOptions(element, value.asSlice());
+    defer context.deinit();
+    try block.setCssText(context.options(), value.asSlice());
+    try inline_style.updateStyleAttribute(element);
+}
+
+pub fn kept_get_length(element: *runtime.Instance) anyerror!u32 {
+    const block = (try inline_style.blockOf(element)) orelse return 0;
+    return @intCast(block.length());
+}
+
+/// Its parent CSS rule is null.
+pub fn kept_get_parentRule(element: *runtime.Instance) anyerror!?*runtime.Instance {
+    _ = element;
+    return null;
+}
+
+pub fn kept_call_item(element: *runtime.Instance, index: u32) anyerror!typedefs.CSSOMString {
+    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    return ownedString(element.ctx.allocator, block.item(index) orelse return .initEmpty());
+}
+
+pub fn kept_call_getPropertyValue(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
+    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const text = memberTextFor(element, block) orelse return blockValue(element, block, property.asSlice());
+    try block.getPropertyValue(property.asSlice(), text);
+    return memberAnswer(text);
+}
+
+pub fn kept_call_getPropertyPriority(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
+    return blockPriority((try inline_style.blockOf(element)) orelse return .initEmpty(), property.asSlice());
+}
+
+pub fn kept_call_setProperty(element: *runtime.Instance, property: typedefs.CSSOMString, value: typedefs.CSSOMString, priority: webidl.Opt(typedefs.CSSOMString)) anyerror!void {
+    return inline_style.setProperty(element, property.asSlice(), value.asSlice(), if (priority.wasPassed()) priority.getValue().asSlice() else "");
+}
+
+pub fn kept_call_removeProperty(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
+    const previous = try inline_style.removeProperty(element, property.asSlice(), element.ctx.allocator);
+    return if (previous.len == 0) .initEmpty() else .initOwned(previous);
 }
 
 // ============================================================================

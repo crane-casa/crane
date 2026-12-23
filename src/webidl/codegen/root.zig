@@ -37,6 +37,8 @@ pub const testing_specs = @import("testing_specs.zig");
 pub const adapter = @import("adapter.zig");
 pub const overload = @import("overload.zig");
 pub const special_operations = @import("special_operations.zig");
+/// GitHub #598: the operations that answer an object with no native half.
+pub const held_results = @import("held_results.zig");
 pub const property_classifier = @import("property_classifier.zig");
 // v8_bindings removed - will be replaced by proper JS bindings system (epic webidl-gbjt)
 

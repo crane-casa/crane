@@ -49,6 +49,7 @@ const support = @import("protocol_support.zig");
 const realm_finalizers = @import("realm_finalizers.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const context_manager = @import("context_manager.zig");
+const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
 
@@ -101,6 +102,7 @@ pub const Inspector = struct {
             .default_context = defaultContext,
             .value_subtype = valueSubtype,
             .description = description,
+            .any_interface = anyInterface,
         };
         ffi.v8_Inspector_SetHooks(native, &self.hooks);
         return self;
@@ -406,6 +408,18 @@ fn description(host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity:
     const steps = client.descriptionForValueSubtype orelse return 0;
     const written = steps(client.host, @ptrCast(@alignCast(instance)), buffer[0..capacity]) orelse return 0;
     return written.len;
+}
+
+/// The templates of the isolate's interfaces, and that of a window's named
+/// properties object, for what the isolate's heap query leaves out
+/// (v8_wrapper.cpp isInspectableHeapObject).
+fn anyInterface(host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *ffi.FunctionTemplate) callconv(.c) bool) callconv(.c) bool {
+    const inspector = inspectorOfHost(host) orelse return false;
+    if (protocol_agents.callbackRecordOf(inspector.isolate)) |record| if (record.window_properties_template) |template| if (asks(data, template)) return true;
+    const storage = isolate_templates.getTemplateStorage(inspector.isolate) orelse return false;
+    var registered = storage.registered.valueIterator();
+    while (registered.next()) |interface| if (asks(data, interface.template)) return true;
+    return false;
 }
 
 // ============================================================================

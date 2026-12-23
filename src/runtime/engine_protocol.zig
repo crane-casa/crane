@@ -3605,15 +3605,19 @@ pub inline fn isArrayExoticObject(realm: Context, value: JSValue) bool {
 ///   platform object proxies) is a platform object, `other`,
 /// - `promise`: IsPromise ([[PromiseState]]),
 /// - `typed_array`: [[TypedArrayName]],
-/// - `array_buffer`: [[ArrayBufferData]], a SharedArrayBuffer's too.
-/// `other` for an object with none of them (a platform object, a function,
-/// an ordinary object) and for a value that is no object. Never runs script.
+/// - `array_buffer`: [[ArrayBufferData]], a SharedArrayBuffer's too,
+/// - `platform_object`: a platform object the engine alone keeps, with no
+///   instance for `convertToPlatformObject` to answer (an element's computed
+///   style, codegen's held_results.zig).
+/// `other` for an object with none of them (any other platform object, a
+/// function, an ordinary object) and for a value that is no object. Never
+/// runs script.
 pub inline fn objectKind(realm: Context, value: JSValue) ObjectKind {
     return impl.objectKind(realm, value);
 }
 
 /// `objectKind`'s answer, in BiDi's condition order.
-pub const ObjectKind = enum(u8) { other, array, reg_exp, date, map, set, weak_map, weak_set, generator, @"error", proxy, promise, typed_array, array_buffer };
+pub const ObjectKind = enum(u8) { other, array, reg_exp, date, map, set, weak_map, weak_set, generator, @"error", proxy, promise, typed_array, array_buffer, platform_object };
 
 /// A new Array of `realm` holding a Map's [[MapData]] as key, value, key,
 /// value, ... or a Set's [[SetData]] values, in insertion order, deleted

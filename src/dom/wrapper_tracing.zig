@@ -87,6 +87,7 @@ const hook = @import("hook.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const node_rare_data = @import("node_rare_data.zig");
 const refcount = @import("refcount.zig");
+const rare_data = @import("node_rare_data.zig");
 
 /// runtime.lifetime's `traceTree` hook (installed by dom.refcount at process
 /// start): `target` - a counted node, as the wrapper's acquire answered it -
@@ -157,14 +158,15 @@ pub fn connectedDocument(node: *NodeBase) ?*NodeBase {
     return node.documentBase();
 }
 
-/// `node` holds for script itself (`NodeBase.traces_held`): its event
-/// listener list's traced values, the MutationObservers its registered
-/// observer list names, the live lists of its children, and the nodes its type's
-/// `trace_held_nodes` names.
+/// `node` holds for script itself (`NodeBase.traces_held`): the objects the
+/// engine keeps for it, its event listener list's traced values, the
+/// MutationObservers its registered observer list names, the live lists of its
+/// children, and the nodes its type's `trace_held_nodes` names.
 fn traceHolderNode(node: *NodeBase, tracer: *engine.Tracer) void {
     const instance = node.registeredInstance() orelse return;
     // A node whose teardown began holds nothing any more.
     if (runtime.instance_lifecycle.isCleanupStarted(instance)) return;
+    if (node.traces_held.objects) traceKeptObjects(node, tracer);
     traceNodeValues(node, tracer);
     if (node.traces_held.child_lists) traceChildLists(node, tracer);
     const trace = instance.vtable.trace_held_nodes orelse return;
@@ -201,6 +203,23 @@ pub fn noteNodeHoldsValues(node: *runtime.Instance, base: *NodeBase) void {
 /// with a clear one (engines/v8 plain_node_wrap.zig `audit`).
 pub fn noteWrapWaits(base: *NodeBase) void {
     base.traces_held.waits = true;
+}
+
+/// The node whose NodeBase is `base` keeps an object for script that the engine
+/// alone has, by a hold in its rare data (`kept_objects`): the walk traces it
+/// from the node from here (`traces_held.objects`, never cleared). Unlike a
+/// listener's callback it asks nothing for the node's wrapper: the object
+/// itself keeps that, so while one lives that script could tell from the next,
+/// the node is wrapped, held, and visited.
+pub fn keepsObject(base: *NodeBase) void {
+    base.traces_held.objects = true;
+}
+
+/// The fields of a node's rare data whose slot is the hold of such an object.
+const kept_objects = [_]rare_data.Field{.style_object};
+
+fn traceKeptObjects(node: *NodeBase, tracer: *engine.Tracer) void {
+    inline for (kept_objects) |field| if (rare_data.get(node.rare, field)) |hold| engine.traceHeld(tracer, .{ .handle = hold });
 }
 
 /// Refcount step 8 (decision D7; the trace-time design of 2026-11-23): what

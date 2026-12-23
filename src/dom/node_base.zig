@@ -631,7 +631,14 @@ pub const NodeBase = extern struct {
         /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
         /// noteObserved; never cleared.
         observed: bool = false,
-        _: u3 = 0,
+        /// The node keeps an object for script that the engine alone has
+        /// (node_rare_data's `style_object`), traced from it
+        /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
+        /// the node's wrapper, so this asks nothing of a young collection: a
+        /// wrapper one takes had no object that anything could tell from the
+        /// next.
+        objects: bool = false,
+        _: u2 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {

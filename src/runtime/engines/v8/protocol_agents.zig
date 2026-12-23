@@ -244,6 +244,13 @@ pub const ReadPathCounts = struct {
     /// asked about: the call before had another receiver or context, or a
     /// collection came between (context_manager.askedGlobal).
     current_global_api_reads: DebugCount = debug_zero,
+    /// GitHub #598: the calls answered with a held object and nothing else done
+    /// (held_objects.returnedAtOnce).
+    held_at_once: DebugCount = debug_zero,
+    /// GitHub #764: the reads of a kept attribute answered with the object its
+    /// node has, and the objects made for one (held_objects.returnedKept).
+    kept_reads: DebugCount = debug_zero,
+    kept_objects_made: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,

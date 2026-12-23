@@ -433,6 +433,46 @@ pub fn Reads(comptime moved: ?Moved) type {
             return wrappedOf(isolate, frameOf(info)[receiver_index]);
         }
 
+        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and whether that node keeps it.
+        pub const Held = struct { slot: *NodeSlot, kept: bool };
+
+        /// What `this` is, when it is a held object; null for any other receiver.
+        pub inline fn receiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
+            return heldOf(isolate, frameOf(info)[receiver_index]);
+        }
+
+        /// What the heap object `object` is, when it is a held object: an API object whose template has an interceptor and
+        /// one internal field - or two, of a kept one - which no anchor wraps, and whose first field holds a node's own
+        /// wrapper (`Object::GetInternalField`). Null for any other object.
+        ///
+        /// Each test makes the next read lawful. The type: only an API object keeps a CppHeap pointer where one is read. No
+        /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
+        /// those a template made and nothing linked. The size: the field is there - an API object has nothing after its
+        /// header but its fields, a template gives it no property of its own.
+        inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
+            const held: ?Held = held: {
+                if (instanceType(object) != placed("js_special_api_object_type")) break :held null;
+                if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;
+                const words = load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
+                const kept = words == comptime wordsWithFields(2);
+                if (!kept and words != comptime wordsWithFields(1)) break :held null;
+                const field = taggedField(object, placed("internal_fields_offset"));
+                if (!isHeapObject(field)) break :held null;
+                break :held .{ .slot = nodeSlotOf(isolate, field) orelse break :held null, .kept = kept };
+            };
+            if (comptime compared) {
+                var kept = false;
+                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kept) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
+                agree(kept == (held != null and held.?.kept), @src());
+            }
+            return held;
+        }
+
+        /// The size, as its map says it, of an API object with `fields` internal fields.
+        fn wordsWithFields(comptime fields: usize) u8 {
+            return @divExact(constant("internal_fields_offset") + fields * constant("internal_field_size"), constant("tagged_field_size"));
+        }
+
         /// `Object::Unwrap` of the heap object `object`, an API wrapper under a tag in `[first, last]`; null for any other object
         /// (`nodeSlotOf` says which two header functions this is, and why the type is asked first).
         inline fn wrappedPointer(isolate: *Isolate, object: Tagged, comptime first: u16, comptime last: u16) ?usize {

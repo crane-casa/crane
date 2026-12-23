@@ -1706,6 +1706,9 @@ pub const WrapperCache = struct {
     /// engine (plain_node_wrap.zig): open from the first one wrapped here
     /// until the realm leaves its agent's map or is detached.
     plain: @import("plain_node_wrap.zig").Table = .{},
+    /// The realm's prepared objects of the kinds with no instance
+    /// (held_objects.zig): open and closed as `plain` is.
+    held: @import("held_objects.zig").Prepared = .{},
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,
@@ -2534,6 +2537,7 @@ pub const WrapperCache = struct {
         // From here the collector may take the realm, its prepared objects
         // with it.
         self.plain.close(self.allocator);
+        self.held.close();
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2972,6 +2976,7 @@ pub const WrapperCache = struct {
         self.document_cache_stale = null;
         self.unregister();
         self.plain.close(self.allocator);
+        self.held.close();
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);
