@@ -1139,6 +1139,15 @@ pub const DetachedCopies = struct {
         };
     }
 
+    /// `ofNew` for copies that no step of their kinds is for, asked before the first is made, in the document whose node is
+    /// `document` and whose counts are `counts`: null where a generic step may be for one of them that no document holds.
+    pub fn ofPlain(document: *NodeBase, counts: *refcount.DocumentCounts) ?DetachedCopies {
+        const seen = document.documentBitsConst();
+        const due: node_steps.Due(.insertion) = .init(document, false, false, null, seen);
+        if (due.generic or node_steps.childrenChangedMayActDetached(document)) return null;
+        return .{ .counts = counts, .form_owners_seen = seen.form_owners_seen, .generic_children_changed = false };
+    }
+
     /// What `parent`, a copy whose children are linked next, has steps for: a shadow host's
     /// children are assigned to slots, which is `appendWithSteps`'s too.
     pub inline fn traitsOf(parent: *const NodeBase) Traits {

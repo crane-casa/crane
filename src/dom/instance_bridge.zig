@@ -78,6 +78,8 @@ pub const Bridge = struct {
     /// reissued it). Single-threaded the read answers null and is invisible,
     /// so tests count it (`deadSlotLookups`).
     dead_slot_lookups: std.atomic.Value(usize) = .init(0),
+    /// What the last clone read of its documents, for the next.
+    last_clone: @import("node_copy.zig").Last = .{},
 
     pub fn init(allocator: std.mem.Allocator) Bridge {
         _ = allocator;

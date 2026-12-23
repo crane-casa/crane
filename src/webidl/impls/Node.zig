@@ -1388,21 +1388,103 @@ pub fn direct_cloneNode(node: *const NodeBase, subtree: bool) error{AskGeneric}!
 
 /// How many nodes the questions of `clonePlain` read: what the binding sets up around a larger clone is the smaller part of it.
 const most_plain_copies = 64;
+const Kinds = [most_plain_copies]*const dom_module.node_copy.InterfaceKind;
 
 /// `cloneANode` with no parent, where nobody is told of any copy: each is made from its source (dom.node_copy), and no step is
 /// for one - a custom element's, a cloning step, a copied attribute's change, the insertion of its kind. Such a clone runs no
 /// script, enqueues no reaction and frees nothing. For any other, and with no memory, `error.AskGeneric`, with nothing made.
+///
+/// This function declares the list of the copies' kinds and nothing else: runtime safety is off for the declaration only, or
+/// ReleaseSafe's 0xAA fill would write 512 bytes for every clone (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off
+/// ReleaseSafe's safety around the buffer"). clonePlainWith, which uses it, keeps every check, and reads the entries that
+/// plainKinds wrote.
 fn clonePlain(node: *const NodeBase, document: ?*runtime.Instance, subtree: bool, fallback_registry: ?*runtime.Instance) error{AskGeneric}!*NodeBase {
+    @setRuntimeSafety(false);
+    var kinds: Kinds = undefined;
+    return clonePlainWith(node, document, subtree, fallback_registry, &kinds);
+}
+
+fn clonePlainWith(node: *const NodeBase, document: ?*runtime.Instance, subtree: bool, fallback_registry: ?*runtime.Instance, kinds: *Kinds) error{AskGeneric}!*NodeBase {
     const source = @constCast(node);
     const owner = document orelse (if (source.documentIsLive()) source.documentInstance() else null) orelse return error.AskGeneric;
-    var clone: Clone = .{
-        .scope = .{ .direct = true, .destination = .forClone(owner, source, fallback_registry) },
-        .document = document,
-        .fallback_registry = fallback_registry,
-    };
-    if (!clone.isPlain(source, subtree)) return error.AskGeneric;
-    const copy = clone.run(source, subtree, null) catch return error.AskGeneric;
-    return dom_module.node_base.ofLiveNode(copy) orelse error.AskGeneric;
+    const last = dom_module.node_copy.Last.of(owner, source, fallback_registry) orelse return error.AskGeneric;
+    const destination = &last.destination;
+    const links = if (last.links) |*links| links else return error.AskGeneric;
+    const copies = plainKinds(destination, source, subtree, kinds) orelse return error.AskGeneric;
+    // The first copy, which the caller gets.
+    const root = destination.make(kinds[0], source) orelse return error.AskGeneric;
+    if (builtin.mode == .debug) checkPlainBirth(source, root, document, fallback_registry);
+    dom_module.refcount.copyStandsAlone(root, destination.counts);
+    if (copies == 1) {
+        destination.settle();
+        return root;
+    }
+    errdefer runtime.Instance.deinit(root.instance());
+    // Before the root of a failed clone goes: its copies are counted, and their links told.
+    defer {
+        destination.settle();
+        links.end(root);
+    }
+    // The others, in the order the kinds were written in.
+    var from = source.firstChild() orelse return error.AskGeneric;
+    var to = root;
+    var made: usize = 1;
+    copying: while (true) {
+        const copy = destination.make(kinds[made], from) orelse return error.AskGeneric;
+        if (builtin.mode == .debug) checkPlainBirth(from, copy, document, fallback_registry);
+        made += 1;
+        links.append(copy, to);
+        if (from.firstChild()) |child| {
+            from = child;
+            to = copy;
+            continue;
+        }
+        while (true) {
+            if (from.next_sibling) |next| {
+                from = next;
+                break;
+            }
+            // Its parent has every child.
+            links.childrenCopied(to, .{});
+            from = from.parent_node orelse return error.AskGeneric;
+            if (from == source) break :copying;
+            to = to.parent_node orelse return error.AskGeneric;
+        }
+    }
+    invariant.assert(made == copies, @src());
+    if (builtin.mode == .debug) {
+        invariant.assert(dom_module.node_copy.linksAgree(source, root), @src());
+        if (dom_module.refcount.treeChecksOn()) dom_module.refcount.checkAround(root);
+    }
+    return root;
+}
+
+/// The kinds of `source` and, where `subtree`, of every node under it, in tree order, written to `kinds`: how many they are; null
+/// where somebody is told of the copy of one, or there are more.
+fn plainKinds(destination: *dom_module.node_copy.Destination, source: *NodeBase, subtree: bool, kinds: *Kinds) ?usize {
+    var read: usize = 0;
+    var at = source;
+    while (true) {
+        // Step 6 is a shadow host's. A node that is being released is no node to copy (`Clone.firstRegistered`).
+        if (read == kinds.len or at.is_shadow_host or at.registeredInstance() == null) return null;
+        const kind = destination.kindOf(at, false) orelse return null;
+        if (@as(u8, @bitCast(kind.traits)) != 0 or Clone.mayHaveSteps(destination, kind, at)) return null;
+        kinds[read] = kind;
+        read += 1;
+        if (!subtree) return read;
+        at = at.firstChild() orelse after: {
+            while (at != source) : (at = at.parent_node orelse return null) {
+                if (at.next_sibling) |next| break :after next;
+            }
+            return read;
+        };
+    }
+}
+
+/// Debug: `Clone.checkBirth` for a copy of `clonePlain`'s.
+fn checkPlainBirth(source: *NodeBase, copy: *NodeBase, document: ?*runtime.Instance, fallback_registry: ?*runtime.Instance) void {
+    var clone: Clone = .{ .scope = .{ .direct = true }, .document = document, .fallback_registry = fallback_registry };
+    clone.checkBirth(source, copy) catch |err| invariant.unexpected(err, @src());
 }
 
 /// DOM "clone a node", including fallbackRegistry and clonable shadow trees.
@@ -1537,30 +1619,6 @@ const Clone = struct {
     fn end(self: *Clone, root: *NodeBase) void {
         if (self.scope.destination) |*destination| destination.settle();
         if (self.detached) |*detached| detached.end(root);
-    }
-
-    /// Whether nobody is told of the copy of `node`, nor, where `subtree`, of one under it (`clonePlain`): asked of every source
-    /// in one read, before the first copy is made.
-    fn isPlain(self: *Clone, node: *NodeBase, subtree: bool) bool {
-        const destination = if (self.scope.destination) |*destination| destination else return false;
-        var read: usize = 0;
-        var at: ?*NodeBase = node;
-        while (at) |source| {
-            read += 1;
-            // Step 6 is a shadow host's. A node that is being released is no node to copy (`firstRegistered`).
-            if (read > most_plain_copies or source.is_shadow_host or source.registeredInstance() == null) return false;
-            const kind = destination.kindOf(source, false) orelse return false;
-            if (@as(u8, @bitCast(kind.traits)) != 0 or mayHaveSteps(destination, kind, source)) return false;
-            if (!subtree) return true;
-            at = source.firstChild() orelse after: {
-                var up = source;
-                while (up != node) : (up = up.parent_node orelse return false) {
-                    if (up.next_sibling) |next| break :after next;
-                }
-                break :after null;
-            };
-        }
-        return true;
     }
 
     /// Steps 5 and 6 for `node` and for every copy they make, without recursion: step 5, "If

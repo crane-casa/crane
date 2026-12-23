@@ -41,12 +41,14 @@ const runtime = @import("runtime");
 const invariant = @import("invariant");
 const attribute_change_steps = @import("attribute_change_steps.zig");
 const custom_elements = @import("custom_elements.zig");
+const document_internals = @import("document_internals.zig");
 const element_data = @import("element_data.zig");
 const element_name = @import("element_name.zig");
 const heading_offsets = @import("heading_offsets.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const interfaces = @import("interfaces");
+const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
 const node_steps = @import("node_steps.zig");
 const refcount = @import("refcount.zig");
@@ -178,7 +180,6 @@ pub const Destination = struct {
     /// `of` for the copies that "clone a node" makes in `document` of `source` and of the nodes under
     /// it, which are in one document, this one or another. `fallback_registry` is the clone's.
     pub fn forClone(document: *runtime.Instance, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?Destination {
-        work_counts.add(.clone_documents);
         if (source.node_type == NodeBase.DOCUMENT_NODE) return null;
         var destination = of(document) orelse return null;
         if (fallback_registry) |registry| destination.fallback_place = if (custom_elements.isScoped(registry)) null else destination.ownPlace();
@@ -263,19 +264,118 @@ pub const Destination = struct {
         switch (source.node_type) {
             NodeBase.ELEMENT_NODE => {
                 if (source.element.customElementState() != .uncustomized) return null;
-                // Steps 2.1 to 2.3: its own registry, or the fallback for one that has none; and for a global one
-                // the document's.
-                const fallback: ?RegistryPlace = if (in_shadow_tree) .none else self.fallback_place;
-                self.registry_place = switch (source.element.registry_place) {
-                    .none => fallback orelse return null,
-                    .node_document => if (self.sources_have_registry) self.ownPlace() else fallback orelse return null,
-                    .rare => return null,
-                };
+                self.registry_place = self.placeOf(source, in_shadow_tree) orelse return null;
             },
             NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE, NodeBase.DOCUMENT_FRAGMENT_NODE => {},
             else => return null,
         }
         return self.interfaces.find(source.instance().vtable.interface_key);
+    }
+
+    /// Where the copy of the element `source` keeps its registry, steps 2.1 to 2.3: its own registry, or the fallback for
+    /// one that has none; and for a global one the document's. Null for a scoped one.
+    inline fn placeOf(self: *const Destination, source: *const NodeBase, in_shadow_tree: bool) ?RegistryPlace {
+        const fallback: ?RegistryPlace = if (in_shadow_tree) .none else self.fallback_place;
+        return switch (source.element.registry_place) {
+            .none => fallback,
+            .node_document => if (self.sources_have_registry) self.ownPlace() else fallback,
+            .rare => null,
+        };
+    }
+
+    /// The copy of `source`, of which `kindOf` answered `kind` before: only its creator holds it. Null as `Maker` answers it.
+    pub inline fn make(self: *Destination, kind: *const InterfaceKind, source: *NodeBase) ?*NodeBase {
+        if (source.node_type == NodeBase.ELEMENT_NODE) self.registry_place = self.placeOf(source, false) orelse return null;
+        return kind.make.?(self, source);
+    }
+};
+
+/// What a Browser keeps of the last clone that nobody was told of, for its next one: a page that clones a template clones it
+/// again and again, and nothing of what a clone reads of the two documents (`Destination.forClone`, mutation.DetachedCopies)
+/// is another then. It is read anew when a document is another one, when one of them has seen something since
+/// (NodeBase.DocumentBits), or when its registry is not the one it had.
+///
+/// Blink's and WebKit's cloneNode ask each copy's Document for the same few things, Gecko's its NodeInfo.
+pub const Last = struct {
+    destination: Destination = undefined,
+    /// How the copies are linked; null where a generic step may be for one that no document holds.
+    links: ?mutation.DetachedCopies = null,
+    /// The node of the Document the copies are made in; null while nothing is kept.
+    document: ?*NodeBase = null,
+    of_document: Read = undefined,
+    /// The node of the sources' Document, that one or another.
+    sources: *NodeBase = undefined,
+    of_sources: Read = undefined,
+    fallback_registry: ?*runtime.Instance = null,
+    fallback_generation: u64 = 0,
+
+    /// What was read of a document.
+    const Read = struct {
+        bits: NodeBase.DocumentBits,
+        association: *const custom_elements.RegistryAssociation,
+        registry: ?*runtime.Instance,
+        generation: u64,
+
+        fn of(document: *NodeBase) ?Read {
+            const internal = document_internals.getInternal(document.instance()) orelse return null;
+            const registry = internal.custom_element_registry.get();
+            return .{
+                .bits = document.documentBitsConst(),
+                .association = &internal.custom_element_registry,
+                .registry = registry,
+                .generation = if (registry) |value| runtime.SlabAllocator.generationOf(value) else 0,
+            };
+        }
+
+        inline fn stands(self: *const Read, document: *const NodeBase) bool {
+            if (@as(u64, @bitCast(self.bits)) != @as(u64, @bitCast(document.documentBitsConst()))) return false;
+            const registry = self.association.get();
+            if (registry != self.registry) return false;
+            return if (registry) |value| runtime.SlabAllocator.generationOf(value) == self.generation else true;
+        }
+    };
+
+    /// The kept clone for one of `source`, a live node, into `document`: `Destination.forClone`'s answer, with its links. It is
+    /// the caller's until its clone is done, in which no other begins: a step of a node's own would, and such a node is none of
+    /// its (impls/Node.zig clonePlain).
+    pub inline fn of(document: *runtime.Instance, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?*Last {
+        const bridge = runtime.BrowserScope.ofInstance(document).existingTable(.node_bases, instance_bridge.Bridge) orelse return null;
+        const last = &bridge.last_clone;
+        if (!last.stands(document, source, fallback_registry)) return last.read(document, source, fallback_registry);
+        last.destination.copies.base_is_blob = null;
+        return last;
+    }
+
+    inline fn stands(self: *const Last, document: *runtime.Instance, source: *const NodeBase, fallback_registry: ?*runtime.Instance) bool {
+        const base = self.document orelse return false;
+        const kept = &self.destination;
+        if (kept.word != @intFromPtr(document) or kept.generation != runtime.SlabAllocator.generationOf(document)) return false;
+        if (kept.source_word != source.document_word or kept.source_generation != source.document_generation) return false;
+        if (fallback_registry != self.fallback_registry or inspector_probes.active()) return false;
+        if (fallback_registry) |registry| if (runtime.SlabAllocator.generationOf(registry) != self.fallback_generation) return false;
+        if (!self.of_document.stands(base)) return false;
+        // A document freed under its nodes says nothing any more.
+        if (self.sources != base and !(source.documentIsLive() and self.of_sources.stands(self.sources))) return false;
+        // The generic steps are a process's, but a test's are its own.
+        if (builtin.is_test and (kept.plain_cloning_steps != node_steps.cloningMayActOnPlain(source) or (self.links == null) != (mutation.DetachedCopies.ofPlain(base, kept.counts) == null))) return false;
+        return true;
+    }
+
+    noinline fn read(self: *Last, document: *runtime.Instance, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?*Last {
+        work_counts.add(.clone_documents);
+        self.document = null;
+        self.destination = Destination.forClone(document, source, fallback_registry) orelse return null;
+        const base = node_base.ofLiveNode(document) orelse return null;
+        self.links = .ofPlain(base, self.destination.counts);
+        // What follows is for the next clone: this one stands without it.
+        const sources = if (source.documentIsLive()) node_base.ofLiveNode(source.documentInstance() orelse return self) orelse return self else return self;
+        self.of_document = Read.of(base) orelse return self;
+        self.of_sources = Read.of(sources) orelse return self;
+        self.sources = sources;
+        self.fallback_registry = fallback_registry;
+        self.fallback_generation = if (fallback_registry) |registry| runtime.SlabAllocator.generationOf(registry) else 0;
+        self.document = base;
+        return self;
     }
 };
 
