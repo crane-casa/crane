@@ -236,30 +236,47 @@ pub const DeclarationBlock = struct {
     }
 
     pub fn parseInContext(options: properties.ParseOptions, text: []const u8, context: Context) Allocator.Error!DeclarationBlock {
-        if (rules.PlainDeclarations.of(text)) |plain| if (try fromPlain(options, plain, context)) |block| return block;
-        const parsed = try rules.parseDeclarationList(options.allocator, text);
-        defer rules.freeDeclarationList(options.allocator, parsed);
-        return fromDeclarationsInContext(options, parsed, context);
-    }
-
-    /// `parseInContext` of a plain text, read declaration by declaration where
-    /// it stands (GitHub #766). Null when it declares something that is kept
-    /// for read-back alone, whose text is the token stream's to write.
-    fn fromPlain(options: properties.ParseOptions, plain: rules.PlainDeclarations, context: Context) Allocator.Error!?DeclarationBlock {
-        if (builtin.mode == .debug and !(declaresAsTokens(options.allocator, plain) catch true))
-            std.debug.panic("a plain text does not declare what its tokens do: {s}", .{plain.text});
         var block = DeclarationBlock.init(options.allocator);
         block.kind.context = context;
         errdefer block.deinit();
+        try block.declare(options, text);
+        return block;
+    }
+
+    /// The declarations of `text` into this block, which has none yet; and none
+    /// with an error.
+    fn declare(self: *DeclarationBlock, options: properties.ParseOptions, text: []const u8) Allocator.Error!void {
+        invariant.assert(self.entries.items.len == 0, @src());
+        self.contentChanged();
+        errdefer self.clear();
+        if (rules.PlainDeclarations.of(text)) |plain| if (try self.declarePlain(options, plain)) return;
+        const parsed = try rules.parseDeclarationList(options.allocator, text);
+        defer rules.freeDeclarationList(options.allocator, parsed);
+        for (parsed) |d| try self.addParsed(options, d.name, d.value, d.important);
+    }
+
+    /// `declare` of a plain text, read declaration by declaration where it
+    /// stands (GitHub #766). False, and nothing declared, when it declares
+    /// something that is kept for read-back alone, whose text is the token
+    /// stream's to write.
+    fn declarePlain(self: *DeclarationBlock, options: properties.ParseOptions, plain: rules.PlainDeclarations) Allocator.Error!bool {
+        if (builtin.mode == .debug and !(declaresAsTokens(options.allocator, plain) catch true))
+            std.debug.panic("a plain text does not declare what its tokens do: {s}", .{plain.text});
         var declarations = plain;
         while (declarations.next()) |d| {
-            if (!std.mem.startsWith(u8, d.name, "--") and properties.lookup(d.name) == null and isSpecDeclarationName(d.name)) {
-                block.deinit();
-                return null;
+            if (!std.mem.startsWith(u8, d.name, "--")) {
+                if (properties.lookup(d.name)) |property| {
+                    try self.addSupported(options, property, d.value, d.important);
+                    continue;
+                }
+                if (isSpecDeclarationName(d.name)) {
+                    self.clear();
+                    return false;
+                }
             }
-            try block.addParsed(options, d.name, d.value, d.important);
+            try self.addParsed(options, d.name, d.value, d.important);
         }
-        return block;
+        return true;
     }
 
     /// Whether a plain text declares what its token stream does: the same
@@ -335,6 +352,12 @@ pub const DeclarationBlock = struct {
             try self.setUnparsed(name, value_text, important);
             return;
         };
+        return self.addSupported(options, property, value_text, important);
+    }
+
+    /// `addParsed` of a supported property's declaration, the block's content
+    /// said to change.
+    fn addSupported(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool) Allocator.Error!void {
         if (!self.kind.context.allows(property, important)) return;
         // A longhand's is one declaration, with no list of them.
         if (property == .longhand) {
@@ -857,6 +880,9 @@ pub const DeclarationBlock = struct {
     /// the empty list, insert the items in the list into the declarations,
     /// in specified order."
     pub fn setCssText(self: *DeclarationBlock, options: properties.ParseOptions, text: []const u8) Allocator.Error!void {
+        // One with nothing in it has nothing to lose, and may have the place
+        // of its first declaration beside it (`initIn`).
+        if (self.entries.items.len == 0) return self.declare(options, text);
         var parsed = try parseInContext(options, text, self.kind.context);
         // clear() resets the content hash.
         self.clear();

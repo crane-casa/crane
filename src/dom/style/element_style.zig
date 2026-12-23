@@ -503,9 +503,14 @@ pub const ElementStyle = struct {
     /// Allocate an ElementStyle for a live Element in its Browser's cage
     /// `.satellite` partition (allocator-hardening batch B2, item 3). Sub-
     /// allocations (`pseudo` names, hints, animations) keep `element.ctx.allocator`.
-    /// `styled`: it is made to have a declaration put in its inline block.
-    fn createForElement(element: *runtime.Instance, comptime styled: bool) Allocator.Error!*ElementStyle {
-        const Block = if (styled) Roomy else ElementStyle;
+    /// `styled`: a declaration will be put in its inline block, by the write it
+    /// is made for or of the style attribute the element has.
+    inline fn createForElement(element: *runtime.Instance, styled: bool) Allocator.Error!*ElementStyle {
+        return if (styled) createIn(Roomy, element) else createIn(ElementStyle, element);
+    }
+
+    fn createIn(comptime Block: type, element: *runtime.Instance) Allocator.Error!*ElementStyle {
+        const styled = Block == Roomy;
         const allocator = element.ctx.allocator;
         const satellite = runtime.BrowserScope.ofInstance(element).existingHeapEngine();
         const made: *Block = if (satellite) |eng|
@@ -733,7 +738,7 @@ pub fn ofWritten(element: *runtime.Instance) ?*ElementStyle {
 fn stateOf(element: *runtime.Instance, comptime styled: bool) ?*ElementStyle {
     const slot = hooks.elementStyleSlot(element) orelse return null;
     if (slot.*) |found| return found;
-    const made = ElementStyle.createForElement(element, styled) catch return null;
+    const made = ElementStyle.createForElement(element, styled or hasStyleAttribute(element)) catch return null;
     slot.* = made;
     // Its removal has something to end from here (css_transitions.removingSteps).
     if (instance_bridge.getNodeBase(element)) |base| {
@@ -742,6 +747,13 @@ fn stateOf(element: *runtime.Instance, comptime styled: bool) ?*ElementStyle {
     }
     hooks.controlStyleStateCreated(element);
     return made;
+}
+
+/// Whether `element` has a style attribute, whose declarations its state will
+/// have.
+pub fn hasStyleAttribute(element: *runtime.Instance) bool {
+    const view = @import("../element_data.zig").of(element) orelse return false;
+    return view.indexOfLocal("style") != null;
 }
 
 comptime {

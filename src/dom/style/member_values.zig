@@ -30,7 +30,7 @@ const Property = css.properties.Property;
 
 /// `getPropertyValue` of `property` in `element`'s inline declaration block.
 pub fn inlineValue(element: *runtime.Instance, property: Property) Allocator.Error!runtime.DOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
     if (property == .longhand) {
         const declared = block.get(property.longhand) orelse return .initEmpty();
         if (css.properties.wordOf(property.longhand, declared.value)) |word| {

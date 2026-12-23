@@ -590,7 +590,7 @@ const inline_style = dom.style.inline_style;
 const member_values = dom.style.member_values;
 
 pub fn kept_get_cssText(element: *runtime.Instance) anyerror!typedefs.CSSOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
     const text = member_values.bufferFor(element, block) orelse return blockText(element, block);
     try block.serialize(text);
     return member_values.answer(text);
@@ -603,7 +603,7 @@ pub fn kept_set_cssText(element: *runtime.Instance, value: typedefs.CSSOMString)
 }
 
 pub fn kept_get_length(element: *runtime.Instance) anyerror!u32 {
-    const block = (try inline_style.blockOf(element)) orelse return 0;
+    const block = (try inline_style.declaredOf(element)) orelse return 0;
     return @intCast(block.length());
 }
 
@@ -614,19 +614,19 @@ pub fn kept_get_parentRule(element: *runtime.Instance) anyerror!?*runtime.Instan
 }
 
 pub fn kept_call_item(element: *runtime.Instance, index: u32) anyerror!typedefs.CSSOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
     return ownedString(element.ctx.allocator, block.item(index) orelse return .initEmpty());
 }
 
 pub fn kept_call_getPropertyValue(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
     const text = member_values.bufferFor(element, block) orelse return blockValue(element, block, property.asSlice());
     try block.getPropertyValue(property.asSlice(), text);
     return member_values.answer(text);
 }
 
 pub fn kept_call_getPropertyPriority(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
-    return blockPriority((try inline_style.blockOf(element)) orelse return .initEmpty(), property.asSlice());
+    return blockPriority((try inline_style.declaredOf(element)) orelse return .initEmpty(), property.asSlice());
 }
 
 pub fn kept_call_setProperty(element: *runtime.Instance, property: typedefs.CSSOMString, value: typedefs.CSSOMString, priority: webidl.Opt(typedefs.CSSOMString)) anyerror!void {

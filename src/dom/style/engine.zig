@@ -7262,6 +7262,8 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
     defer context.deinit();
     const options = context.options();
     if (state.inline_block) |*b| {
+        // Those of the value that went leave their memory to these.
+        b.clear();
         try b.setCssText(options, value);
     } else {
         state.inline_block = try css.declarations.DeclarationBlock.parse(options, value);

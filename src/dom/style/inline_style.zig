@@ -44,6 +44,17 @@ pub fn blockOf(element: *runtime.Instance) Allocator.Error!?*DeclarationBlock {
     return blockIn(element, element_style.of(element) orelse return null);
 }
 
+/// `blockOf` for a reader: null as well for an element that has no style state
+/// and no style attribute to make one for. A script that asks
+/// `el.style.display` of each element of a page leaves nothing behind.
+pub fn declaredOf(element: *runtime.Instance) Allocator.Error!?*DeclarationBlock {
+    const state = element_style.existingOf(element) orelse {
+        if (!element_style.hasStyleAttribute(element)) return null;
+        return blockOf(element);
+    };
+    return blockIn(element, state);
+}
+
 /// `blockOf` the element whose style state `state` is.
 inline fn blockIn(element: *runtime.Instance, state: *element_style.ElementStyle) Allocator.Error!?*DeclarationBlock {
     switch (state.inline_state) {
@@ -228,7 +239,7 @@ pub fn updatingStyleAttribute(element: *runtime.Instance) bool {
 /// The serialized value of property `name` in the element's inline block,
 /// or null when it has none. Owned by `allocator`.
 pub fn inlineValue(element: *runtime.Instance, name: []const u8, allocator: Allocator) Allocator.Error!?[]u8 {
-    const block = (try blockOf(element)) orelse return null;
+    const block = (try declaredOf(element)) orelse return null;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var scratch: std.ArrayList(u8) = .empty;
