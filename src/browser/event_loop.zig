@@ -194,6 +194,11 @@ pub const EventLoop = struct {
     /// reads it, so a callback costs one load of the flag; GH #418).
     timer_poll_stopped: bool = false,
 
+    /// How many of the loop's tasks are over, each with its microtask
+    /// checkpoint: what tells the task that runs now from the last. The
+    /// loop's thread's (BrowserHost.zig ScriptAbort).
+    tasks_ended: u64 = 0,
+
     /// The documents the back/forward cache holds, each with the tasks that
     /// wait for it (`suspendDocument`), in the order they were suspended.
     suspended: std.ArrayListUnmanaged(SuspendedGroup) = .empty,
@@ -1482,6 +1487,7 @@ pub const EventLoop = struct {
         // runs - before the loop's crashed check.
         if (self.storage_checkpoint) |slot| if (slot.load(.acquire)) |areas| dom.storage_checkpoint.flush(areas);
         if (self.heap) |h| h.purge();
+        self.tasks_ended += 1;
     }
 
     /// The end of a DevTools session message the CPU throttle's pause ran
