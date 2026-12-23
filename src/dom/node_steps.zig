@@ -915,8 +915,8 @@ pub const Telling = enum {
 };
 
 /// The insertion and post-connection steps for `node`, a root with `attributes`, were it `parent`'s
-/// child now.
-pub inline fn insertionTelling(node: *const NodeBase, parent: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits) Telling {
+/// child now; for a shadow root of a tree that comes, with no parent.
+pub inline fn insertionTelling(node: *const NodeBase, parent: ?*const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits) Telling {
     return tellingAlone(.insertion, node, connected, false, parent, attributes, seen);
 }
 
