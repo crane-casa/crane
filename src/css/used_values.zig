@@ -67,38 +67,49 @@ fn partOf(l: Longhand) Part {
     };
 }
 
-/// The longhands that may ask, the logical ones too.
-const longhands: std.EnumSet(Longhand) = blk: {
+/// By longhand, whether it may ask, the logical ones too: one load for the many
+/// that a script reads and that never do.
+const longhands: [std.enums.values(Longhand).len]bool = blk: {
     @setEvalBranchQuota(100_000);
-    var out: std.EnumSet(Longhand) = .empty;
+    var out: [std.enums.values(Longhand).len]bool = @splat(false);
     for (std.enums.values(Longhand)) |l| {
         const may = if (l.logical()) |logical| switch (logical.group) {
             .margin, .padding, .inset, .size => true,
             else => false,
         } else partOf(l) != .none;
-        if (may) out.insert(l);
+        if (may) out[@backingInt(l)] = true;
     }
     break :blk out;
 };
 
-/// The shorthands with one of them.
-const shorthands: std.EnumSet(Shorthand) = blk: {
+/// By shorthand, whether it has one of them.
+const shorthands: [std.enums.values(Shorthand).len]bool = blk: {
     @setEvalBranchQuota(1_000_000);
-    var out: std.EnumSet(Shorthand) = .empty;
+    var out: [std.enums.values(Shorthand).len]bool = @splat(false);
     for (std.enums.values(Shorthand)) |s| {
         if (s == .all) continue;
-        for (s.longhands()) |l| if (longhands.contains(l)) out.insert(s);
+        for (s.longhands()) |l| if (longhands[@backingInt(l)]) {
+            out[@backingInt(s)] = true;
+        };
     }
     break :blk out;
 };
+
+/// Whether `property` of some style asks for the box: of most none does.
+pub inline fn mayAsk(property: Property) bool {
+    return switch (property) {
+        .longhand => |l| longhands[@backingInt(l)],
+        .shorthand => |s| shorthands[@backingInt(s)],
+    };
+}
 
 /// Whether only the element's box can tell the resolved value of `property`
 /// of `style`: a reader asks before it lays anything out.
 pub fn asksForBox(style: *const ComputedStyle, property: Property) bool {
+    if (!mayAsk(property)) return false;
     switch (property) {
         .longhand => |l| return asks(style, l),
         .shorthand => |s| {
-            if (!shorthands.contains(s)) return false;
             for (s.longhands()) |l| if (asks(style, l)) return true;
             return false;
         },
@@ -106,7 +117,7 @@ pub fn asksForBox(style: *const ComputedStyle, property: Property) bool {
 }
 
 fn asks(style: *const ComputedStyle, l: Longhand) bool {
-    if (!longhands.contains(l)) return false;
+    if (!longhands[@backingInt(l)]) return false;
     // No box: it, or an element around it, is not displayed.
     if (style.box_context == .suppressed) return false;
     const box = style.display().box;
