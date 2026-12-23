@@ -552,13 +552,20 @@ pub fn hasInterestedObservers(target: *NodeBase, mutation_type: MutationType, na
 /// `hasInterestedObservers`, where the caller has read that some node of the target's document was observed
 /// (NodeBase.DocumentBits.mutation_observers_seen).
 pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const u8, namespace: ?[]const u8) bool {
+    return firstObserved(target, mutation_type, name, namespace) != null;
+}
+
+/// `isObserved`, and where: the nearest of `target`'s inclusive ancestors with a registered observer that wants the record,
+/// from which the steps that make it go on (`Records.prepare`). Null, for nobody, is the answer of most changes in a page
+/// that has an observer somewhere, and costs nothing more.
+pub fn firstObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const u8, namespace: ?[]const u8) ?*NodeBase {
     var current: ?*NodeBase = target;
     var visited: usize = 0;
     while (current) |node| : (current = node.parent_node) {
         if (rare_data.has(node.rare, .registered_observers)) {
             var entries = node.registeredObservers();
             while (entries.next()) |registered| {
-                if (wantsRecord(registered.options, node == target, mutation_type, name, namespace)) return true;
+                if (wantsRecord(registered.options, node == target, mutation_type, name, namespace)) return node;
             }
         }
         // A deep target: before climbing further, ask whether any
@@ -575,9 +582,9 @@ pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const
         // the engine's agent-registry lock (engine.hostStateOf), which costs
         // what a walk of about 33 ancestors does (measured below).
         visited += 1;
-        if (visited == walk_before_asking and !anyObserverMade(target)) return false;
+        if (visited == walk_before_asking and !anyObserverMade(target)) return null;
     }
-    return false;
+    return null;
 }
 
 /// Whether an observer hears of a child that comes to `parent`, or `goes` from it, some node of whose document was observed
@@ -718,13 +725,13 @@ const InterestedObservers = struct {
     }
 
     /// Steps 2 and 3 for `mutation` of `target`, whose name's record is
-    /// `name`.
-    fn find(self: *InterestedObservers, allocator: Allocator, target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) error{OutOfMemory}!void {
+    /// `name`, from `first` on, the nearest ancestor with an observer that
+    /// wants the record (`firstObserved`).
+    fn find(self: *InterestedObservers, allocator: Allocator, target: *NodeBase, first: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) error{OutOfMemory}!void {
         const local_name: ?[]const u8 = if (name) |n| n.local_name else null;
         const namespace: ?[]const u8 = if (name) |n| n.namespace_uri else null;
         // Step 2: "Let nodes be the inclusive ancestors of target."
-        var current: ?*NodeBase = target;
-        var visited: usize = 0;
+        var current: ?*NodeBase = first;
         while (current) |node| : (current = node.parent_node) {
             // Step 3: "For each node in nodes, and then for each registered
             // of node's registered observer list:"
@@ -745,9 +752,6 @@ const InterestedObservers = struct {
                     .child_list => false,
                 });
             }
-            // A deep target nobody watches so far (`hasInterestedObservers`).
-            visited += 1;
-            if (visited == walk_before_asking and self.count == 0 and !anyObserverMade(target)) return;
         }
     }
 
@@ -776,9 +780,11 @@ const InterestedObservers = struct {
 ///
 /// Spec: https://dom.spec.whatwg.org/#queueing-a-mutation-record
 fn queueRecord(target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
+    if (!observersPossible(target)) return;
+    const first = firstObserved(target, mutation.type, if (name) |n| n.local_name else null, if (name) |n| n.namespace_uri else null) orelse return;
     var records: Records = .{};
     defer records.deinit();
-    try records.prepare(target, mutation, name);
+    try records.prepare(target, first, mutation, name);
     records.queue();
 }
 
@@ -801,9 +807,11 @@ pub const Records = struct {
     notifies: ?*MutationObserverAgent = null,
 
     /// Steps 1 to 5 but the two that anybody could see, for `mutation` of
-    /// `target`, which is about to be made. On an error nothing was done.
-    pub fn prepare(self: *Records, target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
-        if (!observersPossible(target)) return;
+    /// `target`, which is about to be made and which an observer registered
+    /// on `first` wants to hear of (`firstObserved`): the caller asked, so
+    /// that a change nobody hears of makes no list. On an error nothing was
+    /// done.
+    pub fn prepare(self: *Records, target: *NodeBase, first: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
         // A node with no platform object (built below the WebIDL layer) has
         // no observer: script cannot have reached it.
         const node = target.registeredInstance() orelse return;
@@ -816,7 +824,7 @@ pub const Records = struct {
 
         // Steps 1-3.
         self.allocator = realm.allocator;
-        try self.interested.find(realm.allocator, target, mutation, name);
+        try self.interested.find(realm.allocator, target, first, mutation, name);
         if (self.interested.count == 0) return;
 
         // The surrounding agent: target's relevant realm's agent. An agent
