@@ -1055,12 +1055,10 @@ fn resetForm(form: *runtime.Instance) anyerror!void {
 //
 // Everything below reaches other elements through their interfaces and the
 // shared form-associated algorithms (form_associated.zig). Stated
-// deviations:
+// deviation:
 //
 //   * "Submit as entity body" encodes multipart/form-data through Fetch's
 //     FormData extraction: UTF-8 whatever the form's encoding.
-//   * An Image Button's selected coordinate is always (0, 0): nothing is
-//     rendered, so no activation selects one.
 // ============================================================================
 
 /// An entry (§ 4.10.22.4): a name and a value, both scalar value strings in

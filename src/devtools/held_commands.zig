@@ -327,6 +327,11 @@ const answered_in_browser = setOf(&.{
     "Page.navigate",
     "Page.navigateToHistoryEntry",
     "Page.printToPDF",
+    // Its browser handler starts the reload at once, which ends the navigation
+    // on its way (PageHandler::Reload -> NavigationControllerImpl::
+    // ReloadWithRepostCheckCallback; GitHub #955): held, a reload of a page that
+    // never answers waited for that answer.
+    "Page.reload",
     "Page.removeScriptToEvaluateOnLoad",
     "Page.resetNavigationHistory",
     "Page.screencastFrameAck",
@@ -518,7 +523,6 @@ const decoded_in_browser = setOf(&.{
     "Page.crash",
     "Page.disable",
     "Page.enable",
-    "Page.reload",
     "Page.removeScriptToEvaluateOnNewDocument",
     "Page.setBypassCSP",
 
@@ -572,12 +576,11 @@ pub fn waitsForReload(method: []const u8) bool {
 }
 
 /// What the server answers for a crashed tab though Chrome's browser hands it
-/// to a live one's renderer: device metrics, set on the tab all the same, and
-/// Page.reload, which makes the tab again.
+/// to a live one's renderer: device metrics, set on the tab all the same.
+/// (Page.reload, which makes the tab again, the browser answers.)
 const answered_after_crash = setOf(&.{
     "Emulation.clearDeviceMetricsOverride",
     "Emulation.setDeviceMetricsOverride",
-    "Page.reload",
 });
 
 const crashed_answers = std.StaticStringMap(CrashedAnswer).initComptime(.{
@@ -705,10 +708,10 @@ pub const InFlight = struct {
 const testing = std.testing;
 
 test "kAll holds every command the agent answers, and none the browser answers or the IO thread carries" {
-    for ([_][]const u8{ "Runtime.evaluate", "Runtime.enable", "DOM.getDocument", "Page.getFrameTree", "Page.enable", "Page.reload", "Network.enable", "Network.getResponseBody", "Emulation.setUserAgentOverride", "Page.addScriptToEvaluateOnNewDocument", "Runtime.runIfWaitingForDebugger", "Debugger.enable", "Debugger.stepOver", "No.suchMethod" }) |method| {
+    for ([_][]const u8{ "Runtime.evaluate", "Runtime.enable", "DOM.getDocument", "Page.getFrameTree", "Page.enable", "Network.enable", "Network.getResponseBody", "Emulation.setUserAgentOverride", "Page.addScriptToEvaluateOnNewDocument", "Runtime.runIfWaitingForDebugger", "Debugger.enable", "Debugger.stepOver", "No.suchMethod" }) |method| {
         try testing.expect(holds(.all, method));
     }
-    for ([_][]const u8{ "Page.navigate", "Page.stopLoading", "Page.handleJavaScriptDialog", "Page.getNavigationHistory", "Page.close", "Target.getTargets", "Target.sendMessageToTarget", "Fetch.continueRequest", "Input.dispatchMouseEvent", "Network.getCookies", "Browser.getVersion", "Storage.getCookies" }) |method| {
+    for ([_][]const u8{ "Page.navigate", "Page.reload", "Page.stopLoading", "Page.handleJavaScriptDialog", "Page.getNavigationHistory", "Page.close", "Target.getTargets", "Target.sendMessageToTarget", "Fetch.continueRequest", "Input.dispatchMouseEvent", "Network.getCookies", "Browser.getVersion", "Storage.getCookies" }) |method| {
         try testing.expect(!holds(.all, method));
     }
     for ([_][]const u8{ "Debugger.pause", "Debugger.resume", "Debugger.setBreakpointByUrl", "Debugger.removeBreakpoint", "Runtime.terminateExecution", "Emulation.setScriptExecutionDisabled", "Page.crash", "Performance.getMetrics" }) |method| {
@@ -729,7 +732,7 @@ test "kExecutionOnly holds only what may run script: Runtime.terminateExecution 
 }
 
 test "what a browser handler takes and lets through has its params decoded in the browser; what the page alone takes does not" {
-    for ([_][]const u8{ "Page.enable", "Page.reload", "Page.addScriptToEvaluateOnNewDocument", "Network.enable", "Network.setExtraHTTPHeaders", "Network.setCacheDisabled", "Emulation.setUserAgentOverride", "Emulation.setDeviceMetricsOverride", "DOM.setFileInputFiles" }) |method| {
+    for ([_][]const u8{ "Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Network.enable", "Network.setExtraHTTPHeaders", "Network.setCacheDisabled", "Emulation.setUserAgentOverride", "Emulation.setDeviceMetricsOverride", "DOM.setFileInputFiles" }) |method| {
         try testing.expect(decodedInBrowser(method));
     }
     // The page's alone, and the browser's alone (answered there, never held).

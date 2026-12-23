@@ -367,17 +367,21 @@ pub fn blockBytesFor(n: u32) usize {
 /// has nothing else rare. Readers take the holder by value; writers pass
 /// its address, and a write that makes or moves the block updates it.
 pub const Holder = extern struct {
-    /// The block's address and `has_block`; or that of a lone event listener
-    /// list and `has_list`; without either bit the lone hold's address, null
-    /// for none. A pointer, null in a new element, and no number:
-    /// a document makes most of its elements as copies of one, and only of a type
-    /// whose fields say so of themselves (prepared_elements.nullsOf).
+    /// The block's address; with `lone` the hold's; with `lone` and `of_a_list` that of
+    /// the listener list; null for none of them. A pointer,
+    /// null in a new element, and no number: a document makes most of its elements as
+    /// copies of one, and only of a type whose fields say so of themselves
+    /// (prepared_elements.nullsOf).
     word: ?*align(1) anyopaque = null,
 
-    /// Clear in a hold's address, and in a list's: each is aligned to a word
-    /// at the least.
-    const has_block: usize = 1;
-    const has_list: usize = 2;
+    /// The word's sign: set beside a hold's address and a list's, and clear in a block's, as
+    /// it is in every address of a process. So one question tells a block from either and from
+    /// nothing, is the word more than 0, where the child count of a parent, the `children`
+    /// of an element and its listeners are each read through it.
+    const lone: usize = 1 << (@bitSizeOf(usize) - 1);
+    /// Beside a list's address alone: a block, a hold and a list are each aligned to a word at
+    /// the least.
+    const of_a_list: usize = 2;
 
     /// Whether the element has nothing rare: no block, and no hold.
     pub inline fn isEmpty(self: Holder) bool {
@@ -390,27 +394,29 @@ pub const Holder = extern struct {
 
     /// The block, or null.
     pub inline fn block(self: Holder) ?*Block {
-        if (self.address() & has_block == 0) return null;
-        return @ptrFromInt(self.address() - has_block);
+        if (@as(isize, @bitCast(self.address())) <= 0) return null;
+        // Read as what `setBlock` wrote: a cast would ask its alignment each time.
+        const Word = extern union { word: ?*align(1) anyopaque, block: ?*Block };
+        return (Word{ .word = self.word }).block;
     }
 
     /// `style_object`'s hold of an element with no block, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
-        return if (self.address() & (has_block | has_list) == 0) self.word else null;
+        return if (@as(isize, @bitCast(self.address())) < 0 and self.address() & of_a_list == 0) @ptrFromInt(self.address() - lone) else null;
     }
 
     /// `event_listeners` of a node with no block, or null.
     inline fn loneList(self: Holder) ?*event_listener_list.Header {
-        if (self.address() & has_list == 0) return null;
-        return @ptrFromInt(self.address() - has_list);
+        if (self.address() & of_a_list == 0) return null;
+        return @ptrFromInt(self.address() - (lone | of_a_list));
     }
 
     /// Whether `field`'s value is, or with nothing in the holder would be, the
     /// holder's word itself.
     inline fn isWordOf(self: Holder, comptime field: Field) bool {
         return switch (field) {
-            .style_object => self.address() & (has_block | has_list) == 0,
-            .event_listeners => self.isEmpty() or self.address() & has_list != 0,
+            .style_object => @as(isize, @bitCast(self.address())) <= 0 and self.address() & of_a_list == 0,
+            .event_listeners => self.isEmpty() or self.address() & of_a_list != 0,
             else => false,
         };
     }
@@ -418,12 +424,14 @@ pub const Holder = extern struct {
     /// `slot`, `field`'s value or 0, in the place of the block (`isWordOf`).
     fn setWord(self: *Holder, comptime field: Field, slot: Slot) void {
         const at: usize = @intCast(slot);
-        invariant.assert(at & (has_block | has_list) == 0 and self.isWordOf(field), @src());
-        self.word = @ptrFromInt(if (comptime field == .event_listeners) (if (at == 0) 0 else at | has_list) else at);
+        invariant.assert(at & (lone | of_a_list) == 0 and self.isWordOf(field), @src());
+        const beside = lone | if (comptime field == .event_listeners) of_a_list else 0;
+        self.word = if (at == 0) null else @ptrFromInt(at | beside);
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
-        self.word = @ptrFromInt(@intFromPtr(b) | has_block);
+        invariant.assert(@intFromPtr(b) & lone == 0, @src());
+        self.word = b;
     }
 
     /// The block's bytes as its allocator was asked for them; 0 for none.

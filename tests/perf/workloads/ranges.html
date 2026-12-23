@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ranges and walkers made for a moment</title>
+<!-- What a page does that finds, marks or measures text: a walker over a paragraph's texts, a range around a word, and a range that
+     goes from one to the next. Each op makes its object and drops it, but for the two rows of a range that stays (GitHub #785). -->
+<script src="../harness.js"></script>
+<body>
+<script>
+function paragraphs() {
+  const root = document.createElement('div');
+  root.innerHTML = '<p>A line of <b>text</b> with a few <i>words</i> in it.</p>'.repeat(200);
+  document.body.append(root);
+  return { root, kept: Array.from(root.childNodes), texts: Array.from(root.childNodes, (p) => p.firstChild) };
+}
+const row = (ops, run) => ({
+  ops,
+  setup() { Object.assign(this, paragraphs()); this.range = document.createRange(); this.sink = 0; },
+  run(n) { for (let i = 0; i < n; i++) run(this, i % 200, i); },
+  teardown() { this.root.remove(); },
+});
+perf.add('dom.tree-walker-texts', row(200000, (t, at) => {
+  const walker = document.createTreeWalker(t.kept[at], NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode()) !== null) t.sink += node.length;
+}));
+perf.add('dom.range-around-word', row(200000, (t, at) => {
+  const range = document.createRange();
+  range.setStart(t.texts[at], 2);
+  range.setEnd(t.texts[at], 6);
+  if (range.collapsed) t.sink++;
+}));
+perf.add('dom.range-move', row(300000, (t, at, i) => {
+  t.range.setStart(t.texts[at], i & 3);
+  t.range.setEnd(t.texts[at], 4 + (i & 3));
+}));
+perf.add('dom.range-select-node', row(1000000, (t, at) => { t.range.selectNode(t.kept[at]); }));
+</script>

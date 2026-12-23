@@ -31,6 +31,11 @@
 //! which takes a last reference over, to end it with the others of the same run (`takeLastHold`; GitHub #947): an event's
 //! target (dom.event_dispatch). Null is an end by itself, which gives the reference back.
 //!
+//! Such a block is written once more as it goes back, long after the object was used, and the one that ends a run of objects asks the
+//! processor for it some objects ahead (`VTable.ends_ahead`), where the level says which it is:
+//!
+//!     pub fn askAhead(state: anytype) void
+//!
 //! A level that is given a field is asked about it by the compiler: an answer begins with the fields it was written for
 //! (`knowsFields`). And a Debug build runs the chain beside every plain end, and fails when that gives a block back.
 
@@ -63,6 +68,33 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
             return true;
         }
     }.ends;
+}
+
+/// The VTable's `ends_ahead` for an interface whose generated State is `State`: null when its objects do not end so, or no level says
+/// `askAhead`.
+pub fn endsAheadOf(comptime State: type) ?*const fn (*const Instance) void {
+    if (comptime !everyLevelAnswers(State) or !anyLevelAsksAhead(State)) return null;
+    return &struct {
+        fn ask(instance: *const Instance) void {
+            const state: *const State = @ptrCast(@alignCast(instance.state));
+            levelsAskAhead(State, state);
+        }
+    }.ask;
+}
+
+inline fn levelsAskAhead(comptime State: type, state: *const State) void {
+    const Internal = State.internal_state.?;
+    // hasdecl: a level's impl InternalState (URL's) - one that gives a block back at a plain end declares askAhead pub, every other one has none
+    if (comptime @hasDecl(Internal, "askAhead")) Internal.askAhead(state);
+    if (comptime @FieldType(State, "base") != void) levelsAskAhead(@FieldType(State, "base"), &state.base);
+}
+
+fn anyLevelAsksAhead(comptime State: type) bool {
+    comptime {
+        // hasdecl: as in levelsAskAhead
+        if (@hasDecl(State.internal_state.?, "askAhead")) return true;
+        return @FieldType(State, "base") != void and anyLevelAsksAhead(@FieldType(State, "base"));
+    }
 }
 
 /// Base first, as the levels were made.

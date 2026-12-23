@@ -3,6 +3,7 @@
 //! This file is AUTO-GENERATED. Do not edit manually.
 
 const runtime = @import("runtime");
+const typedefs = @import("typedefs");
 const AuthenticationExtensionsLargeBlobInputsJSON = @import("AuthenticationExtensionsLargeBlobInputsJSON.zig").AuthenticationExtensionsLargeBlobInputsJSON;
 const AuthenticationExtensionsPRFInputsJSON = @import("AuthenticationExtensionsPRFInputsJSON.zig").AuthenticationExtensionsPRFInputsJSON;
 
@@ -11,6 +12,7 @@ pub const AuthenticationExtensionsClientInputsJSON = struct {
     pub const webidl_dictionary = true;
     credentialProtectionPolicy: ?runtime.USVString = null,
     enforceCredentialProtectionPolicy: ?bool = null,
+    credBlob: ?typedefs.Base64URLString = null,
     getCredBlob: ?bool = null,
     minPinLength: ?bool = null,
     hmacCreateSecret: ?bool = null,

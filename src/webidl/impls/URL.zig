@@ -87,6 +87,11 @@ pub const InternalState = struct {
         record.allocator.free(record.memory);
         record.memory = &.{};
     }
+
+    /// The text was read last when the page used the url; the heap writes over it as it goes back.
+    pub fn askAhead(state: anytype) void {
+        @prefetch(state._embedded.url_record.memory.ptr, .{ .rw = .write });
+    }
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start,

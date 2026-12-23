@@ -1508,6 +1508,7 @@ fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u
     if (innermost != 0) return endFreshRun(words[0..n], &left, innermost);
     for (words[0..n], 0..) |word, ended| {
         if (word & 1 != 0) return ended;
+        askAhead(words[ended..n]);
         const entry: *Cell = @ptrFromInt(word);
         if (!endPlainly(entry.cache(), entry, &left)) return ended;
     }
@@ -1526,6 +1527,36 @@ fn endFreshRun(words: []const usize, left: *Left, innermost: u32) usize {
         if (!fresh or !endPlainly(entry.cache(), entry, left)) return ended;
     }
     return words.len;
+}
+
+/// Ask the processor for what the ends of the objects behind the first of
+/// `words` will read and write, each address out of what was asked for before
+/// it: the record, the object's slot, its State, and what a level gives back
+/// (`VTable.ends_ahead`). A page that makes tens of thousands of objects
+/// between two collections used each of them last that long ago, and
+/// `diedTogether` read no more of it than the record, the slot and one word.
+/// One read of main memory takes as long as three or four such ends, which wait
+/// for one another: a URL's reads and writes at its end were 500 cycles of the
+/// 2,400 that `new URL(text)` took with it (GitHub #829).
+///
+/// Each is a hint. An object whose slot is not the record's any more has none
+/// (`endPlainly` asks the same); its slot is there to be read, whoever has it.
+inline fn askAhead(words: []const usize) void {
+    if (words.len > 20) @prefetch(@as(*const anyopaque, @ptrFromInt(words[20] & ~@as(usize, 1))), .{ .rw = .write });
+    if (words.len > 15) if (recordAt(words[15])) |one| @prefetch(one.instance, .{ .rw = .write });
+    if (words.len > 10) if (standingAt(words[10])) |instance| {
+        const word_before = @intFromPtr(instance.state) - @sizeOf(usize);
+        var at: usize = 0;
+        while (at < instance.vtable.state_size + @sizeOf(usize)) : (at += 64) @prefetch(@as(*const u8, @ptrFromInt(word_before + at)), .{ .rw = .write });
+    };
+    if (words.len > 5) if (standingAt(words[5])) |instance| if (instance.vtable.ends_ahead) |ask| ask(instance);
+}
+
+/// The object of the record that a word of the queue is, when it is still the
+/// one that the record was made for, dead and with nothing of its end begun.
+inline fn standingAt(word: usize) ?*const runtime.Instance {
+    const entry = recordAt(word) orelse return null;
+    return if (runtime.SlabAllocator.standsAs(entry.instance, entry.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) entry.instance else null;
 }
 
 /// Where the objects of a run leave their storage: with their realm, for its

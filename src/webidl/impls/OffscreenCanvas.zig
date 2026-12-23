@@ -319,6 +319,7 @@ pub fn call_convertToBlob(instance: *runtime.Instance, options: webidl.Opt(dicti
     // 5. "Let result be a new promise object."
     var promise = try engine.createPromise(instance.ctx);
     errdefer engine.releasePromiseCapability(&promise);
+    engine.promiseAnswerComes(&promise);
     const result = try engine.retainValue(instance.ctx, promise.promiseValue().?);
     errdefer result.release();
     // 7.2. "Queue a global task on the canvas blob serialization task source
@@ -344,15 +345,17 @@ const BlobTask = struct {
         };
         task.* = .{ .allocator = allocator, .realm = instance.ctx, .capability = capability, .file = file };
         // "Queue a global task on the canvas blob serialization task source
-        // given global" - this's relevant global (runtime.global_tasks). No
-        // loop (a context built for tests): the steps run now.
-        runtime.global_tasks.queueRealmGlobalTask(instance.ctx, .canvas_blob_serialization, run, task, drop) catch run(task);
+        // given global" - this's relevant global - in an answer's form: a
+        // removed frame's gets it too, as in Firefox and Safari (runtime.
+        // global_tasks; GitHub #156). No loop (a context built for tests): the
+        // steps run now.
+        runtime.global_tasks.queueAnswer(instance.ctx, .canvas_blob_serialization, run, task, drop) catch run(task);
     }
 
     fn run(data: ?*anyopaque) void {
         const self: *BlobTask = @ptrCast(@alignCast(data.?));
         defer self.deinit();
-        engine.runTaskInRealm(self.realm, steps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.realm, steps, self);
     }
 
     fn steps(data: ?*anyopaque) void {

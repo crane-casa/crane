@@ -44,7 +44,9 @@ test "siblings that declare the same transition hold the declared lists" {
     defer root_block.deinit();
     const root = try cascadeWith(testing.allocator, null, &root_block, .{});
     defer root.destroy();
-    var block = try parse("transition: opacity 0.3s ease 0s");
+    // Two, so that each longhand is a list: of one transition only what no plain value
+    // says is one (GitHub #918).
+    var block = try parse("transition: opacity 0.3s ease 0s, left 1s linear 2s");
     defer block.deinit();
     const a = try cascadeWith(testing.allocator, root, &block, .{});
     defer a.destroy();
@@ -56,9 +58,24 @@ test "siblings that declare the same transition hold the declared lists" {
         try testing.expect(listOf(b, l) == declared);
     }
     // The values a reader sees are the declared ones.
-    const expected = [_][]const u8{ "opacity", "0.3s", "ease", "0s", "normal" };
+    const expected = [_][]const u8{ "opacity, left", "0.3s, 1s", "ease, linear", "0s, 2s", "normal, normal" };
     for (transition_longhands, expected) |l, text| {
         const now = try serialized(b, l);
+        defer testing.allocator.free(now);
+        try testing.expectEqualStrings(text, now);
+    }
+}
+
+test "of one transition its property is a list, and the rest are plain values" {
+    var block = try parse("transition: opacity 0.3s ease 0s");
+    defer block.deinit();
+    const a = try cascadeWith(testing.allocator, null, &block, .{});
+    defer a.destroy();
+    try testing.expect(listOf(a, .transition_property) == block.get(.transition_property).?.value.value.animation_list);
+    const expected = [_][]const u8{ "opacity", "0.3s", "ease", "0s", "normal" };
+    for (transition_longhands, expected) |l, text| {
+        if (l != .transition_property) try testing.expect(a.get(l) != .animation_list);
+        const now = try serialized(a, l);
         defer testing.allocator.free(now);
         try testing.expectEqualStrings(text, now);
     }

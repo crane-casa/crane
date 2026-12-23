@@ -279,6 +279,27 @@ pub const NodeMemberHold = struct {
         return Hold.treeNodeOf(self.hold.get() orelse return null);
     }
 
+    /// Whether all of `holds`, one owner's, end with nothing freed and nobody
+    /// told (`letGo`): each node is held by more than these. What the owner's
+    /// `endsPlainly` asks (runtime.VTable.ends_plainly).
+    pub fn endPlainly(holds: []const *const NodeMemberHold) bool {
+        if (keeps_node_edges) return false;
+        for (holds, 0..) |held, i| {
+            if (held.hold.node == null) continue;
+            const node = held.treeNode() orelse return false;
+            // An owner may hold one node twice: a new walker stands at its root.
+            var ends: u32 = 1;
+            for (holds[0..i]) |before| ends += @intFromBool(before.hold.node == held.hold.node);
+            if (!refcount.isHeldBesidesBy(node, ends)) return false;
+        }
+        return true;
+    }
+
+    /// One of the holds that `endPlainly` answered for ends.
+    pub inline fn letGo(self: *NodeMemberHold) void {
+        self.hold.unlink();
+    }
+
     /// `take` for an owner native code may have made, which script has not
     /// seen yet - an event it will fire: the collector asks an owner with no
     /// wrapper too, until it has one (engine.noteUnwrappedTracedOwner), so
@@ -979,6 +1000,25 @@ pub const Holder = struct {
     pub inline fn baseAt(self: *const Holder, index: usize) ?*NodeBase {
         if (index >= self.holds.len) return null;
         return Hold.treeNodeOf(self.holds[index].get() orelse return null);
+    }
+
+    /// The tree nodes of the holds from `from` on, in order: as many as `nodes` has room for, and how many there were before one that
+    /// `get` has no node of.
+    pub fn run(self: *const Holder, from: usize, nodes: []*const NodeBase) u32 {
+        const holds = self.holds[@min(from, self.holds.len)..];
+        const count = @min(holds.len, nodes.len);
+        for (holds[0..count], nodes[0..count], 0..) |*held, *node, at| node.* = Hold.treeNodeOf(held.get() orelse return @intCast(at));
+        return @intCast(count);
+    }
+
+    /// The first place from `from` on whose hold is of `node`.
+    pub fn placeOf(self: *const Holder, node: *const NodeBase, from: usize) ?u32 {
+        const wanted = node.registeredInstance() orelse return null;
+        const start = @min(from, self.holds.len);
+        for (self.holds[start..], start..) |*held, at| {
+            if (held.node == wanted and held.get() != null) return @intCast(at);
+        }
+        return null;
     }
 
     /// Let every node go: the holder is cleared or going. No engine call, so

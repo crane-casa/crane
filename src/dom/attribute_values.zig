@@ -675,6 +675,23 @@ pub const Table = struct {
         return self.numberOfText([]const u8, bytes, bytes.len, hashOf(bytes));
     }
 
+    /// `find`, with the half of the text's hash that a table placed by a value's text is asked by (dom.tree_ordered_map): it is
+    /// worked out once.
+    pub noinline fn findHashed(self: *const Table, bytes: []const u8) Hashed {
+        if (debug_checks) @constCast(self).finds += 1;
+        const hash = hashOf(bytes);
+        const id: ValueId = if (bytes.len == 0)
+            .empty
+        else if (bytes.len <= Words.most)
+            self.numberOfText(Words, .of(bytes.ptr, bytes.len), bytes.len, hash)
+        else
+            self.numberOfText([]const u8, bytes, bytes.len, hash);
+        return .{ .id = id, .half = halfOf(hash) };
+    }
+
+    /// A value's number, `.none` for no record, and half of its text's hash.
+    pub const Hashed = extern struct { id: ValueId, half: u32 };
+
     /// `numberOf` in line, for the text `text` of `length` bytes whose hash is `hash`.
     inline fn numberOfText(self: *const Table, comptime Text: type, text: Text, length: usize, hash: u64) ValueId {
         var found: Found = undefined;

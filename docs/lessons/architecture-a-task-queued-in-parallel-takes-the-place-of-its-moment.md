@@ -10,3 +10,5 @@
 **Fix**: EventLoop.drainTasks reads the clock at task boundaries only while a frame is armed (`rendering.nextRenderDeadlineOf`), records `render_mark`, and `queueRenderingTask` inserts at it.
 
 **Takeaway**: **"In parallel, then queue a task" happens at a time; place the task by that time among the loop's own tasks, and read the clock only while such a moment is pending.**
+
+**Status** (2026-12-23, GitHub #157): the place is no longer rounded to the task during which the moment passed. The clock is read where a task is queued, while a frame is asked for (`EventLoop.noteRefreshMoment`): the first task queued after the moment is the one the frame goes in front of. Read at the task boundaries, a frame that was asked for before the task had its place ahead of everything the task queued, and one asked for inside it, for which no moment had been noted, had its place behind everything: Chrome 160 puts it at either place around the first message, and no browser puts it behind the second. **A moment is noted where its order can be seen, not where it is convenient to look.**

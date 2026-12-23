@@ -456,6 +456,10 @@ pub const StyleEngine = struct {
         /// `item(i)` asked for last (`customNames`; GitHub #424, #598). Made
         /// at the first that has any. Owned.
         custom_names: ?*custom_names.Kept = null,
+        /// What the inline values of this document that may name a resource were
+        /// parsed with last (`inlineSource`): one for all of them while the
+        /// document's base URL is the same, as a sheet's values share the sheet's.
+        inline_source: ?*css.style_values.ResourceSource = null,
         /// The rules of the element that script restyles by its style
         /// attribute and reads, over and over. Null in a document where no
         /// such element was. Owned.
@@ -594,6 +598,8 @@ pub const StyleEngine = struct {
             self.face_counts.deinit(allocator);
             if (self.preferred_set_name) |name| allocator.free(name);
             if (self.inspector_sheet) |record| record.unref();
+            // The values that were parsed with it still hold it.
+            if (self.inline_source) |source| source.unref();
         }
     };
 
@@ -613,6 +619,10 @@ pub const StyleEngine = struct {
         /// generation, so the layout input revision reads this count
         /// (`dynamicStateChanges`; dom.layout_source).
         state_changes: u64 = 0,
+        /// The element whose own style the layout heard of last, with nothing
+        /// asked since (`layoutAsks`): its next write says nothing new. Compared,
+        /// never read: it may be gone.
+        layout_told: ?*const NodeBase = null,
         /// The names the active sheets' selectors reach other elements
         /// through; built when first asked, dropped with the active sheets.
         features: ?*invalidation.Features = null,
@@ -641,6 +651,12 @@ pub const StyleEngine = struct {
     pub fn styleTreeVersionFrom(self: *const StyleEngine, tree_version: u64) u64 {
         const handled: u64 = if (self.rare) |rare| rare.invalidation.handled else 0;
         return tree_version -% handled;
+    }
+
+    /// The layout reads the document's revision (dom.layout_source.revision), and
+    /// the reports since the last time: a change from here on is a new one.
+    pub fn layoutAsks(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.invalidation.layout_told = null;
     }
 
     /// Whether a style of this document has been read: before, none is
@@ -758,6 +774,24 @@ pub const StyleEngine = struct {
         proof.* = .{};
         rare.read_proof = proof;
         return proof;
+    }
+
+    /// The source of an inline value of this document, whose base URL is `base`:
+    /// one reference, the caller's. In memory of `allocator`, the values'.
+    pub fn inlineSource(self: *StyleEngine, allocator: Allocator, base: []const u8) Allocator.Error!*css.style_values.ResourceSource {
+        const rare = try self.ensureRare();
+        if (rare.inline_source) |kept| {
+            if (std.mem.eql(u8, kept.base_url, base)) {
+                kept.ref();
+                return kept;
+            }
+            kept.unref();
+            rare.inline_source = null;
+        }
+        const source = try css.style_values.ResourceSource.create(allocator, .{ .base_url = base });
+        source.ref();
+        rare.inline_source = source;
+        return source;
     }
 
     /// The matched-properties cache, made on first use; null when there is
@@ -914,6 +948,7 @@ pub const StyleEngine = struct {
         try registry.register(options, definition);
         self.moveGeneration(.registered_property);
         if (self.resourceState()) |resources| resources.invalidate();
+        self.askForUpdate(document);
     }
 
     /// The document's SVG presentation-attribute hint cache, made on first
@@ -975,7 +1010,7 @@ pub const StyleEngine = struct {
     /// sheet set name is null enable a CSS style sheet set with name name":
     /// each titled sheet's actual disabled flag changes synchronously.
     /// StyleSheet.disabled reads the same flag buildActive uses.
-    pub fn changePreferredStyleSheetSetName(self: *StyleEngine, name: []const u8) Error!void {
+    pub fn changePreferredStyleSheetSetName(self: *StyleEngine, document: *runtime.Instance, name: []const u8) Error!void {
         const rare = try self.ensureRare();
         if (rare.preferred_set_name) |current| {
             if (std.mem.eql(u8, current, name)) return;
@@ -984,7 +1019,7 @@ pub const StyleEngine = struct {
         if (rare.preferred_set_name) |current| self.allocator.free(current);
         rare.preferred_set_name = owned;
         self.enableStyleSheetSet(name);
-        self.sheetsChanged();
+        self.sheetsChanged(document);
     }
 
     /// CSSOM 6.2 "enable a CSS style sheet set", steps 1–2. Untitled
@@ -1024,9 +1059,9 @@ pub const StyleEngine = struct {
         rare.media_query_lists.remove(link);
     }
 
-    /// `element` (a style or link element of this document) may own a
-    /// sheet. Idempotent.
-    pub fn addOwner(self: *StyleEngine, element: *runtime.Instance) Error!void {
+    /// `element` (a style or link element of `document`, whose engine this
+    /// is) may own a sheet. Idempotent.
+    pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) Error!void {
         if (hooks.sheetOf(element)) |record| {
             resource_loading.sheetChanged(record);
             animationsSheetChanged(record);
@@ -1042,7 +1077,7 @@ pub const StyleEngine = struct {
             i += 1;
         }
         try self.insertOwner(.{ .element = element, .generation = runtime.SlabAllocator.generationOf(element) });
-        self.sheetsChanged();
+        self.sheetsChanged(document);
         // CSSOM 6.2 "add a CSS style sheet", steps 3–6. Registration
         // order establishes the preferred name; cascade order remains tree
         // order. Removing the first sheet never selects a different name.
@@ -1050,13 +1085,13 @@ pub const StyleEngine = struct {
         if (record.disabled) return;
         const preferred = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         if (record.title.len != 0 and !record.alternate and preferred.len == 0)
-            try self.changePreferredStyleSheetSetName(record.title);
+            try self.changePreferredStyleSheetSetName(document, record.title);
         const current = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         record.disabled = record.title.len != 0 and !std.mem.eql(u8, record.title, current);
     }
 
-    /// `element` no longer owns a sheet in this document.
-    pub fn removeOwner(self: *StyleEngine, element: *runtime.Instance) void {
+    /// `element` no longer owns a sheet in `document`, whose engine this is.
+    pub fn removeOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) void {
         var i: usize = 0;
         while (i < self.owners.items.len) {
             const o = self.owners.items[i];
@@ -1066,7 +1101,7 @@ pub const StyleEngine = struct {
             }
             i += 1;
         }
-        self.sheetsChanged();
+        self.sheetsChanged(document);
     }
 
     /// The final sweep's exit for `element`, a sheet owner of this document
@@ -1120,9 +1155,9 @@ pub const StyleEngine = struct {
     /// A registered owner was moved by DOM "move" (`movingSteps`): the
     /// list is put back in tree order at its next read, and the active
     /// sheets are rebuilt.
-    fn ownerMoved(self: *StyleEngine) void {
+    fn ownerMoved(self: *StyleEngine, document: *runtime.Instance) void {
         self.owners_unordered = true;
-        self.sheetsChanged();
+        self.sheetsChanged(document);
     }
 
     /// `owners` back in tree order after a move (`ownerMoved`): one stable
@@ -1256,7 +1291,7 @@ pub const StyleEngine = struct {
         record.inspector_document = document;
         if (rare.inspector_sheet) |old| old.unref();
         rare.inspector_sheet = record;
-        self.sheetsChanged();
+        self.sheetsChanged(document);
         return record;
     }
 
@@ -1266,11 +1301,22 @@ pub const StyleEngine = struct {
         return rare.inspector_sheet;
     }
 
-    /// A sheet of this document was made, removed or changed one of its
-    /// flags: the active sheets are rebuilt when style is next read.
-    pub fn sheetsChanged(self: *StyleEngine) void {
+    /// A sheet of `document`, whose engine this is, was made, removed or
+    /// changed one of its flags: the active sheets are rebuilt when style is
+    /// next read.
+    pub fn sheetsChanged(self: *StyleEngine, document: *runtime.Instance) void {
         self.sheets_version +%= 1;
         if (self.resourceState()) |resources| resources.invalidate();
+        self.askForUpdate(document);
+    }
+
+    /// Styles of `document`, whose engine this is, may be others from here on
+    /// and no mutation of its tree said so: the rendering opportunity is asked
+    /// for whose style update starts their transitions and animations, or that
+    /// tells an observer (dom.update_the_rendering.changed).
+    fn askForUpdate(self: *const StyleEngine, document: *runtime.Instance) void {
+        const rendering = @import("../update_the_rendering.zig");
+        if (self.declaresAnimations()) rendering.requestFrame(document) else rendering.changed(document);
     }
 
     /// An SVG animation's override style changed as its timeline moved
@@ -1290,11 +1336,11 @@ pub const StyleEngine = struct {
     /// Fast path: disconnected elements and documents that have never read
     /// style (`active == null`) pay nothing. Otherwise bumps `generation`
     /// so cached styles recompute on next read, and wakes the rendering loop
-    /// if the document declares CSS transitions or animations.
+    /// if somebody hears of it there (`askForUpdate`).
     pub fn notifyDynamicStateChanged(self: *StyleEngine, document: *runtime.Instance) void {
         if (self.active == null) return;
         self.moveGeneration(.dynamic_state);
-        if (self.declaresAnimations()) @import("../update_the_rendering.zig").requestFrame(document);
+        self.askForUpdate(document);
     }
 
     /// A dynamic state change the style invalidation handled
@@ -1306,7 +1352,7 @@ pub const StyleEngine = struct {
         const rare = self.ensureRare() catch return self.notifyDynamicStateChanged(document);
         rare.invalidation.pending = true;
         rare.invalidation.state_changes +%= 1;
-        if (self.declaresAnimations()) @import("../update_the_rendering.zig").requestFrame(document);
+        self.askForUpdate(document);
     }
 
     /// Whether `active`'s sheets are the ones it was built from, the
@@ -2121,6 +2167,15 @@ fn shadowDepth(root: *NodeBase) u16 {
     }
     return depth;
 }
+
+/// The place of an element's own shadow tree among the contexts that declare
+/// for the element (CSS Cascade 5 6.1), whose `:host` rules stand in it: inside
+/// every other one. Its depth is no more than the trees' of the slots that the
+/// element is assigned to, and those come before it in shadow-including tree
+/// order: a host's shadow tree precedes the host's children (DOM 4.8;
+/// GitHub #924). Blink matches the host's own rules first for normal
+/// declarations (StyleResolver::MatchAuthorRules, MatchHostRules).
+const innermost: u16 = std.math.maxInt(u16);
 
 /// HTML 4.2.5.1, "to obtain a page's supported color-schemes": the first
 /// meta element in tree order that is in a document tree, has a name that
@@ -6661,9 +6716,9 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .class_scans = if (comptime builtin.mode == .debug) (if (attribute_values.classTable(data.scope)) |table| &table.class_scans else null) else null,
     };
 
-    var matcher = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
     var root = node;
     while (root.parent_node) |p| root = p;
+    var matcher = selector_matching.StyleMatcher.in(root, reads, res.has_cache) orelse return;
     const own_scope = scopeSerial(root);
 
     // The UA origin, and HTML's presentational hints.
@@ -6769,12 +6824,12 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         };
     }
     // A shadow host: its shadow tree's :host rules, the host featureless
-    // there (3.1.1), in the shadow tree's - inner - context.
+    // there (3.1.1), in the shadow tree's - innermost - context.
     if (node.is_shadow_host) if (custom_elements.shadowRootOf(element)) |shadow| if (instance_bridge.getNodeBase(shadow)) |shadow_node| {
         if (res.active.scopeOf(shadow_node)) |scope| if (selector_matching.StyleMatcher.initForHost(element, shadow, reads, res.has_cache)) |host_matcher| {
             var m = host_matcher;
             for (scope.sheets.items) |*s| {
-                try matchHostRules(res, &m, element, s.contents, pseudo, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s);
+                try matchHostRules(res, &m, element, s.contents, pseudo, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = innermost, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s);
             }
         };
     };
@@ -7374,7 +7429,7 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     if (hooks.sheetOf(owner) == null) return false;
     const document = (interfaces.Node.get_ownerDocument(owner) catch null) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
-    engine.ownerMoved();
+    engine.ownerMoved(document);
     return true;
 }
 
@@ -7431,31 +7486,11 @@ fn textMentionsAnimation(text: []const u8) bool {
     return false;
 }
 
-/// A declaration of transition-* or animation-* (the shorthands included:
-/// a block stores a shorthand as its longhands).
+/// Whether `block` has a declaration of transition-* or animation-*.
 fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| {
-        const declares = switch (entry.*) {
-            // Asked at every change of an element's inline block.
-            .typed => |declaration| animation_longhands[@backingInt(declaration.longhand)],
-            .unparsed, .custom => namesAnimation(entry.name()),
-        };
-        if (declares) return true;
-    }
+    for (block.entries.items) |*entry| if (entry.animates()) return true;
     return false;
 }
-
-fn namesAnimation(name: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation");
-}
-
-/// `namesAnimation` of each longhand.
-const animation_longhands: [css.properties.Longhand.count]bool = blk: {
-    @setEvalBranchQuota(100_000);
-    var out: [css.properties.Longhand.count]bool = undefined;
-    for (&out, 0..) |*declares, i| declares.* = namesAnimation(@as(css.properties.Longhand, @fromBackingInt(@intCast(i))).name());
-    break :blk out;
-};
 
 fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
@@ -7521,11 +7556,8 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     // A build all of whose sheets report here reads only this version
     // (StyleEngine.contentsFresh, GitHub #436).
     engine.sheets_version +%= 1;
-    if (engine.declaresAnimations()) {
-        @import("../update_the_rendering.zig").requestFrame(document);
-        return;
-    }
-    if (sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
+    engine.askForUpdate(document);
+    if (!engine.declaresAnimations() and sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
 }
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
@@ -7553,6 +7585,10 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (write.document.documentBits().styles_read) invalidation.inlineStyleChanged(write.node, write.document, engine, state, old);
     if (engine.declaresAnimations()) return;
     const block = if (state.inline_block) |*b| b else return;
+    if (!block.kind.animated) {
+        if (builtin.mode == .debug and blockDeclaresAnimations(block)) invariant.fail(@src(), "a block with a declaration that animates does not say so");
+        return;
+    }
     if (!blockDeclaresAnimations(block)) return;
     engine.noteAnimationDeclaration(write.document.registeredInstance() orelse return);
 }
@@ -7716,6 +7752,7 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     if (rare.animations.updated) |updated| if (updated.eql(inputs) and !rare.animations.updated_volatile) {
         if (!rare.invalidation.pending) return;
         rare.invalidation.pending = false;
+        if (!anyMarked(root)) return;
         const lookups = beginClassLookups(document);
         defer endClassLookups(lookups);
         // One update: each :has() argument evaluated once per anchor
@@ -7827,6 +7864,21 @@ fn endClassLookups(table: ?*attribute_values.Table) void {
     if (table) |t| t.endStyleLookups();
 }
 
+/// Whether `updateInvalidated` finds anything under `root`, a document's node. Most
+/// changes the invalidation handles reach no style - the data of a text, an attribute
+/// that no rule names - and a page that measures after each has nothing to update.
+fn anyMarked(root: *NodeBase) bool {
+    var child = root.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        const element = instanceOf(node) orelse continue;
+        // As collectMarked asks: one never styled has its subtree to resolve.
+        const state = element_style.existingOf(element) orelse return true;
+        if (state.cached == null or state.walk.subtree or state.walk.descendants) return true;
+    }
+    return false;
+}
+
 /// The step-16 update when no style input of the whole document moved: the
 /// whole subtree of each element a handled change invalidated
 /// (`ElementStyle.walk.subtree`), found from `root` through the marks on
@@ -7835,9 +7887,13 @@ fn endClassLookups(table: ?*attribute_values.Table) void {
 /// assigned to it (`appendSlotted`). Returns whether any resolved style is
 /// volatile.
 fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
+    // Most updates are for a few elements: their list stays on the stack.
+    var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
+    const lists = first.allocator();
     var subtrees: std.ArrayList(*NodeBase) = .empty;
-    defer subtrees.deinit(allocator);
-    try collectMarked(allocator, root, true, &subtrees);
+    defer subtrees.deinit(lists);
+    try collectMarked(lists, root, true, &subtrees);
     // One walk context for the whole update (GitHub #586): its reads
     // prepared once and each started at its flat-tree parent's entry
     // (UpdateWalk.reader). Made at the first subtree, as the filter below:
@@ -7885,7 +7941,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         }
         if (try walk.update(node)) any_volatile = true;
         if (keep_candidate and cachedSerialOf(node) == serial) {
-            try collectMarked(allocator, node, false, &subtrees);
+            try collectMarked(lists, node, false, &subtrees);
             continue;
         }
         if (filter == null) filter = .{ .allocator = allocator };
@@ -7895,7 +7951,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         if (try updateSubtreeWith(allocator, node, &filter.?, &reader.?, .below_root)) any_volatile = true;
         // Bounded: past it the rest resolve when read, or at the next full
         // update.
-        if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(allocator, &subtrees, node);
+        if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
     }
     return any_volatile;
 }
@@ -7906,9 +7962,12 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
 /// ancestors (`walk.descendants`), which it clears as it passes; appended
 /// to `out` in tree order.
 fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *std.ArrayList(*NodeBase)) Allocator.Error!void {
+    var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
+    const general = first.allocator();
     var stack: std.ArrayList(*NodeBase) = .empty;
-    defer stack.deinit(allocator);
-    if (inclusive) try stack.append(allocator, from) else try pushChildren(allocator, &stack, from);
+    defer stack.deinit(general);
+    if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
     while (stack.pop()) |node| {
         if (node.node_type == NodeBase.ELEMENT_NODE) {
             const element = instanceOf(node) orelse continue;
@@ -7939,7 +7998,7 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
             }
             if (!walk.descendants) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
-        try pushChildren(allocator, &stack, node);
+        try pushChildren(general, &stack, node);
     }
 }
 
@@ -8741,6 +8800,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     // style is keyed again, as is any change the invalidation cannot make.
     if (!isAutoDirection(instance) and invalidation.slotAssignmentChanged(slot, old, new)) return engine.stateChangeHandled(document);
     engine.moveSlotVersion();
+    engine.askForUpdate(document);
 }
 
 /// `slotAssignmentChanged` for a caller that knows the slot's document, and of each node that it came to the slot or went from

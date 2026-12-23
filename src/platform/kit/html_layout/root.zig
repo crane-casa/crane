@@ -535,7 +535,10 @@ pub const Layout = struct {
             while (true) {
                 at = src.parent(src.context, at);
                 if (at.id == 0) break :skipped false;
-                const around = doc.tree.get(doc.tree.of(at) orelse continue).style;
+                const around = doc.tree.get(doc.tree.of(at) orelse {
+                    if (doc.tree.contents.get(at.id)) |entry| if (entry.skips) break :skipped true;
+                    continue;
+                }).style;
                 break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
             }
         };
@@ -599,16 +602,16 @@ pub const Layout = struct {
 
     /// CSSOM View 1 "perform a scroll" of `node`'s scrolling box to `point`
     /// (protocol 6.9 setScrollPosition): the viewport's when `node` is the
-    /// document, clamped as "scroll an element" steps 2-3 clamp - between 0
-    /// and the scrolling area less the viewport, the viewport's overflow
-    /// running rightward and downward (horizontal-tb, ltr). Every scroll is
-    /// instant: no frame paints a smooth one. An element's own scrolling box
-    /// does not scroll yet (GitHub #640).
+    /// document, clamped as "scroll an element" steps 2-3 clamp, to the ends
+    /// of the scrolling area (`clampScroll`). Every scroll is instant: no
+    /// frame paints a smooth one. An element's own scrolling box does not
+    /// scroll yet (GitHub #640).
     pub fn setScrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
         _ = behavior;
         if (node.id != document.id) return;
         // The origin needs no layout to clamp to: it is never past an end.
-        if (point.x <= 0 and point.y <= 0) {
+        // (A place to the left of it may be one of a right-to-left page.)
+        if (point.x == 0 and point.y <= 0) {
             if (self.documents.get(document.id)) |doc| doc.scroll = .{};
             return;
         }

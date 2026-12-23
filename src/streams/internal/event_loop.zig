@@ -280,6 +280,15 @@ pub const Task = struct {
     /// its slot reused, while the task waits.
     document_generation: u64 = 0,
 
+    /// The task settles a promise with an answer that the host has, and does
+    /// nothing else (runtime.global_tasks.queueAnswer): it runs though its
+    /// document can never be fully active again, where every other task is
+    /// dropped. A page that awaits a promise of a frame it removed would wait
+    /// for good (GitHub #156; docs/deviations.md has what the browsers do). It
+    /// waits with a page that the back/forward cache keeps, as any other, and
+    /// is dropped with one that the cache lets go.
+    settles: bool = false,
+
     /// HTML 8.1.7.1: the task source this task comes from - what its spec's
     /// "queue a task on the X task source" names. The page's sources share
     /// one queue, so a source orders nothing by itself; `user_input` and

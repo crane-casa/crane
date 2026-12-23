@@ -4,9 +4,12 @@
 //! Design reference: Blink CSSMathExpressionNode's typed comparison and
 //! arithmetic simplification (independent implementation, not copied).
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
 const tokens = @import("tokenizer.zig");
+const owned_room = @import("owned_room.zig");
+const Room = owned_room.Room;
 const Allocator = std.mem.Allocator;
 const Error = Allocator.Error || error{Invalid};
 
@@ -158,12 +161,12 @@ pub const Unit = enum(u8) {
     }
 
     pub fn parse(raw: []const u8) ?Unit {
-        inline for (@typeInfo(Unit).@"enum".field_values) |field_value| {
-            const unit: Unit = @fromBackingInt(@intCast(field_value));
-            if (unit != .number and unit != .percent and tokens.nameEql(raw, unit.name())) return unit;
-        }
-        return null;
+        // The two that are no name: no dimension's unit is.
+        const unit = names.get(raw) orelse return null;
+        return if (unit == .number or unit == .percent) null else unit;
     }
+
+    const names = tokens.NameTable(Unit, &tokens.namesOf(Unit));
 
     pub fn base(self: Unit) ?Base {
         return switch (self) {
@@ -510,10 +513,10 @@ const Function = enum {
     progress,
 
     fn parse(name: []const u8) ?Function {
-        inline for (@typeInfo(Function).@"enum".field_names, @typeInfo(Function).@"enum".field_values) |field_name, field_value|
-            if (tokens.nameEql(name, field_name)) return @fromBackingInt(@intCast(field_value));
-        return null;
+        return names.get(name);
     }
+
+    const names = tokens.NameTable(Function, &tokens.namesOf(Function));
 };
 const Rounding = enum {
     nearest,
@@ -603,27 +606,30 @@ pub const Expression = struct {
     // expressions need no immortalization hook in the DOM stylesheet layer.
     refs: std.atomic.Value(u32) = .init(1),
     allocator: Allocator,
-    arena: std.heap.ArenaAllocator,
+    /// The tree's memory: its first nodes stand behind this, in one block.
+    arena: Room,
     root: *Node = undefined,
     typ: Type = .{},
     grammar: Grammar,
     computed: bool = false,
     wrapper: bool = true,
 
-    fn create(allocator: Allocator, grammar: Grammar) Allocator.Error!*Expression {
-        const self = try allocator.create(Expression);
-        self.* = .{ .allocator = allocator, .arena = std.heap.ArenaAllocator.init(allocator), .grammar = grammar };
+    /// `nodes`: how many the tree is expected to have, with what builds it.
+    fn create(allocator: Allocator, grammar: Grammar, nodes: usize) Allocator.Error!*Expression {
+        const self, const room = try Room.create(Expression, allocator, nodes * (@sizeOf(Node) + @sizeOf(*Node)));
+        self.* = .{ .allocator = allocator, .arena = room, .grammar = grammar };
         return self;
     }
+
+    /// `100% - 10px`: two numbers, what joins them, and a list for each step.
+    const usual_nodes = 5;
 
     pub fn ref(self: *Expression) void {
         _ = self.refs.fetchAdd(1, .monotonic);
     }
     pub fn unref(self: *Expression) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        const allocator = self.allocator;
-        self.arena.deinit();
-        allocator.destroy(self);
+        self.arena.destroy(Expression, self);
     }
 
     pub fn eql(a: *const Expression, b: *const Expression) bool {
@@ -671,7 +677,7 @@ pub const Expression = struct {
     }
 
     fn computeInternal(self: *const Expression, allocator: Allocator, context: Context, divided_by_zero: ?*bool) Allocator.Error!*Expression {
-        const result = try create(allocator, self.grammar);
+        const result = try create(allocator, self.grammar, if (self.root.children.len == 0) 1 else usual_nodes);
         errdefer result.unref();
         result.typ = self.typ;
         result.computed = true;
@@ -705,7 +711,7 @@ pub const Expression = struct {
     /// Clone before negating: simplify() may rewrite child arrays, so a new
     /// owner must never negate a tree borrowed from another expression.
     pub fn negated(self: *const Expression, allocator: Allocator) Allocator.Error!*Expression {
-        const result = try create(allocator, self.grammar);
+        const result = try create(allocator, self.grammar, usual_nodes);
         errdefer result.unref();
         result.typ = self.typ;
         result.computed = self.computed;
@@ -762,7 +768,7 @@ pub const ComposeOperation = enum { add, sub };
 pub fn compose(allocator: Allocator, grammar: Grammar, operation: ComposeOperation, lhs: *const Expression, rhs: *const Expression) Allocator.Error!?*Expression {
     const typ = Type.add(lhs.typ, rhs.typ) catch return null;
     if (!grammar.accepts(typ)) return null;
-    const result = try Expression.create(allocator, grammar);
+    const result = try Expression.create(allocator, grammar, Expression.usual_nodes);
     errdefer result.unref();
     var builder = Builder{ .allocator = result.arena.allocator(), .hint = grammar.percentHint() };
     const left = try builder.copy(lhs.root);
@@ -778,9 +784,15 @@ pub const Parsed = struct { expression: *Expression, consumed: usize };
 
 pub fn isFunction(token: tokens.Token) bool {
     if (token.token_type != .function) return false;
-    inline for (.{ "calc", "min", "max", "clamp", "anchor", "anchor-size", "sibling-index", "sibling-count", "random" }) |name| if (tokens.nameEql(token.value, name)) return true;
-    return Function.parse(token.value) != null;
+    return function_names.get(token.value) != null;
 }
+
+const function_names = tokens.NameTable(void, blk: {
+    var list: []const struct { []const u8, void } = &.{};
+    for ([_][]const u8{ "calc", "min", "max", "clamp", "anchor", "anchor-size", "sibling-index", "sibling-count", "random" }) |name| list = list ++ .{.{ name, {} }};
+    for (@typeInfo(Function).@"enum".field_names) |name| list = list ++ .{.{ name, {} }};
+    break :blk list;
+});
 
 /// Parse one function at the beginning of text; leave following shorthand
 /// components to the caller. Invalid syntax/type returns null; OOM propagates.
@@ -804,7 +816,17 @@ pub fn parseWithScope(allocator: Allocator, text: []const u8, grammar: Grammar, 
 }
 
 fn parseInternal(allocator: Allocator, text: []const u8, grammar: Grammar, scope: ?*const random.ParseScope, divided_by_zero: ?*bool) Allocator.Error!?Parsed {
-    const expression = try Expression.create(allocator, grammar);
+    var plain: PlainSum = .{};
+    if (plain.read(text)) |consumed| {
+        const expression = try plain.make(allocator, grammar);
+        if (builtin.mode == .debug) checkPlainSum(text, grammar, if (expression) |made| .{ .expression = made, .consumed = consumed } else null);
+        return .{ .expression = expression orelse return null, .consumed = consumed };
+    }
+    return parseTokens(allocator, text, grammar, scope, divided_by_zero);
+}
+
+fn parseTokens(allocator: Allocator, text: []const u8, grammar: Grammar, scope: ?*const random.ParseScope, divided_by_zero: ?*bool) Allocator.Error!?Parsed {
+    const expression = try Expression.create(allocator, grammar, Expression.usual_nodes);
     errdefer expression.unref();
     var parser = Parser{
         .builder = .{ .allocator = expression.arena.allocator(), .hint = grammar.percentHint(), .divided_by_zero = divided_by_zero },
@@ -830,11 +852,131 @@ fn parseInternal(allocator: Allocator, text: []const u8, grammar: Grammar, scope
     return .{ .expression = expression, .consumed = parser.tokenizer.pos };
 }
 
+/// Debug: `plain`, what one look at `text` made of it, is what its tokens make. In
+/// memory of its own: what has no room there is not compared.
+fn checkPlainSum(text: []const u8, grammar: Grammar, plain: ?Parsed) void {
+    var memory: [8192]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&memory);
+    const parsed = parseTokens(fixed.allocator(), text, grammar, null, null) catch return;
+    defer if (parsed) |found| found.expression.unref();
+    const same = if (parsed) |found| if (plain) |made| made.consumed == found.consumed and made.expression.eql(found.expression) else false else plain == null;
+    if (!same) std.debug.panic("`{s}` read at one look is not what its tokens make", .{text});
+}
+
+/// A calculation that is one to four numbers of up to 15 digits with + and - between
+/// them: `calc(100% - 12px)`, as a script writes the place of a box at each frame. Its
+/// tree is known from the numbers, without the lists that its tokens are read into
+/// (GitHub #918).
+const PlainSum = struct {
+    terms: [4]Numeric = undefined,
+    count: usize = 0,
+
+    const opening = "calc(";
+
+    /// The calculation at the start of `text`, and how much of that it is. Null for
+    /// any other, which its tokens tell.
+    fn read(self: *PlainSum, text: []const u8) ?usize {
+        if (!std.mem.startsWith(u8, text, opening)) return null;
+        var at: usize = opening.len;
+        var negative = false;
+        while (true) {
+            at = skipSpaces(text, at);
+            const decimal = tokens.Decimal.at(text[at..]) orelse return null;
+            at += decimal.len;
+            const start = at;
+            while (at < text.len and (text[at] == '%' or std.ascii.isAlphabetic(text[at]))) at += 1;
+            const name = text[start..at];
+            const unit: Unit = if (name.len == 2 and name[0] == 'p' and name[1] == 'x')
+                .px
+            else if (name.len == 0)
+                .number
+            else if (name.len == 1 and name[0] == '%')
+                .percent
+            else
+                Unit.parse(name) orelse return null;
+            self.add(.{ .value = if (negative) -decimal.value else decimal.value, .unit = unit }) orelse return null;
+            const gap = at;
+            at = skipSpaces(text, at);
+            if (at == text.len) return null;
+            if (text[at] == ')') return at + 1;
+            // "+ and - require whitespace on both sides" (10.8).
+            if (at == gap or (text[at] != '+' and text[at] != '-') or at + 1 == text.len or text[at + 1] != ' ') return null;
+            negative = text[at] == '-';
+            at += 1;
+        }
+    }
+
+    /// One more term, or its value on the one of its unit (10.10.1 step 8).
+    fn add(self: *PlainSum, term: Numeric) ?void {
+        const number = Builder.normalized(term);
+        for (self.terms[0..self.count]) |*other| if (other.unit == number.unit) {
+            other.value += number.value;
+            return;
+        };
+        if (self.count == self.terms.len) return null;
+        self.terms[self.count] = number;
+        self.count += 1;
+    }
+
+    /// Null where `grammar` does not take what the sum is.
+    fn make(self: *const PlainSum, allocator: Allocator, grammar: Grammar) Allocator.Error!?*Expression {
+        const terms = self.terms[0..self.count];
+        const expression = try Expression.create(allocator, grammar, if (terms.len == 1) 1 else terms.len + 1);
+        var taken = false;
+        defer if (!taken) expression.unref();
+        var builder = Builder{ .allocator = expression.arena.allocator(), .hint = grammar.percentHint() };
+        var nodes: [4]*Node = undefined;
+        for (terms, nodes[0..terms.len]) |term, *node| node.* = try builder.numeric(term);
+        const root = builder.operation(.sum, nodes[0..terms.len]) catch |err| switch (err) {
+            error.Invalid => return null,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        if (!grammar.accepts(root.typ)) return null;
+        expression.typ = root.typ;
+        expression.root = root;
+        taken = true;
+        return expression;
+    }
+
+    /// Write the terms over those of `expression`, whether it says something else then;
+    /// null, and nothing is done, when somebody else has it too, or it is no sum of the
+    /// same units.
+    fn writeOver(self: *const PlainSum, expression: *Expression) ?bool {
+        if (expression.refs.load(.acquire) != 1 or expression.computed or !expression.wrapper) return null;
+        const root: []const *Node = &.{expression.root};
+        const nodes: []const *Node = if (expression.root.tag == .sum) expression.root.children else root;
+        if (nodes.len != self.count) return null;
+        for (nodes, self.terms[0..self.count]) |node, term| if (node.tag != .numeric or node.numeric.unit != term.unit) return null;
+        var changed = false;
+        for (nodes, self.terms[0..self.count]) |node, term| {
+            changed = changed or @as(u64, @bitCast(node.numeric.value)) != @as(u64, @bitCast(term.value));
+            node.numeric.value = term.value;
+        }
+        return changed;
+    }
+
+    fn skipSpaces(text: []const u8, start: usize) usize {
+        var at = start;
+        while (at < text.len and text[at] == ' ') at += 1;
+        return at;
+    }
+};
+
+/// The calculation that the whole of `text` is, a `PlainSum`; null for any other text.
+/// `was` is the value of the declaration it is written to, which has a calculation of
+/// the same `grammar`, if it has one.
+pub fn readPlain(allocator: Allocator, text: []const u8, grammar: Grammar, was: ?*Expression) Allocator.Error!?owned_room.Over(Expression) {
+    var plain: PlainSum = .{};
+    if (plain.read(text) != text.len) return null;
+    if (was) |expression| if (plain.writeOver(expression)) |changed| return if (changed) .written else .same;
+    return .{ .new = try plain.make(allocator, grammar) orelse return null };
+}
+
 /// A relative dimension outside a math function uses the same computation,
 /// but keeps ordinary dimension serialization and parse-time range checking.
 pub fn dimension(allocator: Allocator, number: Numeric, grammar: Grammar) Allocator.Error!?*Expression {
     if (number.value < grammar.minimum or number.value > grammar.maximum) return null;
-    const expression = try Expression.create(allocator, grammar);
+    const expression = try Expression.create(allocator, grammar, 1);
     errdefer expression.unref();
     var builder = Builder{ .allocator = expression.arena.allocator(), .hint = grammar.percentHint() };
     const root = try builder.numeric(number);
@@ -912,7 +1054,7 @@ pub fn parseNumeric(allocator: Allocator, text: []const u8) Allocator.Error!?*Nu
 /// The source is never mutated. Q36/Q40 (Chrome 156, Safari 27, 2026-10-27)
 /// distinguish grammar bounds from computation and representation clamps.
 pub fn fromTypedNumeric(allocator: Allocator, source: *const NumericExpression, is_unit: bool, grammar: Grammar) Allocator.Error!?*Expression {
-    const expression = try Expression.create(allocator, grammar);
+    const expression = try Expression.create(allocator, grammar, Expression.usual_nodes);
     errdefer expression.unref();
     var builder = Builder{
         .allocator = expression.arena.allocator(),
@@ -1036,7 +1178,7 @@ const Parser = struct {
         // Values 5 §10: both functions have zero arguments and number type.
         if (tokens.nameEql(token.value, "sibling-index") or tokens.nameEql(token.value, "sibling-count")) {
             try self.require(.right_paren);
-            const node = try self.builder.allocator.create(Node);
+            const node = try owned_room.create(Node, self.builder.allocator);
             node.* = .{ .tag = if (tokens.nameEql(token.value, "sibling-index")) .sibling_index else .sibling_count, .typ = Type.one(null) };
             return node;
         }
@@ -1129,7 +1271,7 @@ const Parser = struct {
         children[1] = lower;
         children[2] = upper;
         if (step) |increment| children[3] = increment;
-        const node = try self.builder.allocator.create(Node);
+        const node = try owned_room.create(Node, self.builder.allocator);
         node.* = .{ .tag = .random, .typ = typ, .children = children, .random_data = data };
         return self.builder.simplify(node);
     }
@@ -1186,7 +1328,7 @@ const Parser = struct {
         // our marker for percentages with no dimensional context, not a
         // length/angle hint to carry into the result (Values5 §5).
         if (kind == .progress and output_type.hint == .percent) output_type.hint = null;
-        const node = try self.builder.allocator.create(Node);
+        const node = try owned_room.create(Node, self.builder.allocator);
         node.* = .{ .tag = .function, .function_kind = kind, .rounding = rounding, .no_clamp = no_clamp, .typ = output_type, .children = list.items };
         return self.checkedFunction(node);
     }
@@ -1255,7 +1397,7 @@ const Parser = struct {
             query.fallback = true;
         }
         try self.require(.right_paren);
-        const result = try self.builder.allocator.create(Node);
+        const result = try owned_room.create(Node, self.builder.allocator);
         result.* = .{ .tag = .anchor, .typ = Type.one(.length), .anchor = query, .children = children.items };
         return result;
     }
@@ -1333,7 +1475,7 @@ const Parser = struct {
                     return self.builder.numeric(.{ .value = constant[1], .unit = .number });
                 if (Symbol.parse(token.value)) |symbol| {
                     if (self.allowed_symbols & symbol.bit() == 0) return error.Invalid;
-                    const node = try self.builder.allocator.create(Node);
+                    const node = try owned_room.create(Node, self.builder.allocator);
                     node.* = .{ .tag = .symbol, .typ = Type.one(null), .symbol = symbol };
                     return node;
                 }
@@ -1362,18 +1504,22 @@ const Builder = struct {
         return if (self.context_free) @import("typed_om/numeric.zig").multiplyTypes(a, b) else Type.multiply(a, b);
     }
 
-    fn numeric(self: *Builder, raw: Numeric) Allocator.Error!*Node {
+    /// `number` in the canonical unit, where its own is a fixed part of that.
+    fn normalized(raw: Numeric) Numeric {
         var number = raw;
-        if (!self.preserve_units) {
-            if (number.unit.absoluteScale()) |scale| {
-                number.value *= scale;
-                number.unit = number.unit.canonical();
-            }
+        if (number.unit.absoluteScale()) |scale| {
+            number.value *= scale;
+            number.unit = number.unit.canonical();
         }
+        return number;
+    }
+
+    fn numeric(self: *Builder, raw: Numeric) Allocator.Error!*Node {
+        var number = if (self.preserve_units) raw else normalized(raw);
         if (self.context) |context| number = context.resolveTyped(number, self.length_result);
         var typ = Type.one(number.unit.base());
         if (number.unit == .percent and !self.context_free) typ = typ.withHint(self.hint);
-        const node = try self.allocator.create(Node);
+        const node = try owned_room.create(Node, self.allocator);
         node.* = .{ .tag = .numeric, .numeric = number, .typ = typ };
         return node;
     }
@@ -1393,7 +1539,7 @@ const Builder = struct {
                 typ = try self.addTypes(typ, child.typ);
             },
         }
-        const node = try self.allocator.create(Node);
+        const node = try owned_room.create(Node, self.allocator);
         node.* = .{ .tag = tag, .typ = typ, .children = try self.allocator.dupe(*Node, children) };
         return node;
     }
@@ -1407,7 +1553,7 @@ const Builder = struct {
             const counts: TreeCounts = context.tree_counts orelse (if (context.tree_count_provider) |provider| provider.get(provider.context) else .{ .index = 1, .count = 1 });
             return self.numeric(.{ .value = @floatFromInt(if (old.tag == .sibling_index) counts.index else counts.count), .unit = .number });
         };
-        const node = try self.allocator.create(Node);
+        const node = try owned_room.create(Node, self.allocator);
         node.* = .{ .tag = old.tag, .typ = old.typ, .anchor = old.anchor, .function_kind = old.function_kind, .rounding = old.rounding, .no_clamp = old.no_clamp, .symbol = old.symbol, .children = try self.allocator.alloc(*Node, old.children.len) };
         if (old.tag == .anchor and old.anchor.name.len > 0) node.anchor.name = try self.allocator.dupe(u8, old.anchor.name);
         if (old.tag == .random) {
@@ -1634,7 +1780,7 @@ const Builder = struct {
     }
 
     fn uncheckedOperation(self: *Builder, tag: Node.Tag, children: []const *Node, typ: Type) Allocator.Error!*Node {
-        const node = try self.allocator.create(Node);
+        const node = try owned_room.create(Node, self.allocator);
         node.* = .{ .tag = tag, .typ = typ, .children = try self.allocator.dupe(*Node, children) };
         return node;
     }

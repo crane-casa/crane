@@ -59,6 +59,12 @@ pub const CacheReloads = struct {
         try self.reloads.append(self.allocator, .{ .tab = tab });
     }
 
+    /// The next reload of `tab`, which is asked for now and takes the place of
+    /// one before it, is none.
+    pub fn beginPlain(self: *CacheReloads, tab: u64) void {
+        if (self.reloads.items.len > 0) self.end(tab);
+    }
+
     fn of(self: *CacheReloads, tab: u64) ?*Reload {
         for (self.reloads.items) |*reload| if (reload.tab == tab) return reload;
         return null;
@@ -81,17 +87,35 @@ pub const CacheReloads = struct {
             if (milestone.event == .started and self.covers(milestone.navigable_id)) self.add(self.of(self.tabOf(milestone.navigable_id).?).?, milestone.navigation_id);
             return;
         };
+        // Until the reload has begun, what is told is another navigation's: the
+        // one that it has ended as it was asked for (html_core.navigation
+        // .apply_history_step.reload, GitHub #942), or one that the page starts
+        // while the reload waits for its turn. One that has taken the reload's
+        // place ends it.
+        if (reload.navigations.items.len == 0) switch (milestone.event) {
+            .started => |started| {
+                if (started.kind == .reload and started.initiator == .browser_ui) return self.add(reload, milestone.navigation_id);
+                if (!self.waits(reload.tab)) self.end(reload.tab);
+                return;
+            },
+            .navigable_destroyed => return self.end(reload.tab),
+            else => return,
+        };
         switch (milestone.event) {
-            .started => |started| if (reload.navigations.items.len == 0 and started.kind == .reload and started.initiator == .browser_ui) {
-                self.add(reload, milestone.navigation_id);
-            } else self.end(reload.tab),
-            .committed => if (reload.navigations.items.len != 0 and milestone.navigation_id == reload.navigations.items[0]) {
+            .started => self.end(reload.tab),
+            .committed => if (milestone.navigation_id == reload.navigations.items[0]) {
                 reload.loading = true;
             } else self.end(reload.tab),
             // The page's load event is over, or the reload is.
             .aborted, .stopped_loading, .navigable_destroyed => self.end(reload.tab),
             else => {},
         }
+    }
+
+    /// Whether a reload of `tab` waits for its turn in the tab's history.
+    fn waits(self: *CacheReloads, tab: u64) bool {
+        const navigables = dom.browser_state.existingNavigablesIn(self.browser().scope) orelse return false;
+        return html_mod.navigation.apply_history_step.reloadPendingFor(navigables.byId(tab) orelse return false);
     }
 
     fn add(self: *CacheReloads, reload: *Reload, navigation_id: u64) void {

@@ -507,6 +507,13 @@ pub const VTable = struct {
     /// takeLastHold), and null where a hold is given back there and then.
     ends_plainly: ?*const fn (*Instance, queue: ?*@import("gc_integration.zig").DeferredTeardown) bool = null,
 
+    /// Asks the processor for what `ends_plainly` will write beside the State
+    /// of an object whose turn is some objects away: a block of its own that a
+    /// level gives back (`endsAheadOf`, a URL's text; GitHub #829). Null - the
+    /// default - where no level says that it has one. It only reads the State,
+    /// of an object that stands.
+    ends_ahead: ?*const fn (*const Instance) void = null,
+
     /// Whether the storage of a dead object of this interface stays with its
     /// realm for the next one, and where: its place, from 1 on, among the
     /// interfaces that do (dead_objects.zig, GitHub #650); 0 - the default -

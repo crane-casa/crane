@@ -80,15 +80,8 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
 
     // Initialize MouseEvent attributes (in state.base.own)
-    const client_x: i32 = mouse_init.clientX orelse 0;
-    const client_y: i32 = mouse_init.clientY orelse 0;
-    const x: f64 = @floatFromInt(client_x);
-    const y: f64 = @floatFromInt(client_y);
     const mouse = &state.base.own;
-    mouse.screenX = mouse_init.screenX orelse 0;
-    mouse.screenY = mouse_init.screenY orelse 0;
-    mouse.clientX = client_x;
-    mouse.clientY = client_y;
+    event_construction.setMouseCoordinates(mouse, mouse_init);
     mouse.ctrlKey = modifier_init.ctrlKey orelse false;
     mouse.shiftKey = modifier_init.shiftKey orelse false;
     mouse.altKey = modifier_init.altKey orelse false;
@@ -102,16 +95,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // 3.5.3), kept by MouseEvent as its own constructor keeps it.
     const modifiers = @import("dom").modifier_state.fromInit(modifier_init);
     if (modifiers.count() != 0) try event_construction.setMouseModifierState(instance, modifiers);
-    mouse.movementX = mouse_init.movementX orelse 0.0;
-    mouse.movementY = mouse_init.movementY orelse 0.0;
-    mouse.pageX = x;
-    mouse.pageY = y;
-    mouse.x = x;
-    mouse.y = y;
-    mouse.offsetX = x;
-    mouse.offsetY = y;
-    mouse.layerX = client_x;
-    mouse.layerY = client_y;
 
     // Initialize PointerEvent-specific attributes (in state.own)
     state.own.pointerId = event_init.pointerId orelse 0;

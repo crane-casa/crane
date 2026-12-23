@@ -47,6 +47,7 @@ const protocol_worlds = @import("protocol_worlds.zig");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
 const CatchScope = @import("catch_scope.zig").CatchScope;
+const found_iterator = @import("found_iterator.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const interface = @import("interface.zig");
 const realm_global = @import("realm_global.zig");
@@ -659,7 +660,9 @@ pub const Operation = struct {
     checks_receiver: bool,
     /// An overloaded operation's dispatch (`V8Interface.forwardToOverload`
     /// over its set): true when it handled the call. Null for one overload.
-    forward_overload: ?*const fn (info: *const v8.FunctionCallbackInfo) bool,
+    /// The @@iterator method that chose an overload is kept in `found`, for
+    /// the call's conversion of that argument.
+    forward_overload: ?*const fn (info: *const v8.FunctionCallbackInfo, found: *found_iterator.Found) bool,
     /// Whether converting an argument may make the engine keep the current
     /// context (`interface.typeRetainsContext`, an allowlist whose default
     /// is "retains"): then the binding does not release it.
@@ -764,8 +767,10 @@ fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, i
     }
     // An overloaded operation is installed as its FIRST
     // overload; pick the one the arguments mean.
+    var found: found_iterator.Found = .{};
+    defer if (self.forward_overload != null) found.end(isolate);
     if (self.forward_overload) |forward| {
-        if (forward(info)) return;
+        if (forward(info, &found)) return;
     }
 
     // The call's contexts, made when a step asks for one (perf3 phase 1b):
