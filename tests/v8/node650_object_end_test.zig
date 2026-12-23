@@ -91,6 +91,7 @@ test "node650: an event or an observer that holds nothing but its target is free
     defer page.end();
     try ok(page.realm,
         \\globalThis.target = new EventTarget(); globalThis.node = document.createElement('p');
+        \\globalThis.taker = new MutationObserver(() => {}); taker.observe(node, { attributes: true });
         \\new Event('x'); document.createEvent('Event'); 'ok'
     );
     const Case = struct { what: []const u8, make: []const u8, plain: bool };
@@ -111,7 +112,8 @@ test "node650: an event or an observer that holds nothing but its target is free
         .{ .what = "a mutation observer", .make = "new MutationObserver(() => i)", .plain = true },
         .{ .what = "a mutation observer that closes over itself", .make = "(() => { const o = new MutationObserver(() => o); })()", .plain = true },
         .{ .what = "a mutation observer that observed", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); o.disconnect(); })()", .plain = true },
-        .{ .what = "a mutation observer that was told", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); node.id = 'n' + i; o.takeRecords(); o.disconnect(); })()", .plain = false },
+        .{ .what = "a mutation observer that was told", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); node.id = 'n' + i; o.disconnect(); })()", .plain = false },
+        .{ .what = "a record that an observer took", .make = "(() => { node.id = 'm' + i; taker.takeRecords(); })()", .plain = true },
         .{ .what = "a mutation observer of a node that goes with it", .make = "new MutationObserver(() => {}).observe(document.createElement('p'), { childList: true })", .plain = true },
         .{ .what = "a mutation observer of two nodes that go with it", .make = "(() => { const o = new MutationObserver(() => {}); for (let j = 0; j < 2; j++) o.observe(document.createElement('p'), { childList: true }); })()", .plain = false },
         .{ .what = "a mutation observer that filters", .make = "new MutationObserver(() => {}).observe(document.createElement('p'), { attributeFilter: ['id'] })", .plain = false },

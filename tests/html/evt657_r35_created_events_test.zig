@@ -55,7 +55,7 @@ const answers = [_]struct { []const u8, []const u8 }{
     // Nothing while it is sent.
     .{ "const e = document.createEvent('Event'); e.initEvent('ping', true); let inside; el.addEventListener('ping', (x) => { x.initEvent('other', false, true); inside = [x.type, x.bubbles, x.cancelable]; }, { once: true }); el.dispatchEvent(e); [...inside, e.type]", "ping,true,false,ping" },
     // Heard by a type that the engine lists, one that it does not, and one that is long.
-    .{ "['click', 'ping', 'DOMContentLoaded', 'an event of a page whose name is longer than there is room for'].map((type) => { let n = 0; const f = () => { n++; }; el.addEventListener(type, f); const e = document.createEvent('Event'); e.initEvent(type, true, true); el.dispatchEvent(e); el.removeEventListener(type, f); return n + e.type.length; }).join()", "6,5,17,62" },
+    .{ "['click', 'ping', 'DOMContentLoaded', 'an event of a page whose name is longer than there is room for'].map((type) => { let n = 0; const f = () => { n++; }; el.addEventListener(type, f); const e = document.createEvent('Event'); e.initEvent(type, true, true); el.dispatchEvent(e); el.removeEventListener(type, f); return n + e.type.length; }).join()", "6,5,17,63" },
     .{ "const e = document.createEvent('Event'); [undefined, null, 5, { toString: () => 'made' }].map((type) => { e.initEvent(type); return e.type; }).join()", "undefined,null,5,made" },
     .{ "const e = document.createEvent('Event'); throwsIn(TypeError, () => e.initEvent()) + ',' + Event.prototype.initEvent.length", ",1" },
     .{ "const e = document.createEvent('Event'); e.initEvent('\\u00e9\\u4e2d\\ud83d\\ude00'); e.type === '\\u00e9\\u4e2d\\ud83d\\ude00'", "true" },
