@@ -3362,26 +3362,13 @@ pub fn call_open__1(instance: *runtime.Instance, url: runtime.USVString, name: r
     );
 }
 
-/// document.open() step 9: "erase all event listeners and handlers" of
-/// `document` and each of its descendants, in tree order.
+/// document.open() step 9: "erase all event listeners and handlers" of each
+/// shadow-including inclusive descendant of `document`. One loop, no frame for
+/// a shadow tree in a shadow tree (GitHub #796).
 fn eraseListenersOfTree(document: *runtime.Instance) void {
-    var node: ?*runtime.Instance = document;
-    while (node) |current| {
-        @import("dom").event_handlers.eraseAll(current);
-        if (@import("dom").shadow_hosts.rootForHost(current)) |shadow| {
-            eraseListenersOfTree(shadow);
-        }
-        if (interfaces.Node.get_firstChild(current) catch null) |first| {
-            node = first;
-            continue;
-        }
-        var cursor = current;
-        node = while (true) {
-            if (cursor == document) break null;
-            if (interfaces.Node.get_nextSibling(cursor) catch null) |next| break next;
-            cursor = (interfaces.Node.get_parentNode(cursor) catch null) orelse break null;
-        };
-    }
+    const dom = @import("dom");
+    var walk = dom.tree_helpers.ShadowIncludingWalk.init(dom.instance_bridge.getNodeBase(document) orelse return);
+    while (walk.next()) |node| dom.event_handlers.eraseAll(node.registeredInstance() orelse continue);
 }
 
 /// Operation: hasUnpartitionedCookieAccess

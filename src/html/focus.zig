@@ -1171,22 +1171,18 @@ fn isShadowRoot(node: *Instance) bool {
 /// shadow-including inclusive ancestor of B, A becomes that root's host.
 fn retarget(a_in: *Instance, b: *Instance) *Instance {
     var a = a_in;
-    var depth: usize = 0;
-    while (depth < 64) : (depth += 1) {
+    while (true) {
         const root = rootOf(a);
         if (!isShadowRoot(root)) return a;
         if (isShadowIncludingInclusiveAncestor(root, b)) return a;
         a = interfaces.ShadowRoot.get_host(root) catch return a;
     }
-    return a;
 }
 
 fn isShadowIncludingInclusiveAncestor(ancestor: *Instance, node_in: *Instance) bool {
     var node: ?*Instance = node_in;
-    var depth: usize = 0;
-    while (node) |n| : (depth += 1) {
+    while (node) |n| {
         if (n == ancestor) return true;
-        if (depth == 4096) return false;
         node = form_associated.parentOf(n) orelse (if (isShadowRoot(n)) (interfaces.ShadowRoot.get_host(n) catch null) else null);
     }
     return false;
@@ -1219,8 +1215,7 @@ pub fn matchesFocus(element: *Instance) bool {
         if (entry == element) return true;
         // A shadow host of the entry, at any depth.
         var node = entry;
-        var depth: usize = 0;
-        while (depth < 64) : (depth += 1) {
+        while (true) {
             const root = rootOf(node);
             if (!isShadowRoot(root)) break;
             const host = interfaces.ShadowRoot.get_host(root) catch break;
@@ -1244,7 +1239,6 @@ pub fn matchesFocusWithin(element: *Instance) bool {
         // for this synchronous walk, not the queried element's document.
         const top_layer = dom.top_layer.ofElement(entry, false) catch null;
         var node: ?*Instance = entry;
-        var depth: usize = 0;
         while (node) |n| : (node = shadowIncludingParent(n)) {
             if (n == element) return true;
             // Selectors 4 section 9: popover and modal boundaries are
@@ -1257,8 +1251,6 @@ pub fn matchesFocusWithin(element: *Instance) bool {
             // :focus-within for top layer elements" (Firefox has no
             // base-select; Safari no showPicker on it).
             if (top_layer) |layer| if (layer.find(n) != null or layer.findKind(n, true) != null or layer.findModal(n) != null) break;
-            depth += 1;
-            if (depth == 4096) break;
         }
     }
     return false;

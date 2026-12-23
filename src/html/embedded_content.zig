@@ -1066,9 +1066,7 @@ fn documentIsFullyActive(element: *runtime.Instance) bool {
 /// navigable, stated).
 fn hasInactiveAncestor(element: *runtime.Instance) bool {
     var node = interfaces.Node.get_parentNode(element) catch return false;
-    var depth: usize = 0;
-    while (node) |current| : (depth += 1) {
-        if (depth > 512) return false;
+    while (node) |current| {
         if (current.stateAs(interfaces.HTMLMediaElement.State) != null) return true;
         if (current.stateAs(interfaces.HTMLObjectElement.State) != null and showsNavigable(current)) return true;
         node = interfaces.Node.get_parentNode(current) catch return false;
@@ -1086,9 +1084,7 @@ fn hasInactiveAncestor(element: *runtime.Instance) bool {
 /// Also used by select.showPicker's being-rendered precondition.
 pub fn isBeingRendered(element: *runtime.Instance) bool {
     var node: ?*runtime.Instance = element;
-    var depth: usize = 0;
-    while (node) |current| : (depth += 1) {
-        if (depth > 512) return true;
+    while (node) |current| {
         if (current.stateAs(interfaces.Element.State) != null) {
             if (current.stateAs(interfaces.HTMLHeadElement.State) != null) return false;
             if (attributeValue(current, "hidden")) |hidden| {

@@ -1840,18 +1840,23 @@ fn isQuirks(document: *runtime.Instance) bool {
 fn precedes(a: *NodeBase, b: *NodeBase, steps: ?*usize) bool {
     if (steps) |count| count.* += 1;
     if (a == b) return false;
-    var chain_a: [256]*NodeBase = undefined;
-    var chain_b: [256]*NodeBase = undefined;
-    const la = shadowIncludingChain(a, &chain_a);
-    const lb = shadowIncludingChain(b, &chain_b);
-    if (chain_a[la - 1] != chain_b[lb - 1]) return false;
-    // Walk down from the root while the chains agree.
-    var i: usize = 0;
-    while (i < la and i < lb and chain_a[la - 1 - i] == chain_b[lb - 1 - i]) i += 1;
-    if (i == la) return true; // a is an ancestor of b
-    if (i == lb) return false;
-    const sa = chain_a[la - 1 - i];
-    const sb = chain_b[lb - 1 - i];
+    // Up from the deeper one to the level of the other, then up from both to
+    // the children of their common node (a list of 256 ancestors each stood
+    // here, and two nodes deeper than that had no order: GitHub #796).
+    var depth_a = shadowIncludingDepth(a);
+    var depth_b = shadowIncludingDepth(b);
+    var sa = a;
+    var sb = b;
+    while (depth_a > depth_b) : (depth_a -= 1) sa = shadowIncludingParent(sa).?;
+    while (depth_b > depth_a) : (depth_b -= 1) sb = shadowIncludingParent(sb).?;
+    if (sa == sb) return sa == a; // a is an ancestor of b, or b of a
+    while (true) {
+        const pa = shadowIncludingParent(sa) orelse return false;
+        const pb = shadowIncludingParent(sb) orelse return false;
+        if (pa == pb) break;
+        sa = pa;
+        sb = pb;
+    }
     // Below their common node, one may be its shadow root: first.
     if (sa.parent_node == null) return true;
     if (sb.parent_node == null) return false;
@@ -1875,30 +1880,26 @@ fn precedes(a: *NodeBase, b: *NodeBase, steps: ?*usize) bool {
 /// Debug builds: `owners` (one tree's, connected) are in tree order - the
 /// order `insertOwner` keeps and the cascade reads. A miss is a bookkeeping
 /// bug: a registered owner moved without its removing and insertion steps.
-/// A node deeper than `precedes` reads (256 ancestors) has no checked order.
 fn checkTreeOrder(owners: []const *runtime.Instance) void {
     if (owners.len < 2) return;
-    var chain: [256]*NodeBase = undefined;
     for (owners[0 .. owners.len - 1], owners[1..]) |a, b| {
         const na = instance_bridge.getNodeBase(a) orelse continue;
         const nb = instance_bridge.getNodeBase(b) orelse continue;
-        if (shadowIncludingChain(na, &chain) == chain.len or shadowIncludingChain(nb, &chain) == chain.len) continue;
         if (!precedes(na, nb, null)) @panic("dom.style: a document's sheet owners are out of tree order");
     }
 }
 
-/// `node` and its shadow-including ancestors (a shadow root's parent is its
-/// host), nearest first, at most `out.len`.
-fn shadowIncludingChain(node: *NodeBase, out: *[256]*NodeBase) usize {
-    var n: usize = 0;
-    var current: ?*NodeBase = node;
-    while (current) |c| {
-        if (n == out.len) break;
-        out[n] = c;
-        n += 1;
-        current = c.parent_node orelse shadowHostOf(c);
-    }
-    return n;
+/// `node`'s parent, a shadow root's its host.
+fn shadowIncludingParent(node: *NodeBase) ?*NodeBase {
+    return node.parent_node orelse shadowHostOf(node);
+}
+
+/// How many shadow-including ancestors `node` has.
+fn shadowIncludingDepth(node: *NodeBase) usize {
+    var depth: usize = 0;
+    var current = shadowIncludingParent(node);
+    while (current) |c| : (current = shadowIncludingParent(c)) depth += 1;
+    return depth;
 }
 
 /// The host of `node` when it is a shadow root, else null.
@@ -4359,18 +4360,50 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!*const element_style.Cached {
+    if (currentPseudoStyle(res, element, state, p, animation_reader)) |cached| return cached;
+    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, null, animation_reader, generation);
+    // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
+    // highlight of its originating element's parent element: resolved first,
+    // from the root down, each cached as this one is. One loop up to the
+    // nearest ancestor whose highlight is current, and one down from it, with
+    // no frame a level (GitHub #796).
+    var stale: std.ArrayListUnmanaged(Originating) = .empty;
+    defer stale.deinit(res.allocator);
+    try stale.append(res.allocator, .{ .element = element, .node = node, .state = state });
+    var inherited: ?*const ComputedStyle = null;
+    while (highlightParent(stale.items[stale.items.len - 1].node)) |parent| {
+        if (currentPseudoStyle(res, parent.element, parent.state, p, animation_reader)) |cached| {
+            inherited = cached.style;
+            break;
+        }
+        try stale.append(res.allocator, parent);
+    }
+    while (true) {
+        const at = stale.pop().?;
+        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, inherited, animation_reader, generation);
+        if (stale.items.len == 0) return cached;
+        inherited = cached.style;
+    }
+}
+
+/// An element whose pseudo-element's style is asked for.
+const Originating = struct { element: *runtime.Instance, node: *NodeBase, state: *ElementStyle };
+
+/// The cached style of `element`'s pseudo-element `p`, when it is current.
+fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
+    const own = &state.cached.?;
+    const cached = &(state.pseudoCached(p) orelse return null).cached;
+    if (cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
+    return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) cached else null;
+}
+
+/// `pseudoStyle`, resolved again. `highlight_parent`: what a highlight
+/// pseudo-element inherits from (null: the root's, or no highlight).
+fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, highlight_parent: ?*const ComputedStyle, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!*const element_style.Cached {
     const own = &state.cached.?;
     const pseudo_animated = animation_reader.component(element, p);
-    if (state.pseudoCached(p)) |cached| {
-        if (!cached.cached.@"volatile" and !own.@"volatile" and cached.cached.validFor(res.key, false) and cached.cached.animations == pseudo_animated and cached.cached.parent_serial == own.serial) return &cached.cached;
-    }
     var reads: selector_matching.StateReads = .{};
-    // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
-    // highlight of its originating element's parent element (resolved
-    // first, from the root down, each cached as this one is).
-    const highlight = isHighlightPseudo(p);
-    const highlight_parent: ?*const ComputedStyle = if (highlight) try highlightParentStyle(res, node, p, animation_reader, generation) else null;
-    res.highlight = highlight;
+    res.highlight = isHighlightPseudo(p);
     res.highlight_parent = highlight_parent;
     defer {
         res.highlight = false;
@@ -4492,10 +4525,10 @@ fn isHighlightPseudo(p: []const u8) bool {
     return std.mem.startsWith(u8, p, "highlight(");
 }
 
-/// The highlight pseudo-element `p` of the flat-tree parent element of
-/// `node` (whose own style its lineage resolution cached), or null at the
-/// root: what a highlight of `node` inherits from (CSS Pseudo 4 §3.5).
-fn highlightParentStyle(res: *Resolution, node: *NodeBase, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!?*const ComputedStyle {
+/// The flat-tree parent element of `node` (whose own style its lineage
+/// resolution cached), or null at the root: whose highlight a highlight of
+/// `node` inherits from (CSS Pseudo 4 §3.5).
+fn highlightParent(node: *NodeBase) ?Originating {
     var slotted = false;
     const parent_node = switch (flatParent(node, &slotted)) {
         .element => |parent| parent,
@@ -4504,7 +4537,7 @@ fn highlightParentStyle(res: *Resolution, node: *NodeBase, p: []const u8, animat
     const parent = instanceOf(parent_node) orelse return null;
     const parent_state = element_style.existingOf(parent) orelse return null;
     if (parent_state.cached == null) return null;
-    return (try pseudoStyle(res, parent, parent_node, parent_state, p, animation_reader, generation)).style;
+    return .{ .element = parent, .node = parent_node, .state = parent_state };
 }
 
 fn hasPseudoElement(element: *runtime.Instance, name: []const u8) bool {
@@ -4939,8 +4972,7 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (r.parent_node) |p| r = p;
         break :start r;
     };
-    var hops: usize = 0;
-    while (hops < 64) : (hops += 1) {
+    while (true) {
         if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
         if (res.active.scopeOf(root)) |scope| if (keyframesIn(res, scope.sheets.items, name)) |rule| return .{ .rule = rule, .tree_scope = scopeSerial(root) };
         if (!isShadowRoot(root)) return null;
@@ -4949,7 +4981,6 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (next.parent_node) |p| next = p;
         root = next;
     }
-    return null;
 }
 
 /// The @keyframes rule named `name` among one tree's active `sheets`: "If
@@ -5001,8 +5032,7 @@ fn findFunction(res: *Resolution, node: *NodeBase, allocator: std.mem.Allocator,
         while (r.parent_node) |p| r = p;
         break :start r;
     };
-    var hops: usize = 0;
-    while (hops < 64) : (hops += 1) {
+    while (true) {
         if (root.node_type == NodeBase.DOCUMENT_NODE) return functionIn(res, res.active.sheets.items, allocator, name, 0);
         if (res.active.scopeOf(root)) |scope| if (try functionIn(res, scope.sheets.items, allocator, name, scopeSerial(root))) |found| return found;
         if (!isShadowRoot(root)) return null;
@@ -5011,7 +5041,6 @@ fn findFunction(res: *Resolution, node: *NodeBase, allocator: std.mem.Allocator,
         while (next.parent_node) |p| next = p;
         root = next;
     }
-    return null;
 }
 
 /// The @function rule named `name` among one tree's active `sheets`: "If
