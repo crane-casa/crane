@@ -29,23 +29,40 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// A template whose contents nobody asked for has none (`establishContents`; dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+
     content: ?*runtime.Instance = null,
     content_generation: u64 = 0,
 };
 const Registry = runtime.OwnState(State, InternalState);
 
 pub fn installHooks() void {
-    dom.template_contents.install(.{ .establish = &establishContents });
+    dom.template_contents.install(.{ .made = &madeContents });
 }
 
-fn establishContents(instance: *runtime.Instance) !void {
-    const internal = Registry.get(instance) orelse return error.InvalidStateError;
-    if (internal.content != null) return;
+/// The contents of `instance`, or null while it has none.
+fn madeContents(instance: *runtime.Instance) ?*runtime.Instance {
+    return (Registry.get(instance) orelse return null).content;
+}
+
+/// Make the contents of `instance`, which has none. HTML gives a template its contents when it is made ("the template contents
+/// ... when a template element is created"). Here they are made when they are first asked for: by script, by the parser that
+/// has a node for them, or by the clone of a template that has something in its own. Until then nobody can tell: they are
+/// empty, and are found through the template alone. Blink and WebKit do the same (HTMLTemplateElement::content in both);
+/// Gecko makes them with the element. Most templates that script makes are filled by innerHTML or never looked into, and
+/// contents are a second node, in a second document.
+fn establishContents(instance: *runtime.Instance) !*runtime.Instance {
     // HTML 4.12.3, establishing template contents, steps 1–3.
     const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
     const owner = try dom.template_contents.ownerDocument(document);
     const content = try interfaces.Document.call_createDocumentFragment(owner);
     errdefer dom.node_creation.destroyUninserted(content);
+    const internal = Registry.get(instance) orelse made: {
+        const own = try Registry.create(instance);
+        own.* = .{};
+        break :made own;
+    };
     try dom.template_contents.setHost(content, instance);
     internal.content = content;
     internal.content_generation = runtime.SlabAllocator.generationOf(content);
@@ -60,37 +77,25 @@ fn establishContents(instance: *runtime.Instance) !void {
     // edge waited as a strong hold on the content, which counts in the
     // template's own tree - parsed, untouched and dropped, it held itself
     // until its page ended (lane parse2).
+    return content;
 }
 
 /// HTML 4.12.3: "The cloning steps for template elements given node, copy, and subtree are: 1. If subtree is false, then return.
 /// 2. For each child of node's template contents's children, in tree order: clone a node given child with document set to copy's
 /// template contents's node document, subtree set to true, and parent set to copy's template contents." These are the two
-/// fragments step 2 names; the clone's walk does the rest (dom.node_steps.Contents).
-fn contentsToClone(node: *dom.NodeBase, copy: *dom.NodeBase) anyerror!dom.node_steps.Contents {
+/// fragments step 2 names; the clone's walk does the rest (dom.node_steps.Contents). Null where the source has nothing in its
+/// contents: the copy's are made when they are asked for.
+fn contentsToClone(node: *dom.NodeBase, copy: *dom.NodeBase) anyerror!?dom.node_steps.Contents {
+    const source = dom.node_base.ofLiveNode(madeContents(node.instance()) orelse return null) orelse return error.InvalidStateError;
+    if (source.firstChild() == null) return null;
     return .{
-        .source = dom.node_base.ofLiveNode(try get_content(node.instance())) orelse return error.InvalidStateError,
+        .source = source,
         .copy = dom.node_base.ofLiveNode(try get_content(copy.instance())) orelse return error.InvalidStateError,
     };
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // Chain to parent class (HTMLElement)
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer interfaces.HTMLElement.deinit(instance);
-    const internal = try Registry.create(instance);
-    internal.* = .{};
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
+/// HTMLTemplateElement's own teardown: the generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
     if (Registry.get(instance)) |internal| {
         // The template owns its content (establishContents): it goes with
         // the template. Script may still hold the content's wrapper - it can
@@ -115,7 +120,6 @@ pub fn deinit(instance: *runtime.Instance) void {
         }
     }
     Registry.remove(instance);
-    interfaces.HTMLElement.deinit(instance);
 }
 
 /// Constructor implementation
@@ -125,14 +129,13 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for content
+/// Getter for content, which makes them where nobody asked before (`establishContents`)
 pub fn get_content(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = Registry.get(instance) orelse return error.InvalidStateError;
-    const content = internal.content orelse return error.InvalidStateError;
+    const content = madeContents(instance) orelse return establishContents(instance);
     // Never a fragment freed, or its slot reissued, under the template: the
     // template owns it, so this holds unless that ownership is broken - and
     // then this answers InvalidStateError rather than another object.
-    if (runtime.SlabAllocator.generationOf(content) != internal.content_generation) return error.InvalidStateError;
+    if (runtime.SlabAllocator.generationOf(content) != Registry.get(instance).?.content_generation) return error.InvalidStateError;
     return content;
 }
 

@@ -2484,10 +2484,6 @@ pub fn setLocalName(instance: *runtime.Instance, name: runtime.DOMString) !void 
 /// error set a function pointer needs.
 fn setNodeDocumentHook(node: *runtime.Instance, document: ?*runtime.Instance) dom_module.node_document.Error!void {
     try setOwnerDocument(node, document);
-    if (document != null) dom_module.template_contents.establish(node) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.InvalidStateError,
-    };
 }
 
 pub fn setOwnerDocument(instance: *runtime.Instance, doc: ?*runtime.Instance) !void {

@@ -143,6 +143,9 @@ pub const InternalState = struct {
         .adopting = &adoptingSteps,
         .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
+    /// An img that was never given a source is its attributes: nothing was asked of its requests (dom.plain_teardown,
+    /// dom.prepared_elements). `getOrCreateInternal` makes the state.
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     /// Generation counter for load cancellation
     /// Each set_src call increments this; older loads check and abort if superseded
@@ -452,52 +455,32 @@ const FireEventTaskContext = struct {
 const utils = @import("webidl").utils;
 const Registry = runtime.InstanceRegistry(.html_image_element, InternalState);
 
+/// The state of `instance`, a live img, or null while nothing was asked of its requests: then it is what `InternalState`'s
+/// defaults say. Read from the img's own State: an entry of the registry at its address may be a dead img's.
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+    return (instance.stateAs(State) orelse return null).own._internal;
 }
 
 fn getOrCreateInternal(instance: *runtime.Instance) !*InternalState {
-    if (Registry.get(instance)) |internal| {
-        return internal;
-    }
-
-    // Create new internal state using the runtime's arena allocator
-    // This ensures proper cleanup during context shutdown
-    // The registry owns this block, so `Registry.remove` returns it to
-    // the arena. With `set` it was dropped from the map and held to
-    // process exit - measured at 904 bytes per discarded element.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
-    internal.* = .{
-        .allocator = instance.ctx.allocator,
-    };
-    return internal;
-}
-
-fn removeInternal(instance: *runtime.Instance) void {
-    // Note: The internal state is allocated in the arena allocator,
-    // so we don't need to explicitly free it. Just remove from registry.
-    Registry.remove(instance);
-}
-
-/// HTMLImageElement's own construction steps: the generated chain runs HTMLElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = allocator;
-    _ = StateType;
-    _ = args;
-    // Initialize internal state for image loading - registered, never looked
-    // up: an entry already at this address is a dead img's, and a new img
+    if (getInternal(instance)) |internal| return internal;
+    // Registered, never looked up: an entry already at this address is a dead img's, and a new img
     // that took it for its own inherited the dead one's request state (or,
     // from an earlier runtime, a block that is gone). createIn frees and
     // reports a dead one's (docs/lessons/architecture-an-address-keyed-entry-a-teardown-misses-is-inherited.md).
+    // The registry owns this block, so `Registry.remove` returns it to
+    // the arena.
     const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
     internal.* = .{ .allocator = instance.ctx.allocator };
+    instance.getState(State).own._internal = internal;
+    return internal;
 }
 
 /// HTMLImageElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    // Clean up internal state
-    if (getInternal(instance)) |internal| internal.deinit();
-    removeInternal(instance);
+    const internal = getInternal(instance) orelse return;
+    internal.deinit();
+    instance.getState(State).own._internal = null;
+    Registry.remove(instance);
 }
 
 /// Constructor implementation
@@ -602,7 +585,8 @@ pub fn direct_complete(image: *const dom.NodeBase) bool {
         const src = attributes.valueAt(attributes.indexOfLocal("src") orelse return true).?;
         if (src.len == 0) return true;
     }
-    const internal = getInternal(image.instance()) orelse return true;
+    // Nothing asked for its source's image yet.
+    const internal = getInternal(image.instance()) orelse return false;
     // ... or if the current request is completely available or broken and
     // there is no pending request - nor one about to be made for another
     // image (`sourceMoved`).
@@ -1726,7 +1710,7 @@ const ImageFetch = struct {
     /// which `gone` destroys, for that state's cancelFetch to destroy again.
     fn detach(self: *ImageFetch) void {
         self.fetch = null;
-        if (getInternal(self.element)) |internal| {
+        if (Registry.get(self.element)) |internal| {
             if (internal.active_fetch == self) internal.active_fetch = null;
         }
     }
@@ -1963,7 +1947,7 @@ const DecodeMicrotask = struct {
         const self: *DecodeMicrotask = @ptrCast(@alignCast(data.?));
         defer self.allocator.destroy(self);
         const instance = self.element.instance;
-        const internal = if (self.element.isLive()) getInternal(instance) else null;
+        const internal = if (self.element.isLive()) getOrCreateInternal(instance) catch null else null;
         const state = internal orelse {
             engine.releasePromiseCapability(&self.capability);
             return;
