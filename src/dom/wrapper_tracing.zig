@@ -210,7 +210,7 @@ pub fn noteNodeHoldsValues(base: *NodeBase) void {
 pub noinline fn stay(base: *NodeBase) void {
     if (base.traces_held.stays) return;
     base.traces_held.stays = true;
-    engine.keepWrapperInYoungCollections(base.registeredInstance() orelse return, true);
+    refcount.wrapperStays(base.registeredInstance() orelse return);
 }
 
 /// Something waits for the wrapper of the node whose NodeBase is `base`: the

@@ -8,8 +8,9 @@
 //! The walk begins at a tree's root, wrapped or not, so a root's wrapper may go: that is every element not put anywhere yet. Once
 //! it has a parent, or a host, its wrapper stays as it did.
 //!
-//! The first test counts the nodes that are left after one young collection. The second gets nodes that are listened to into
-//! trees and among a tree's holders, each way there is, lets go of them, and hears each after collections of both kinds.
+//! The first test counts the nodes that one young collection lets go of, and those with listeners that are left. The second
+//! gets nodes that are listened to into trees and among a tree's holders, each way there is, lets go of them, and hears each
+//! after collections of both kinds.
 
 const std = @import("std");
 const testing = std.testing;
@@ -22,6 +23,7 @@ const Fixture = struct {
     page: h.Page,
     probes: Probes = .{},
     live: engine.BuiltinFunction = undefined,
+    let_go: engine.BuiltinFunction = undefined,
 
     /// `self` stays where it is: the realm borrows its functions.
     fn open(self: *Fixture) !void {
@@ -31,12 +33,21 @@ const Fixture = struct {
         try self.probes.define(realm);
         self.live = .{ .steps = liveNodes, .data = self };
         try engine.defineBuiltinFunction(realm, "liveNodes", 0, &self.live);
+        self.let_go = .{ .steps = letGo, .data = self };
+        try engine.defineBuiltinFunction(realm, "letGo", 0, &self.let_go);
         try self.page.run(helpers);
     }
 
     fn liveNodes(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
         const self: *Fixture = @ptrCast(@alignCast(data.?));
         return runtime.JSValue.fromNumber(@floatFromInt(h.dom.instance_bridge.entryCount(self.page.browser.scope)));
+    }
+
+    /// The trees that nothing holds any more: freed at once, or queued for the event loop to free.
+    fn letGo(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        const self: *Fixture = @ptrCast(@alignCast(data.?));
+        const books = self.page.browser.agent_host.deferred_teardown.books;
+        return runtime.JSValue.fromNumber(@floatFromInt(books.freed_lone + books.queued));
     }
 
     /// `source`'s answer, which says "ok" or what is wrong.
@@ -77,10 +88,12 @@ fn goesYoung() !void {
         \\  const wrong = [];
         \\  for (const how in listened) {
         \\    collectYoung(); return_();
-        \\    const before = liveNodes(), full = fullCollections();
+        \\    const before = letGo(), live = liveNodes();
         \\    make(how, 2000); collectYoung(); return_();
-        \\    const left = liveNodes() - before;
-        \\    if (left > 100 && fullCollections() === full) wrong.push(`${how}: ${left} of 2000`);
+        \\    const went = letGo() - before, left = liveNodes() - live;
+        \\    if (went < 1900) wrong.push(`${how}: ${went} of 2000 went`);
+        \\    // One that is observed has more to end than its listeners, and waits for the event loop's idle time.
+        \\    if (left > 100 && how !== 'an observer') wrong.push(`${how}: ${left} of 2000 left`);
         \\  }
         \\  return wrong.join('; ') || 'ok';
         \\})()

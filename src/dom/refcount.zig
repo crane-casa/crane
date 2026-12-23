@@ -883,6 +883,9 @@ pub const Hooks = struct {
     node_document_counts: ?*const fn (node: *runtime.Instance) ?*DocumentCounts = null,
     /// The Node impl's: `list`, `node`'s childNodes list, is being freed.
     child_nodes_freed: ?*const fn (node: *runtime.Instance, list: *runtime.Instance) void = null,
+    /// This module's own: engine.keepWrapperInYoungCollections for `node`. Where nothing is installed there is no engine, and
+    /// none is linked: a tree is linked in src/dom's own tests too (`wrapperStays`).
+    wrapper_stays: ?*const fn (node: *runtime.Instance) void = null,
 };
 
 // process-wide: the Document and Node impls' accessors for the counts - the same functions for every Browser, installed only at process start (process_start.zig)
@@ -899,9 +902,11 @@ var hooks: Hook(Hooks) = .init(.{});
 /// rf_url_accessors, script_delivery_drop and parser_loader_ownership).
 pub fn install(owned: Hooks) void {
     const current = hooks.get();
+    var ours = owned;
+    ours.wrapper_stays = keepInYoungCollections;
     // Through install even when nothing changes: the slot refuses a write
     // outside the process start either way.
-    hooks.install(merged(current, owned) orelse current);
+    hooks.install(merged(current, ours) orelse current);
     runtime.lifetime.install(.{
         .acquire = wrapperAcquire,
         .release = wrapperRelease,
@@ -1106,6 +1111,15 @@ pub fn wrapperSlotOf(target: *anyopaque) *engine.NodeWrapperSlot {
 pub fn wrapperKeepsValues(target: *anyopaque) bool {
     const node: *NodeBase = @ptrCast(@alignCast(target));
     return node.traces_held.stays;
+}
+
+fn keepInYoungCollections(node: *runtime.Instance) void {
+    engine.keepWrapperInYoungCollections(node, true);
+}
+
+/// Each wrapper that `node` has stays through young-generation collections from here (dom.wrapper_tracing.stay).
+pub fn wrapperStays(node: *runtime.Instance) void {
+    (hooks.read().wrapper_stays orelse return)(node);
 }
 
 /// runtime.lifetime's targetOfSlot hook: the node whose wrapper slot `slot`
