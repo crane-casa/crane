@@ -58,19 +58,17 @@ pub const InternalState = struct {
     /// each piece of it, and a block of its own for this was 390 instructions of each.
     pub const embedded_in_state = true;
 
-    allocator: std.mem.Allocator,
-
     /// Start boundary point - node
-    start_container: ?*runtime.Instance,
+    start_container: ?*runtime.Instance = null,
     /// Start boundary point - offset
-    start_offset: u32,
-    /// End boundary point - node
-    end_container: ?*runtime.Instance,
+    start_offset: u32 = 0,
     /// End boundary point - offset
-    end_offset: u32,
+    end_offset: u32 = 0,
+    /// End boundary point - node
+    end_container: ?*runtime.Instance = null,
 
     /// Owner document - needed for per-document range tracking
-    owner_document: ?*runtime.Instance,
+    owner_document: ?*runtime.Instance = null,
     /// The owner document's slab generation when this range registered with
     /// it. The document lists its live ranges, by `link`, and walks them on
     /// every mutation, so a range must leave the list when it is freed - but
@@ -105,15 +103,33 @@ pub const InternalState = struct {
     /// generation check is the weak-link behavior, not a substitute for a hold.
     selection: ?Link = null,
 
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .start_container = null,
-            .start_offset = 0,
-            .end_container = null,
-            .end_offset = 0,
-            .owner_document = null,
-        };
+    /// runtime.VTable.ends_plainly: it lets go of no node that something else does not hold: `deinit` would find its two holds and its
+    /// place in its document's list and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return NodeMemberHold.endPlainly(&.{ &self.start_hold, &self.end_hold });
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *InternalState = &state._embedded;
+        self.leaveDocument();
+        self.start_hold.letGo();
+        self.end_hold.letGo();
+    }
+
+    /// Leave the document's live-range list, which mutation.zig walks on
+    /// every insert and remove. Blink holds that list weakly
+    /// (HeapHashSet<WeakMember<Range>>); here the range removes itself.
+    /// Teardown can free the document first, and the slab reissues its
+    /// address, so check it is still the document the range joined.
+    fn leaveDocument(self: *InternalState) void {
+        const document = self.owner_document orelse return;
+        self.owner_document = null;
+        if (self.owner_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.owner_generation) document_internals.unregisterRange(document, &self.link);
     }
 
     /// VTable.trace_held_nodes: what the range's wrapper keeps, its two
@@ -213,7 +229,7 @@ pub fn init(
     ctx: runtime.Context,
 ) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    Own.createFor(StateType, instance).* = .init(allocator);
+    Own.createFor(StateType, instance).* = .{};
     return instance;
 }
 
@@ -234,18 +250,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     internal.start_hold.release(instance, start_slot);
     internal.end_hold.release(instance, end_slot);
-    // Leave the document's live-range list, which mutation.zig walks on
-    // every insert and remove. Blink holds that list weakly
-    // (HeapHashSet<WeakMember<Range>>); here the range removes itself.
-    // Teardown can free the document first, and the slab reissues its
-    // address, so check it is still the document the range joined.
-    if (internal.owner_document) |doc| {
-        if (internal.owner_generation != 0 and
-            runtime.SlabAllocator.generationOf(doc) == internal.owner_generation)
-        {
-            document_internals.unregisterRange(doc, &internal.link);
-        }
-    }
+    internal.leaveDocument();
     Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -1512,7 +1517,7 @@ pub fn call_cloneRange(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
 
     // Create new range with same boundary points
-    const newRange = init(internal.allocator, State, &Range.vtable, instance.ctx) catch return error.OutOfMemory;
+    const newRange = init(runtime.allocatorOf(instance), State, &Range.vtable, instance.ctx) catch return error.OutOfMemory;
     errdefer deinit(newRange);
 
     const newInternal = getInternal(newRange) orelse return error.InvalidStateError;
