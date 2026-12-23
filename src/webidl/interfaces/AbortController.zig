@@ -120,7 +120,7 @@ pub const AbortController = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AbortControllerImpl, "init") and @hasDecl(AbortControllerImpl, "initOwn")) @compileError("AbortControllerImpl defines both init and initOwn");
         if (comptime @hasDecl(AbortControllerImpl, "init")) return AbortControllerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AbortControllerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

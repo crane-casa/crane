@@ -40,9 +40,9 @@ test "the signals and the Headers objects that a page dropped end together, but 
     const rows = comptime [_]Row{
         .{ .made = drop("new AbortController().signal"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const c = new AbortController(); if (c.signal.aborted) throw 0; c.abort({ i })"), .interface = "AbortSignal", .ends = 2 },
-        // One signal that follows another names it in its place.
-        .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = 3 },
-        // The one that follows two has a block for them, and so has one that somebody listens to, listened to or gave to a listener.
+        // A signal that another follows names it in its place. The one that follows is told of its listeners, for which its list has a
+        // block, as the list of one that somebody listens to, listened to or gave to a listener has: it goes by its steps.
+        .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("AbortSignal.any([new AbortController().signal, new AbortController().signal])"), .interface = "AbortSignal", .ends = 4 },
         .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = 1 },
         .{ .made = drop("const s = new AbortController().signal, f = () => {}; s.addEventListener('abort', f); s.removeEventListener('abort', f)"), .interface = "AbortSignal", .ends = 1 },
