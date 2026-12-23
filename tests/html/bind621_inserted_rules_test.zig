@@ -60,19 +60,23 @@ test "a plain rule is one block of the heap, and its selector's text another" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk("globalThis.sheet = document.head.appendChild(document.createElement('style')).sheet; 'ok'");
-    for ([_][]const u8{
-        ".a { color: red }",
-        "#id{COLOR:Red;}",
-        "a.b > c:hover { top: 0; left: 0 !important; z-index: 3 }",
-        ".a,\\n.b .c + *{color:red}",
-        ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: red }",
-    }) |rule| {
+    for ([_]struct { usize, []const u8 }{
+        .{ 2, ".a { color: red }" },
+        .{ 2, "#id{COLOR:Red;}" },
+        .{ 2, "a.b > c:hover { top: 0; left: 0 !important; z-index: 3 }" },
+        .{ 2, ".a,\\n.b .c + *{color:red}" },
+        // (A text of more than 128 bytes is one of the binding's.)
+        .{ 3, ".card { position: absolute; top: 1px; left: 2px; right: 3px; bottom: 4px; width: 50%; height: 6em; color: blue; background-color: red; z-index: 5 }" },
+        // The rule in it is as itself is, and each of the two seals its selectors, in two blocks; and the list of what is in it.
+        .{ 9, ".a { color: red; &:hover { color: blue } }" },
+    }) |row| {
+        const blocks, const rule = row;
         var source: [500]u8 = undefined;
         const loop = try std.fmt.bufPrint(&source, "for (let i = 0; i < 200; i++) {{ sheet.insertRule('{s}', 0); sheet.deleteRule(0); }} sheet.cssRules.length === 0 ? 'ok' : 'no'", .{rule});
         try fixture.expectOk(loop);
         const asked = try Asked.of(&fixture, loop);
         errdefer std.debug.print("{d} blocks for 200 of {s}\n", .{ asked, rule });
-        try testing.expect(asked < 200 * 2 + 100);
+        try testing.expect(asked < 200 * blocks + 100);
     }
 }
 

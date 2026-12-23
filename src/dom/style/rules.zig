@@ -1120,9 +1120,8 @@ fn buildPlainAt(options: BuildOptions, text: []const u8, depth: usize) Allocator
     const block = css.rules.PlainBlock.of(written[counts.end + 1 .. written.len - 1]) orelse return null;
     if (block.rules.len != 0 and depth == most_plain_rules) return null;
     const a = options.parse.allocator;
-    if (comptime builtin.mode == .debug) checkPlain(a, written, block);
-
     const rule = try plainRule(options, written[0..counts.end], counts, block) orelse return null;
+    if (comptime builtin.mode == .debug) if (block.rules.len == 0) checkPlain(a, written, block);
     if (block.rules.len == 0) return rule;
     errdefer rule.unref();
     var inside = options;
@@ -1140,6 +1139,7 @@ fn buildPlainAt(options: BuildOptions, text: []const u8, depth: usize) Allocator
             return err;
         };
     }
+    if (comptime builtin.mode == .debug) checkPlain(a, written, block);
     return rule;
 }
 
@@ -1199,7 +1199,7 @@ const Behind = struct {
 fn checkPlain(general: Allocator, text: []const u8, block: css.rules.PlainBlock) void {
     var rest = block.rules;
     var children: usize = 0;
-    while (rest.len != 0) : (children += 1) if (css.rules.PlainBlock.nextRule(&rest) == null) return;
+    while (rest.len != 0) : (children += 1) _ = css.rules.PlainBlock.nextRule(&rest).?;
     var room: [16 * 1024]u8 = undefined;
     var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
     const a = room_first.allocator();
