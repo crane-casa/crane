@@ -2020,6 +2020,7 @@ pub const Element = struct {
     pub const direct_removeAttribute = ElementImpl.direct_removeAttribute;
     pub const direct_toggleAttribute = ElementImpl.direct_toggleAttribute;
     pub const direct_hasAttribute = ElementImpl.direct_hasAttribute;
+    pub const direct_attachShadow = ElementImpl.direct_attachShadow;
     pub const direct_closest = ElementImpl.direct_closest;
     pub const direct_matches = ElementImpl.direct_matches;
     pub const direct_getElementsByTagName = ElementImpl.direct_getElementsByTagName;
