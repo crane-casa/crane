@@ -369,10 +369,20 @@ has to end right before the samples.)
 | `events.target-listener-object` | at one whose listener is an object | |
 | `events.window-listener` | at the window, with one listener | |
 | `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
+| `events.target-new-event` | a `new CustomEvent` with a detail made for each dispatch, at an EventTarget with one listener | |
+| `events.window-new-event` | the same at the window | |
+| `events.click` | `click()` of a button that nobody listens to: the browser makes the event (GitHub #665) | |
+| `events.click-heard` | the same with one listener | |
+| `events.target-add-remove` | a listener added to an EventTarget that has none, and removed | |
 | `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
 | `events.add-remove-once` | the same listener added and removed | |
 | `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
 | `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
+| `signals.controller-heard` | an AbortController made, its signal given one `abort` listener, and aborted with a number (GitHub #927; this row to `exceptions.failed-call`: workloads/aborts.html) | |
+| `signals.controller-unheard` | one whose signal nobody listens to, aborted with no reason: the browser makes the DOMException | |
+| `signals.any` | `AbortSignal.any()` of two signals | |
+| `exceptions.construct` | `new DOMException(message, name)` (GitHub #928) | |
+| `exceptions.failed-call` | a DOM call that throws, caught | |
 | `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
 | `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
 | `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |

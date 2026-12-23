@@ -1675,6 +1675,15 @@ pub fn beginNativeFrame(agent: *Agent) usize {
     return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
 }
 
+/// engine.keepInNativeFrame: among the hand-offs of the agent's call roots
+/// (dom_algorithm.keepWrapper), which hold a wrapper of the main world. Where a
+/// world may be handed the object too, they may hold that world's.
+pub fn keepInNativeFrame(instance: *Instance) bool {
+    const isolate = realm_entry.agentOf(instance.ctx) orelse return false;
+    if (ffi.v8_Isolate_GetCurrent() != isolate or protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+    return dom_algorithm.keepWrapper(isolate, instance);
+}
+
 /// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
 pub fn endNativeFrame(agent: *Agent, mark: usize) void {
     dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);

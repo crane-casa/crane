@@ -19,11 +19,12 @@
 //!                                                                  T writes itself where the binding has room (dom.CallCharacters)
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
-//!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
-//!                                                                  addEventListener and removeEventListener
-//!     fn (target: *runtime.Instance, event: *runtime.Instance) error{AskGeneric}!bool
+//!     fn (target: anytype, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) void
+//!                                                                  addEventListener and removeEventListener, of a node or of
+//!                                                                  an object with its State
+//!     fn (target: *runtime.Instance, own: ?*const State, event: dom.WithState(Event.State), script: anytype) error{AskGeneric}!bool
 //!                                                                  dispatchEvent, which runs script, in the bracket of
-//!                                                                  the generic callback (`dispatches`)
+//!                                                                  the generic callback, `script` (`dispatches`)
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
@@ -490,8 +491,8 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     return "its result is not a boolean, a string, a list of strings, a node, a NodeList, an HTMLCollection or nothing";
 }
 
-/// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: the
-/// binding calls it in the bracket the generic callback runs in, and it is given the two objects the call is of.
+/// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: it is
+/// given the two objects the call is of, and the bracket the generic callback runs in, to open when somebody may hear the event.
 fn dispatches(op: types.Operation) bool {
     if (op.arguments.len != 1 or !std.mem.eql(u8, op.name orelse return false, "dispatchEvent")) return false;
     const event = op.arguments[0];
@@ -513,8 +514,8 @@ fn listOfTexts(idl_type: types.IDLType) bool {
 }
 
 /// Whether `op`'s arguments are an event listener's (DOM 2.7): `DOMString type, EventListener? callback, optional (... or
-/// boolean) options = {}`. The direct member is given a callback that is an object and an `options` that is a boolean or not
-/// passed: a dictionary has getters to run.
+/// boolean) options = {}`. The direct member is given a callback that is an object and an `options` that is a boolean, not
+/// passed, or a plain object with no getter to run.
 fn changesListeners(op: types.Operation) bool {
     if (op.arguments.len != 3) return false;
     const event_type = op.arguments[0];
