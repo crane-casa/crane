@@ -1,6 +1,7 @@
 //! A TreeWalker's state and a NodeIterator's - the nodes each stands at, what holds them, its filter - are in the object's own State
 //! (runtime.OwnState), as Blink's, Gecko's and WebKit's are members of the object. Each was a block of the heap of its own, made and
-//! freed with every walker, and a page that reads its text by them makes one for each piece (GitHub #785).
+//! freed with every walker, and a page that reads its text by them makes one for each piece (GitHub #785). So is what an XPathResult
+//! has: a script that finds elements by XPath makes one for each (GitHub #883).
 const std = @import("std");
 const interfaces = @import("interfaces");
 
@@ -11,4 +12,11 @@ test "a tree walker and a node iterator are one State block each" {
         try std.testing.expect(!@hasField(@FieldType(State, "_embedded"), "allocator"));
         try std.testing.expect(!@hasField(@FieldType(State, "_embedded"), "root"));
     }
+}
+
+test "an XPath result is one State block, whatever type it has" {
+    const State = interfaces.XPathResult.State;
+    try std.testing.expect(State.internal_kind == .embedded);
+    // One node is held in it, and a list in a block of its own.
+    try std.testing.expect(@hasField(@FieldType(State, "_embedded"), "node"));
 }
