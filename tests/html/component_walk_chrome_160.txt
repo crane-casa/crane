@@ -1,0 +1,44 @@
+# What Chrome 160.0.8195.19 sees on forty walks of component_walk.js: the kind of a walk, its seed, and a number for each of its
+# eight rounds of sixty steps. Made with `chrome --headless --dump-dom 'file://.../component_walk.html#parts:1-18'` and so on.
+# Left out: walks in which an element that is slotted and a host reads its color, which Crane gives otherwise (GitHub #924):
+# parts 71, 101, 113, 199 and 253, documents 223, of the first four hundred of each kind.
+parts 1 f5e9553b de4608cb e684e2c6 ab534bda 964a6c18 e042cac0 6704a677 cc70f5ef
+parts 2 2c1ee847 4290af12 3138ce61 aa46a7f9 b931446b 22351d20 d18d0dc8 5b5829ad
+parts 3 145ef4b0 67b80a3f ef14956e 2b88950f f1047e0a 245c7a8d 06edbbb6 e234863e
+parts 4 abc00389 8533dde2 6aeaab56 0d3c5a7c d5cf7c46 bcdc611d 23f5dd04 d10145a4
+parts 5 19390c6d 956e453c a9aff670 b690d431 71ac2393 c1271ae2 bf47f8c0 4e77a1c0
+parts 6 7178e4ad 44ac3dc7 641aa3f8 2e0298b6 d2552984 2e35eb9f 0f15d7b5 5d974a31
+parts 7 61f2738e da1a12c7 822b5ab2 cc42570f 153d0ded 86920040 3bbea0ec e17e8668
+parts 8 70f3412d 4e191ae1 45b03a93 0830551c 1c85d179 9e86c6d1 d3ff1534 a96abde7
+parts 9 438ab368 328d1645 aee90d48 4d77ecec e072c8c2 3fe59c6f 8e02d2bc 6ca8a8f8
+parts 10 8f5a0f83 bd2e3d33 051b78af 7f3b3d85 57fd2e67 23a5db88 fe9553fa 268a271c
+parts 11 57f4a904 2e0b3cf4 782f1b5d 5c54f648 68bc197d 69becaf1 475bfdce 436b2370
+parts 12 1825f5e9 9ec98490 1496c9c7 21bd7a21 8b7b29ce e85eaaed bc30947d 3475b894
+parts 13 8e1ba13f b431ed21 bb8149e1 f0c2438f f71f6ae4 4bd2ca4d 56a7f71d ca14a008
+parts 14 4548e7d4 68077127 8e9fed9b 7540d2fb 1f293837 575776cc f3af9965 83a0eef4
+parts 15 9820bbdc 1d59f6bb e51bc925 01438ad3 252b8900 7681cbc4 290fbefb f91125b3
+parts 16 7b712570 d2e49279 8eafe9cf b7e09c68 a571387d f0b4176d 952e021e 54314102
+parts 17 96b1995a 6b01a38c 2235f221 8459e61b 20c62829 3f4934ae aa8013f4 b94e866c
+parts 18 e7834548 b676d9fb 08f72765 7169c513 41d8fd3c 080c93d3 8a377666 fa7cfcf4
+parts 29 806db7fe 77653f52 690f63ea 8e9ca5d4 9fe72ba4 00050aad 5882ce10 1129bf3c
+parts 32 03c11fa2 dcfa34ee 4542fe1c 29668d7d d2088c63 87136a8f 7cce5453 725b571a
+documents 1 29462ed4 db8755b9 6bf8dc11 8d676a19 0c90a808 79d0182e bbd72646 16df31a6
+documents 2 acc1e9c0 220729b1 ed554143 0f4ae354 52ae2424 728a579d 4b3c4ed0 257509e8
+documents 3 a10b0718 d411c171 ae1d50b8 f23aab26 43bf1c7d 08f936a0 15e18616 2d47613d
+documents 4 d27cdda9 c73ec044 33fb154d 8f4d381b d0d52e49 01222a28 ff90f85a 1d58c619
+documents 5 3753a683 083d7353 fb2a2630 af447fde 78c31755 4ec45d2a 7523afd5 5f9834b7
+documents 6 aca3705c d98f5ffc 9789cee7 9be44272 9d80d5e5 2bccaa34 9daf1a51 1ccbfbc8
+documents 7 d7c5627e 52967a47 e8d18c9b 95d6d76b fc5052e0 c903c16f 08f9d8ca d3a2e7c1
+documents 8 58d533e3 b511e7dd 3cd8a3fe 99678f11 427fd01e c2a5c958 cc6a9989 d27240ab
+documents 9 eadebde0 f1e27598 9713ff93 a9d8eb26 c15a72d8 46b251c1 847f2939 8e39700c
+documents 10 4d353fac b17c3016 4f6c4638 64be4ae6 0cec869a fb0c22ef e3396bca 1555e7ea
+documents 11 0b9aecbb 1d7a3647 b1170eba 7da05fb1 888f71b8 c83f0186 17f19ef6 8fb7c2c3
+documents 12 dee4803c 5a8940da 1f7d519c a1788312 dc39ab4e 5fbe4d20 a093fef3 36a8d78c
+documents 13 3a1e3e89 f4d85138 4fcd2111 1271c3ac d95fb264 2063ce3e 2f4404b3 0632b9c0
+documents 14 67d84233 97158ba0 4d5e67be e7636161 12da9be7 f8da4814 ebe14943 83a7c8f6
+documents 15 3dabbac0 0d1f7022 87d84ca6 4458edde 40100c16 aba73d48 5a4d6165 af3b74b5
+documents 16 c4615493 43b30c5d 765e88c6 e0dc5a01 ee0a5049 65159554 715fa2cc c895a14a
+documents 17 df53abdf 6df03241 01ceb688 35ae67d1 87064fba bea21fe4 dac528e9 0ccc6824
+documents 19 937cf51b ccda1856 d4208eed 9de67de2 3d01a182 77237922 27d8b9cb 57c29485
+documents 30 eb888b24 23550bd2 52116e8c 15d709b9 01951f12 55610dac cafd1411 9a24a8b5
+documents 34 d7a8f9a7 4d5ae6f4 9fdfedf3 16cde386 fd7abfb8 20b81163 aa0dd8c2 c7ae53c4
