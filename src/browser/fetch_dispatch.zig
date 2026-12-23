@@ -6,12 +6,13 @@
 //! The dispatcher tells the Browser's network idleness each fetch's start
 //! and end (network_idleness.zig: a document's fetches in flight - Blink's
 //! ResourceLoadObserverForFrame, which every frame's fetcher has, DevTools
-//! or not), then passes every call on, unchanged, to the Browser's fetch
-//! listener if it has one (`Browser.setFetchListener`): DevTools' Network
-//! events and Fetch interception (devtools/fetch_observer.zig), which owned
-//! the slot itself before. A hook the listener does not have is not set
+//! or not), says which go past the cache for a reload that ignores it
+//! (cache_reload.zig), then passes every call on, unchanged, to the Browser's
+//! fetch listener if it has one (`Browser.setFetchListener`): DevTools'
+//! Network events and Fetch interception (devtools/fetch_observer.zig), which
+//! owned the slot itself before. A hook the listener does not have is not set
 //! here either, so fetch asks nothing it did not ask before - nobody
-//! listening costs the three calls the count needs.
+//! listening costs the four calls that the Browser itself needs.
 //!
 //! On the Browser's window thread (NetworkContext.observerHere: a worker's
 //! fetch, on its own thread, never reaches the slot).
@@ -21,27 +22,31 @@ const network = fetch.network;
 const Observer = network.observer.Observer;
 const InternalRequest = fetch.internal.InternalRequest;
 const InternalResponse = fetch.internal.InternalResponse;
+const CacheBypass = network.observer.CacheBypass;
 const NetworkIdleness = @import("network_idleness.zig").NetworkIdleness;
+const CacheReloads = @import("cache_reload.zig").CacheReloads;
 
 pub const FetchDispatch = struct {
     /// The Browser's network idleness, which hears every fetch's start and
     /// end. BORROWED: the Browser's, which outlives the slot.
     idleness: *NetworkIdleness,
+    /// The Browser's reloads past the cache. BORROWED, as the idleness.
+    cache_reloads: *CacheReloads,
     /// What every call is passed on to: DevTools' fetch observer, or null.
     listener: ?Observer = null,
 
-    /// The Observer the Browser's slot holds: the count's three calls, and
-    /// each call its listener has.
+    /// The Observer the Browser's slot holds: the count's three calls, the
+    /// cache's, and each call its listener has.
     pub fn observer(self: *FetchDispatch) Observer {
         var o: Observer = .{
             .context = self,
             .will_send_request = willSendRequest,
             .loading_finished = loadingFinished,
             .loading_failed = loadingFailed,
+            .bypass_cache = bypassCache,
         };
         const l = self.listener orelse return o;
         if (l.redirect_received != null) o.redirect_received = redirectReceived;
-        if (l.bypass_cache != null) o.bypass_cache = bypassCache;
         if (l.refuses_request != null) o.refuses_request = refusesRequest;
         if (l.served_from_cache != null) o.served_from_cache = servedFromCache;
         if (l.request_sent != null) o.request_sent = requestSent;
@@ -92,7 +97,7 @@ pub const FetchDispatch = struct {
         self.idleness.requestEnded(request);
     }
 
-    // Passed on as they are.
+    // Passed on as they are, but for the cache's.
 
     fn redirectReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
         const l = of(context).listener orelse return;
@@ -100,9 +105,11 @@ pub const FetchDispatch = struct {
         call(l.context, request, response);
     }
 
-    fn bypassCache(context: *anyopaque, request: *const InternalRequest) bool {
-        const l = of(context).listener orelse return false;
-        const call = l.bypass_cache orelse return false;
+    fn bypassCache(context: *anyopaque, request: *const InternalRequest) CacheBypass {
+        const self = of(context);
+        if (self.cache_reloads.coversRequest(request)) return .reload;
+        const l = self.listener orelse return .none;
+        const call = l.bypass_cache orelse return .none;
         return call(l.context, request);
     }
 

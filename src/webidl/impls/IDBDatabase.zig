@@ -298,7 +298,7 @@ const VersionChange = struct {
             // kIgnoreEventAndEvict for IndexedDB versionchange;
             // IndexedDB/back-forward-cache-open-connection.window.js passes
             // in Chrome 155, Firefox 158 and Safari 27).
-            dom.bfcache.evict(window, null);
+            dom.bfcache.evict(window, .ignored_event);
             return;
         }
         const internal = self.instance.getState(State).own._internal orelse return;

@@ -4325,7 +4325,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
             const navigables = @import("dom").navigables;
             // The rules start from this's navigable; sourceDocument navigates.
             const this_document = interfaces.Window.get_document(this) catch source_document;
-            navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .noopener = noopener, .current_document = this_document });
+            navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .noopener = noopener, .current_document = this_document, .reason = .window_open });
         }
         // Steps 18-19: these special targets return their WindowProxy even
         // with noopener. Chrome/Firefox pass all three targets; Safari also
@@ -4354,7 +4354,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         if (navigables.findByName(this_document, target_str)) |frame_window| {
             // Step 16.1: navigate it, then (step 18) return its WindowProxy -
             // or null with noopener.
-            if (url_record) |u| navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .current_document = this_document, .noopener = noopener });
+            if (url_record) |u| navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .current_document = this_document, .noopener = noopener, .reason = .window_open });
             // Step 16.2: "If noopener is false, then set targetNavigable's
             // active browsing context's opener browsing context to
             // sourceDocument's browsing context." Chrome, Firefox and Safari
@@ -4410,7 +4410,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                     const host_document = interfaces.Window.get_document(found.window) catch return null;
                     // A host has no integration. _self takes its existing
                     // page-navigation branch without another name search.
-                    navigables.navigateByTarget(source_document, .{ .target = "_self", .url = u, .current_document = host_document, .noopener = noopener });
+                    navigables.navigateByTarget(source_document, .{ .target = "_self", .url = u, .current_document = host_document, .noopener = noopener, .reason = .window_open });
                 }
             }
             return if (noopener) null else found.window;

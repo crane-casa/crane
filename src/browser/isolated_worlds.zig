@@ -123,6 +123,16 @@ pub const IsolatedWorlds = struct {
         return null;
     }
 
+    /// The ids of `navigable`'s worlds, in the order they were made. OWNED.
+    pub fn idsOf(self: *IsolatedWorlds, allocator: Allocator, navigable: u64) Allocator.Error![]engine.WorldId {
+        self.lock();
+        defer self.unlock();
+        var ids: std.ArrayListUnmanaged(engine.WorldId) = .empty;
+        errdefer ids.deinit(allocator);
+        for (self.worlds.items) |world| if (world.navigable == navigable) try ids.append(allocator, world.id);
+        return ids.toOwnedSlice(allocator);
+    }
+
     /// `navigable` was destroyed: its worlds are forgotten (their realms
     /// ended with its documents' realms). Their ids are never given out
     /// again.
@@ -193,6 +203,21 @@ pub fn worldRealm(main: runtime.Context, id: engine.WorldId) Error!runtime.Conte
 /// answers how many there are.
 pub fn realmsOf(main: runtime.Context, out: []runtime.Context) usize {
     return engine.worldRealmsOf(main, out);
+}
+
+test "a navigable's worlds are listed in the order they were made" {
+    var registry: IsolatedWorlds = .init(std.testing.allocator);
+    defer registry.deinit();
+    const first = try registry.ensure(7, "a", false);
+    _ = try registry.ensure(8, "a", false);
+    const second = try registry.ensure(7, "b", false);
+    const ids = try registry.idsOf(std.testing.allocator, 7);
+    defer std.testing.allocator.free(ids);
+    try std.testing.expectEqualSlices(engine.WorldId, &.{ first, second }, ids);
+    registry.forgetNavigable(7);
+    const none = try registry.idsOf(std.testing.allocator, 7);
+    defer std.testing.allocator.free(none);
+    try std.testing.expectEqual(0, none.len);
 }
 
 test "a world per (navigable, name), ids from 1, kept across lookups and forgotten with the navigable" {

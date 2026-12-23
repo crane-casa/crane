@@ -5890,10 +5890,27 @@ pub extern fn v8_InspectorStack_Delete(stack: ?*InspectorStack) void;
 pub extern fn v8_Inspector_ExceptionRevoked(inspector: *Inspector, context: *Context, exception_id: c_uint, message: [*]const u8, length: usize) void;
 /// The current stack as CDP's Runtime.StackTrace JSON, to `sink`; false outside script.
 pub extern fn v8_Inspector_StackTrace(inspector: *Inspector, max_frames: c_uint, sink: InspectorSend, sink_host: ?*anyopaque) bool;
+/// A breakpoint by URL (v8_inspector::V8URLBreakpoint), its text UTF-8
+/// (v8_wrapper.cpp CraneUrlBreakpoint).
+pub const InspectorBreakpoint = extern struct {
+    id: [*]const u8,
+    id_length: usize,
+    selector: [*]const u8,
+    selector_length: usize,
+    condition: [*]const u8,
+    condition_length: usize,
+    line: c_int,
+    /// -1: none was given.
+    column: c_int,
+    /// V8URLBreakpoint::SelectorType.
+    by: c_int,
+};
 /// A session whose messages go to `send` in V8's binary form (inspector_json).
 /// `state` (BORROWED for the call): V8Inspector::connect's savedState,
-/// inspector_json.session_state or one of v8_InspectorSession_State.
-pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
+/// inspector_json.session_state or one of v8_InspectorSession_State; and the
+/// breakpoints that the session has from the start, which V8's state does not
+/// hold (inspector_breakpoints; BORROWED for the call).
+pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize, breakpoints: [*]const InspectorBreakpoint, breakpoint_count: usize) ?*InspectorSession;
 /// The host lets go of `session`: nothing more reaches its `host` from here. Callable inside a command of the session's own, in
 /// the loop a pause runs; V8's session goes when that command is over.
 pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;

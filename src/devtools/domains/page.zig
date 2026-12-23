@@ -62,14 +62,20 @@ pub const State = struct {
     /// pickers and emit Page.fileChooserOpened instead of showing native UI.
     intercept_file_chooser: bool = false,
     intercept_file_chooser_cancel: bool = false,
+    /// Page.reload's scriptToEvaluateOnLoad, until the tab's next document
+    /// commits; and then of that page. OWNED.
+    script_on_next_load: ?[]u8 = null,
+    script_on_load: ?[]u8 = null,
 };
 
-/// A navigatedWithinDocument held until Page.navigate has answered.
+/// A navigatedWithinDocument held until Page.navigate has answered, and the
+/// frameStoppedLoading after it (`stops`).
 const Deferred = struct {
     navigable: u64,
     /// OWNED.
     url: []u8,
     kind: @import("html").navigation.observer.SameDocumentKind,
+    stops: bool,
 };
 
 const Script = struct {
@@ -206,11 +212,14 @@ fn fileChooserOpening(session: *PageSession, opening: *const @import("browser").
 /// A new document of the session's tab is ready for host scripts, before any
 /// of its own (Blink's InspectorPageAgent::DidCreateMainWorldContext): the
 /// session's new-document scripts run in it, each in its world.
+///
+/// A frame's isolated worlds come first, those that it had in the document it
+/// left, made by the first session on the tab.
 fn documentStarted(session: *PageSession, start: *const @import("browser").host_events.DocumentStart) void {
-    if (state(session).scripts.items.len == 0) return;
     if (!frames.inTab(session, start.navigable_id)) return;
     const bc = frames.navigable(session, start.navigable_id) orelse return;
     const realm: runtime.Context = @ptrCast(@alignCast(start.realm));
+    if (bc.parent != null and contexts.isEdgeSession(session, .first)) contexts.makeWorldsAgain(bc, realm);
     runNewDocumentScriptsIn(session, bc, realm);
 }
 
@@ -224,6 +233,7 @@ pub fn sessionEnded(session: *PageSession) void {
     s.pending.deinit(session.allocator);
     for (s.deferred.items) |d| session.allocator.free(d.url);
     s.deferred.deinit(session.allocator);
+    for ([_]?[]u8{ s.script_on_next_load, s.script_on_load }) |script| if (script) |source| session.allocator.free(source);
     s.* = .{};
 }
 
@@ -340,9 +350,70 @@ fn emitLifecycleTimed(session: *PageSession, bc: *frames.BrowsingContext, name: 
 /// and its milestones reach the sessions as any other (`onMilestone`).
 pub fn onBrowserMilestone(side: *BrowserSide, milestone: *const frames.Milestone) void {
     // A served tab with no session keeps its contexts known, as Chrome's
-    // inspector does (contexts.zig onServedCommit).
-    contexts.onServedCommit(side, milestone);
+    // inspector does, and what a page left there goes with the page
+    // (contexts.zig onServedMilestone).
+    contexts.onServedMilestone(side, milestone);
     noteNavigationInFlight(side, milestone);
+    switch (milestone.event) {
+        .started => side.loading.navigables.put(side.allocator, milestone.navigable_id, {}) catch {},
+        .same_document => if (side.browser) |b| if (frames.of(b)) |records| {
+            side.loading.within = records.synthetic();
+        },
+        else => {},
+    }
+}
+
+/// `onBrowserMilestone`, once every session has heard it.
+pub fn onBrowserMilestoneTold(side: *BrowserSide, milestone: *const frames.Milestone) void {
+    const navigable = milestone.navigable_id;
+    switch (milestone.event) {
+        // A page that the back/forward cache shows again loads nothing.
+        .committed => |committed| if (committed.restored) side.loading.end(navigable),
+        // Its document's load may be over already: the interception is what
+        // the navigable loads now.
+        .same_document => |same| if (same.kind == .intercept) side.loading.navigables.put(side.allocator, navigable, {}) catch {},
+        .stopped_loading, .navigable_destroyed => side.loading.end(navigable),
+        else => {},
+    }
+}
+
+/// A Browser becomes served: its navigables that load already.
+pub fn onServed(side: *BrowserSide) void {
+    const browser = side.browser orelse return;
+    const navigables = @import("dom").browser_state.existingNavigablesIn(browser.scope) orelse return;
+    for (navigables.contexts()) |bc| {
+        if (bc.is_closed or bc.active_window == null) continue;
+        const document = frames.documentOf(bc) orelse continue;
+        const loaded = (interfaces.Document.get_readyState(document) catch continue) == ._complete_;
+        if (loaded and !@import("dom").content_navigables.isNavigating(document)) continue;
+        side.loading.navigables.put(side.allocator, bc.id, {}) catch {};
+    }
+}
+
+/// Which of a Browser's navigables load now: each is between its
+/// Page.frameStartedLoading and its frameStoppedLoading, as Chrome's
+/// FrameTreeNode::IsLoading has it (PageHandler::DidChangeFrameLoadingState).
+/// Not every document that loads is one: what document.open() writes has a
+/// load event and no such events.
+pub const Loading = struct {
+    navigables: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
+    /// The loader id of the same-document navigation that the sessions hear
+    /// of now, when it has one of its own (`emitWithinDocument`).
+    within: u64 = 0,
+
+    fn end(self: *Loading, navigable: u64) void {
+        _ = self.navigables.swapRemove(navigable);
+    }
+
+    pub fn deinit(self: *Loading, allocator: Allocator) void {
+        self.navigables.deinit(allocator);
+        self.* = .{};
+    }
+};
+
+fn isLoading(session: *const PageSession, navigable: u64) bool {
+    const side = session.side orelse return false;
+    return side.loading.navigables.contains(navigable);
 }
 
 /// The Browser's record of the tabs' cross-document navigations in flight
@@ -370,7 +441,8 @@ fn noteNavigationInFlight(side: *BrowserSide, milestone: *const frames.Milestone
     const navigable = milestone.navigable_id;
     switch (milestone.event) {
         .request_started => {
-            if (!isTab(side, navigable)) return;
+            const b = side.browser orelse return;
+            if (!frames.isTab(b.scope, navigable)) return;
             side.navigations.begin(side.allocator, navigable, milestone.navigation_id) catch {
                 log.warn("out of memory: the commands of tab {d} are not held for its navigation", .{navigable});
             };
@@ -462,14 +534,6 @@ const NavigationEnd = struct {
         }
     }
 };
-
-/// Whether `navigable` is a top-level traversable: a tab.
-fn isTab(side: *BrowserSide, navigable: u64) bool {
-    const b = side.browser orelse return false;
-    const navigables = @import("dom").browser_state.existingNavigablesIn(b.scope) orelse return false;
-    const bc = navigables.byId(navigable) orelse return false;
-    return bc.parent == null;
-}
 
 /// A script to run in every new document of the tab, in its main world or
 /// in the world `worldName` (made for each document that needs it), before
@@ -577,22 +641,57 @@ fn flushDeferred(session: *PageSession) void {
     const s = state(session);
     for (s.deferred.items) |d| {
         defer session.allocator.free(d.url);
-        if (s.enabled) emitWithinDocument(session, d.navigable, d.url, d.kind);
+        if (s.enabled) endWithinDocument(session, d.navigable, d.url, d.kind, d.stops);
     }
     s.deferred.clearRetainingCapacity();
 }
 
-fn emitWithinDocument(session: *PageSession, navigable: u64, url: []const u8, kind: @import("html").navigation.observer.SameDocumentKind) void {
+/// A navigation inside the document of `navigable`, as Chrome tells it
+/// (Chrome 160, wpt-results/lanes/str652/old3-evidence/chrome160-kinds.txt):
+/// one that starts in the browser - a traversal, or Page.navigate to a
+/// fragment - has a frameStartedNavigating with a loader id of its own, and
+/// each is something that the frame loads for as long as it takes, unless it
+/// loads already.
+fn emitWithinDocument(session: *PageSession, navigable: u64, same: anytype) void {
+    const s = state(session);
+    const frame_id = session.frameId(navigable);
+    if (same.traverses or same.initiator == .browser_ui) {
+        const loader_id = frames.loaderToken(session, session.side.?.loading.within);
+        session.emit(P.frameStartedNavigating, .{
+            .frameId = frame_id.slice(),
+            .url = same.url,
+            .loaderId = loader_id.slice(),
+            .navigationType = if (same.traverses) .historySameDocument else .sameDocument,
+        });
+    }
+    const starts = !isLoading(session, navigable);
+    if (starts) session.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
+    // What the navigation API intercepted goes on (`stopped_loading`). Chrome
+    // sends its start a second time after navigatedWithinDocument, and one
+    // stop; here a start has its stop ([ruling str652-57], docs/deviations.md).
+    const stops = starts and same.kind != .intercept;
+    if (s.navigating) {
+        // This session's Page.navigate made it: the rest after its answer.
+        const url = session.allocator.dupe(u8, same.url) catch return;
+        s.deferred.append(session.allocator, .{ .navigable = navigable, .url = url, .kind = same.kind, .stops = stops }) catch session.allocator.free(url);
+        return;
+    }
+    endWithinDocument(session, navigable, same.url, same.kind, stops);
+}
+
+fn endWithinDocument(session: *PageSession, navigable: u64, url: []const u8, kind: @import("html").navigation.observer.SameDocumentKind, stops: bool) void {
     const frame_id = session.frameId(navigable);
     session.emit(P.navigatedWithinDocument, .{
         .frameId = frame_id.slice(),
         .url = url,
         .navigationType = switch (kind) {
-            .fragment => .fragment,
-            .push, .replace, .traverse => .historyApi,
+            // A traversal's too, to whatever kind of entry (Chrome).
+            .fragment, .traverse => .fragment,
+            .push, .replace, .open => .historyApi,
             .intercept => .other,
         },
     });
+    if (stops) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() });
 }
 
 /// The page transition Page.navigate's `transitionType` names for the
@@ -648,11 +747,24 @@ fn referrerPolicyOf(policy: ?P.ReferrerPolicy) @import("fetch").internal.Referre
     };
 }
 
-/// HTML "reload" of the tab as the browser's reload button does.
+/// HTML "reload" of the tab as the browser's reload button does, or, with
+/// `ignoreCache`, its Shift+Reload. `scriptToEvaluateOnLoad` runs in each
+/// document of the page that comes, before its own scripts, and in none after
+/// (Blink's InspectorPageAgent::reload, script_to_evaluate_on_load_once_).
+/// `loaderId`: only while the tab shows that document.
 pub fn reload(session: *PageSession, params: P.reload.Params) !P.reload.Result {
-    _ = params;
     const browser = session.browser orelse return session.fail("Not attached to an active page");
-    browser.reloadTraversable(session.tab) catch return session.fail("Not attached to an active page");
+    if (params.loaderId) |given| {
+        const bc = frames.navigable(session, session.tab) orelse return session.fail("Not attached to an active page");
+        const records = frames.of(browser) orelse return error.OutOfMemory;
+        if (!std.mem.eql(u8, given, frames.loaderToken(session, records.loaderOf(bc)).slice()))
+            return session.failWithCode(.invalid_params, "Reload was discarded because the page already navigated");
+    }
+    const s = state(session);
+    const script: ?[]u8 = if (params.scriptToEvaluateOnLoad) |source| (if (source.len > 0) try session.allocator.dupe(u8, source) else null) else null;
+    if (s.script_on_next_load) |old| session.allocator.free(old);
+    s.script_on_next_load = script;
+    browser.reloadTraversableWith(session.tab, .{ .ignore_cache = params.ignoreCache orelse false }) catch return session.fail("Not attached to an active page");
     return .{};
 }
 
@@ -846,14 +958,16 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         // Settled replies first: they need no frame to exist any more.
         .ready_to_commit => |ready| return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text),
         .aborted => return answerPending(session, milestone.navigation_id, .network_error, "net::ERR_ABORTED"),
-        .navigable_destroyed => {
-            if (frames.of(session.browser.?)) |f| f.forget(navigable);
+        // A page's frames go with it, and Chrome says nothing of them: its
+        // frame host is gone.
+        .navigable_destroyed => |gone| {
             for (s.started.items, 0..) |started, i| if (started.navigable == navigable) {
                 _ = s.started.swapRemove(i);
                 break;
             };
-            if (s.enabled and navigable != session.tab and frames.inTab(session, navigable)) {
+            if (s.enabled and navigable != session.tab and gone.with != session.tab and frames.inTab(session, navigable)) {
                 const frame_id = session.frameId(navigable);
+                if (isLoading(session, navigable)) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() });
                 session.emit(P.frameDetached, .{ .frameId = frame_id.slice(), .reason = .remove });
             }
             return;
@@ -879,11 +993,23 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const loader_id = frames.loaderToken(session, milestone.navigation_id);
             // A frame's first navigation away from its initial about:blank
             // is Chrome's kInitialFrameNavigation (an iframe's src as it is
-            // inserted: HTMLFrameOwnerElement::LoadOrRedirectSubframe).
-            const initial_frame = navigable != session.tab and if (frames.navigable(session, navigable)) |bc| (if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.isInitialAboutBlank(document) else true) else false;
-            if (started.initiator == .document) session.emit(P.frameRequestedNavigation, .{
+            // inserted: HTMLFrameOwnerElement::LoadOrRedirectSubframe), in a
+            // page that a traversal loaded too. A document asks for no other
+            // traversal: its History asks the browser, which starts it.
+            const initial_frame = navigable != session.tab and if (frames.navigable(session, navigable)) |bc| (if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.lendsItsWindow(document) else true) else false;
+            const asked = started.initiator == .document and (initial_frame or started.kind != .traverse);
+            if (asked) session.emit(P.frameRequestedNavigation, .{
                 .frameId = frame_id.slice(),
-                .reason = if (initial_frame) .initialFrameNavigation else .scriptInitiated,
+                .reason = if (initial_frame) .initialFrameNavigation else switch (started.reason) {
+                    .script => .scriptInitiated,
+                    .hyperlink => .anchorClick,
+                    .form_get => .formSubmissionGet,
+                    .form_post => .formSubmissionPost,
+                    .meta_refresh => .metaTagRefresh,
+                    .header_refresh => .httpHeaderRefresh,
+                    .window_open => .other,
+                    .reload => .reload,
+                },
                 .url = started.url,
                 .disposition = .currentTab,
             });
@@ -891,13 +1017,30 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
                 .frameId = frame_id.slice(),
                 .url = started.url,
                 .loaderId = loader_id.slice(),
-                .navigationType = .differentDocument,
+                .navigationType = if (session.browser.?.cache_reloads.covers(navigable)) .reloadBypassingCache else switch (started.kind) {
+                    .navigate => .differentDocument,
+                    .traverse => .historyDifferentDocument,
+                    .reload => .reload,
+                },
             });
             session.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
         },
         .committed => |committed| {
-            if (frames.of(session.browser.?)) |f| f.noteCommitted(navigable, committed.document.document, committed.document.generation, milestone.navigation_id);
             const bc = frames.navigable(session, navigable) orelse return;
+            if (navigable == session.tab) {
+                if (s.script_on_load) |old| session.allocator.free(old);
+                s.script_on_load = s.script_on_next_load;
+                s.script_on_next_load = null;
+            }
+            // A page that the back/forward cache shows again: nothing loads
+            // any more. What the other domains know of it follows - Runtime,
+            // Debugger, CSS and Log, each as its agent restores in Blink -
+            // and frameNavigated only once it has had its pageshow
+            // (`reactivated`).
+            if (committed.restored) {
+                if (s.enabled) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() });
+                return;
+            }
             // Chrome's order (its Puppeteer log, lane cdpr): lifecycle
             // "init" for every session of the tab, then the tab's contexts
             // cleared (contexts.zig), then each session's frameNavigated -
@@ -906,7 +1049,7 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
                 if (session.side) |side| for (side.sessions.items) |other| {
                     if (other.tab == session.tab and state(other).lifecycle_events) emitLifecycle(other, bc, "init");
                 };
-                contexts.beforeCommit(session, navigable, &.{});
+                if (navigable == session.tab) contexts.beforeCommit(session);
             }
             // A child's initial about:blank (no navigation made it): Chrome
             // sends its lifecycle init and no frameNavigated (lane cdpr's
@@ -920,17 +1063,23 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
                 defer arena_state.deinit();
                 const frame = frames.describe(session, arena_state.allocator(), bc) catch return;
                 session.emit(P.frameNavigated, .{ .frame = frame, .type = .Navigation });
+                if (committed.not_restored) |why| emitNotRestored(session, arena_state.allocator(), milestone.navigation_id, committed.url, why) catch {};
             }
         },
-        .same_document => |same| if (s.enabled) {
-            if (s.navigating) {
-                // This session's Page.navigate made it: after its answer.
-                const url = session.allocator.dupe(u8, same.url) catch return;
-                s.deferred.append(session.allocator, .{ .navigable = navigable, .url = url, .kind = same.kind }) catch session.allocator.free(url);
-                return;
+        .reactivated => {
+            const bc = frames.navigable(session, navigable) orelse return;
+            // InspectorPageAgent's and InspectorDOMAgent's
+            // DidRestoreFromBackForwardCache, in Chrome's order.
+            @import("dom.zig").shownAgain(session);
+            if (s.enabled) {
+                emitShownAgain(session, bc);
+                for (bc.children.items) |child| tellFrame(session, child);
             }
-            emitWithinDocument(session, navigable, same.url, same.kind);
+            @import("runtime.zig").endHold(session);
+            if (s.lifecycle_events) replayLoaded(session, bc);
         },
+        // document.open() says so itself (`document_opened`).
+        .same_document => |same| if (s.enabled and same.kind != .open) emitWithinDocument(session, navigable, same),
         .dom_content_loaded => {
             const bc = frames.navigable(session, navigable) orelse return;
             if (s.enabled and navigable == session.tab) session.emit(P.domContentEventFired, .{ .timestamp = frames.monotonicSeconds() });
@@ -952,7 +1101,8 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const bc = frames.navigable(session, navigable) orelse return;
             emitLifecycleAt(session, bc, "networkIdle", quiet.at_ns);
         },
-        .stopped_loading => if (s.enabled) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() }),
+        // (A restore's was told as the page was shown.)
+        .stopped_loading => if (s.enabled and isLoading(session, navigable)) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() }),
         // document.open(): InspectorPageAgent::DidOpenDocument -
         // documentOpened with the frame as it now is, then lifecycle init.
         .document_opened => {
@@ -967,6 +1117,144 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         },
         else => {},
     }
+}
+
+// ----------------------------------------------------------------------------
+// A page that the back/forward cache shows again
+// ----------------------------------------------------------------------------
+
+/// frameNavigated for the document that `bc` shows again, under its own
+/// loader id.
+fn emitShownAgain(session: *PageSession, bc: *frames.BrowsingContext) void {
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    const frame = frames.describe(session, arena_state.allocator(), bc) catch return;
+    session.emit(P.frameNavigated, .{ .frame = frame, .type = .BackForwardCacheRestore });
+}
+
+/// `bc`, a frame that came back with its page, and the frames in it.
+///
+/// Not Chrome's, stated ([ruling str652-55]; docs/deviations.md; GitHub #884):
+/// Chrome sends the main frame's frameNavigated and no more. A client forgets
+/// a page's frames when its main frame navigates - Playwright
+/// (FrameManager.frameCommittedNewDocumentNavigation) and Puppeteer
+/// (FrameManager #onFrameNavigated) both do - and waits to hear of the new
+/// document's, so with Chrome's list alone the frames of the page are there
+/// and nobody can reach them. Each is told as a new one is, attached and then
+/// navigated, and its contexts after it: a client drops the context of a frame
+/// it does not know.
+fn tellFrame(session: *PageSession, bc: *frames.BrowsingContext) void {
+    if (bc.is_closed or bc.active_window == null) return;
+    const frame_id = session.frameId(bc.id);
+    const parent_id = session.frameId(bc.parent.?.id);
+    session.emit(P.frameAttached, .{ .frameId = frame_id.slice(), .parentFrameId = parent_id.slice() });
+    // One on its way from its initial about:blank document was never told to
+    // navigate; one that stayed there was (`tellStays`).
+    const on_its_way = if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.lendsItsWindow(document) else true;
+    if (!on_its_way) emitShownAgain(session, bc);
+    @import("runtime.zig").tellContextsOf(session, bc.id);
+    for (bc.children.items) |child| tellFrame(session, child);
+}
+
+/// How far the documents of `bc` and its frames have come, as
+/// `setLifecycleEventsEnabled` tells it of a page that is there already. Not
+/// Chrome's either (`tellFrame`): a client that waits for the "load" of the
+/// document it saw navigate - Playwright's goBack() and goForward() - would
+/// wait for one that was long before.
+fn replayLoaded(session: *PageSession, bc: *frames.BrowsingContext) void {
+    if (frames.documentOf(bc)) |document| {
+        const ready = interfaces.Document.get_readyState(document) catch ._loading_;
+        if (ready != ._loading_) emitLifecycle(session, bc, "DOMContentLoaded");
+        if (ready == ._complete_) emitLifecycle(session, bc, "load");
+    }
+    for (bc.children.items) |child| {
+        if (child.is_closed or child.active_window == null) continue;
+        replayLoaded(session, child);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Page.backForwardCacheNotUsed
+// ----------------------------------------------------------------------------
+
+const Why = P.BackForwardCacheNotRestoredExplanation;
+const NotRestoredReasons = @import("html").navigation.observer.NotRestoredReasons;
+
+/// The traversal `navigation_id` loaded the tab's document again, at `url`,
+/// for the reasons `why` (Chrome's PageHandler::BackForwardCacheNotUsed, from
+/// BackForwardCacheMetrics::DidCommitNavigation; content/browser/devtools/
+/// protocol/page_handler.cc, Chromium 160.0.8195.19): every reason of the
+/// page and its frames, and the tree that says whose each is.
+fn emitNotRestored(session: *PageSession, arena: Allocator, navigation_id: u64, url: []const u8, why: *const NotRestoredReasons) !void {
+    var all: std.ArrayListUnmanaged(Why) = .empty;
+    var tree = try explain(arena, why, url, &all);
+    if (all.items.len == 0) {
+        // Nobody knows (Chrome's kUnknown, the root's).
+        try all.append(arena, explanationOf(.masked));
+        tree.explanations = all.items;
+    }
+    const frame_id = session.frameId(session.tab);
+    const loader_id = frames.loaderToken(session, navigation_id);
+    session.emit(P.backForwardCacheNotUsed, .{
+        .frameId = frame_id.slice(),
+        .loaderId = loader_id.slice(),
+        .notRestoredExplanations = all.items,
+        .notRestoredExplanationsTree = tree,
+    });
+}
+
+fn explain(arena: Allocator, node: *const NotRestoredReasons, url: []const u8, all: *std.ArrayListUnmanaged(Why)) Allocator.Error!P.BackForwardCacheNotRestoredExplanationTree {
+    var own: std.ArrayListUnmanaged(Why) = .empty;
+    for (node.reasons orelse &.{}) |reason| {
+        // What the page is told in place of a cross-origin frame's reasons,
+        // which are here at the frame.
+        if (reason == .masked and node.hidesReasons()) continue;
+        const given = explanationOf(reason);
+        try own.append(arena, given);
+        for (all.items) |known| {
+            if (known.reason == given.reason) break;
+        } else try all.append(arena, given);
+    }
+    const children = node.children orelse &.{};
+    const trees = try arena.alloc(P.BackForwardCacheNotRestoredExplanationTree, children.len);
+    for (children, trees) |*child, *tree| tree.* = try explain(arena, child, child.url orelse "", all);
+    return .{ .url = url, .explanations = own.items, .children = trees };
+}
+
+/// Chrome's name and type of a not restored reason (page_handler.cc
+/// NotRestoredReasonToProtocol, BlocklistedFeatureToProtocol,
+/// MapNotRestoredReasonToType, MapBlocklistedFeatureToType).
+fn explanationOf(reason: @import("html").navigation.not_restored_reasons.Reason) Why {
+    return switch (reason) {
+        .fetch => .{ .type = .PageSupportNeeded, .reason = .OutstandingNetworkRequestFetch },
+        .navigation_failure => .{ .type = .Circumstantial, .reason = .ErrorDocument },
+        .parser_aborted => .{ .type = .PageSupportNeeded, .reason = .ParserAborted },
+        .websocket => .{ .type = .SupportPending, .reason = .WebSocket },
+        .lock => .{ .type = .SupportPending, .reason = .WebLocks },
+        .broadcastchannel_message => .{ .type = .Circumstantial, .reason = .BroadcastChannelOnMessage },
+        .navigating => .{ .type = .Circumstantial, .reason = .Loading },
+        .outstanding_network_request => .{ .type = .PageSupportNeeded, .reason = .OutstandingNetworkRequestOthers },
+        .rtc => .{ .type = .PageSupportNeeded, .reason = .WebRTC },
+        .sharedworker => .{ .type = .PageSupportNeeded, .reason = .SharedWorker },
+        .unload_listener => .{ .type = .PageSupportNeeded, .reason = .UnloadHandlerExistsInMainFrame },
+        .webtransport => .{ .type = .PageSupportNeeded, .reason = .WebTransport },
+        .weblocks_contention => .{ .type = .PageSupportNeeded, .reason = .WebLocksContention },
+        .serviceworker_claimed => .{ .type = .Circumstantial, .reason = .ServiceWorkerClaim },
+        .serviceworker_postmessage => .{ .type = .Circumstantial, .reason = .ServiceWorkerPostMessage },
+        .serviceworker_version_activated => .{ .type = .Circumstantial, .reason = .ServiceWorkerVersionActivation },
+        .serviceworker_unregistered => .{ .type = .Circumstantial, .reason = .ServiceWorkerUnregistration },
+        .non_trivial_browsing_context_group => .{ .type = .Circumstantial, .reason = .RelatedActiveContentsExist },
+        .request_method_not_get => .{ .type = .Circumstantial, .reason = .HTTPMethodNotGET },
+        .response_scheme_not_http_or_https => .{ .type = .Circumstantial, .reason = .SchemeNotHTTPOrHTTPS },
+        .cache_disabled => .{ .type = .Circumstantial, .reason = .BackForwardCacheDisabled },
+        .cache_limit => .{ .type = .Circumstantial, .reason = .CacheLimit },
+        .timeout => .{ .type = .Circumstantial, .reason = .Timeout },
+        .moderate_memory_pressure => .{ .type = .Circumstantial, .reason = .CacheLimitPrunedOnModerateMemoryPressure },
+        .critical_memory_pressure => .{ .type = .Circumstantial, .reason = .CacheLimitPrunedOnCriticalMemoryPressure },
+        .ignored_event => .{ .type = .Circumstantial, .reason = .IgnoreEventAndEvict },
+        .renderer_crashed => .{ .type = .Circumstantial, .reason = .RendererProcessCrashed },
+        .masked => .{ .type = .SupportPending, .reason = .Unknown },
+    };
 }
 
 /// Answer the Page.navigate waiting for navigation `navigation_id`, if any.
@@ -1008,19 +1296,53 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     // known before a script runs in it, as Blink's is.
     if (bc.inspector_pending) {
         bc.inspector_pending = false;
+        // (Or its first page, when no script came to the about:blank before.)
+        if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document);
         contexts.registerNavigable(session, bc);
     }
     const had = startedThrough(session, bc);
     noteStarted(session, bc, s.next_script - 1);
-    for (s.scripts.items) |script| if (script.identifier > had) runScript(session, bc, main, script);
+    for (s.scripts.items) |script| if (script.identifier > (had orelse 0)) runScript(session, bc, main, script);
+    if (had == null) if (s.script_on_load) |source| runScript(session, bc, main, .{ .identifier = 0, .source = source, .world_name = null });
 }
 
-/// The last of the session's new-document scripts that ran in `bc`'s Window, by its identifier; 0 when none did.
-fn startedThrough(session: *PageSession, bc: *frames.BrowsingContext) u64 {
-    const window = frames.windowOf(bc) orelse return 0;
+/// Frame `bc` stays at its initial about:blank, whose load begins (GitHub
+/// #885). Chrome navigates such a frame to about:blank once more, and commits it
+/// there and then: every session of the tab hears who asked for it, another
+/// loader's "init", frameNavigated and frameStartedLoading, before the
+/// document's context. Its frameStartedNavigating is not sent: the commit asks
+/// nobody.
+fn tellStays(session: *PageSession, bc: *frames.BrowsingContext, document: *runtime.Instance) void {
+    const side = session.side orelse return;
+    if (frames.of(session.browser.?)) |records| records.renewLoader(bc);
+    side.loading.navigables.put(side.allocator, bc.id, {}) catch {};
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    const url = frames.documentUrl(arena_state.allocator(), document) catch return;
+    for (side.sessions.items) |other| {
+        if (other.tab != session.tab) continue;
+        const s = state(other);
+        const frame_id = other.frameId(bc.id);
+        if (s.enabled) other.emit(P.frameRequestedNavigation, .{
+            .frameId = frame_id.slice(),
+            .reason = .initialFrameNavigation,
+            .url = url,
+            .disposition = .currentTab,
+        });
+        if (s.lifecycle_events) emitLifecycle(other, bc, "init");
+        if (!s.enabled) continue;
+        const frame = frames.describe(other, arena_state.allocator(), bc) catch continue;
+        other.emit(P.frameNavigated, .{ .frame = frame, .type = .Navigation });
+        other.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
+    }
+}
+
+/// The last of the session's new-document scripts that ran in `bc`'s Window, by its identifier (0: there was none to run); null when they have not run there.
+fn startedThrough(session: *PageSession, bc: *frames.BrowsingContext) ?u64 {
+    const window = frames.windowOf(bc) orelse return null;
     const generation = runtime.SlabAllocator.generationOf(window);
     for (state(session).started.items) |started| if (started.navigable == bc.id and started.window == generation) return started.through;
-    return 0;
+    return null;
 }
 
 /// They have run there up to `through`. Out of memory forgets it: a page that takes the Window over has them again.
@@ -1038,7 +1360,7 @@ fn noteStarted(session: *PageSession, bc: *frames.BrowsingContext, through: u64)
 fn runScriptInTree(session: *PageSession, bc: *frames.BrowsingContext, script: Script) void {
     // It runs with the others in a frame whose scripts wait (BrowsingContext.waiting_start).
     if (bc.waiting_start != null) return;
-    if (startedThrough(session, bc) + 1 == script.identifier) noteStarted(session, bc, script.identifier);
+    if ((startedThrough(session, bc) orelse 0) + 1 == script.identifier) noteStarted(session, bc, script.identifier);
     if (frames.mainRealmOf(bc)) |main| runScript(session, bc, main, script);
     for (bc.children.items) |child| {
         if (child.is_closed or child.active_window == null) continue;

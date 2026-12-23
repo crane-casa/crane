@@ -172,6 +172,9 @@ const EventRecord = struct {
     /// replace or traverse) and the navigable has not applied it yet:
     /// dom.navigation_api.takeInterceptedUrlChange answers for it once.
     url_change_pending: bool = false,
+    /// The navigation observer has heard of it as an interception
+    /// (SameDocumentKind.intercept), which goes on until `reportDone`.
+    observed: bool = false,
 
     fn destroy(self: *EventRecord, allocator: Allocator) void {
         for (self.precommit_handlers.items) |h| h.release();
@@ -1955,7 +1958,15 @@ fn commit(instance: *runtime.Instance, internal: *InternalState, record: *EventR
             // (notably document.open) still means preserve the previous state.
             dom.history_traversal.urlAndHistoryUpdate(scope.window, url, record.classic_state orelse .null, if (record.navigation_type == .push) .push else .replace);
         },
-        .reload => sameDocumentNavigation(scope.window, .reload),
+        .reload => {
+            // It changes no URL: the observer hears of it here.
+            if (dom.browser_state.browsingContextOf(scope.window)) |bc| if (interfaces.Document.get_URL(scope.document) catch null) |url| {
+                defer scope.document.ctx.allocator.free(url);
+                record.observed = true;
+                html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .intercept } } });
+            };
+            sameDocumentNavigation(scope.window, .reload);
+        },
         .traverse => {
             // 1. "Set navigation's suppress normal scroll restoration during
             // ongoing navigation to true."
@@ -2196,6 +2207,7 @@ fn successSteps(instance: *runtime.Instance, internal: *InternalState, record: *
     if (internal.ongoing_event == record) internal.ongoing_event = null;
     // 5. "Finish event given true."
     finish(instance, internal, record, true);
+    reportDone(instance, internal, record);
     // 6. "Resolve the finished promise for apiMethodTracker."
     if (record.tracker) |tracker| {
         record.tracker = null;
@@ -2300,7 +2312,20 @@ fn takeInterceptedUrlChangeHook(window: *runtime.Instance, kind: dom.navigation_
     if (!record.url_change_pending or record.interception_state != .committed) return false;
     if (record.navigation_type != kind) return false;
     record.url_change_pending = false;
+    record.observed = true;
     return true;
+}
+
+/// The navigation observer: the interception that it heard of has ended, and
+/// with it what the navigable loads - unless its document loads still, or a
+/// navigation of it is under way, which end by themselves.
+fn reportDone(instance: *runtime.Instance, internal: *InternalState, record: *EventRecord) void {
+    if (!record.observed) return;
+    record.observed = false;
+    const scope = scopeOf(instance, internal) orelse return;
+    if (!dom.document_lifecycle.isCompletelyLoaded(scope.document) or dom.content_navigables.isNavigating(scope.document)) return;
+    const bc = dom.browser_state.browsingContextOf(scope.window) orelse return;
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .stopped_loading });
 }
 
 /// HTML "restore scroll position data" given `entry`, for its document's
@@ -2365,6 +2390,7 @@ fn processScrollBehavior(instance: *runtime.Instance, internal: *InternalState, 
 /// HTML "abort a NavigateEvent" given `reason` (BORROWED).
 fn abortEvent(instance: *runtime.Instance, internal: *InternalState, record: *EventRecord, reason: runtime.JSValue) void {
     const realm = instance.ctx;
+    reportDone(instance, internal, record);
     // 2. "Signal abort on event's abort controller given reason."
     interfaces.AbortController.call_abort(record.controller, webidl.Opt(runtime.JSValue).passed(reason)) catch {};
     // 3. "Let errorInfo be the result of extracting error information from

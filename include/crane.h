@@ -195,7 +195,10 @@ typedef struct {
     bool created_by_web_content;/* tab_created: a page's popup */
     const char *url;            /* see the kinds; borrowed for the call */
     /* Read the fields below only when struct_size covers them. */
-    uint64_t navigation_id;     /* navigation events: CDP's loaderId; 0 none */
+    uint64_t navigation_id;     /* navigation events: the navigation's, from its
+                                   start to its end; 0 none. CDP's loaderId of
+                                   the document it made (a page shown again from
+                                   the back/forward cache has its own still) */
     uint32_t detail;            /* see the kinds */
     uint32_t http_status;       /* navigation_ready */
     const char *message;        /* see the kinds; borrowed for the call */

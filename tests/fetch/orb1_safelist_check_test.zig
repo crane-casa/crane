@@ -172,9 +172,10 @@ test "orb1 safelist step 9 (stated deviation): AVIF and JPEG XL images sniff as 
     // An HTML or JSON body labeled image/avif is still blocked.
     try expectWhole(200, &.{.{ "Content-Type", "image/avif" }}, html, false, false, 0);
     try expectWhole(200, &.{.{ "Content-Type", "image/avif" }}, "{\"a\": 1}", false, false, 0);
-    // An MP4 that is not AVIF is no image (and labeled image/*, blocked).
-    const mp4_not_avif = "\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isomiso2";
-    try expectWhole(200, &.{.{ "Content-Type", "image/avif" }}, mp4_not_avif ++ "", false, false, 0);
+    // An ftyp box that is not AVIF's is no image (and labeled image/*,
+    // blocked) - unless it is an MP4's, which step 8 allows for any request.
+    try expectWhole(200, &.{.{ "Content-Type", "image/avif" }}, "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic", false, false, 0);
+    try expectWhole(200, &.{.{ "Content-Type", "image/avif" }}, "\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isomiso2", false, true, 0);
     // A box size past the bytes, or one too small, is no AVIF. (Not 0x100 or
     // 0x200: 00 00 01 00 and 00 00 02 00 are ICO's and CUR's signatures.)
     try expectWhole(200, &.{.{ "Content-Type", "image/avif" }}, "\x00\x00\x03\x00ftypavif", false, false, 0);
@@ -223,6 +224,40 @@ test "orb1 safelist step 8.1: a media element's first request must answer 200 or
     try testing.expect(!try case.whole(mp3_id3, null));
     case.response.status = 200;
     try testing.expect(try case.whole(mp3_id3, null));
+}
+
+test "#577: a <video>'s first request is answered by an MP4 of any brand, FLAC, Matroska, ADTS, MPEG-TS or HLS, whatever it is labeled; HTML and JSON are not let through" {
+    // The brands of what MP4Box writes, and of a DASH file: a video/mp4 like
+    // these from another origin was blocked.
+    const adts_frame = "\xff\xf1\x50\x80\x01\x1f\xfc\x21\xff\xf1";
+    var ts = @as([753]u8, @splat(0));
+    for ([_]usize{ 0, 188, 376, 564, 752 }) |at| ts[at] = 0x47;
+    for ([_][]const u8{
+        "\x00\x00\x00\x18ftypisom\x00\x00\x00\x01isomavc1",
+        "\x00\x00\x00\x1cftypiso5\x00\x00\x02\x00avc1iso5dash",
+        "\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  ",
+        "fLaC\x00\x00\x00\x22",
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n",
+        "\x1a\x45\xdf\xa3\x9f\x42\x82\x88matroska\x42\x87\x81\x04",
+        adts_frame,
+        &ts,
+    }) |bytes| {
+        for ([_][]const u8{ "video/mp4", "application/octet-stream", "text/plain" }) |label| {
+            errdefer std.debug.print("{x} labeled {s}\n", .{ bytes[0..@min(bytes.len, 32)], label });
+            var case = try Case.init(200, &.{.{ "Content-Type", label }});
+            defer case.deinit();
+            case.request.no_cors_media_request_state = .initial;
+            try testing.expect(try case.whole(bytes, null));
+        }
+    }
+    for ([_][]const u8{ html, "{\"secret\": 1}", "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" }) |bytes| {
+        for ([_][]const u8{ "video/mp4", "text/html", "application/json" }) |label| {
+            var case = try Case.init(200, &.{.{ "Content-Type", label }});
+            defer case.deinit();
+            case.request.no_cors_media_request_state = .initial;
+            try testing.expect(!try case.whole(bytes, null));
+        }
+    }
 }
 
 test "orb1 safelist step 10: a media request whose body sniffs as no image, audio or video is blocked" {

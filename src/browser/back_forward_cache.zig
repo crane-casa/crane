@@ -286,7 +286,7 @@ pub const BackForwardCache = struct {
         for (self.entries.items) |*entry| {
             if (over == 0) break;
             if (entry.evicting) continue;
-            self.recordReason(entry, null, .masked);
+            self.recordReason(entry, null, .cache_limit);
             self.queueEviction(entry);
             over -= 1;
         }
@@ -550,7 +550,7 @@ pub const BackForwardCache = struct {
             }
             if (over > 0) {
                 over -= 1;
-                self.recordReason(&self.entries.items[index], null, .masked);
+                self.recordReason(&self.entries.items[index], null, if (self.pressure == .critical) .critical_memory_pressure else .moderate_memory_pressure);
                 self.evictAt(index);
                 continue;
             }
@@ -667,7 +667,7 @@ pub const BackForwardCache = struct {
         while (index < self.entries.items.len) {
             const entry = &self.entries.items[index];
             if (now - entry.stored_at_ms >= @as(i64, @intCast(self.ttl_ms))) {
-                self.recordReason(entry, null, .masked);
+                self.recordReason(entry, null, .timeout);
                 self.evictAt(index);
             } else index += 1;
         }

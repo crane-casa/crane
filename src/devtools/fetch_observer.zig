@@ -47,12 +47,14 @@ const protocol = @import("protocol/root.zig");
 const ids = @import("ids.zig");
 const host_bridge = @import("host_bridge.zig");
 const frames = @import("frames.zig");
+const contexts = @import("contexts.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const network_resources = @import("network_resources.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 
 const observer = fetch.network.observer;
+const CacheBypass = observer.CacheBypass;
 const InternalRequest = fetch.internal.InternalRequest;
 const InternalResponse = fetch.internal.InternalResponse;
 const N = protocol.Network;
@@ -228,11 +230,17 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
             // Its document's factories are made: the browser sessions enabled
             // by now reach its requests (F3c2d).
             noteFactories(side, milestone.navigable_id, fetch_interception.clockNow(side));
-            // The document's loader id, in the record the Page domain reads
-            // (frames.zig): noted here first, as this hears the milestone
-            // before any handler, so a subresource fetch of the new
-            // document finds it whether or not a session has Page on.
-            if (side.browser) |b| if (frames.of(b)) |f| f.noteCommitted(milestone.navigable_id, c.document.document, c.document.generation, milestone.navigation_id);
+            // The document's loader id and its page's inspector group, in the
+            // record the Page domain and contexts.zig read (frames.zig):
+            // noted here, once, as this hears the milestone before any
+            // handler, so a subresource fetch of the new document finds it
+            // whether or not a session has Page on. And the execution
+            // contexts of the document that a frame left go first, as in
+            // Chrome.
+            if (side.browser) |b| if (frames.of(b)) |f| {
+                const left = f.noteCommitted(milestone.navigable_id, frames.isTab(b.scope, milestone.navigable_id), milestone.navigation_id, c);
+                if (left) |context| contexts.forgetDocument(b, context);
+            };
             settleNavigation(state, milestone.navigation_id);
         },
         .aborted => settleNavigation(state, milestone.navigation_id),
@@ -672,13 +680,13 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
 
 /// Network.setCacheDisabled: a tab whose session disabled the cache sends
 /// its requests past the HTTP cache.
-fn bypassCache(context: *anyopaque, request: *const InternalRequest) bool {
-    const side = sideOf(context) orelse return false;
-    const who = attribute(side, request) orelse return false;
+fn bypassCache(context: *anyopaque, request: *const InternalRequest) CacheBypass {
+    const side = sideOf(context) orelse return .none;
+    const who = attribute(side, request) orelse return .none;
     for (side.sessions.items) |s| {
-        if (s.tab == who.tab and s.states.Network.enabled and s.states.Network.cache_disabled) return true;
+        if (s.tab == who.tab and s.states.Network.enabled and s.states.Network.cache_disabled) return .no_store;
     }
-    return false;
+    return .none;
 }
 
 /// Network.setBlockedURLs: whether a session of the request's tab with

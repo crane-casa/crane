@@ -64,13 +64,15 @@ pub const Implementation = struct {
     /// A declarative refresh's reload of `window`'s navigable: a reload
     /// whose "apply the reload history step" aborts the active document and
     /// its descendants once beforeunload has let it go on, as the navigate
-    /// it stands for does (navigate step 24.3). Null: a plain reload.
-    reload_for_declarative_refresh: ?*const fn (window: *runtime.Instance) void = null,
+    /// it stands for does (navigate step 24.3). `of_meta`: the refresh is a
+    /// meta element's, not the header's. Null: a plain reload.
+    reload_for_declarative_refresh: ?*const fn (window: *runtime.Instance, of_meta: bool) void = null,
     /// HTML "URL and history update steps" given `window`'s associated
     /// Document and `url`, with serializedData `serialized` (null: the
     /// default, null) and historyHandling `handling` - what committing an
-    /// intercepted push or replace navigate event runs.
-    url_and_history_update: *const fn (window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling) void,
+    /// intercepted push or replace navigate event runs, and (`opened`)
+    /// document.open().
+    url_and_history_update: *const fn (window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling, opened: bool) void,
     /// HTML "resume applying the traverse history step" to `step`, for
     /// `window`'s traversable, after an intercepted traverse navigate event:
     /// the traversal whose navigate event was fired goes on without firing
@@ -153,10 +155,10 @@ pub fn reloadWithUserInvolvement(window: *runtime.Instance, user_involvement: Us
 /// Reload `window`'s navigable for its document's declarative refresh
 /// (Implementation.reload_for_declarative_refresh); a plain reload when the
 /// owner has no such step.
-pub fn reloadForDeclarativeRefresh(window: *runtime.Instance) void {
+pub fn reloadForDeclarativeRefresh(window: *runtime.Instance, of_meta: bool) void {
     const impl = implementation.get() orelse return;
     if (impl.reload_for_declarative_refresh) |reload_for_refresh| {
-        reload_for_refresh(window);
+        reload_for_refresh(window, of_meta);
     } else {
         impl.reload(window, .none);
     }
@@ -176,7 +178,14 @@ pub fn reloadWithNavigationApiState(window: *runtime.Instance, state: joint_hist
 /// The URL and history update steps for `window`'s associated Document.
 pub fn urlAndHistoryUpdate(window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling) void {
     const impl = implementation.get() orelse return;
-    impl.url_and_history_update(window, url, serialized, handling);
+    impl.url_and_history_update(window, url, serialized, handling, false);
+}
+
+/// document.open() step 12, for `window`'s associated Document: the URL and
+/// history update steps given `url`, the entry in place of the current one.
+pub fn openedDocumentUrlUpdate(window: *runtime.Instance, url: []const u8) void {
+    const impl = implementation.get() orelse return;
+    impl.url_and_history_update(window, url, null, .replace, true);
 }
 
 /// Resume a traversal of `window`'s traversable to `step` whose navigate
@@ -229,5 +238,5 @@ test "without an installed implementation nothing traverses" {
     var window: runtime.Instance = undefined;
     traverseToStep(&window, 1, null);
     reload(&window);
-    reloadForDeclarativeRefresh(&window);
+    reloadForDeclarativeRefresh(&window, true);
 }

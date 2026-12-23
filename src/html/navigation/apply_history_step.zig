@@ -176,14 +176,16 @@ pub const ApplyItem = struct {
     /// `.reload` made by location.reload() of a top-level traversable (the
     /// reload rules in History: a later one replaces it).
     location_reload: bool = false,
+    /// Asked for by the user (the browser's own back, forward or reload), not
+    /// by a document.
+    browser_ui: bool = false,
     /// `.reload` made by a declarative refresh (`ReloadCause.declarative_refresh`):
     /// once beforeunload let it go on, the reloaded navigable's active
     /// document and its descendants are aborted, as the navigate the refresh
     /// stands for aborts them (navigate step 24.3).
     reload_aborts_document: bool = false,
-    /// `.reload` the page asked for, not the user (`ReloadCause.browser_ui`):
-    /// the reloaded document is its request's initiator and referrer.
-    reload_asked_by_document: bool = false,
+    /// `.reload` that a document asked for: with what.
+    reload_reason: @import("observer.zig").Reason = .reload,
     /// A navigation API traversal ("perform a navigation API traversal" step
     /// 12): its key's checks, which run first (12.1-12.3), and the navigable
     /// whose navigation API asked. Owned until rejected or dropped.
@@ -842,8 +844,8 @@ const JobTask = struct {
         // queued). "Not started" is an end.
         // Its navigation takes over the "traversal" step 8.4 set (its id is
         // the ongoing traversal's); one that commits at once has ended it.
-        const by_document = item.kind == .reload and item.reload_asked_by_document and item.reload_navigable == navigable.id;
-        return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, by_document);
+        const by: dom.navigables.TraversedBy = if (item.browser_ui) .browser_ui else if (item.kind == .reload and item.reload_navigable == navigable.id) .{ .reloading_document = item.reload_reason } else .document;
+        return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, by);
     }
 };
 
@@ -893,6 +895,7 @@ pub fn traverse(top: *BrowsingContext, allocator: Allocator, target: Target, opt
     /// Taken: rejected or dropped exactly once.
     api: ?history_traversal.ApiTraversal = null,
     api_navigable: u64 = 0,
+    browser_ui: bool = false,
 }) void {
     const self = ApplyItem.make(top, allocator, .traverse) orelse {
         if (options.api) |api| api.drop(api.context);
@@ -905,6 +908,7 @@ pub fn traverse(top: *BrowsingContext, allocator: Allocator, target: Target, opt
     self.initiator = options.initiator;
     self.cross_document_delta = options.cross_document_delta;
     self.delta_navigable = options.delta_navigable;
+    self.browser_ui = options.browser_ui;
     append(top, self);
 }
 
@@ -912,7 +916,14 @@ pub fn traverse(top: *BrowsingContext, allocator: Allocator, target: Target, opt
 /// history.go(0) (`go_zero`), a declarative refresh, whose reload aborts
 /// the active document as the navigate it stands for does
 /// (`reload_aborts_document`), or the user (the browser's own reload).
-pub const ReloadCause = enum { reload, location_reload, go_zero, declarative_refresh, browser_ui };
+/// `declarative_refresh` says whose: a meta element's or a header's.
+pub const ReloadCause = union(enum) {
+    reload,
+    location_reload,
+    go_zero,
+    declarative_refresh: enum { meta, header },
+    browser_ui,
+};
 
 /// HTML "reload" step 4: "Append the following session history traversal
 /// steps to traversable: apply the reload history step to traversable" -
@@ -935,7 +946,12 @@ pub fn reload(navigable: *BrowsingContext, allocator: Allocator, entry_id: u64, 
     self.go_zero = cause == .go_zero;
     self.location_reload = location_reload;
     self.reload_aborts_document = cause == .declarative_refresh;
-    self.reload_asked_by_document = cause != .browser_ui;
+    self.reload_reason = switch (cause) {
+        .reload => .script,
+        .declarative_refresh => |whose| if (whose == .meta) .meta_refresh else .header_refresh,
+        .location_reload, .go_zero, .browser_ui => .reload,
+    };
+    self.browser_ui = cause == .browser_ui;
     append(top, self);
 }
 
