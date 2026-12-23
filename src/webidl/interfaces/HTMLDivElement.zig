@@ -379,6 +379,8 @@ pub const HTMLDivElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLDivElementImpl, "direct_align")) HTMLDivElementImpl.direct_align else if (@hasDecl(HTMLDivElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLDivElement = struct {
         if (comptime @hasDecl(HTMLDivElementImpl, "set_align")) return try HTMLDivElementImpl.set_align(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "align" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLDivElementImpl, "set_align"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

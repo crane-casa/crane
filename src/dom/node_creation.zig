@@ -26,6 +26,7 @@ const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
 const refcount = @import("refcount.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
 
 pub const Error = error{ InvalidStateError, OutOfMemory };
 
@@ -70,6 +71,8 @@ pub const NodeSteps = struct {
     destroy_uninserted: *const fn (node: *runtime.Instance) void,
     /// DOM clone-a-node, with an explicit document, parent and fallback registry.
     clone: ?*const fn (*runtime.Instance, ?*runtime.Instance, bool, ?*runtime.Instance, ?*runtime.Instance) anyerror!*runtime.Instance = null,
+    /// The same with no parent, where nobody is told of a copy.
+    clone_plain: ?*const fn (*const NodeBase, ?*runtime.Instance, bool, ?*runtime.Instance) error{AskGeneric}!*NodeBase = null,
     /// Set `node`'s local name in Node's own state, and its node name - what
     /// the insertion and children-changed steps dispatch on (`setNodeLocalName`).
     set_local_name: ?*const fn (node: *runtime.Instance, name: runtime.DOMString) Error!void = null,
@@ -215,6 +218,14 @@ pub fn cloneWithRegistry(node: *runtime.Instance, document: ?*runtime.Instance, 
     const steps = node_steps.read().node orelse return error.InvalidStateError;
     const algorithm = steps.clone orelse return error.InvalidStateError;
     return algorithm(node, document, subtree, parent, fallback_registry);
+}
+
+/// "Clone a node" for the binding's direct path, where nobody is told of a copy; `error.AskGeneric`, with nothing made, where
+/// somebody is.
+pub fn clonePlain(node: *const NodeBase, document: *runtime.Instance, subtree: bool, fallback_registry: ?*runtime.Instance) error{AskGeneric}!*NodeBase {
+    const steps = node_steps.read().node orelse return error.AskGeneric;
+    const algorithm = steps.clone_plain orelse return error.AskGeneric;
+    return algorithm(node, document, subtree, fallback_registry);
 }
 
 test "without installed steps nothing is set or freed" {

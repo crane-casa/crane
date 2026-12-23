@@ -266,23 +266,35 @@ pub const DOMRectReadOnly = struct {
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_x) @compileError("DOMRectReadOnlyImpl declares no get_x: DOMRectReadOnly.x is not implemented");
-        return try DOMRectReadOnlyImpl.get_x(instance);
+        return instance.getState(State).own.x;
+    }
+
+    pub inline fn direct_x(state: *const State) f64 {
+        return state.own.x;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_y) @compileError("DOMRectReadOnlyImpl declares no get_y: DOMRectReadOnly.y is not implemented");
-        return try DOMRectReadOnlyImpl.get_y(instance);
+        return instance.getState(State).own.y;
+    }
+
+    pub inline fn direct_y(state: *const State) f64 {
+        return state.own.y;
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_width) @compileError("DOMRectReadOnlyImpl declares no get_width: DOMRectReadOnly.width is not implemented");
-        return try DOMRectReadOnlyImpl.get_width(instance);
+        return instance.getState(State).own.width;
+    }
+
+    pub inline fn direct_width(state: *const State) f64 {
+        return state.own.width;
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_height) @compileError("DOMRectReadOnlyImpl declares no get_height: DOMRectReadOnly.height is not implemented");
-        return try DOMRectReadOnlyImpl.get_height(instance);
+        return instance.getState(State).own.height;
+    }
+
+    pub inline fn direct_height(state: *const State) f64 {
+        return state.own.height;
     }
 
     pub fn get_top(instance: *runtime.Instance) anyerror!f64 {
@@ -324,10 +336,10 @@ pub const DOMRectReadOnly = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_x = @hasDecl(DOMRectReadOnlyImpl, "get_x"),
-        .get_y = @hasDecl(DOMRectReadOnlyImpl, "get_y"),
-        .get_width = @hasDecl(DOMRectReadOnlyImpl, "get_width"),
-        .get_height = @hasDecl(DOMRectReadOnlyImpl, "get_height"),
+        .get_x = true,
+        .get_y = true,
+        .get_width = true,
+        .get_height = true,
         .get_top = @hasDecl(DOMRectReadOnlyImpl, "get_top"),
         .get_right = @hasDecl(DOMRectReadOnlyImpl, "get_right"),
         .get_bottom = @hasDecl(DOMRectReadOnlyImpl, "get_bottom"),

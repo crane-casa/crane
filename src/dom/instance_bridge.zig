@@ -78,6 +78,8 @@ pub const Bridge = struct {
     /// reissued it). Single-threaded the read answers null and is invisible,
     /// so tests count it (`deadSlotLookups`).
     dead_slot_lookups: std.atomic.Value(usize) = .init(0),
+    /// What the last clone read of its documents, for the next.
+    last_clone: @import("node_copy.zig").Last = .{},
     /// The documents that keep prepared elements, linked by them
     /// (dom.prepared_elements): the window agent's thread's.
     prepared: ?*@import("prepared_elements.zig").PreparedElements = null,
@@ -101,6 +103,12 @@ pub const Bridge = struct {
     inline fn nodesMade(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
         scope.dom_memory.add(bytes);
         self.live.store(self.live.load(.monotonic) + n, .monotonic);
+    }
+
+    /// `nodesMade` for one node script makes by itself, which has its wrapper before script goes on.
+    inline fn nodeMadeForScript(self: *Bridge, scope: *runtime.BrowserScope, bytes: usize) void {
+        scope.dom_memory.addMade(bytes);
+        self.live.store(self.live.load(.monotonic) + 1, .monotonic);
     }
 
     /// `n` registered nodes that hold `bytes` were torn down.
@@ -240,6 +248,19 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
 /// one is not running - at the agent's end too.
 pub inline fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
     bridge.nodesMade(scope, copies, bytes);
+}
+
+/// `registerCopies` for one element that script asked for and gets with its wrapper (dom.prepared_elements): when script
+/// drops it the next young collection frees it, and the engine is told of it after that collection
+/// (runtime.gc.ExternalMemory.made). Not for a copy or a parsed node, which come by the thousand behind one wrapper or none.
+pub inline fn registerMade(bridge: *Bridge, scope: *runtime.BrowserScope, bytes: usize) void {
+    bridge.nodeMadeForScript(scope, bytes);
+}
+
+/// `instance`, a registered node in no tree, got a wrapper it had not: a text, a comment, a fragment or a copy script just
+/// made, most often. Its storage is as young as that wrapper (runtime.gc.ExternalMemory.youngFromHere).
+pub inline fn youngFromHere(instance: *const runtime.Instance) void {
+    runtime.BrowserScope.ofInstance(instance).dom_memory.youngFromHere(storageBytes(instance));
 }
 
 /// The native storage a registered node holds for as long as it lives, as

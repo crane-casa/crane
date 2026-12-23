@@ -198,10 +198,18 @@ pub const MediaKeyStatusMap = struct {
         .call_get = false, // MediaKeyStatusMapImpl.call_get is a NotImplemented stub
     };
 
-    /// Get entries for pair iterable support (used by V8 for iteration)
-    /// Returns slice of entries with .name and .value fields
+    /// The value pairs to iterate over, each with .name and .value: BORROWED
+    /// until the object changes or is asked again; null for none.
     pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const MediaKeyStatusMapImpl.IterableEntry {
         return MediaKeyStatusMapImpl.getEntriesInternal(instance);
+    }
+
+    /// The one at `index`, or null past the last: what a step of an iterator
+    /// reads. An impl whose list is not at hand declares `getEntryInternal`.
+    pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?MediaKeyStatusMapImpl.IterableEntry {
+        if (comptime @hasDecl(MediaKeyStatusMapImpl, "getEntryInternal")) return MediaKeyStatusMapImpl.getEntryInternal(instance, index);
+        const entries = MediaKeyStatusMapImpl.getEntriesInternal(instance) orelse return null;
+        return if (index < entries.len) entries[index] else null;
     }
 
     /// The impl's snapshot of the value pairs to iterate over, taken once

@@ -8,6 +8,7 @@ const sorting = @import("sorting");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
 const engine = @import("engine");
+const dom = @import("dom");
 const interfaces = @import("interfaces");
 const URLSearchParams = interfaces.URLSearchParams;
 const typedefs = @import("typedefs");
@@ -17,15 +18,6 @@ const infra = @import("infra");
 const form_parser = @import("form_parser");
 const form_serializer = @import("form_serializer");
 const Tuple = form_parser.Tuple;
-const URLRecord = @import("url_record").URLRecord;
-
-/// URL's InternalState structure (for type-safe casting)
-/// This mirrors the structure in URL.zig without creating a circular dependency
-const URLInternalState = struct {
-    url_record: URLRecord,
-    query_params_instance: ?*runtime.Instance,
-    allocator: std.mem.Allocator,
-};
 
 pub const State = URLSearchParams.State;
 
@@ -53,6 +45,38 @@ pub const InternalState = struct {
     }
 };
 
+/// The hooks this type owns (src/dom), installed once, at process start, by crane.Process through the generated interface.
+pub fn installHooks() void {
+    dom.url_query.installQuery(.{ .initialize = &initializeForUrl, .set_list = &setList });
+}
+
+/// `dom.url_query`: "initialize a URL object" steps 4-5, for its new query object.
+fn initializeForUrl(instance: *runtime.Instance, url: *runtime.Instance, text: []const u8) anyerror!void {
+    try setList(instance, text);
+    const internal = (instance.stateAs(State) orelse return error.InvalidState).own._internal orelse return error.InvalidState;
+    internal.url_object = url;
+}
+
+/// `dom.url_query`: "Set query's list to the result of parsing" `text`.
+fn setList(instance: *runtime.Instance, text: []const u8) anyerror!void {
+    const internal = (instance.stateAs(State) orelse return error.InvalidState).own._internal orelse return error.InvalidState;
+    for (internal.list.toSlice()) |tuple| tuple.deinit(internal.allocator);
+    internal.list.clear();
+    try appendParsed(internal, text);
+}
+
+/// The result of parsing `text` ("application/x-www-form-urlencoded parsing"), at the list's end.
+fn appendParsed(internal: *InternalState, text: []const u8) !void {
+    if (text.len == 0) return;
+    const tuples = try form_parser.parse(internal.allocator, text);
+    defer internal.allocator.free(tuples);
+    for (tuples, 0..) |tuple, at| internal.list.append(tuple) catch |err| {
+        // The list has the ones before it.
+        for (tuples[at..]) |left| left.deinit(internal.allocator);
+        return err;
+    };
+}
+
 /// Initialize instance
 pub fn init(
     allocator: std.mem.Allocator,
@@ -68,17 +92,8 @@ pub fn init(
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // CRITICAL: Bidirectional cleanup coordination
-        // If we have a back-reference to a URL, clear its reference to us FIRST.
-        // This prevents URL.deinit from trying to clean us up again (double-free).
-        if (internal.url_object) |url_instance| {
-            const url_state = url_instance.getState(interfaces.URL.State);
-            if (url_state.own._internal) |url_internal_ptr| {
-                // Cast to URL's InternalState and null out the reference to us
-                const url_internal: *URLInternalState = @ptrCast(@alignCast(url_internal_ptr));
-                url_internal.query_params_instance = null;
-            }
-        }
+        // The URL object must not free this again, nor read it.
+        if (internal.url_object) |url| dom.url_query.queryObjectEnds(url);
 
         const allocator = internal.allocator;
         internal.deinit(allocator);
@@ -177,20 +192,8 @@ fn initializeFromString(
     // Firefox and Safari, url/urlsearchparams-constructor.any.js).
     const query_string = query;
 
-    // Parse the query string
-    if (query_string.len > 0) {
-        const tuples = try form_parser.parse(allocator, query_string);
-        errdefer {
-            for (tuples) |tuple| tuple.deinit(allocator);
-            allocator.free(tuples);
-        }
-
-        for (tuples) |tuple| {
-            try internal.list.append(tuple);
-        }
-
-        allocator.free(tuples);
-    }
+    errdefer internal.list.deinit();
+    try appendParsed(internal, query_string);
 
     state.own._internal = internal;
 }
@@ -205,25 +208,14 @@ fn updateSteps(instance: *runtime.Instance) !void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return error.InvalidState;
 
-    // Step 1: If URL object is null, return
-    if (internal.url_object == null) return;
-
-    // Step 2: Serialize list
+    // 1. If query's URL object is null, then return.
+    const url = internal.url_object orelse return;
+    // 2. Let serializedQuery be the serialization of query's list.
     const serialized = try form_serializer.serialize(internal.allocator, internal.list.toSlice());
     defer internal.allocator.free(serialized);
-
-    // Step 3-4: Update URL's query
-    const url_instance = internal.url_object.?;
-    const url_state = url_instance.getState(interfaces.URL.State);
-
-    if (url_state.own._internal) |url_internal_ptr| {
-        // Cast to URL's InternalState (using locally defined structure)
-        const url_internal: *URLInternalState = @ptrCast(@alignCast(url_internal_ptr));
-
-        // Set new query (empty string becomes null)
-        const new_query = if (serialized.len == 0) null else serialized;
-        try url_internal.url_record.setQuery(new_query);
-    }
+    // 3. If serializedQuery is the empty string, then set serializedQuery to null.
+    // 4. Set query's URL object's URL's query to serializedQuery.
+    try dom.url_query.setQuery(url, if (serialized.len == 0) null else serialized);
 }
 
 // ========================================================================
@@ -313,6 +305,21 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!?
 
     // Return null if not found (spec says return null, not empty string)
     return null;
+}
+
+// Direct members (codegen direct_members.zig): of the list itself, the value BORROWED from it.
+
+pub fn direct_size(query: *const State) error{AskGeneric}!u32 {
+    return @intCast((query.own._internal orelse return error.AskGeneric).list.len);
+}
+
+pub fn direct_get(query: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    for ((query.own._internal orelse return error.AskGeneric).list.toSlice()) |tuple| if (name.is(tuple.name)) return tuple.value;
+    return null;
+}
+
+pub fn direct_has(query: *const State, name: *dom.CallText, _: dom.Omitted) error{AskGeneric}!bool {
+    return try direct_get(query, name) != null;
 }
 
 /// getAll method

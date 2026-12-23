@@ -119,6 +119,7 @@ pub const Error = Allocator.Error;
 
 /// A document's MediaQueryLists (CSSOM View 4.2).
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
+const media_texts = @import("media_texts.zig");
 
 /// A registered sheet owner: an element that may have a sheet.
 const Owner = struct {
@@ -306,6 +307,8 @@ pub const StyleEngine = struct {
         /// each list, which takes itself out in its own teardown. The engine
         /// never keeps a list alive.
         media_query_lists: MediaQueryLists = .empty,
+        /// The last texts matchMedia() was asked for, parsed.
+        media_texts: media_texts.MediaTexts = .{},
         /// Shadow roots whose adoptedStyleSheets were set (a shadow tree with
         /// no style element is a scope only through them): raw back links
         /// with their generation, never holds.
@@ -545,6 +548,7 @@ pub const StyleEngine = struct {
                 allocator.destroy(registry);
             }
             if (self.registered) |snapshot| snapshot.release();
+            self.media_texts.deinit();
             self.view_transitions.deinit(allocator);
             if (self.view_transition_sheet) |contents| contents.destroy();
             self.adopting_roots.deinit(allocator);
@@ -962,6 +966,12 @@ pub const StyleEngine = struct {
     fn enterResolution(self: *StyleEngine) void {
         if (builtin.mode == .debug and self.resolving) @panic("dom.style.computedStyle re-entered while it resolves the same document");
         self.resolving = true;
+    }
+
+    /// What matchMedia() makes of `text`, with a count of the caller's (media_texts.Parsed.release).
+    pub fn parsedMediaText(self: *StyleEngine, allocator: Allocator, text: []const u8) error{OutOfMemory}!*media_texts.Parsed {
+        const rare = try self.ensureRare();
+        return rare.media_texts.parsed(allocator, text);
     }
 
     /// A MediaQueryList whose document this is was made (matchMedia).
@@ -7337,6 +7347,9 @@ pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase
     invalidation.childListChanged(parent, node, previous, next, inserted);
 }
 
+/// `childListChanged` for several children of one parent, whose own part is asked once.
+pub const ChildList = invalidation.ChildList;
+
 /// DOM "adopt" set `node`'s node document from `old` to `new` (the Node
 /// interface's owner calls it beside refcount.nodeDocumentChanged, which
 /// moved `old`'s tree version, and `new`'s when there was an `old`; each is
@@ -7405,15 +7418,17 @@ pub fn cachedStyleSerialForTest(element: *runtime.Instance) ?u32 {
 pub fn dynamicStateChanged(element: *runtime.Instance) void {
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!node.is_connected) return;
+    // Its document, found once: `checkbox.checked = on` is a page's own loop (lane ins653, GitHub #856).
+    const document_base = node.getNodeDocument() orelse return;
+    const document = document_base.registeredInstance() orelse return;
     // What the layout reads of the element's state besides its style (an
     // editing host's line, a customizable select's picker: layout_source's
     // elementState), read again by a laid-out document's layout (GitHub #547).
-    @import("../layout_source.zig").changed(element, .style);
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
+    if (refcount.countsOfDocumentNode(document_base)) |counts| if (counts.version.layout_watch) @import("../layout_source.zig").changed(element, .style);
+    const engine = invalidation.engineOfNode(document_base) orelse return;
     // The styles that read the element's states, invalidated ([ruling
     // stylerecalc1-23]); what that does not model makes every style stale.
-    if (invalidation.stateChanged(element)) return engine.stateChangeHandled(document);
+    if (invalidation.stateChanged(node, element, document_base, engine)) return engine.stateChangeHandled(document);
     engine.notifyDynamicStateChanged(document);
 }
 

@@ -402,6 +402,8 @@ pub const HTMLDialogElement = struct {
         return try reflection.get(bool, instance, .{ .name = "open" });
     }
 
+    pub const direct_open = if (@hasDecl(HTMLDialogElementImpl, "direct_open")) HTMLDialogElementImpl.direct_open else if (@hasDecl(HTMLDialogElementImpl, "get_open")) {} else reflection.Direct(bool, .{ .name = "open" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_open(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -477,6 +479,11 @@ pub const HTMLDialogElement = struct {
 
         return try HTMLDialogElementImpl.call_show(instance);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_open = reflection.directSetter(bool, .{ .name = "open" }, @hasDecl(HTMLDialogElementImpl, "set_open"));
+    pub const direct_set_closedBy = reflection.directSetter(runtime.DOMString, .{ .name = "closedby" }, @hasDecl(HTMLDialogElementImpl, "set_closedBy"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

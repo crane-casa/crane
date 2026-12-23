@@ -192,14 +192,12 @@ pub const MutationRecord = struct {
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("MutationRecordImpl declares no get_type: MutationRecord.type is not implemented");
-        return try MutationRecordImpl.get_type(instance);
+        return if (comptime @hasDecl(MutationRecordImpl, "get_type")) try MutationRecordImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     /// Extended attributes: [SameObject]
     pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_target) @compileError("MutationRecordImpl declares no get_target: MutationRecord.target is not implemented");
-        return try MutationRecordImpl.get_target(instance);
+        return if (comptime @hasDecl(MutationRecordImpl, "get_target")) try MutationRecordImpl.get_target(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_target);
     }
 
     /// Extended attributes: [SameObject]
@@ -273,8 +271,8 @@ pub const MutationRecord = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_type = @hasDecl(MutationRecordImpl, "get_type"),
-        .get_target = @hasDecl(MutationRecordImpl, "get_target"),
+        .get_type = true,
+        .get_target = true,
         .get_addedNodes = @hasDecl(MutationRecordImpl, "get_addedNodes"),
         .get_removedNodes = @hasDecl(MutationRecordImpl, "get_removedNodes"),
         .get_previousSibling = @hasDecl(MutationRecordImpl, "get_previousSibling"),

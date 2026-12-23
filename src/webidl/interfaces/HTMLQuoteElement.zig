@@ -379,6 +379,8 @@ pub const HTMLQuoteElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "cite", .url = true });
     }
 
+    pub const direct_cite = if (@hasDecl(HTMLQuoteElementImpl, "direct_cite")) HTMLQuoteElementImpl.direct_cite else if (@hasDecl(HTMLQuoteElementImpl, "get_cite")) {} else reflection.Direct(runtime.USVString, .{ .name = "cite", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_cite(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLQuoteElement = struct {
         if (comptime @hasDecl(HTMLQuoteElementImpl, "set_cite")) return try HTMLQuoteElementImpl.set_cite(instance, value);
         try reflection.set(runtime.USVString, instance, .{ .name = "cite", .url = true }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_cite = reflection.directSetter(runtime.USVString, .{ .name = "cite", .url = true }, @hasDecl(HTMLQuoteElementImpl, "set_cite"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

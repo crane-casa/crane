@@ -328,6 +328,9 @@ pub const DeferredTeardown = struct {
     /// that names another decides nothing dead: its tree's bytes stay in
     /// that memory's figure until they are freed.
     memory: ?*ExternalMemory = null,
+    /// The storage the agent's dead objects that are no nodes left with their
+    /// realms (dead_objects.zig).
+    dead_objects: @import("dead_objects.zig").DeadObjects.Agent = .{},
     /// The DOM's books of the trees its counts queued here (refcount step 7,
     /// dom.refcount_teardown): diagnostics and tests.
     books: Books = .{},
@@ -612,6 +615,10 @@ pub const DeferredTeardown = struct {
         /// began); 0: none. `leaveCallback` owes a fresh run again when the
         /// callback script returns into is at or before it.
         waiting: u32 = 0,
+        /// The fresh run `owed` is owed for what waits alone (`leaveCallback`),
+        /// for the callback that script may be back in. Another that begins
+        /// first made none of it, and takes the run back (`enterCallback`).
+        owed_to_outer: bool = false,
         /// The innermost invocation's entry generation: its Browser slab's
         /// next generation when it began (SlabAllocator.generationNow, read
         /// by the adapter at the invocation). An object whose slab
@@ -795,6 +802,7 @@ pub const DeferredTeardown = struct {
     /// The queue is empty by now: its agent's end drained it.
     pub fn deinit(self: *DeferredTeardown) void {
         invariant.assert(self.isEmpty(), @src());
+        invariant.assert(self.dead_objects.first == null, @src());
         if (prediction_checks) self.predicted_roots.deinit(self.allocator);
         // Whatever a release build still holds goes without its teardown:
         // its instances go with the runtime's pools.
@@ -947,7 +955,8 @@ pub const DeferredTeardown = struct {
     }
 
     /// A native algorithm calls script (`enterAlgorithm` for a callback invocation): the clock ticks, and this invocation is the innermost.
-    pub fn enterCallback(self: *DeferredTeardown, entry: Entry) OuterCallback {
+    /// In line, as `leaveCallback`: a dozen loads and stores beside each call of a listener.
+    pub inline fn enterCallback(self: *DeferredTeardown, entry: Entry) OuterCallback {
         if (comptime builtin.is_test) if (self.probe.on_callback) |hook| hook.call(hook.context);
         self.algorithm_depth += 1;
         const outer: OuterCallback = .{
@@ -959,6 +968,16 @@ pub const DeferredTeardown = struct {
         self.callback.entry_slab = entry.slab;
         if (outer.active == 0) self.callback.outermost_entry = entry;
         self.fresh_scan_spent = false;
+        // Script is not back in the callback below: the native algorithm there
+        // goes on with this one, and all that waits was made before it. Its
+        // own look, for nothing, was one for each callback of a loop at
+        // everything the loop's callbacks had dropped. `leaveCallback` owes it
+        // again. What a collection found since the last look is looked at here
+        // (`Owed.batch`).
+        if (self.callback.owed_to_outer) {
+            self.callback.owed_to_outer = false;
+            if (!self.owed.batch) self.owed.fresh = false;
+        }
         if (self.callback.serial != std.math.maxInt(u32)) self.callback.serial += 1;
         self.callback.active = self.callback.serial;
         self.callback.depth = self.algorithm_depth;
@@ -970,7 +989,7 @@ pub const DeferredTeardown = struct {
     /// (`leaveAlgorithmToNative`): nothing runs here. Script may be back in
     /// the callback below, where a finalizer that waited for it is fresh:
     /// the next binding exit there looks.
-    pub fn leaveCallback(self: *DeferredTeardown, outer: OuterCallback) void {
+    pub inline fn leaveCallback(self: *DeferredTeardown, outer: OuterCallback) void {
         self.algorithm_depth -|= 1;
         self.callback.active = outer.active;
         self.callback.depth = outer.depth;
@@ -984,8 +1003,10 @@ pub const DeferredTeardown = struct {
             // else, at depth zero or the pump.
             self.callback.outermost = 0;
             self.callback.waiting = 0;
+            self.callback.owed_to_outer = false;
             self.callback.outermost_entry = .{};
         } else if (self.callback.waiting >= outer.active) {
+            if (!self.owed.fresh) self.callback.owed_to_outer = true;
             self.owed.fresh = true;
         }
     }
@@ -1141,6 +1162,7 @@ pub const DeferredTeardown = struct {
         }
         self.owed.fresh = false;
         self.owed.batch = false;
+        self.callback.owed_to_outer = false;
         const steps = self.finalizer_steps orelse return;
         const result = steps.run_fresh(steps.data, self, self.callback.active, self.callback.outermost);
         self.finalizer_skip = result.skip;
@@ -1564,6 +1586,27 @@ pub const ExternalMemory = struct {
     /// the trees decided dead (`dying`). THE FIGURE: what the agent's
     /// adapter tells its engine.
     live: usize = 0,
+    /// Of `live`, the bytes of the nodes script made one by one since the
+    /// last collection, each with its wrapper (`addMade`, `youngFromHere`), as
+    /// many as are still there: what waits to be told (`told`). Never more
+    /// than `live`.
+    ///
+    /// Why they wait (GitHub #837). A wrapper made at once with its node is
+    /// young, and the next young collection frees both when script dropped
+    /// them. An engine leaves its own young objects out of the figure its
+    /// full collections go by - V8's limit after one is what lives, 8 MB, and
+    /// the young generation's capacity (15.7.112.43 src/heap/
+    /// heap-controller.cc:196-207) - but cannot see that the bytes behind
+    /// them are as young. Told of each as it was made, V8 had 9.4 MB from the
+    /// 65,000 divs of one young round, and 2 MB of new wrapper anchors beside
+    /// them, before the young collection came: it reached the limit, began to
+    /// mark, made that collection a full one, and set the same limit again.
+    /// So from its first full collection on a page that made and dropped
+    /// elements had no young collections, and each element cost 2,114
+    /// instructions instead of 1,480. (Blink's nodes are on V8's own C++ heap,
+    /// counted as they are made and freed by full collections alone: Chrome
+    /// 160 runs one of those for four young ones in that loop.)
+    made: usize = 0,
     /// Of what is counted and not yet freed, the bytes of the trees decided
     /// dead: queued on the agent's deferred teardown queue, where each
     /// waits for its slices (DeferredTeardown.Dying). They leave `live` at
@@ -1600,7 +1643,7 @@ pub const ExternalMemory = struct {
     /// left of THAT tree's share of `dying`, which a free pays down first.
     /// 0 outside one.
     paying: usize = 0,
-    /// `live` has left the window around what the engine was last told
+    /// `told` has left the window around what the engine was last told
     /// (`low`..`high`, `report_step` either side): the adapter's next safe
     /// point tells it. Set here, where the figure moves - once per node made
     /// or freed - and owed on the agent's queue (`queue`), so the binding exit
@@ -1649,7 +1692,7 @@ pub const ExternalMemory = struct {
         self.low = 0;
         self.high = report_step;
         self.due = false;
-        if (self.live > self.high) self.becomeDue();
+        self.checkRise();
     }
 
     /// The agent ended: it no longer has it. What a collection predicted
@@ -1657,6 +1700,7 @@ pub const ExternalMemory = struct {
     /// agent's is still to come.
     pub fn release(self: *ExternalMemory) void {
         _ = self.settlePredictions();
+        self.made = 0;
         if (debug_checks) self.thread = null;
         self.queue = null;
         self.due = false;
@@ -1665,7 +1709,64 @@ pub const ExternalMemory = struct {
     pub fn add(self: *ExternalMemory, bytes: usize) void {
         self.checkThread();
         self.live += bytes;
-        if (!self.due and self.live > self.high) self.becomeDue();
+        self.checkRise();
+    }
+
+    /// The most of `made` that waits: past it the engine is told as ever, so
+    /// that what a page keeps is never further from its limit than this.
+    ///
+    /// WHY 32 MB AND NOT 16. A young round of divs is 9.4 MB while nothing
+    /// survives, and up to 38 MB once V8 has let the young generation grow to
+    /// its 8 MB: with 16 MB the engine heard of a round in its middle, and the
+    /// short collections of a page that makes and drops elements stopped
+    /// again. What the larger bound could cost is a page that keeps what it
+    /// makes, whose first full collection comes later: 200,000 kept elements
+    /// peak at 70 to 73 MB with it and at 70 to 74 without (Linux, GitHub
+    /// #837).
+    pub const untold_most: usize = 32 * 1024 * 1024;
+
+    /// `add` for a node script makes by itself, which has its wrapper before
+    /// script goes on: it waits for the next collection to be told (`made`).
+    pub inline fn addMade(self: *ExternalMemory, bytes: usize) void {
+        self.checkThread();
+        self.live += bytes;
+        self.made += bytes;
+        // What the engine is told moves by what is more than waits alone.
+        if (self.made > untold_most) self.checkRise();
+    }
+
+    /// A node of `bytes`, counted by `add`, got a wrapper and is in no tree:
+    /// its bytes are as young as the wrapper, whoever made the node, and wait
+    /// for the next collection with those `addMade` counts.
+    pub inline fn youngFromHere(self: *ExternalMemory, bytes: usize) void {
+        self.checkThread();
+        self.made += bytes;
+        self.checkFall();
+    }
+
+    /// What the engine is told is alive: `live`, less what waits.
+    pub inline fn told(self: *const ExternalMemory) usize {
+        return self.live - @min(self.made, untold_most);
+    }
+
+    /// A collection has run, a young or a full one, and the references of the
+    /// wrappers it found dead are released: what is left of `made` lives, and
+    /// is told with the next report. On the agent's thread, at its safe point.
+    pub fn collected(self: *ExternalMemory) void {
+        self.checkThread();
+        self.made = 0;
+        self.checkRise();
+    }
+
+    inline fn checkRise(self: *ExternalMemory) void {
+        if (!self.due and self.told() > self.high) self.becomeDue();
+    }
+
+    /// `live` fell. What of `made` was among it is not known: what is left is
+    /// no more than lives.
+    inline fn checkFall(self: *ExternalMemory) void {
+        self.made = @min(self.made, self.live);
+        if (!self.due and self.told() < self.low) self.becomeDue();
     }
 
     pub fn sub(self: *ExternalMemory, bytes: usize) void {
@@ -1675,7 +1776,7 @@ pub const ExternalMemory = struct {
         // for them.
         if (self.paying != 0 or bytes > self.live) return self.subDying(bytes);
         self.live -= bytes;
-        if (!self.due and self.live < self.low) self.becomeDue();
+        self.checkFall();
     }
 
     /// `sub` while a queued tree's teardown runs: the bytes freed come off
@@ -1706,7 +1807,7 @@ pub const ExternalMemory = struct {
         self.predicted -|= over;
         self.dying -|= over;
         self.predicted = @min(self.predicted, self.dying);
-        if (!self.due and self.live < self.low) self.becomeDue();
+        self.checkFall();
     }
 
     /// Everything counted and not yet freed: the counter the figure was
@@ -1732,7 +1833,7 @@ pub const ExternalMemory = struct {
         const moved = @min(bytes - taken, self.live);
         self.live -= moved;
         self.dying += moved;
-        if (!self.due and self.live < self.low) self.becomeDue();
+        self.checkFall();
         return taken + moved;
     }
 
@@ -1759,6 +1860,7 @@ pub const ExternalMemory = struct {
         self.checkThread();
         const moved = @min(bytes, self.live);
         self.live -= moved;
+        self.made = @min(self.made, self.live);
         self.dying += moved;
         self.predicted += moved;
         if (self.queue) |queue| {
@@ -1795,7 +1897,7 @@ pub const ExternalMemory = struct {
         self.dying -= moved;
         self.predicted = @min(self.predicted, self.dying);
         self.live += moved;
-        if (!self.due and self.live > self.high) self.becomeDue();
+        self.checkRise();
     }
 
     /// A queued tree's teardown steps begin: frees pay `dying` - what is
@@ -1822,10 +1924,10 @@ pub const ExternalMemory = struct {
         if (self.queue) |queue| queue.oweReport();
     }
 
-    /// The adapter told its engine `live`: the window moves around it.
-    pub fn markReported(self: *ExternalMemory, live: usize) void {
-        self.low = live -| report_step;
-        self.high = live +| report_step;
+    /// The adapter told its engine `bytes`: the window moves around it.
+    pub fn markReported(self: *ExternalMemory, bytes: usize) void {
+        self.low = bytes -| report_step;
+        self.high = bytes +| report_step;
         self.due = false;
         if (self.queue) |queue| queue.owed.report = false;
     }

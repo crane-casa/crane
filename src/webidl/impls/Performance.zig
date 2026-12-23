@@ -120,6 +120,9 @@ fn globalOf(ctx: runtime.Context) ?*runtime.Instance {
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
+        if (instance.ctx.relative_clock) |clock| if (clock.origin == @as(*const anyopaque, &internal.time_origin)) {
+            instance.ctx.relative_clock = null;
+        };
         internal.timeline.deinit();
         internal.allocator.destroy(internal);
         state.own._internal = null;
@@ -165,7 +168,21 @@ fn timelineOfPerformance(performance: *runtime.Instance) ?*performance_timeline.
 fn nowOfRealm(realm: runtime.Context) ?f64 {
     const performance = performanceOfRealm(realm) orelse return null;
     const internal = getInternal(performance) orelse return null;
-    return internal.time_origin.currentRelativeTimestampMs();
+    // Every event's timeStamp is this: the realm names what says it, until
+    // this Performance ends (`deinitOwn`). A realm has one global, and the
+    // global one Performance.
+    realm.relative_clock = .{ .origin = &internal.time_origin, .now = &relativeNow, .since_origin = &sinceOrigin, .isolated = internal.time_origin.cross_origin_isolated };
+    return relativeNow(&internal.time_origin);
+}
+
+/// runtime.RelativeClock's `now`, of a Performance's time origin.
+fn relativeNow(origin: *const anyopaque) f64 {
+    return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).currentRelativeTimestampMs();
+}
+
+/// runtime.RelativeClock's `since_origin`.
+fn sinceOrigin(origin: *const anyopaque) i64 {
+    return @as(*const hr_time.TimeOrigin, @ptrCast(@alignCast(origin))).sinceOrigin();
 }
 
 /// The time origin of `realm`'s global becomes the navigation's start time,
@@ -221,9 +238,9 @@ fn fetchTimestampOfRealm(realm: runtime.Context, unsafe_ms: f64) ?f64 {
 /// Getter for timeOrigin
 ///
 /// HR-Time 3.4.2: get time origin timestamp for the relevant global object.
-pub fn get_timeOrigin(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.time_origin.getTimeOriginTimestampMs();
+/// A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_timeOrigin(state: *const State) f64 {
+    return if (state.own._internal) |internal| internal.time_origin.getTimeOriginTimestampMs() else 0;
 }
 
 /// Operation: now
@@ -231,8 +248,12 @@ pub fn get_timeOrigin(instance: *runtime.Instance) anyerror!typedefs.DOMHighResT
 /// HR-Time 3.4.1: the current high resolution time for the relevant global
 /// object.
 pub fn call_now(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.time_origin.currentRelativeTimestampMs();
+    return direct_now(instance.getState(State));
+}
+
+/// `now()`, a direct member (codegen direct_members.zig).
+pub fn direct_now(state: *const State) f64 {
+    return if (state.own._internal) |internal| internal.time_origin.currentRelativeTimestampMs() else 0;
 }
 
 /// Getter for eventCounts (Event Timing 2.3): this's relevant global's

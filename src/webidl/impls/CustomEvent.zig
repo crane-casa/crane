@@ -46,6 +46,24 @@ pub const InternalState = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         if (Own.get(instance)) |internal| internal.detail.trace(tracer);
     }
+
+    /// runtime.VTable.ends_plainly: whatever the detail is, its event's end
+    /// has no more to do for it than `letGo`.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"detail"});
+        }
+        return true;
+    }
+
+    /// The hold of a detail that is no primitive: a cell of its agent's that
+    /// nothing else names. (The event was wrapped, so it is on no list of
+    /// owners without a wrapper.)
+    pub fn letGo(state: anytype) void {
+        state._embedded.detail.release();
+        state._embedded.detail = .null;
+    }
 };
 
 const Own = runtime.OwnState(State, InternalState);
@@ -99,32 +117,30 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// 1. Run the Event constructor steps (inherited)
 /// 2. Set this's detail attribute to eventInitDict["detail"]
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.CustomEventInit)) !void {
-    const ctx = instance.ctx;
-    // Get state
-    const state = instance.getState(State);
-
-    // CustomEventInit's `any detail = null`: the dictionary member's default.
+    // DOM "inner event creation steps", with the dictionary's EventInit part, and the type: Event's own, which keeps a short
+    // type in the event (it was a block of its own here, and a dead event had it to free).
+    const base_init = if (eventInitDict.wasPassed()) eventInitDict.value.base else dictionaries.EventInit{};
+    try event_construction.innerEventCreationSteps(instance, @"type", .{
+        .bubbles = base_init.bubbles orelse false,
+        .cancelable = base_init.cancelable orelse false,
+        .composed = base_init.composed orelse false,
+    });
+    // Step 5, this interface's event constructing steps: `any detail = null`, the dictionary member's default.
     const detail_value = if (eventInitDict.was_passed and eventInitDict.value.detail != null)
         eventInitDict.value.detail.?
     else
         runtime.JSValue.jsNull;
     try setDetail(instance, detail_value);
+}
 
-    state.base.own.type = try event_construction.ownedType(ctx.allocator, @"type");
-
-    const base_init = if (eventInitDict.wasPassed()) eventInitDict.value.base else dictionaries.EventInit{};
-    state.base.own.bubbles = base_init.bubbles orelse false;
-    state.base.own.cancelable = base_init.cancelable orelse false;
-    state.base.own.composed = base_init.composed orelse false;
-
-    state.base.own.cancelBubble = false;
-    state.base.own.returnValue = true; // !canceled_flag
-    state.base.own.defaultPrevented = false;
-
-    // Create the INHERITED Event internal state and set the initialized flag.
-    // Without it dispatchEvent throws InvalidStateError, so the event can be
-    // constructed but never dispatched. Same thing MouseEvent does by hand.
-    try @import("dom").event_construction.initializeEventState(instance);
+/// `new CustomEvent(type)` with nothing else passed, answered from the call's
+/// own words as `new Event(type)` is (Event's `direct_constructor`): its detail
+/// is null. A type longer than the event has room for is `call_constructor`'s.
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    if (event_type.len > @import("dom").event_dispatch.inline_type_capacity) return error.AskGeneric;
+    const instance = CustomEvent.init(realm.allocator, realm) catch return error.AskGeneric;
+    event_construction.startPlainly(Event.State, State, realm, instance, event_type);
+    return instance;
 }
 
 /// Getter for detail

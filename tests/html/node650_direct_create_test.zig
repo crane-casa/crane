@@ -12,7 +12,10 @@
 //! - it does not engage where anything more is asked, and the generic callback answers there;
 //! - the element is the one "create an element" makes, for every name, in every kind of document, in its document's realm;
 //! - it is a whole element, whatever is done to it next;
-//! - nothing of a document it changed since is remembered wrongly: its custom element registry.
+//! - nothing of a document it changed since is remembered wrongly: its custom element registry;
+//! - what the receiver, the context and the name of a call come to is asked once for as many calls as say the same, and
+//!   again after anything that may change it: a collection, another document, another realm, a realm's end;
+//! - a call at whose return the agent owes something is one of them, and pays it.
 //!
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
@@ -98,30 +101,32 @@ const setup =
     \\globalThis.frame = document.body.appendChild(document.createElement('iframe'));
     \\globalThis.other = frame.contentDocument;
     \\globalThis.create = Document.prototype.createElement;
+    \\globalThis.kind = (e) => Object.prototype.toString.call(e).slice(8, -1);
     \\globalThis.otherCreate = frame.contentWindow.Document.prototype.createElement;
     \\for (const d of [document, xml, xhtml, parsed, other]) { d.createElement('div'); d.createElement('div'); }
     \\'ok'
 ;
 
-/// Calls that ask for more than a name HTML defines in the function's own document, or for none.
+/// Calls that ask for more than a name HTML defines in the function's own document, or for none. Each element is known by
+/// its class string: `nodeName` is answered directly, and would be counted.
 const generic_calls = [_][]const u8{
     // A name to lowercase, one that is no element of HTML's, one that is a custom element's.
-    "if (doc.createElement('DIV').nodeName === 'DIV') k++;",
-    "if (doc.createElement('blink').nodeName === 'BLINK') k++;",
-    "if (doc.createElement('svg').nodeName === 'SVG') k++;",
-    "if (doc.createElement('no-such').nodeName === 'NO-SUCH') k++;",
+    "if (kind(doc.createElement('DIV')) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement('blink')) === 'HTMLUnknownElement') k++;",
+    "if (kind(doc.createElement('svg')) === 'HTMLUnknownElement') k++;",
+    "if (kind(doc.createElement('no-such')) === 'HTMLElement') k++;",
     // An argument to convert, and options, whatever they are.
-    "if (doc.createElement({ toString() { return 'div'; } }).nodeName === 'DIV') k++;",
-    "if (doc.createElement(null).nodeName === 'NULL') k++;",
-    "if (doc.createElement('div', undefined).nodeName === 'DIV') k++;",
-    "if (doc.createElement('div', {}).nodeName === 'DIV') k++;",
-    "if (doc.createElement('div', 'x').nodeName === 'DIV') k++;",
+    "if (kind(doc.createElement({ toString() { return 'div'; } })) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement(null)) === 'HTMLUnknownElement') k++;",
+    "if (kind(doc.createElement('div', undefined)) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement('div', {})) === 'HTMLDivElement') k++;",
+    "if (kind(doc.createElement('div', 'x')) === 'HTMLDivElement') k++;",
     // A document that is not HTML.
-    "if (xml.createElement('div').nodeName === 'div') k++;",
-    "if (xhtml.createElement('div').nodeName === 'div') k++;",
+    "if (kind(xml.createElement('div')) === 'Element') k++;",
+    "if (kind(xhtml.createElement('div')) === 'HTMLDivElement') k++;",
     // A document of another realm than the function's.
-    "if (create.call(other, 'div').nodeName === 'DIV') k++;",
-    "if (otherCreate.call(doc, 'div').nodeName === 'DIV') k++;",
+    "if (kind(create.call(other, 'div')) === 'HTMLDivElement') k++;",
+    "if (kind(otherCreate.call(doc, 'div')) === 'HTMLDivElement') k++;",
     // What throws.
     "try { doc.createElement(); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { doc.createElement(Symbol()); } catch (e) { if (e instanceof TypeError) k++; }",
@@ -308,4 +313,73 @@ test "a DevTools client with the DOM domain open, in this Browser or another, tu
     const before = try fixture.counter("direct_member_calls");
     try fixture.expectOk(comptime loopOf("if (doc.createElement('div')) k++;"));
     try testing.expect(try fixture.counter("direct_member_calls") - before >= nearly_all);
+}
+
+test "calls that say the same words are asked what they come to once" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(setup);
+    const before = try fixture.counter("maker_lookups");
+    try fixture.expectOk(comptime loopOf("if (doc.createElement('div')) k++;"));
+    // The receiver and the name, and each again if a collection came between.
+    try testing.expect(try fixture.counter("maker_lookups") - before <= 6);
+}
+
+test "what one call's words came to is never the answer to another's" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(setup);
+    try fixture.expectOk(
+        \\globalThis.bad = [];
+        \\globalThis.docs = [document, other, document.implementation.createHTMLDocument('')];
+        \\globalThis.names = ['div', 'span', 'p', 'a', 'li'];
+        \\for (const name of names) for (const d of docs) d.createElement(name);
+        \\globalThis.calls = (from, to) => {
+        \\  const same = (what, a, b) => { if (a !== b) bad.push(what); };
+        \\  for (let i = from; i < to; i++) {
+        \\    const name = names[(i * 7) % 5], d = docs[(i >> 1) % 3];
+        \\    const made = d.createElement(name);
+        \\    same('the name at ' + i, made.localName, name);
+        \\    same('the document at ' + i, made.ownerDocument, d);
+        \\    same('the realm at ' + i, Object.getPrototypeOf(made), (d === other ? frame.contentWindow : window)[made.constructor.name].prototype);
+        \\    // The function of one realm on a document of another, after a call that said two of the three words.
+        \\    const lent = create.call(d, name);
+        \\    same('lent at ' + i, lent.ownerDocument, d);
+        \\    // A name that is the same text and another String.
+        \\    same('built at ' + i, d.createElement(name.slice(0, 1) + name.slice(1)).localName, name);
+        \\  }
+        \\  return bad.length === 0 ? 'ok' : bad.slice(0, 6).join('; ');
+        \\};
+        \\'ok'
+    );
+    // Between two of them a collection, which moves the words the last call said.
+    inline for (0..10) |round| {
+        try fixture.expectOk(std.fmt.comptimePrint("calls({d}, {d})", .{ round * 40, (round + 1) * 40 }));
+        try fixture.collect();
+    }
+    // The realm of the last call ends, and its document stays with script: what it said is asked again, of a document that
+    // makes nothing the short way any more.
+    try fixture.expectOk(
+        \\for (let i = 0; i < 5; i++) other.createElement('div');
+        \\globalThis.kept = other;
+        \\frame.remove();
+        \\let after = 0;
+        \\for (let i = 0; i < 5; i++) { try { if (kept.createElement('div').ownerDocument === kept) after++; } catch (e) { after++; } }
+        \\for (let i = 0; i < 5; i++) if (document.createElement('div').ownerDocument === document) after++;
+        \\after === 10 ? 'ok' : 'after ' + after
+    );
+}
+
+test "a page that makes elements through young collections makes every one of them so" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("doc.createElement('div'); doc.createElement('div'); globalThis.many = () => { for (let i = 0; i < 90000; i++) doc.createElement('div'); return 'ok'; }; 'ok'");
+    const before = try Calls.read(&fixture);
+    try fixture.expectOk("many()");
+    const made = (try Calls.read(&fixture)).since(before);
+    errdefer std.debug.print("{d} direct, {d} binding entries\n", .{ made.direct, made.entries });
+    try testing.expectEqual(@as(u64, 0), made.entries);
+    try testing.expectEqual(@as(i64, 90000), made.direct);
 }

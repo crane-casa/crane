@@ -391,6 +391,8 @@ pub const HTMLParamElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLParamElementImpl, "direct_name")) HTMLParamElementImpl.direct_name else if (@hasDecl(HTMLParamElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -406,6 +408,8 @@ pub const HTMLParamElement = struct {
         if (comptime @hasDecl(HTMLParamElementImpl, "get_value")) return try HTMLParamElementImpl.get_value(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "value" });
     }
+
+    pub const direct_value = if (@hasDecl(HTMLParamElementImpl, "direct_value")) HTMLParamElementImpl.direct_value else if (@hasDecl(HTMLParamElementImpl, "get_value")) {} else reflection.Direct(runtime.DOMString, .{ .name = "value" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -423,6 +427,8 @@ pub const HTMLParamElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(HTMLParamElementImpl, "direct_type")) HTMLParamElementImpl.direct_type else if (@hasDecl(HTMLParamElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -439,6 +445,8 @@ pub const HTMLParamElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "valuetype" });
     }
 
+    pub const direct_valueType = if (@hasDecl(HTMLParamElementImpl, "direct_valueType")) HTMLParamElementImpl.direct_valueType else if (@hasDecl(HTMLParamElementImpl, "get_valueType")) {} else reflection.Direct(runtime.DOMString, .{ .name = "valuetype" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_valueType(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -448,6 +456,13 @@ pub const HTMLParamElement = struct {
         if (comptime @hasDecl(HTMLParamElementImpl, "set_valueType")) return try HTMLParamElementImpl.set_valueType(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "valuetype" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLParamElementImpl, "set_name"));
+    pub const direct_set_value = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLParamElementImpl, "set_value"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLParamElementImpl, "set_type"));
+    pub const direct_set_valueType = reflection.directSetter(runtime.DOMString, .{ .name = "valuetype" }, @hasDecl(HTMLParamElementImpl, "set_valueType"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

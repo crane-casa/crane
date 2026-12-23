@@ -475,6 +475,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "data", .url = true });
     }
 
+    pub const direct_data = if (@hasDecl(HTMLObjectElementImpl, "direct_data")) HTMLObjectElementImpl.direct_data else if (@hasDecl(HTMLObjectElementImpl, "get_data")) {} else reflection.Direct(runtime.USVString, .{ .name = "data", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_data(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -490,6 +492,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_type")) return try HTMLObjectElementImpl.get_type(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
+
+    pub const direct_type = if (@hasDecl(HTMLObjectElementImpl, "direct_type")) HTMLObjectElementImpl.direct_type else if (@hasDecl(HTMLObjectElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -507,6 +511,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLObjectElementImpl, "direct_name")) HTMLObjectElementImpl.direct_name else if (@hasDecl(HTMLObjectElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -518,8 +524,7 @@ pub const HTMLObjectElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLObjectElementImpl declares no get_form: HTMLObjectElement.form is not implemented");
-        return try HTMLObjectElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLObjectElementImpl, "get_form")) try HTMLObjectElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [Reflect]
@@ -527,6 +532,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_width")) return try HTMLObjectElementImpl.get_width(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
+
+    pub const direct_width = if (@hasDecl(HTMLObjectElementImpl, "direct_width")) HTMLObjectElementImpl.direct_width else if (@hasDecl(HTMLObjectElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -543,6 +550,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_height")) return try HTMLObjectElementImpl.get_height(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "height" });
     }
+
+    pub const direct_height = if (@hasDecl(HTMLObjectElementImpl, "direct_height")) HTMLObjectElementImpl.direct_height else if (@hasDecl(HTMLObjectElementImpl, "get_height")) {} else reflection.Direct(runtime.DOMString, .{ .name = "height" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_height(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -585,6 +594,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLObjectElementImpl, "direct_align")) HTMLObjectElementImpl.direct_align else if (@hasDecl(HTMLObjectElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -600,6 +611,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_archive")) return try HTMLObjectElementImpl.get_archive(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "archive" });
     }
+
+    pub const direct_archive = if (@hasDecl(HTMLObjectElementImpl, "direct_archive")) HTMLObjectElementImpl.direct_archive else if (@hasDecl(HTMLObjectElementImpl, "get_archive")) {} else reflection.Direct(runtime.DOMString, .{ .name = "archive" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_archive(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -617,6 +630,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "code" });
     }
 
+    pub const direct_code = if (@hasDecl(HTMLObjectElementImpl, "direct_code")) HTMLObjectElementImpl.direct_code else if (@hasDecl(HTMLObjectElementImpl, "get_code")) {} else reflection.Direct(runtime.DOMString, .{ .name = "code" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_code(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -632,6 +647,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_declare")) return try HTMLObjectElementImpl.get_declare(instance);
         return try reflection.get(bool, instance, .{ .name = "declare" });
     }
+
+    pub const direct_declare = if (@hasDecl(HTMLObjectElementImpl, "direct_declare")) HTMLObjectElementImpl.direct_declare else if (@hasDecl(HTMLObjectElementImpl, "get_declare")) {} else reflection.Direct(bool, .{ .name = "declare" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_declare(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -649,6 +666,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(u32, instance, .{ .name = "hspace" });
     }
 
+    pub const direct_hspace = if (@hasDecl(HTMLObjectElementImpl, "direct_hspace")) HTMLObjectElementImpl.direct_hspace else if (@hasDecl(HTMLObjectElementImpl, "get_hspace")) {} else reflection.Direct(u32, .{ .name = "hspace" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_hspace(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -664,6 +683,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_standby")) return try HTMLObjectElementImpl.get_standby(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "standby" });
     }
+
+    pub const direct_standby = if (@hasDecl(HTMLObjectElementImpl, "direct_standby")) HTMLObjectElementImpl.direct_standby else if (@hasDecl(HTMLObjectElementImpl, "get_standby")) {} else reflection.Direct(runtime.DOMString, .{ .name = "standby" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_standby(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -681,6 +702,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(u32, instance, .{ .name = "vspace" });
     }
 
+    pub const direct_vspace = if (@hasDecl(HTMLObjectElementImpl, "direct_vspace")) HTMLObjectElementImpl.direct_vspace else if (@hasDecl(HTMLObjectElementImpl, "get_vspace")) {} else reflection.Direct(u32, .{ .name = "vspace" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_vspace(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -696,6 +719,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_codeBase")) return try HTMLObjectElementImpl.get_codeBase(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "codebase", .url = true });
     }
+
+    pub const direct_codeBase = if (@hasDecl(HTMLObjectElementImpl, "direct_codeBase")) HTMLObjectElementImpl.direct_codeBase else if (@hasDecl(HTMLObjectElementImpl, "get_codeBase")) {} else reflection.Direct(runtime.DOMString, .{ .name = "codebase", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_codeBase(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -713,6 +738,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "codetype" });
     }
 
+    pub const direct_codeType = if (@hasDecl(HTMLObjectElementImpl, "direct_codeType")) HTMLObjectElementImpl.direct_codeType else if (@hasDecl(HTMLObjectElementImpl, "get_codeType")) {} else reflection.Direct(runtime.DOMString, .{ .name = "codetype" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_codeType(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -729,6 +756,8 @@ pub const HTMLObjectElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "usemap" });
     }
 
+    pub const direct_useMap = if (@hasDecl(HTMLObjectElementImpl, "direct_useMap")) HTMLObjectElementImpl.direct_useMap else if (@hasDecl(HTMLObjectElementImpl, "get_useMap")) {} else reflection.Direct(runtime.DOMString, .{ .name = "usemap" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_useMap(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -744,6 +773,8 @@ pub const HTMLObjectElement = struct {
         if (comptime @hasDecl(HTMLObjectElementImpl, "get_border")) return try HTMLObjectElementImpl.get_border(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "border" });
     }
+
+    pub const direct_border = if (@hasDecl(HTMLObjectElementImpl, "direct_border")) HTMLObjectElementImpl.direct_border else if (@hasDecl(HTMLObjectElementImpl, "get_border")) {} else reflection.Direct(runtime.DOMString, .{ .name = "border" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_border(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -775,6 +806,29 @@ pub const HTMLObjectElement = struct {
         if (comptime !implemented.call_checkValidity) @compileError("HTMLObjectElementImpl declares no call_checkValidity: HTMLObjectElement.checkValidity is not implemented");
         return try HTMLObjectElementImpl.call_checkValidity(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLObjectElementImpl.direct_form;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_data = reflection.directSetter(runtime.USVString, .{ .name = "data", .url = true }, @hasDecl(HTMLObjectElementImpl, "set_data"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLObjectElementImpl, "set_type"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLObjectElementImpl, "set_name"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLObjectElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLObjectElementImpl, "set_height"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLObjectElementImpl, "set_align"));
+    pub const direct_set_archive = reflection.directSetter(runtime.DOMString, .{ .name = "archive" }, @hasDecl(HTMLObjectElementImpl, "set_archive"));
+    pub const direct_set_code = reflection.directSetter(runtime.DOMString, .{ .name = "code" }, @hasDecl(HTMLObjectElementImpl, "set_code"));
+    pub const direct_set_declare = reflection.directSetter(bool, .{ .name = "declare" }, @hasDecl(HTMLObjectElementImpl, "set_declare"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLObjectElementImpl, "set_hspace"));
+    pub const direct_set_standby = reflection.directSetter(runtime.DOMString, .{ .name = "standby" }, @hasDecl(HTMLObjectElementImpl, "set_standby"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLObjectElementImpl, "set_vspace"));
+    pub const direct_set_codeBase = reflection.directSetter(runtime.DOMString, .{ .name = "codebase", .url = true }, @hasDecl(HTMLObjectElementImpl, "set_codeBase"));
+    pub const direct_set_codeType = reflection.directSetter(runtime.DOMString, .{ .name = "codetype" }, @hasDecl(HTMLObjectElementImpl, "set_codeType"));
+    pub const direct_set_useMap = reflection.directSetter(runtime.DOMString, .{ .name = "usemap" }, @hasDecl(HTMLObjectElementImpl, "set_useMap"));
+    pub const direct_set_border = reflection.directSetter(runtime.DOMString, .{ .name = "border" }, @hasDecl(HTMLObjectElementImpl, "set_border"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
@@ -816,7 +870,7 @@ pub const HTMLObjectElement = struct {
         .set_type = true,
         .get_name = true,
         .set_name = true,
-        .get_form = @hasDecl(HTMLObjectElementImpl, "get_form"),
+        .get_form = true,
         .get_width = true,
         .set_width = true,
         .get_height = true,

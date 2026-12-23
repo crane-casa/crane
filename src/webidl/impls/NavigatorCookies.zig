@@ -14,8 +14,7 @@ pub const ImplError = error{
 
 pub const InternalState = struct {};
 
-/// Getter for cookieEnabled (HTML 8.9.1.6).
-pub fn get_cookieEnabled(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
+/// cookieEnabled (HTML 8.9.1.6), a direct member.
+pub fn direct_cookieEnabled(_: *const runtime.Instance) bool {
     return true;
 }

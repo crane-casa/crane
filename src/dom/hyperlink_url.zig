@@ -45,11 +45,14 @@ const encoding_parse = @import("encoding_parse.zig");
 const document_internals = @import("document_internals.zig");
 
 pub const URLRecord = api_parser.URLRecord;
+pub const URLText = api_parser.URLText;
 
 /// The element's parsed url and what it was parsed from.
 pub const Kept = struct {
     allocator: std.mem.Allocator,
     record: URLRecord,
+    /// `record`, serialized, once a getter has asked for a part of it (`textOf`).
+    text: ?URLText = null,
     /// The href, then the document base URL, then the encoding's name, in
     /// one block: what `record` was parsed from.
     key: []u8,
@@ -66,6 +69,7 @@ pub const Kept = struct {
 
     pub fn destroy(self: *Kept) void {
         const allocator = self.allocator;
+        if (self.text) |*text| text.deinit(allocator);
         self.record.deinit();
         allocator.free(self.key);
         allocator.destroy(self);
@@ -78,13 +82,24 @@ pub const Kept = struct {
 /// kept). Null when the href does not parse (failure: the url is null).
 /// BORROWED until the element's next getter or href change.
 pub fn of(element: *runtime.Instance, href: []const u8) error{OutOfMemory}!?*const URLRecord {
+    return &((try keptOf(element, href)) orelse return null).record;
+}
+
+/// The url of `of`, serialized, which a getter returns a part of. BORROWED as `of`'s record is.
+pub fn textOf(element: *runtime.Instance, href: []const u8) !?*const URLText {
+    const kept = (try keptOf(element, href)) orelse return null;
+    if (kept.text == null) kept.text = try .of(kept.allocator, &kept.record);
+    return &kept.text.?;
+}
+
+fn keptOf(element: *runtime.Instance, href: []const u8) error{OutOfMemory}!?*Kept {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse element;
     const base = document_internals.documentBaseURL(document) orelse "";
     const encoding = document_internals.getEncoding(document) orelse "";
     const access = rare_data.access(element);
     if (access) |a| {
         if (rare_data.get(a.holder.*, .hyperlink_url)) |kept| {
-            if (kept.matches(href, base, encoding)) return &kept.record;
+            if (kept.matches(href, base, encoding)) return kept;
         }
     }
     const allocator = element.ctx.allocator;
@@ -128,7 +143,7 @@ pub fn of(element: *runtime.Instance, href: []const u8) error{OutOfMemory}!?*con
         kept.destroy();
         return error.OutOfMemory;
     };
-    return &kept.record;
+    return kept;
 }
 
 /// "Set the url" step 1, for what is kept here: the element's url is null

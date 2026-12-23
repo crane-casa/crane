@@ -785,6 +785,20 @@ pub fn replaceLoneSurrogatesWtf8(bytes: []u8) void {
     }
 }
 
+/// `stripAndCollapseAsciiWhitespace` of a UTF-8 or WTF-8 `text` that has none to collapse, as most have: the part of it between
+/// the whitespace around it, borrowed. Null when two of its words are apart by anything but one space.
+pub fn strippedAndCollapsed(text: []const u8) ?[]const u8 {
+    const stripped = std.mem.trim(u8, text, " \t\n\r\x0C");
+    var after_space = false;
+    for (stripped) |c| {
+        if (c != ' ') {
+            if (isAsciiWhitespace(c)) return null;
+        } else if (after_space) return null;
+        after_space = c == ' ';
+    }
+    return stripped;
+}
+
 /// Strip and collapse ASCII whitespace in a string.
 /// WHATWG Infra Standard §4.6 line 721
 pub fn stripAndCollapseAsciiWhitespace(allocator: Allocator, string: String) !String {

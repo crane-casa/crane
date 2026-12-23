@@ -33,17 +33,14 @@ fn nameOf(element: *runtime.Instance) []const u8 {
 /// leaves the group needs a separately owned lifetime mechanism (row72 Q3).
 pub fn isSequentialRepresentative(element: *runtime.Instance) bool {
     if (!isRadio(element)) return true;
-    const name = nameOf(element);
-    if (name.len == 0) return true;
+    var group = associated.radioGroup(element) orelse return true;
     // The caller already established this element's sequential eligibility.
     if (interfaces.HTMLInputElement.get_checked(element) catch false) return true;
     const document = interfaces.Node.get_ownerDocument(element) catch null;
     const designated = if (document) |doc| focus.designatedAreaOf(doc) else null;
     var first: ?*runtime.Instance = null;
     var focused: ?*runtime.Instance = null;
-    var owned = associated.ownedAs(element);
-    while (owned.next()) |candidate| {
-        if (!isRadio(candidate) or !std.mem.eql(u8, nameOf(candidate), name)) continue;
+    while (group.next()) |candidate| {
         if (!focus.isFocusableArea(candidate)) continue;
         if (candidate == designated) focused = candidate;
         if ((focus.tabindexValue(candidate) orelse 0) < 0) continue;

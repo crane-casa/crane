@@ -262,33 +262,27 @@ pub const Response = struct {
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!ResponseType {
-        if (comptime !implemented.get_type) @compileError("ResponseImpl declares no get_type: Response.type is not implemented");
-        return try ResponseImpl.get_type(instance);
+        return if (comptime @hasDecl(ResponseImpl, "get_type")) try ResponseImpl.get_type(instance) else try @import("dom").direct_getter.value(ResponseType, instance, direct_type);
     }
 
     pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_url) @compileError("ResponseImpl declares no get_url: Response.url is not implemented");
-        return try ResponseImpl.get_url(instance);
+        return if (comptime @hasDecl(ResponseImpl, "get_url")) try ResponseImpl.get_url(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_url);
     }
 
     pub fn get_redirected(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_redirected) @compileError("ResponseImpl declares no get_redirected: Response.redirected is not implemented");
-        return try ResponseImpl.get_redirected(instance);
+        return if (comptime @hasDecl(ResponseImpl, "get_redirected")) try ResponseImpl.get_redirected(instance) else try @import("dom").direct_getter.value(bool, instance, direct_redirected);
     }
 
     pub fn get_status(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_status) @compileError("ResponseImpl declares no get_status: Response.status is not implemented");
-        return try ResponseImpl.get_status(instance);
+        return if (comptime @hasDecl(ResponseImpl, "get_status")) try ResponseImpl.get_status(instance) else try @import("dom").direct_getter.value(u16, instance, direct_status);
     }
 
     pub fn get_ok(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_ok) @compileError("ResponseImpl declares no get_ok: Response.ok is not implemented");
-        return try ResponseImpl.get_ok(instance);
+        return if (comptime @hasDecl(ResponseImpl, "get_ok")) try ResponseImpl.get_ok(instance) else try @import("dom").direct_getter.value(bool, instance, direct_ok);
     }
 
     pub fn get_statusText(instance: *runtime.Instance) anyerror!runtime.ByteString {
-        if (comptime !implemented.get_statusText) @compileError("ResponseImpl declares no get_statusText: Response.statusText is not implemented");
-        return try ResponseImpl.get_statusText(instance);
+        return if (comptime @hasDecl(ResponseImpl, "get_statusText")) try ResponseImpl.get_statusText(instance) else try @import("dom").direct_getter.value(runtime.ByteString, instance, direct_statusText);
     }
 
     /// Extended attributes: [SameObject]
@@ -357,6 +351,15 @@ pub const Response = struct {
         return try ResponseImpl.call_clone(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_type = ResponseImpl.direct_type;
+    pub const direct_url = ResponseImpl.direct_url;
+    pub const direct_redirected = ResponseImpl.direct_redirected;
+    pub const direct_status = ResponseImpl.direct_status;
+    pub const direct_ok = ResponseImpl.direct_ok;
+    pub const direct_statusText = ResponseImpl.direct_statusText;
+
     /// WebIDL ByteString results: each byte becomes the code unit of its value.
     pub const byte_string_returns = .{
         "get_statusText",
@@ -388,12 +391,12 @@ pub const Response = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_type = @hasDecl(ResponseImpl, "get_type"),
-        .get_url = @hasDecl(ResponseImpl, "get_url"),
-        .get_redirected = @hasDecl(ResponseImpl, "get_redirected"),
-        .get_status = @hasDecl(ResponseImpl, "get_status"),
-        .get_ok = @hasDecl(ResponseImpl, "get_ok"),
-        .get_statusText = @hasDecl(ResponseImpl, "get_statusText"),
+        .get_type = true,
+        .get_url = true,
+        .get_redirected = true,
+        .get_status = true,
+        .get_ok = true,
+        .get_statusText = true,
         .get_headers = @hasDecl(ResponseImpl, "get_headers"),
         .get_body = mixins.Body.implemented.get_body,
         .get_bodyUsed = mixins.Body.implemented.get_bodyUsed,

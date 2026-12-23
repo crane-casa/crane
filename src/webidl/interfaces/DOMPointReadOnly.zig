@@ -256,23 +256,35 @@ pub const DOMPointReadOnly = struct {
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_x) @compileError("DOMPointReadOnlyImpl declares no get_x: DOMPointReadOnly.x is not implemented");
-        return try DOMPointReadOnlyImpl.get_x(instance);
+        return instance.getState(State).own.x;
+    }
+
+    pub inline fn direct_x(state: *const State) f64 {
+        return state.own.x;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_y) @compileError("DOMPointReadOnlyImpl declares no get_y: DOMPointReadOnly.y is not implemented");
-        return try DOMPointReadOnlyImpl.get_y(instance);
+        return instance.getState(State).own.y;
+    }
+
+    pub inline fn direct_y(state: *const State) f64 {
+        return state.own.y;
     }
 
     pub fn get_z(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_z) @compileError("DOMPointReadOnlyImpl declares no get_z: DOMPointReadOnly.z is not implemented");
-        return try DOMPointReadOnlyImpl.get_z(instance);
+        return instance.getState(State).own.z;
+    }
+
+    pub inline fn direct_z(state: *const State) f64 {
+        return state.own.z;
     }
 
     pub fn get_w(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_w) @compileError("DOMPointReadOnlyImpl declares no get_w: DOMPointReadOnly.w is not implemented");
-        return try DOMPointReadOnlyImpl.get_w(instance);
+        return instance.getState(State).own.w;
+    }
+
+    pub inline fn direct_w(state: *const State) f64 {
+        return state.own.w;
     }
 
     /// Extended attributes: [NewObject]
@@ -303,10 +315,10 @@ pub const DOMPointReadOnly = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_x = @hasDecl(DOMPointReadOnlyImpl, "get_x"),
-        .get_y = @hasDecl(DOMPointReadOnlyImpl, "get_y"),
-        .get_z = @hasDecl(DOMPointReadOnlyImpl, "get_z"),
-        .get_w = @hasDecl(DOMPointReadOnlyImpl, "get_w"),
+        .get_x = true,
+        .get_y = true,
+        .get_z = true,
+        .get_w = true,
         .call_static_fromPoint = @hasDecl(DOMPointReadOnlyImpl, "call_static_fromPoint"),
         .call_toJSON = true,
         .call_matrixTransform = @hasDecl(DOMPointReadOnlyImpl, "call_matrixTransform"),

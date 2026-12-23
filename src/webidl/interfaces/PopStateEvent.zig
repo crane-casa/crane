@@ -201,8 +201,11 @@ pub const PopStateEvent = struct {
     }
 
     pub fn get_hasUAVisualTransition(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_hasUAVisualTransition) @compileError("PopStateEventImpl declares no get_hasUAVisualTransition: PopStateEvent.hasUAVisualTransition is not implemented");
-        return try PopStateEventImpl.get_hasUAVisualTransition(instance);
+        return instance.getState(State).own.hasUAVisualTransition;
+    }
+
+    pub inline fn direct_hasUAVisualTransition(state: *const State) bool {
+        return state.own.hasUAVisualTransition;
     }
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
@@ -211,7 +214,7 @@ pub const PopStateEvent = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_state = @hasDecl(PopStateEventImpl, "get_state"),
-        .get_hasUAVisualTransition = @hasDecl(PopStateEventImpl, "get_hasUAVisualTransition"),
+        .get_hasUAVisualTransition = true,
         .call_constructor = @hasDecl(PopStateEventImpl, "call_constructor"),
     };
 };

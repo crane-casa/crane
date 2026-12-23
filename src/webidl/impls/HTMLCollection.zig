@@ -878,24 +878,32 @@ inline fn unchangedElements(state: *const State) error{AskGeneric}![]const live_
     return internal.elements.toSlice();
 }
 
-pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    return @intCast((try unchangedElements(state)).len);
+/// It answers for every collection, and fills the one that has to be: filling one reaches nothing of V8's (NodeList.direct_length).
+pub inline fn direct_length(collection: dom.WithState(State)) u32 {
+    const elements = unchangedElements(collection.state) catch return refreshedLength(collection.instance);
+    return @intCast(elements.len);
 }
 
-pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+noinline fn refreshedLength(collection: *const runtime.Instance) u32 {
+    const internal = getInternal(@constCast(collection)) orelse return 0;
+    _ = refresh(@constCast(collection), internal);
+    return @intCast(internal.elements.size());
+}
+
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
     const elements = try unchangedElements(state);
     if (index >= elements.len) return null;
-    return elements[index].get() orelse error.AskGeneric;
+    return dom.node_base.ofState((elements[index].get() orelse return error.AskGeneric).state);
 }
 
 /// `namedItem(name)`, and `collection[name]`. Of the controls of a form more than one may have the name, and then
 /// HTMLFormControlsCollection's answer is a list of them and HTMLCollection's the first: the generic callback's.
-pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
     const elements = try unchangedElements(state);
     const internal = state.own._internal.?;
     const place = if (internal.answers.has(name) and namesKnown(internal)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, name);
     if (comptime debug_checks) checkPlace(internal, name, place);
-    if (place < elements.len) return elements[place].get() orelse return error.AskGeneric;
+    if (place < elements.len) return dom.node_base.ofState((elements[place].get() orelse return error.AskGeneric).state);
     if (place == name_answers.several) return error.AskGeneric;
     return null;
 }
@@ -913,21 +921,24 @@ noinline fn findPlace(internal: *InternalState, name: *dom.CallText) error{AskGe
     if (elements.len == 0 or name.len == 0) return name_answers.nobody;
     const first = elements[0].get() orelse return error.AskGeneric;
     const scope = runtime.BrowserScope.ofInstance(first);
-    const stamps = dom.agent_hosts.stampsOf(first.ctx);
-    // A list with no root is as it was filled, and nothing says when a name in it changes.
-    const kept = internal.refill != null;
-    if (kept) {
-        if (isChildren(internal)) if (internal.root_hold.liveBase()) |root| if (!root.child_facts.names_known) {
-            internal.answers.end();
-            root.child_facts.names_known = true;
-        };
-        internal.answers.begin(stamps);
-    }
     // The name as an attribute value's number: with none, no attribute of the Browser has the value.
     const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
-    const wanted = values.recall(name.bytes(), &name.value);
+    const wanted = values.recallText(name);
+    const known = namesKnown(internal);
+    if (known) if (internal.answers.again(wanted)) |place| {
+        internal.answers.tell(name, place);
+        return place;
+    };
+    // A list with no root is as it was filled, and nothing says when a name in it changes.
+    if (internal.refill == null) return if (wanted == .empty) name_answers.nobody else placeOf(internal, scope, wanted);
+    if (!known) {
+        internal.answers.end();
+        if (internal.root_hold.liveBase()) |root| root.child_facts.names_known = true;
+    }
+    const stamps = dom.agent_hosts.stampsOf(first.ctx);
+    internal.answers.begin(stamps);
     const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, scope, wanted);
-    if (kept) internal.answers.keep(stamps, name, place);
+    internal.answers.keep(stamps, name, wanted, place);
     return place;
 }
 

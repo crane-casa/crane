@@ -211,28 +211,23 @@ pub const StorageEvent = struct {
     }
 
     pub fn get_key(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_key) @compileError("StorageEventImpl declares no get_key: StorageEvent.key is not implemented");
-        return try StorageEventImpl.get_key(instance);
+        return if (comptime @hasDecl(StorageEventImpl, "get_key")) try StorageEventImpl.get_key(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_key);
     }
 
     pub fn get_oldValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_oldValue) @compileError("StorageEventImpl declares no get_oldValue: StorageEvent.oldValue is not implemented");
-        return try StorageEventImpl.get_oldValue(instance);
+        return if (comptime @hasDecl(StorageEventImpl, "get_oldValue")) try StorageEventImpl.get_oldValue(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_oldValue);
     }
 
     pub fn get_newValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_newValue) @compileError("StorageEventImpl declares no get_newValue: StorageEvent.newValue is not implemented");
-        return try StorageEventImpl.get_newValue(instance);
+        return if (comptime @hasDecl(StorageEventImpl, "get_newValue")) try StorageEventImpl.get_newValue(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_newValue);
     }
 
     pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_url) @compileError("StorageEventImpl declares no get_url: StorageEvent.url is not implemented");
-        return try StorageEventImpl.get_url(instance);
+        return if (comptime @hasDecl(StorageEventImpl, "get_url")) try StorageEventImpl.get_url(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_url);
     }
 
     pub fn get_storageArea(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_storageArea) @compileError("StorageEventImpl declares no get_storageArea: StorageEvent.storageArea is not implemented");
-        return try StorageEventImpl.get_storageArea(instance);
+        return if (comptime @hasDecl(StorageEventImpl, "get_storageArea")) try StorageEventImpl.get_storageArea(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_storageArea);
     }
 
     pub fn call_initStorageEvent(instance: *runtime.Instance, @"type": runtime.DOMString, bubbles: webidl.Opt(bool), cancelable: webidl.Opt(bool), key: webidl.Opt(?runtime.DOMString), oldValue: webidl.Opt(?runtime.DOMString), newValue: webidl.Opt(?runtime.DOMString), url: webidl.Opt(runtime.USVString), storageArea: webidl.Opt(?*runtime.Instance)) anyerror!void {
@@ -240,6 +235,14 @@ pub const StorageEvent = struct {
 
         return try StorageEventImpl.call_initStorageEvent(instance, @"type", bubbles, cancelable, key, oldValue, newValue, url, storageArea);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_key = StorageEventImpl.direct_key;
+    pub const direct_oldValue = StorageEventImpl.direct_oldValue;
+    pub const direct_newValue = StorageEventImpl.direct_newValue;
+    pub const direct_url = StorageEventImpl.direct_url;
+    pub const direct_storageArea = StorageEventImpl.direct_storageArea;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
@@ -254,11 +257,11 @@ pub const StorageEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_key = @hasDecl(StorageEventImpl, "get_key"),
-        .get_oldValue = @hasDecl(StorageEventImpl, "get_oldValue"),
-        .get_newValue = @hasDecl(StorageEventImpl, "get_newValue"),
-        .get_url = @hasDecl(StorageEventImpl, "get_url"),
-        .get_storageArea = @hasDecl(StorageEventImpl, "get_storageArea"),
+        .get_key = true,
+        .get_oldValue = true,
+        .get_newValue = true,
+        .get_url = true,
+        .get_storageArea = true,
         .call_initStorageEvent = @hasDecl(StorageEventImpl, "call_initStorageEvent"),
         .call_constructor = @hasDecl(StorageEventImpl, "call_constructor"),
     };

@@ -88,19 +88,14 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": typedefs.CSSOMStri
     }
 }
 
-/// Getter for propertyName. A view of the event's own copy.
-pub fn get_propertyName(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
-    return runtime.DOMString.initInterned(instance.getState(State).own.propertyName.asSlice());
+// propertyName and pseudoElement: what the event was initialized to, each a direct member (codegen direct_members.zig) and nothing more.
+
+pub fn direct_propertyName(state: *const State) []const u8 {
+    return state.own.propertyName.asSlice();
 }
 
-/// Getter for elapsedTime
-pub fn get_elapsedTime(instance: *runtime.Instance) anyerror!f64 {
-    return instance.getState(State).own.elapsedTime;
-}
-
-/// Getter for pseudoElement. A view of the event's own copy.
-pub fn get_pseudoElement(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
-    return runtime.DOMString.initInterned(instance.getState(State).own.pseudoElement.asSlice());
+pub fn direct_pseudoElement(state: *const State) []const u8 {
+    return state.own.pseudoElement.asSlice();
 }
 
 /// Getter for animation (css-animations-2 / css-transitions-2): the

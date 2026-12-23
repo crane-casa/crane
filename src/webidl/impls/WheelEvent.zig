@@ -111,30 +111,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.deltaMode = event_init.deltaMode orelse 0;
 }
 
-/// Getter for deltaX
-pub fn get_deltaX(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.deltaX;
-}
-
-/// Getter for deltaY
-pub fn get_deltaY(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.deltaY;
-}
-
-/// Getter for deltaZ
-pub fn get_deltaZ(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    return state.own.deltaZ;
-}
-
-/// Getter for deltaMode
-pub fn get_deltaMode(instance: *runtime.Instance) anyerror!u32 {
-    const state = instance.getState(State);
-    return state.own.deltaMode;
-}
-
 /// Getter for momentum
 pub fn get_momentum(instance: *runtime.Instance) anyerror!bool {
     _ = instance;

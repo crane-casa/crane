@@ -452,10 +452,10 @@ test "a platform object converts to its Instance; nothing else does" {
 
 test "a sequence of values becomes an Array of the realm" {
     defer test_agent.close();
-    const ctx = try realm();
+    _ = try realm();
     const object = try Made.of("globalThis.o = {}; o");
     defer object.deinit();
-    const array = try v8.webidl_conversions.createSequenceOfValues(ctx, &.{ .{ .number = 7 }, runtime.JSValue.fromStringRef("s"), object.value() });
+    const array = try v8.webidl_conversions.createSequenceOfValues(test_isolate.?, test_context.?, &.{ .{ .number = 7 }, runtime.JSValue.fromStringRef("s"), object.value() });
     defer v8.engine.v8ReleaseValue(array);
     try std.testing.expect(array == .handle);
     try setGlobal("arr", array.handle.ptr);

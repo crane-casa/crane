@@ -405,38 +405,31 @@ pub const Node = struct {
     }
 
     pub fn get_nodeType(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_nodeType) @compileError("NodeImpl declares no get_nodeType: Node.nodeType is not implemented");
-        return try NodeImpl.get_nodeType(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_nodeType")) try NodeImpl.get_nodeType(instance) else try @import("dom").direct_getter.value(u16, instance, direct_nodeType);
     }
 
     pub fn get_nodeName(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_nodeName) @compileError("NodeImpl declares no get_nodeName: Node.nodeName is not implemented");
-        return try NodeImpl.get_nodeName(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_nodeName")) try NodeImpl.get_nodeName(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_nodeName);
     }
 
     pub fn get_baseURI(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_baseURI) @compileError("NodeImpl declares no get_baseURI: Node.baseURI is not implemented");
-        return try NodeImpl.get_baseURI(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_baseURI")) try NodeImpl.get_baseURI(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_baseURI);
     }
 
     pub fn get_isConnected(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isConnected) @compileError("NodeImpl declares no get_isConnected: Node.isConnected is not implemented");
-        return try NodeImpl.get_isConnected(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_isConnected")) try NodeImpl.get_isConnected(instance) else try @import("dom").direct_getter.value(bool, instance, direct_isConnected);
     }
 
     pub fn get_ownerDocument(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_ownerDocument) @compileError("NodeImpl declares no get_ownerDocument: Node.ownerDocument is not implemented");
-        return try NodeImpl.get_ownerDocument(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_ownerDocument")) try NodeImpl.get_ownerDocument(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_ownerDocument);
     }
 
     pub fn get_parentNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_parentNode) @compileError("NodeImpl declares no get_parentNode: Node.parentNode is not implemented");
-        return try NodeImpl.get_parentNode(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_parentNode")) try NodeImpl.get_parentNode(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_parentNode);
     }
 
     pub fn get_parentElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_parentElement) @compileError("NodeImpl declares no get_parentElement: Node.parentElement is not implemented");
-        return try NodeImpl.get_parentElement(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_parentElement")) try NodeImpl.get_parentElement(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_parentElement);
     }
 
     /// Extended attributes: [SameObject]
@@ -457,29 +450,24 @@ pub const Node = struct {
     }
 
     pub fn get_firstChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_firstChild) @compileError("NodeImpl declares no get_firstChild: Node.firstChild is not implemented");
-        return try NodeImpl.get_firstChild(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_firstChild")) try NodeImpl.get_firstChild(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_firstChild);
     }
 
     pub fn get_lastChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_lastChild) @compileError("NodeImpl declares no get_lastChild: Node.lastChild is not implemented");
-        return try NodeImpl.get_lastChild(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_lastChild")) try NodeImpl.get_lastChild(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_lastChild);
     }
 
     pub fn get_previousSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_previousSibling) @compileError("NodeImpl declares no get_previousSibling: Node.previousSibling is not implemented");
-        return try NodeImpl.get_previousSibling(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_previousSibling")) try NodeImpl.get_previousSibling(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_previousSibling);
     }
 
     pub fn get_nextSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_nextSibling) @compileError("NodeImpl declares no get_nextSibling: Node.nextSibling is not implemented");
-        return try NodeImpl.get_nextSibling(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_nextSibling")) try NodeImpl.get_nextSibling(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_nextSibling);
     }
 
     /// Extended attributes: [CEReactions]
     pub fn get_nodeValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_nodeValue) @compileError("NodeImpl declares no get_nodeValue: Node.nodeValue is not implemented");
-        return try NodeImpl.get_nodeValue(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_nodeValue")) try NodeImpl.get_nodeValue(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_nodeValue);
     }
 
     /// Extended attributes: [CEReactions]
@@ -494,8 +482,7 @@ pub const Node = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_textContent(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_textContent) @compileError("NodeImpl declares no get_textContent: Node.textContent is not implemented");
-        return try NodeImpl.get_textContent(instance);
+        return if (comptime @hasDecl(NodeImpl, "get_textContent")) try NodeImpl.get_textContent(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_textContent);
     }
 
     /// Extended attributes: [CEReactions]
@@ -660,6 +647,8 @@ pub const Node = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_nodeType = NodeImpl.direct_nodeType;
+    pub const direct_nodeName = NodeImpl.direct_nodeName;
+    pub const direct_baseURI = NodeImpl.direct_baseURI;
     pub const direct_isConnected = NodeImpl.direct_isConnected;
     pub const direct_ownerDocument = NodeImpl.direct_ownerDocument;
     pub const direct_parentNode = NodeImpl.direct_parentNode;
@@ -672,7 +661,10 @@ pub const Node = struct {
     pub const direct_set_nodeValue = NodeImpl.direct_set_nodeValue;
     pub const direct_textContent = NodeImpl.direct_textContent;
     pub const direct_set_textContent = NodeImpl.direct_set_textContent;
+    pub const direct_getRootNode = NodeImpl.direct_getRootNode;
     pub const direct_hasChildNodes = NodeImpl.direct_hasChildNodes;
+    pub const direct_cloneNode = NodeImpl.direct_cloneNode;
+    pub const direct_isEqualNode = NodeImpl.direct_isEqualNode;
     pub const direct_isSameNode = NodeImpl.direct_isSameNode;
     pub const direct_contains = NodeImpl.direct_contains;
     pub const direct_insertBefore = NodeImpl.direct_insertBefore;
@@ -723,21 +715,21 @@ pub const Node = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_nodeType = @hasDecl(NodeImpl, "get_nodeType"),
-        .get_nodeName = @hasDecl(NodeImpl, "get_nodeName"),
-        .get_baseURI = @hasDecl(NodeImpl, "get_baseURI"),
-        .get_isConnected = @hasDecl(NodeImpl, "get_isConnected"),
-        .get_ownerDocument = @hasDecl(NodeImpl, "get_ownerDocument"),
-        .get_parentNode = @hasDecl(NodeImpl, "get_parentNode"),
-        .get_parentElement = @hasDecl(NodeImpl, "get_parentElement"),
+        .get_nodeType = true,
+        .get_nodeName = true,
+        .get_baseURI = true,
+        .get_isConnected = true,
+        .get_ownerDocument = true,
+        .get_parentNode = true,
+        .get_parentElement = true,
         .get_childNodes = @hasDecl(NodeImpl, "get_childNodes"),
-        .get_firstChild = @hasDecl(NodeImpl, "get_firstChild"),
-        .get_lastChild = @hasDecl(NodeImpl, "get_lastChild"),
-        .get_previousSibling = @hasDecl(NodeImpl, "get_previousSibling"),
-        .get_nextSibling = @hasDecl(NodeImpl, "get_nextSibling"),
-        .get_nodeValue = @hasDecl(NodeImpl, "get_nodeValue"),
+        .get_firstChild = true,
+        .get_lastChild = true,
+        .get_previousSibling = true,
+        .get_nextSibling = true,
+        .get_nodeValue = true,
         .set_nodeValue = @hasDecl(NodeImpl, "set_nodeValue"),
-        .get_textContent = @hasDecl(NodeImpl, "get_textContent"),
+        .get_textContent = true,
         .set_textContent = @hasDecl(NodeImpl, "set_textContent"),
         .call_insertBefore = @hasDecl(NodeImpl, "call_insertBefore"),
         .call_isSameNode = @hasDecl(NodeImpl, "call_isSameNode"),

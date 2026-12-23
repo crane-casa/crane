@@ -13,7 +13,7 @@ pub const is_promise = true;
 pub const Args = struct {};
 
 /// WebIDL 3.12 "invoke a callback function" for a Promise-returning callback (WebIDL 3.2.24).
-pub fn invoke(
+pub inline fn invoke(
     realm: engine.Context,
     callback: *const engine.CallbackFunction,
     this_arg: engine.CallbackThis,

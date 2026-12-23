@@ -32,6 +32,12 @@ const Hook = @import("process").Hook;
 /// Per HR-Time spec, each context has a time origin that represents
 /// when the context was created. This is used as the reference point
 /// for Performance.now() which returns time relative to the origin.
+/// HR-Time's "relative high resolution coarse time" of the moment that was `since_origin` after a global's time origin
+/// (`TimeOrigin.sinceOrigin`), in milliseconds.
+pub fn relativeMilliseconds(since_origin: i64, cross_origin_isolated: bool) f64 {
+    return clock.toMilliseconds(coarsen.coarsenTime(since_origin, cross_origin_isolated));
+}
+
 pub const TimeOrigin = struct {
     /// The moment on the monotonic clock when this context was created.
     /// This is a coarsened moment (safe to expose).
@@ -180,6 +186,17 @@ pub const TimeOrigin = struct {
     /// This is the value returned by Performance.now()
     pub fn currentRelativeTimestampMs(self: *const Self) f64 {
         return clock.toMilliseconds(self.currentRelativeTimestamp());
+    }
+
+    /// The monotonic clock's unsafe current time since the time origin, in
+    /// nanoseconds: what is kept of a moment that script may never ask about,
+    /// an event's. `relativeMilliseconds` answers for it what
+    /// `currentRelativeTimestampMs` would have answered then: the origin is on
+    /// the grid itself, so what lies between them coarsens alike, wherever the
+    /// origin has been moved meanwhile (node650, GitHub #650). Unsafe: never
+    /// to be shown as it is.
+    pub fn sinceOrigin(self: *const Self) i64 {
+        return @intCast(self.source.monotonicTime() - self.origin_moment);
     }
 
     /// Get the time origin timestamp

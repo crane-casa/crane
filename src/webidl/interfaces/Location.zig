@@ -207,8 +207,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable], [Stringifier]
     pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_href) @compileError("LocationImpl declares no get_href: Location.href is not implemented");
-        return try LocationImpl.get_href(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_href")) try LocationImpl.get_href(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_href);
     }
 
     /// Extended attributes: [LegacyUnforgeable], [Stringifier]
@@ -219,14 +218,12 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_origin) @compileError("LocationImpl declares no get_origin: Location.origin is not implemented");
-        return try LocationImpl.get_origin(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_origin")) try LocationImpl.get_origin(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_origin);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_protocol) @compileError("LocationImpl declares no get_protocol: Location.protocol is not implemented");
-        return try LocationImpl.get_protocol(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_protocol")) try LocationImpl.get_protocol(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_protocol);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -237,8 +234,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_host) @compileError("LocationImpl declares no get_host: Location.host is not implemented");
-        return try LocationImpl.get_host(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_host")) try LocationImpl.get_host(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_host);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -249,8 +245,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hostname) @compileError("LocationImpl declares no get_hostname: Location.hostname is not implemented");
-        return try LocationImpl.get_hostname(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_hostname")) try LocationImpl.get_hostname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hostname);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -261,8 +256,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_port) @compileError("LocationImpl declares no get_port: Location.port is not implemented");
-        return try LocationImpl.get_port(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_port")) try LocationImpl.get_port(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_port);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -273,8 +267,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_pathname) @compileError("LocationImpl declares no get_pathname: Location.pathname is not implemented");
-        return try LocationImpl.get_pathname(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_pathname")) try LocationImpl.get_pathname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_pathname);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -285,8 +278,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_search) @compileError("LocationImpl declares no get_search: Location.search is not implemented");
-        return try LocationImpl.get_search(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_search")) try LocationImpl.get_search(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_search);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -297,8 +289,7 @@ pub const Location = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hash) @compileError("LocationImpl declares no get_hash: Location.hash is not implemented");
-        return try LocationImpl.get_hash(instance);
+        return if (comptime @hasDecl(LocationImpl, "get_hash")) try LocationImpl.get_hash(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hash);
     }
 
     /// Extended attributes: [LegacyUnforgeable]
@@ -333,27 +324,39 @@ pub const Location = struct {
         return try LocationImpl.call_reload(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_href = LocationImpl.direct_href;
+    pub const direct_origin = LocationImpl.direct_origin;
+    pub const direct_protocol = LocationImpl.direct_protocol;
+    pub const direct_host = LocationImpl.direct_host;
+    pub const direct_hostname = LocationImpl.direct_hostname;
+    pub const direct_port = LocationImpl.direct_port;
+    pub const direct_pathname = LocationImpl.direct_pathname;
+    pub const direct_search = LocationImpl.direct_search;
+    pub const direct_hash = LocationImpl.direct_hash;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_href = @hasDecl(LocationImpl, "get_href"),
+        .get_href = true,
         .set_href = @hasDecl(LocationImpl, "set_href"),
-        .get_origin = @hasDecl(LocationImpl, "get_origin"),
-        .get_protocol = @hasDecl(LocationImpl, "get_protocol"),
+        .get_origin = true,
+        .get_protocol = true,
         .set_protocol = @hasDecl(LocationImpl, "set_protocol"),
-        .get_host = @hasDecl(LocationImpl, "get_host"),
+        .get_host = true,
         .set_host = @hasDecl(LocationImpl, "set_host"),
-        .get_hostname = @hasDecl(LocationImpl, "get_hostname"),
+        .get_hostname = true,
         .set_hostname = @hasDecl(LocationImpl, "set_hostname"),
-        .get_port = @hasDecl(LocationImpl, "get_port"),
+        .get_port = true,
         .set_port = @hasDecl(LocationImpl, "set_port"),
-        .get_pathname = @hasDecl(LocationImpl, "get_pathname"),
+        .get_pathname = true,
         .set_pathname = @hasDecl(LocationImpl, "set_pathname"),
-        .get_search = @hasDecl(LocationImpl, "get_search"),
+        .get_search = true,
         .set_search = @hasDecl(LocationImpl, "set_search"),
-        .get_hash = @hasDecl(LocationImpl, "get_hash"),
+        .get_hash = true,
         .set_hash = @hasDecl(LocationImpl, "set_hash"),
         .get_ancestorOrigins = @hasDecl(LocationImpl, "get_ancestorOrigins"),
         .call_replace = @hasDecl(LocationImpl, "call_replace"),

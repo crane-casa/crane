@@ -2,8 +2,8 @@
 //! direct_members.zig `tryAnswerMade`).
 //!
 //! The call has no bracket, and a bracket's end is where an agent frees what a collection found dead. A page that makes
-//! and drops elements in a loop reaches no other safe point before its task ends: were the loop's calls all direct, every
-//! element of it would stay. So while anything is owed the generic callback answers, once, and pays it.
+//! and drops elements in a loop reaches no other safe point before its task ends: did the loop's calls ask nothing at their
+//! return, every element of it would stay. So the call at whose return something is owed pays it there.
 
 const std = @import("std");
 const testing = std.testing;
@@ -29,7 +29,7 @@ fn direct() !i64 {
     return error.SkipZigTest;
 }
 
-test "node650: what a young collection found dead is freed at the next createElement, which is not direct" {
+test "node650: what a young collection found dead is freed at the next createElement, which is direct all the same" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
@@ -47,11 +47,11 @@ test "node650: what a young collection found dead is freed at the next createEle
 
     before = try direct();
     try ok(page.realm, "globalThis.next = document.createElement('p'); next instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
-    try testing.expectEqual(before, try direct());
+    try testing.expectEqual(before + 1, try direct());
     try testing.expect(dom.instance_bridge.entryCount(page.browser) <= live - made + 20);
     try testing.expect(!queue.owed.finalizers);
 
-    // Paid: direct again.
+    // Paid once: the next owes nothing.
     before = try direct();
     try ok(page.realm, "globalThis.next = document.createElement('p'); next instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
     try testing.expectEqual(before + 1, try direct());

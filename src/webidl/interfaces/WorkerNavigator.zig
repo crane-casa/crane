@@ -638,6 +638,20 @@ pub const WorkerNavigator = struct {
 
     pub const call_taintEnabled = mixins.NavigatorID.call_taintEnabled;
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_appCodeName = mixins.NavigatorID.direct_appCodeName;
+    pub const direct_appName = mixins.NavigatorID.direct_appName;
+    pub const direct_appVersion = mixins.NavigatorID.direct_appVersion;
+    pub const direct_platform = mixins.NavigatorID.direct_platform;
+    pub const direct_product = mixins.NavigatorID.direct_product;
+    pub const direct_productSub = mixins.NavigatorID.direct_productSub;
+    pub const direct_userAgent = mixins.NavigatorID.direct_userAgent;
+    pub const direct_vendor = mixins.NavigatorID.direct_vendor;
+    pub const direct_vendorSub = mixins.NavigatorID.direct_vendorSub;
+    pub const direct_oscpu = mixins.NavigatorID.direct_oscpu;
+    pub const direct_onLine = mixins.NavigatorOnLine.direct_onLine;
+
     /// WebIDL [EnforceRange]: the integer arguments and attribute values
     /// whose conversion takes that branch of ConvertToInt (bit i = argument i;
     /// an attribute setter's value is bit 0).
