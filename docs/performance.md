@@ -269,6 +269,13 @@ has to end right before the samples.)
 | `query.agent-by-test-id-small` | `querySelector('[data-testid=...]')` of a card's test id, in turn, on a document of about 3,000 elements | |
 | `query.agent-aria-scan-small` | every element with an ARIA attribute or a role (`querySelectorAll` of seven attribute selectors), its `role` and `aria-label` read, on a document of about 3,000 elements | |
 | `query.agent-interactive-small` | the elements an agent can act on (links, enabled buttons and inputs, tabbable and editable elements), each tested for a hidden ancestor with `closest`, on a document of about 3,000 elements | |
+| `query.xpath-name` | `document.evaluate('//em', ...)`, a snapshot of every element of one name (this and the six below: `workloads/xpath.html`, a document of about 3,000 elements, GitHub #883) | |
+| `query.xpath-attribute` | `//button[@aria-expanded="false"]` | |
+| `query.xpath-position` | `//li[2]`: each list's second item | |
+| `query.xpath-class` | `//article[contains(concat(" ", normalize-space(@class), " "), " pinned ")]`, a class as XPath 1.0 has to write it | |
+| `query.xpath-text` | `//button[contains(., "Go 3")]`, the text of 400 buttons looked through | |
+| `query.xpath-id` | `//*[@id="f-<i>"]`, the first node: what recorders write | |
+| `query.xpath-cell` | `header/h3` asked at each of 100 cards in turn: a table's row and its cell | |
 | `query.get-element-by-id-hit-large` | `getElementById` of an id the document has, 1,700 or 100 in turn, on a document of about 53,000 elements | |
 | `query.get-element-by-id-miss-large` | `getElementById` of an id it has not, on a document of about 53,000 elements | |
 | `query.get-element-by-id-renamed-large` | an element's id changed, looked up under the new id (hit) and the old (miss), then changed back: the lookup table's update, on a document of about 53,000 elements | |
