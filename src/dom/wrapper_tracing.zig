@@ -80,8 +80,10 @@
 //! visited.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const hook = @import("hook.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const node_rare_data = @import("node_rare_data.zig");
 const refcount = @import("refcount.zig");
@@ -96,7 +98,11 @@ const refcount = @import("refcount.zig");
 /// kept one's rooted anchor): a lone `target` names nothing again.
 pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
     const node: *NodeBase = @ptrCast(@alignCast(target));
-    const tree_root = refcount.root(null, node);
+    // Its document is its root and says so (`traceHeld` asks the same): asked
+    // for every wrapper of a page, a climb was the page's wrapped nodes times
+    // its depth.
+    if (connectedDocument(node)) |document| return walkTree(document, node, node, tracer);
+    const tree_root = rootOf(node);
     walkTree(tree_root, node, node, tracer);
     walkDocument(node, tree_root, tracer);
 }
@@ -108,10 +114,36 @@ pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
 /// pause; reads only.
 pub fn traceHeld(node: *NodeBase, tracer: *engine.Tracer) void {
     if (connectedDocument(node)) |document| return walkTree(document, null, node, tracer);
-    const tree_root = refcount.root(null, node);
+    const tree_root = rootOf(node);
     walkTree(tree_root, null, node, tracer);
     walkDocument(node, tree_root, tracer);
 }
+
+/// `node`'s host-including root, climbed to.
+inline fn rootOf(node: *NodeBase) *NodeBase {
+    const tree_root = refcount.root(null, node);
+    if (builtin.is_test) climb_count.climbed(node, tree_root);
+    return tree_root;
+}
+
+/// A test's count of the steps a collection climbs to find the trees that the
+/// nodes it reached are in. A climb for each wrapper is the page's wrapped
+/// nodes times its depth. It exists in test builds only: a build that is not a
+/// test has neither the variable nor the count.
+pub const climb_count = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    fn climbed(node: *NodeBase, tree_root: *NodeBase) void {
+        const count = counter.get() orelse return;
+        var at = node;
+        while (at != tree_root) : (at = refcount.hostIncludingParent(at) orelse return) count.* += 1;
+    }
+} else struct {};
 
 /// The Document a connected `node` is in - its host-including root and its
 /// node document at once (connected: its shadow-including root is a

@@ -25,11 +25,23 @@ pub const Words = extern struct {
     const each = 0x0101010101010101;
 
     /// The words of the `length` bytes at `text`, `most` or fewer.
+    ///
+    /// Two numbers until the one return: with an answer made at each return, each was two stores side by side that whoever
+    /// kept the words read back in one load, and such a load waits until both stores are in the cache - 95 of the 257 cycles
+    /// of a `getElementById('row-' + i)` (GitHub #551).
     pub inline fn of(text: [*]const u8, length: usize) Words {
-        if (length >= 8) return .{ .first = @bitCast(text[0..8].*), .last = @bitCast(text[length - 8 ..][0..8].*) };
-        if (length >= 4) return .{ .first = @as(u32, @bitCast(text[0..4].*)), .last = @as(u32, @bitCast(text[length - 4 ..][0..4].*)) };
-        if (length == 0) return .{};
-        return .{ .first = @as(u64, text[0]) | @as(u64, text[length / 2]) << 8 | @as(u64, text[length - 1]) << 16 };
+        var first: u64 = 0;
+        var last: u64 = 0;
+        if (length >= 8) {
+            first = @bitCast(text[0..8].*);
+            last = @bitCast(text[length - 8 ..][0..8].*);
+        } else if (length >= 4) {
+            first = @as(u32, @bitCast(text[0..4].*));
+            last = @as(u32, @bitCast(text[length - 4 ..][0..4].*));
+        } else if (length != 0) {
+            first = @as(u64, text[0]) | @as(u64, text[length / 2]) << 8 | @as(u64, text[length - 1]) << 16;
+        }
+        return .{ .first = first, .last = last };
     }
 
     /// `of`, and the bytes copied to `to`. The bytes behind the last one are not touched, on either side.

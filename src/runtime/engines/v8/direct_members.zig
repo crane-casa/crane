@@ -66,6 +66,10 @@
 //! page makes most, with one, and says so by nothing: that its last parameter is a list is read of the generic function
 //! (`Arguments`), so an impl cannot forget the count. `replaceChildren()`, with none, is one more shape, `?*NodeBase`.
 //!
+//! An object that is no node is given to its writer as its State, `*State`. One that only goes to another node is a writer too:
+//! `walker.nextNode()` (lane sel667, GitHub #785) lets go of the node it was at where something else holds that, and else leaves
+//! the step to the generic callback.
+//!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
 //! wrapper is the call's result when it is tied to this owner already.
@@ -164,7 +168,10 @@ inline fn tryWrite(comptime Interface: type, comptime change: anytype, comptime 
     const or_none = comptime arguments == .any_number and takes[1].? == ?*NodeBase;
     if (comptime arguments == .any_number) if (layout.argumentCount(info) != 1 and !(or_none and layout.argumentCount(info) == 0)) return error.AskGeneric;
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
-    const object = if (comptime takes[0].? == *NodeBase) @constCast(try nodeReceiver(Interface, isolate, info)) else @constCast(try objectReceiver(Interface, isolate, info, false));
+    const object = if (comptime takes[0].? == *NodeBase)
+        @constCast(try nodeReceiver(Interface, isolate, info))
+    else
+        @constCast(try objectReceiver(Interface, isolate, info, returnsWrapper(@typeInfo(@TypeOf(change)).@"fn".return_type.?)));
     const queued = if (comptime checks) teardown.queued_total else {};
     // Two nodes: the second is the one the member hands back (replaceChild), or a place, which may be null (insertBefore).
     const hands_back_second = comptime takes.len == 3 and takes[2].? == *NodeBase;

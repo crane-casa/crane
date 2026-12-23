@@ -1067,6 +1067,12 @@ pub inline fn holderDeref(node: *NodeBase) void {
     lastHolderDeref(node);
 }
 
+/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
+/// nothing. Never said of a Document, whose every end is looked at.
+pub inline fn isHeldBesides(node: *const NodeBase) bool {
+    return node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE;
+}
+
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }
