@@ -5935,7 +5935,7 @@ struct IsolateData {
     /// many of them, from the first on, it ended. It calls nothing that could
     /// run script, collect or come back to the list.
     size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n, uint32_t collection,
-                                    size_t waiting) = nullptr;
+                                    size_t waiting, uint32_t innermost) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
     /// reference - a private property, its prototype, a captured stack - so
     /// V8 no longer drops it in a young collection: the cache holds it by a
@@ -6855,14 +6855,16 @@ static constexpr size_t kPlainRun = 64;
 /// The objects at the front of `list` that have nothing to end, at most `most`
 /// of them, are freed: how many. Nothing runs between them, so the list is what
 /// it was but for them - and one that has something to end is the next record's
-/// own finalizer's.
-static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most) {
+/// own finalizer's. Inside a callback, only those made since the innermost one
+/// began, at `innermost` on the agent's callback clock; 0 where whatever is
+/// next may go (depth zero, a cleared record).
+static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most, uint32_t innermost) {
     if (!record->platform_wrappers_end || list.empty()) return 0;
     size_t n = 0;
     const size_t waiting = list.oldestCount();
     const uintptr_t* words = list.front_run(std::min({most, kPlainRun, waiting}), &n);
     const size_t ended =
-        record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting);
+        record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting, innermost);
     if (ended == 0) return 0;
     list.drop_front(ended);
     COUNT_FOR_TESTS(record->plain_object_runs, 1);
@@ -7091,7 +7093,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
     uint32_t forced = 0;
     if (bounded) {
         while (size_t before = finalizersBefore(record, newest)) {
-            if (const size_t ended = endPlainRun(record, nextFinalizers(record), before)) {
+            if (const size_t ended = endPlainRun(record, nextFinalizers(record), before, 0)) {
                 forced += static_cast<uint32_t>(ended);
                 result.progress = result.ran = true;
                 continue;
@@ -7118,7 +7120,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
             }
         }
         const size_t most = budget.max_records != 0 ? budget.max_records - taken : kPlainRun;
-        if (const size_t ended = endPlainRun(record, nextFinalizers(record), most)) {
+        if (const size_t ended = endPlainRun(record, nextFinalizers(record), most, 0)) {
             taken += static_cast<uint32_t>(ended);
             result.progress = result.ran = true;
             continue;
@@ -7317,6 +7319,13 @@ static inline bool clearedWait(const IsolateData* record) {
 /// to look at stays where it was, still owed a look. Nothing here touches the
 /// node wrappers' releases.
 ///
+/// Those that have nothing to end go a run at a time here too (`endPlainRun`,
+/// told of `innermost`), and leave their storage for the page's next ones:
+/// most of a page's script runs in callbacks, and one by one they were 625 of
+/// the 3,167 instructions of `new Event('x')` there (GitHub #986). A run stops
+/// at the first record that is not fresh, or has something to end; that one is
+/// looked at by itself, and another run is tried after the next that went.
+///
 /// The two rules of `runQueuedFinalizersInTask` hold: not beneath a running
 /// finalizer, not while the returning binding's exception is pending - then
 /// nothing is looked at and the answer is false; nor while the pacing gap
@@ -7367,40 +7376,64 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
     bool out_of_time = false;
     uint32_t forced = 0;
     uint32_t cleared_ran = 0;
+    // How many are looked at when the clock is read next: a run counts as many
+    // as it ended.
+    uint32_t look_at = kSliceClockEvery;
+    const auto budgetSpent = [&] {
+        if (out_of_time || looked == 0) return out_of_time;
+        if (slicing.max_records != 0 && ran >= slicing.max_records) return true;
+        if (looked < look_at) return false;
+        look_at = looked + kSliceClockEvery;
+        return finalizerClockNs() >= deadline;
+    };
+    // How many a run may take: past the budget only the bound's records are
+    // taken, all of one collection, which `endPlainRun` never goes beyond.
+    const auto roomForRun = [&] { return slicing.max_records == 0 || out_of_time ? kPlainRun : slicing.max_records - ran; };
     // The cleared records an earlier look set aside for depth zero first:
     // they are the oldest. Under the same budget, and the same bound - a
     // cleared record of an earlier collection runs whatever the budget, as
     // at the depth-zero exit this place now is for it.
     FinalizerList& set_aside = record->queued_finalizers;
     while (clearedAtFront(record, set_aside)) {
-        if (!out_of_time && looked != 0) {
-            if (slicing.max_records != 0 && ran >= slicing.max_records) out_of_time = true;
-            else if (looked % kSliceClockEvery == 0 && finalizerClockNs() >= deadline) out_of_time = true;
+        out_of_time = budgetSpent();
+        if (out_of_time && set_aside.oldestEpoch() >= newest) break;
+        if (const size_t ended = endPlainRun(record, set_aside, roomForRun(), 0)) {
+            looked += static_cast<uint32_t>(ended);
+            ran += static_cast<uint32_t>(ended);
+            cleared_ran += static_cast<uint32_t>(ended);
+            if (out_of_time) forced += static_cast<uint32_t>(ended);
+            continue;
         }
-        if (out_of_time) {
-            if (set_aside.oldestEpoch() >= newest) break;
-            forced += 1;
-        }
+        if (out_of_time) forced += 1;
         const FinalizerList::Entry entry = set_aside.pop_front();
         looked += 1;
         ran += 1;
         if (runQueued(record, entry)) cleared_ran += 1;
     }
+    // Whether the last one looked at by itself went: what waits for another
+    // callback, or for depth zero, waits by the thousand, and a run is not
+    // tried at each.
+    bool together = true;
     while (to_look != 0 && !unjudged.empty()) {
-        if (!out_of_time && looked != 0) {
-            if (slicing.max_records != 0 && ran >= slicing.max_records) out_of_time = true;
-            else if (looked % kSliceClockEvery == 0 && finalizerClockNs() >= deadline) out_of_time = true;
-        }
+        out_of_time = budgetSpent();
         // The bound (`drainFinalizers`): a record a collection before the
         // newest one queued is looked at whatever the budget - and run if it
         // is fresh; one that is not waits for depth zero, as always. The
         // list is in queueing order, so the first of the newest batch ends
         // the look.
-        if (out_of_time) {
-            if (unjudged.oldestEpoch() >= newest) break;
-            forced += 1;
-        }
+        if (out_of_time && unjudged.oldestEpoch() >= newest) break;
         const bool cleared = clearedAtFront(record, unjudged);
+        if (together || cleared) {
+            if (const size_t ended = endPlainRun(record, unjudged, std::min(to_look, static_cast<size_t>(roomForRun())), cleared ? 0 : innermost)) {
+                to_look -= ended;
+                looked += static_cast<uint32_t>(ended);
+                ran += static_cast<uint32_t>(ended);
+                if (cleared) cleared_ran += static_cast<uint32_t>(ended);
+                if (out_of_time) forced += static_cast<uint32_t>(ended);
+                continue;
+            }
+        }
+        if (out_of_time) forced += 1;
         const FinalizerList::Entry entry = unjudged.pop_front();
         to_look -= 1;
         looked += 1;
@@ -7414,7 +7447,8 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
         // Cancelled while it waited: the record goes, uncalled.
         const ZigWeakCallbackFn finalize = finalizerOf(record, entry);
         const uint32_t stamp = finalize ? stamp_of(finalize, argumentOf(entry)) : UINT32_MAX;
-        if (stamp != 0 && stamp >= innermost) {
+        together = stamp != 0 && stamp >= innermost;
+        if (together) {
             runQueued(record, entry);
             ran += 1;
         } else if (stamp != 0 && stamp >= outermost) {
@@ -9314,7 +9348,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    void (*changed)(void*, CraneWrapperCell*),
                                                    ZigWeakCallbackFn finalize,
                                                    size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
-                                                                         size_t),
+                                                                         size_t, uint32_t),
                                                    uint64_t (*drained)(void*),
                                                    size_t (*died)(void*, const uintptr_t*, size_t),
                                                    void (*reset)(void*, bool)) {
