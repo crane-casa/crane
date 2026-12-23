@@ -474,11 +474,12 @@ pub const DispatchPath = struct {
 pub const ActiveDispatch = struct {
     root: runtime.gc.StackRoot = .{ .trace = trace },
     path: *DispatchPath,
-    /// Whether the event's main-world wrapper is kept until the dispatch has
-    /// ended by the frame of the script that asked for it: `dispatchEvent(ev)`
-    /// passes the wrapper, and the engine keeps a call's arguments in the
-    /// calling frame. A listener is then handed it as it is
-    /// (engine.CallbackInterface.arguments_rooted). No trace of this root
+    /// Whether the event's main-world wrapper, and the target's, are kept
+    /// until the dispatch has ended by the frame of the script that asked for
+    /// it: `target.dispatchEvent(ev)` passes the wrappers, and the engine
+    /// keeps a call's receiver and its arguments in the calling frame. A
+    /// listener is then handed them as they are (engine.CallbackInterface.
+    /// this_rooted, arguments_rooted). No trace of this root
     /// would do: an Event has an own property from birth (isTrusted), so its
     /// wrapper is held by a weak handle, which a young collection takes too.
     /// `.no` for an event the user agent fires, and for one that an isolated

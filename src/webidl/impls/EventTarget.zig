@@ -1778,7 +1778,8 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 /// Whether the script that calls dispatchEvent(`event`) keeps the event's
 /// main-world wrapper until the call returns: it passed that wrapper, and an
 /// argument stays in the calling frame (dom.event_dispatch.ActiveDispatch.
-/// event_kept). Not an event with no wrapper, which no script passed: native
+/// event_kept) - and so does the receiver, the target's main-world wrapper
+/// (`callListener`). Not an event with no wrapper, which no script passed: native
 /// code dispatches one through this operation (HTMLElement's synthetic
 /// click). Nor an isolated world's script's, which passed its own world's.
 /// Asked before the dispatch's first listener, while the calling script's
@@ -2461,9 +2462,12 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     // The dispatch keeps its path's nodes with their wrappers through
     // every collection (dom.event_dispatch.ActiveDispatch), and a
     // Window's wrapper is its realm's global object: nothing more to keep
-    // for the walk.
-    const this_rooted = node != null or windowOfRealm(realm) == current_target;
+    // for the walk. Any other target of script's own dispatch is that call's
+    // receiver, which the engine keeps in the calling frame as it keeps the
+    // event (`callerKeepsEvent`): the path's first item, not the transaction
+    // and the database behind an IndexedDB request.
     const arguments_rooted = active.event_kept == .yes;
+    const this_rooted = node != null or (arguments_rooted and item == &active.path.constItems()[0]) or windowOfRealm(realm) == current_target;
     if (is_handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },
         .context = listener.context,
