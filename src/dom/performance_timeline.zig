@@ -1062,10 +1062,7 @@ fn fireBufferFullEvent(timeline: *Timeline) void {
 
 /// Fire an event named `event_type` at `target` (DOM "fire an event").
 fn fireSimpleEvent(target: *Instance, comptime event_type: []const u8) void {
-    const event = interfaces.Event.call_constructor(target.ctx, runtime.DOMString.initInterned(event_type), .{ .was_passed = false, .value = .{} }) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
-    _ = fire_event.dispatchTrusted(target, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    _ = fire_event.fire(target, event_type, .{}) catch {};
 }
 
 /// Resource Timing 3.4, add an entry step 2: schedule one buffer-full event.
