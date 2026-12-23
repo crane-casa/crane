@@ -1718,7 +1718,7 @@ pub fn fromArgumentRead(
         if (bytes.len == 0) return &[_]u8{};
         // USVString (and ByteString, which shares the Zig type): lone
         // surrogates become U+FFFD.
-        replaceLoneSurrogates(bytes);
+        if (mayHoldSurrogate(bytes)) replaceLoneSurrogates(bytes);
         return bytes;
     }
     if (comptime type_info == .@"enum") {
@@ -1802,16 +1802,18 @@ pub inline fn quickArgument(
     return null;
 }
 
-/// Whether an operation argument of type `T` - a DOMString, a nullable or
-/// optional one, or a union whose String arm is a DOMString - may BORROW its
-/// string from the binding's frame (`borrowedArgument`). The binding frees
-/// every owned argument when the operation returns
+/// Whether an operation argument of type `T` - a DOMString or a USVString, a
+/// nullable or optional one, or a union whose String arm is one of them - may
+/// BORROW its string from the binding's frame (`borrowedArgument`). The
+/// binding frees every owned argument when the operation returns
 /// (interface.freeConvertedArg), so no impl keeps an argument's bytes past
 /// the call: one that keeps the string copies it, which
-/// tests/html/qperf1_binding_string_args_test.zig holds every storing
-/// operation it calls to. A USVString or ByteString (`[]const u8`) is not
-/// borrowed: its lone surrogates are rewritten in place and the binding
-/// frees its slice.
+/// tests/html/qperf1_binding_string_args_test.zig and
+/// bind621_borrowed_texts_test.zig hold the storing operations they call to.
+/// A USVString is a slice, which does not say whose it is: the binding frees
+/// one unless it stands in its frame (`standsIn`). A ByteString has the same
+/// Zig type, and is not borrowed (interface.argBorrows): its characters are
+/// checked against the value.
 pub fn argReadBorrows(comptime T: type) bool {
     return comptime blk: {
         const info = @typeInfo(T);
@@ -1819,25 +1821,38 @@ pub fn argReadBorrows(comptime T: type) bool {
         // A struct is webidl.Opt here: argReadBorrows is asked only of a type
         // argReadConverts admitted (interface.argBorrows), which probes it.
         if (info == .@"struct") break :blk argReadBorrows(@FieldType(T, "value"));
-        if (T == runtime.DOMString) break :blk true;
+        if (T == runtime.DOMString or T == []const u8) break :blk true;
         if (T == typedefs.BufferSource or T == typedefs.ArrayBufferView or T == typedefs.AllowSharedBufferSource) break :blk false;
         if (info == .@"union" and info.@"union".tag_type != null) {
             const arm = unionStringArm(T) orelse break :blk false;
-            break :blk @FieldType(T, arm) == runtime.DOMString;
+            break :blk @FieldType(T, arm) == runtime.DOMString or @FieldType(T, arm) == []const u8;
         }
         break :blk false;
     };
 }
 
+/// Whether `argument` (`argReadBorrows`), converted by a call that had `buffer` for its text, is a slice of it: nothing to free. A
+/// DOMString says so itself (`.interned`).
+pub inline fn standsIn(comptime T: type, argument: T, buffer: []const u8) bool {
+    const info = @typeInfo(T);
+    if (comptime T == runtime.DOMString) return false;
+    if (comptime T == []const u8) return @intFromPtr(argument.ptr) -% @intFromPtr(buffer.ptr) < buffer.len;
+    if (comptime info == .optional) return if (argument) |one| standsIn(info.optional.child, one, buffer) else false;
+    // webidl.Opt.
+    if (comptime info == .@"struct") return argument.was_passed and standsIn(@FieldType(T, "value"), argument.value, buffer);
+    const arm = comptime unionStringArm(T).?;
+    return std.meta.activeTag(argument) == @field(std.meta.Tag(T), arm) and standsIn(@FieldType(T, arm), @field(argument, arm), buffer);
+}
+
 /// An argument of type `T` (`argReadBorrows`) that is a String which fit
 /// `buffer`, as a DOMString that BORROWS `buffer`'s bytes (`.interned`: the
-/// binding frees nothing of it) - Gecko's binding_detail::FakeString
-/// (dom/bindings/FakeString.h), a string argument on the binding's stack
-/// with no heap copy. `buffer` must live until the operation's result is
-/// converted: the caller's frame owns it (interface.callMethodWithArgs).
-/// Null for any other value (not a String, too long, a null or undefined):
-/// `fromArgumentRead` converts it as before.
-pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []const u8) ?T {
+/// binding frees nothing of it) or a USVString that is a slice of them -
+/// Gecko's binding_detail::FakeString (dom/bindings/FakeString.h), a string
+/// argument on the binding's stack with no heap copy. `buffer` must live
+/// until the operation's result is converted: the caller's frame owns it
+/// (interface.callMethodWithArgs). Null for any other value (not a String,
+/// too long, a null or undefined): `fromArgumentRead` converts it as before.
+pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []u8) ?T {
     if (read.kind != .string or !read.fits) return null;
     const info = @typeInfo(T);
     if (comptime info == .optional) {
@@ -1852,12 +1867,32 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []c
         if (read.length <= 0) return runtime.DOMString.empty;
         return runtime.DOMString.initInterned(buffer[0..@intCast(read.length)]);
     }
+    if (comptime T == []const u8) {
+        if (read.length <= 0) return &[_]u8{};
+        const text = buffer[0..@intCast(read.length)];
+        if (mayHoldSurrogate(text)) replaceLoneSurrogates(text);
+        return text;
+    }
     if (comptime info == .@"union") {
         const arm = comptime unionStringArm(T).?;
         const converted = borrowedArgument(@FieldType(T, arm), read, buffer) orelse return null;
         return @unionInit(T, arm, converted);
     }
     @compileError("borrowedArgument: not an argReadBorrows type: " ++ @typeName(T));
+}
+
+/// Whether the WTF-8 `text` has the byte that a surrogate begins with, as few texts have: Hangul does too, and some more.
+inline fn mayHoldSurrogate(text: []const u8) bool {
+    const Block = @Vector(16, u8);
+    const lead: Block = @splat(0xED);
+    if (text.len < 16) {
+        for (text) |byte| if (byte == 0xED) return true;
+        return false;
+    }
+    var at: usize = 0;
+    const last = text.len - 16;
+    while (at < last) : (at += 16) if (@reduce(.Or, @as(Block, text[at..][0..16].*) == lead)) return true;
+    return @reduce(.Or, @as(Block, text[last..][0..16].*) == lead);
 }
 
 /// A String argument's WTF-8, copied into an allocation the caller owns: from

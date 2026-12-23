@@ -1230,7 +1230,8 @@ pub fn convertArgAt(
 /// `convertArgAt` for an operation argument whose type may borrow its string
 /// (conv.argReadBorrows): a String that fits `buffer` - the CALLER's, which
 /// lives until the operation's result is converted - reaches the impl as a
-/// DOMString over `buffer` with no heap copy (conv.borrowedArgument: Gecko's
+/// DOMString or a USVString over `buffer` with no heap copy, and the caller
+/// frees it by `freeBorrowing` (conv.borrowedArgument: Gecko's
 /// FakeString); anything else converts as `convertArgAt` converts it. Lane
 /// qperf1 (GitHub #551): the copy was an agentAlloc, a memcpy and an
 /// agentFree on every call with a string argument, 11% of
@@ -1286,6 +1287,17 @@ fn argBorrows(comptime T: type, comptime mode: ArgMode) bool {
     // argReadBorrows last: it reads a union's arms table, which only the
     // types argReadConverts admits have.
     return comptime !mode.byte_string and argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface) and conv.argReadBorrows(T);
+}
+
+/// `freeArgument` of one converted with the caller's `buffer` (`convertArgAtBorrowing`): a text that stands in it is nobody's to free.
+inline fn freeBorrowing(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, arg: T, buffer: []const u8) void {
+    if (comptime argBorrows(T, mode)) if (conv.standsIn(T, arg, buffer)) return;
+    freeArgument(T, allocator, arg);
+}
+
+/// Debug: what a call lent its member is written over once the call is done with it, so that a text the member kept is not the text.
+inline fn endOfLoan(buffer: []u8) void {
+    if (comptime @import("builtin").mode == .debug) @memset(buffer, 0xaa);
 }
 
 /// The bytes the caller of `convertArgAtBorrowing` keeps for the operation
@@ -5316,7 +5328,7 @@ pub fn V8Interface(comptime Interface: type) type {
             var buffer3: [argBufferLen(params, modes, 3)]u8 align(@alignOf(usize)) = undefined;
             var buffer4: [argBufferLen(params, modes, 4)]u8 align(@alignOf(usize)) = undefined;
             // An operation with fewer arguments names fewer of them.
-            _ = .{ &buffer1, &buffer2, &buffer3, &buffer4 };
+            defer inline for (.{ &buffer1, &buffer2, &buffer3, &buffer4 }) |buffer| endOfLoan(buffer);
 
             // Call method based on parameter count
             const zig_result = blk: {
@@ -5350,7 +5362,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
                     break :blk try method_fn(instance, arg1);
                 } else if (webidl_param_count == 2) {
                     const Param1Type = params[1].type.?;
@@ -5369,7 +5381,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
 
                     // A trailing variadic `T... rest` collects every argument
                     // from its index, as a sole one does: converting the one
@@ -5397,7 +5409,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param2Type, allocator, arg2);
+                    defer freeBorrowing(Param2Type, comptime argMode(modes, 1), allocator, arg2, &buffer2);
                     break :blk try method_fn(instance, arg1, arg2);
                 } else if (webidl_param_count == 3) {
                     const Param1Type = params[1].type.?;
@@ -5416,7 +5428,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
 
                     // Handle second parameter - may be optional
                     const arg2 = if (js_arg_count >= 2) arg_blk: {
@@ -5430,7 +5442,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param2Type, allocator, arg2);
+                    defer freeBorrowing(Param2Type, comptime argMode(modes, 1), allocator, arg2, &buffer2);
 
                     // A trailing variadic, as in the two-parameter branch.
                     if (comptime isVariadicParam(Param3Type) and !argMode(modes, 2).sequence) {
@@ -5455,7 +5467,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param3Type, allocator, arg3);
+                    defer freeBorrowing(Param3Type, comptime argMode(modes, 2), allocator, arg3, &buffer3);
                     break :blk try method_fn(instance, arg1, arg2, arg3);
                 } else if (webidl_param_count == 4) {
                     const Param1Type = params[1].type.?;
@@ -5475,7 +5487,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param1Type, allocator, arg1);
+                    defer freeBorrowing(Param1Type, comptime argMode(modes, 0), allocator, arg1, &buffer1);
 
                     // Handle second parameter - may be optional
                     const arg2 = if (js_arg_count >= 2) arg_blk: {
@@ -5489,7 +5501,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param2Type, allocator, arg2);
+                    defer freeBorrowing(Param2Type, comptime argMode(modes, 1), allocator, arg2, &buffer2);
 
                     const arg3 = if (js_arg_count >= 3) arg_blk: {
                         break :arg_blk try convertArgAtBorrowing(Param3Type, comptime argMode(modes, 2), comptime nullToEmptyBit(null_to_empty, 2), allocator, isolate, frame, info.raw, 2, &buffer3);
@@ -5502,7 +5514,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param3Type, allocator, arg3);
+                    defer freeBorrowing(Param3Type, comptime argMode(modes, 2), allocator, arg3, &buffer3);
 
                     const arg4 = if (js_arg_count >= 4) arg_blk: {
                         break :arg_blk try convertArgAtBorrowing(Param4Type, comptime argMode(modes, 3), comptime nullToEmptyBit(null_to_empty, 3), allocator, isolate, frame, info.raw, 3, &buffer4);
@@ -5515,7 +5527,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return error.NotEnoughArguments;
                         }
                     };
-                    defer freeArgument(Param4Type, allocator, arg4);
+                    defer freeBorrowing(Param4Type, comptime argMode(modes, 3), allocator, arg4, &buffer4);
                     break :blk try method_fn(instance, arg1, arg2, arg3, arg4);
                 } else {
                     // Five or more: the same per-argument conversion as the
@@ -5710,7 +5722,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 undefined
             else
                 return error.NotEnoughArguments;
-            defer freeArgument(P, allocator, arg);
+            defer endOfLoan(&buffer);
+            defer freeBorrowing(P, mode, allocator, arg, &buffer);
             return constructWith(at + 1, info, allocator, ctx, frame, converted ++ .{arg});
         }
 
@@ -8973,7 +8986,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
                         return;
                     };
-                    defer freeConvertedValue(ValueType, allocator, zig_value);
+                    defer endOfLoan(&buffer);
+                    defer if (comptime !borrows) freeConvertedValue(ValueType, allocator, zig_value) else if (!conv.standsIn(ValueType, zig_value, &buffer)) freeConvertedValue(ValueType, allocator, zig_value);
                     // If a borrowed conversion produced a newly allocated handle
                     // distinct from the input (e.g. union bigint steps 16/19),
                     // release that handle once the setter finishes (the input
