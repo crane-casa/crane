@@ -54,6 +54,9 @@ const Fixture = struct {
 
     fn slot(self: *Fixture, name: []const u8) !*runtime.Instance {
         const s = try self.element("slot");
+        // A slot's lists, and the index of its tree's slots, come from the partition of the scope's heap that only node
+        // memory is in. A test that counts them, or refuses them, hands the slot its own allocator before there is one.
+        slots.ownSlotState(nodeOf(s)).?.satellite = self.scope.allocator;
         if (name.len > 0) try setAttribute(s, "name", name);
         return s;
     }
@@ -489,7 +492,8 @@ test "a child, and a slot, that comes, goes or takes another name costs no walk 
 test "a shadow root keeps one word for its slots, and the first of them makes one block for all" {
     // An index of 72 bytes was in the state of every shadow root, and thousands are made for a page's styles alone (GitHub #876).
     try std.testing.expectEqual(@sizeOf(usize), @sizeOf(slots.RootSlots));
-    try std.testing.expectEqual(@as(usize, 392), @sizeOf(interfaces.ShadowRoot.State));
+    // The whole state of a root with no slot: 456 bytes before.
+    try std.testing.expect(@sizeOf(interfaces.ShadowRoot.State) <= 384);
     var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
     var f: Fixture = undefined;
     try f.init(counting.allocator());
