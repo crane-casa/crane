@@ -303,6 +303,10 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "stopImmediatePropagation" },
     .{ .definer = "Event", .member = "preventDefault" },
 } ++
+    // Where an element is, and how large. A read that has to bring style up to date first is the generic callback's.
+    [_]Entry{ .{ .definer = "Element", .member = "getClientRects", .makes = true }, .{ .definer = "Element", .member = "getBoundingClientRect", .makes = true } } ++
+    of("Element", &.{ "scrollWidth", "scrollHeight", "clientTop", "clientLeft", "clientWidth", "clientHeight" }) ++
+    of("HTMLElement", &.{ "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight" }) ++
     // The nodes and the words of what a page observes and walks.
     [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
@@ -630,7 +634,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
@@ -646,13 +650,14 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
     }
     const evaluates = std.mem.eql(u8, op.idlType.type, "XPathResult");
-    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane.)
-    if (!new_object and !evaluates) return "it makes no [NewObject]";
+    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane. CSSOM View's IDL says
+    // [NewObject] of getBoundingClientRect() and not of getClientRects(), whose steps return a new list too.)
+    if (!new_object and !evaluates and !std.mem.eql(u8, op.idlType.type, "DOMRectList")) return "it makes no [NewObject]";
     if (op.idlType.nullable) return "its result can be null";
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
+    if (!made) return "its result is not a node, a Range, a MediaQueryList, a walker of nodes, an XPathResult, an Event, nor a rect or a list of them";
     if (evaluates) {
         if (op.arguments.len < 2) return "it takes no text and no `Node`";
         const text = op.arguments[0];

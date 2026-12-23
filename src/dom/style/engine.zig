@@ -7410,6 +7410,12 @@ pub const AnimationGate = struct {
             return a.key.eql(b.key) and a.sheets_version == b.sheets_version;
         }
     };
+
+    /// Whether an update under `now` would resolve nothing anew: no input moved since the last.
+    fn isCurrent(self: *const AnimationGate, now: Inputs) bool {
+        const updated = self.updated orelse return false;
+        return updated.eql(now) and !self.updated_volatile;
+    }
 };
 
 /// DOM moving steps (Element's installHooks registers them): a style sheet
@@ -7454,11 +7460,28 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 /// Document::UpdateStyleAndLayoutForNode asks InActiveDocument first; Gecko
 /// flushes the composed document, of which it has none).
 pub fn updateStyleForRead(element: *runtime.Instance) void {
-    const node = @import("../node_base.zig").ofState(element.state);
-    if (!node.is_connected) return;
-    const document = node.documentInstance() orelse return;
-    if (!declaresAnimations(document)) return;
+    const document = updatedForRead(@import("../node_base.zig").ofState(element.state)) orelse return;
     @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
+}
+
+/// The document whose style `updateStyleForRead` brings up to date for
+/// `node`, or null: a read of `node` updates none.
+fn updatedForRead(node: *const NodeBase) ?*runtime.Instance {
+    if (!node.is_connected) return null;
+    const document = node.documentInstance() orelse return null;
+    return if (declaresAnimations(document)) document else null;
+}
+
+/// Whether `updateStyleForRead` has something to do for `node`: what a direct
+/// member that reads a box asks first (html.layout_reads.measured). An update
+/// starts transitions and animations, which are objects of the document's
+/// realm: a read that needs one is the generic callback's.
+pub fn waitsForStyle(node: *const NodeBase) bool {
+    const document = updatedForRead(node) orelse return false;
+    const engine = hooks.engineOf(document) orelse return false;
+    const rare = engine.rare orelse return false;
+    if (rare.invalidation.pending or sheetsAreBehind(engine)) return true;
+    return !rare.animations.isCurrent(updateInputs(engine, document));
 }
 
 fn recalculateForRead(context: ?*anyopaque) void {
@@ -7735,26 +7758,9 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     const engine = hooks.engineOf(document) orelse return;
     if (!engine.declaresAnimations()) return;
     const rare = engine.rare orelse return;
-    // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
-    // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
-    // changes always trigger step-16 transitions even with no volatile styles.
-    engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
-    engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
-    engine.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document)) catch {};
-    // The active sheets first when they are missing or behind the sheets,
-    // as Blink's Document::UpdateStyleAndLayoutTree updates the active
-    // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
-    // moves the generation, and inputs read before it would make the next
-    // update a full walk again for nothing. Only then: every forced read
-    // comes here, and the clean ones must stay a few loads
-    // (tests/perf's style.geometry-read).
-    if (if (engine.active) |*a| a.sheets_version != engine.sheets_version else true) _ = engine.ensureActive(document) catch {};
-    const inputs: AnimationGate.Inputs = .{
-        .key = .{ .tree_version = engine.styleTreeVersion(document), .generation = engine.generation, .slot_version = engine.slotVersion(), .singletons = singletonKey(document) },
-        .sheets_version = engine.sheets_version,
-    };
+    const inputs = updateInputs(engine, document);
     const root = instance_bridge.getNodeBase(document) orelse return;
-    if (rare.animations.updated) |updated| if (updated.eql(inputs) and !rare.animations.updated_volatile) {
+    if (rare.animations.isCurrent(inputs)) {
         if (!rare.invalidation.pending) return;
         rare.invalidation.pending = false;
         if (!anyMarked(root)) return;
@@ -7777,7 +7783,7 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
         };
         if (any_volatile) rare.animations.updated_volatile = true;
         return;
-    };
+    }
     // GitHub #427: what moved since the last full update - every input, the
     // generation by the sites that moved it.
     const causes = fullUpdateCauses(&rare.animations, inputs);
@@ -7805,6 +7811,33 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     rare.animations.updated_volatile = updateSubtree(engine.allocator, root, true) catch return;
     // The update itself may move nothing it is keyed on; record what it saw.
     rare.animations.updated = inputs;
+}
+
+/// Whether the active sheets are missing, or are not those of now.
+fn sheetsAreBehind(engine: *const StyleEngine) bool {
+    return if (engine.active) |*active| active.sheets_version != engine.sheets_version else true;
+}
+
+/// What a full update of `document`'s style is keyed on, now.
+fn updateInputs(engine: *StyleEngine, document: *runtime.Instance) AnimationGate.Inputs {
+    // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
+    // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
+    // changes always trigger step-16 transitions even with no volatile styles.
+    engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
+    engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
+    engine.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document)) catch {};
+    // The active sheets first when they are missing or behind the sheets,
+    // as Blink's Document::UpdateStyleAndLayoutTree updates the active
+    // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
+    // moves the generation, and inputs read before it would make the next
+    // update a full walk again for nothing. Only then: every forced read
+    // comes here, and the clean ones must stay a few loads
+    // (tests/perf's style.geometry-read).
+    if (sheetsAreBehind(engine)) _ = engine.ensureActive(document) catch {};
+    return .{
+        .key = .{ .tree_version = engine.styleTreeVersion(document), .generation = engine.generation, .slot_version = engine.slotVersion(), .singletons = singletonKey(document) },
+        .sheets_version = engine.sheets_version,
+    };
 }
 
 /// The monotonic clock (ns): the full updates' time (update_counts.Counts).

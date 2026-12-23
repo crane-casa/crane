@@ -25,6 +25,17 @@ const platform_state = @import("platform_state.zig");
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
 
+/// `element`'s object, for a direct member that reads its box
+/// (codegen/direct_members.zig): a box read runs no script and makes no
+/// object, so a member that asks nothing else is one. But CSSOM View's reads
+/// are of an up-to-date style, and an update starts the transitions and the
+/// animations the document declares, which does both: that read is the generic
+/// callback's (dom.style.engine.updateStyleForRead).
+pub fn measured(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    if (dom.style.engine.waitsForStyle(element)) return error.AskGeneric;
+    return @constCast(element).instance();
+}
+
 /// The element's client rects in content order - CSSOM View's getClientRects()
 /// steps 2-3, a border-area rect per box fragment, or the SVG layout box's
 /// bounding box - owned by the caller (free with `allocator`). Empty when the
