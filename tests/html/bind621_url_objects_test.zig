@@ -15,6 +15,7 @@ const testing = std.testing;
 const bind621_page = @import("bind621_page.zig");
 const loop_settle = @import("loop_settle.zig");
 const h = @import("refcount_holders_helpers.zig");
+const interfaces = @import("interfaces");
 const runtime = h.runtime;
 const Fixture = bind621_page.Fixture;
 
@@ -227,4 +228,14 @@ fn oneCollectionsDeadWait() !void {
 
 test "what waits of dead events and URLs is one collection's, both kinds taken together" {
     try h.onFreshThread(oneCollectionsDeadWait);
+}
+
+test "of the objects that end together, a URL alone says ahead of its end which block beside its State that writes" {
+    try testing.expect(interfaces.URL.vtable.ends_plainly != null and interfaces.URL.vtable.ends_ahead != null);
+    inline for (.{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver" }) |name| {
+        const vtable = @field(interfaces, name).vtable;
+        try testing.expect(vtable.ends_plainly != null and vtable.ends_ahead == null);
+    }
+    // An object with more to end, and a node, are none of theirs.
+    inline for (.{ "Response", "HTMLDivElement", "Window" }) |name| try testing.expect(@field(interfaces, name).vtable.ends_ahead == null);
 }
