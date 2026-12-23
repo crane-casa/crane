@@ -948,7 +948,7 @@ pub const NodeBase = extern struct {
     /// The satellite allocator of this node's Browser (allocator-hardening
     /// batch B2): allocates node-linked satellites in the cage's `.satellite`
     /// partition (window agent's thread only, lock-free).
-    pub fn satelliteAllocator(self: *const NodeBase) Allocator {
+    pub inline fn satelliteAllocator(self: *const NodeBase) Allocator {
         const owner = self.registeredInstance() orelse @panic("a NodeBase with no Instance allocates: not registered yet, or released");
         return runtime.satelliteAllocatorOf(owner);
     }
@@ -1084,7 +1084,7 @@ pub const NodeBase = extern struct {
     /// grown, so that keeping it after (`setEventListeners`) cannot fail: a
     /// step that must change nothing when it fails reserves first.
     pub fn reserveEventListeners(self: *NodeBase) error{OutOfMemory}!void {
-        try rare_data.reserve(self.rareContext(), &self.rare, .event_listeners);
+        try rare_data.reserveIn(self.instance(), &self.rare, .event_listeners);
     }
 
     /// Keep `list` - the node's list after it was made or grew (its block
