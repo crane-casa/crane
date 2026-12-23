@@ -22,6 +22,17 @@ pub const HistoryBehavior = enum { auto, push, replace };
 /// from "auto".
 pub const HistoryHandling = enum { push, replace };
 
+/// What came of a navigation that a host asked for, as its call returns.
+pub const Outcome = union(enum) {
+    /// Nothing: it was refused, or ignored.
+    none,
+    /// It stayed in the document, and is over.
+    same_document,
+    /// A cross-document one has begun, with this navigation ID (the navigation
+    /// observer's navigation_id, CDP's loaderId).
+    started: u64,
+};
+
 /// A navigable's "ongoing navigation": a navigation ID, "traversal", or null.
 /// Spec: https://html.spec.whatwg.org/multipage/browsing-the-web.html#ongoing-navigation
 pub const OngoingNavigation = union(enum) {

@@ -1691,11 +1691,13 @@ pub const Browser = struct {
     /// sourceDocument), with `options`' referrer: CDP Page.navigate,
     /// whatever frame it names (Chrome: NavigationController::LoadURL on
     /// that frame's FrameTreeNode). The navigation runs as tasks; returns
-    /// the id of the cross-document navigation it started (the navigation
-    /// observer's navigation_id, CDP's loaderId), or 0 when none started (a
-    /// fragment navigation, one refused). error.NoSuchTab for an id that
-    /// names no live navigable of this Browser; error.InvalidUrl.
-    pub fn navigateNavigable(self: *Browser, id: u64, url: []const u8, options: NavigateNavigableOptions) !u64 {
+    /// what came of the call: the id of the cross-document navigation it
+    /// started (the navigation observer's navigation_id, CDP's loaderId), a
+    /// fragment navigation, or none (one refused). It comes before a traversal
+    /// of the navigable that has not shown its page yet
+    /// (apply_history_step.giveWay). error.NoSuchTab for an id that names no
+    /// live navigable of this Browser; error.InvalidUrl.
+    pub fn navigateNavigable(self: *Browser, id: u64, url: []const u8, options: NavigateNavigableOptions) !html_mod.navigation.navigate_steps.Outcome {
         const navigables = @import("dom").browser_state.existingNavigablesIn(self.scope) orelse return error.NoSuchTab;
         const bc = navigables.byId(id) orelse return error.NoSuchTab;
         if (bc.is_closed or bc.active_window == null) return error.NoSuchTab;
@@ -1705,16 +1707,16 @@ pub const Browser = struct {
             return ctx.navigateWithOptions(serialized, .{ .referrer = options.referrer, .referrer_policy = options.referrer_policy, .transition = options.transition, .request_headers = options.request_headers });
         };
         const integration = integrationOf(bc) orelse return error.NoSuchTab;
-        var started: u64 = 0;
+        var outcome: html_mod.navigation.navigate_steps.Outcome = .none;
         integration.navigate(serialized, .{
             .browser_ui = true,
             .referrer_url = options.referrer,
             .referrer_policy = options.referrer_policy,
-            .started_navigation_id = &started,
+            .outcome = &outcome,
             .page_transition = if (bc.parent == null) options.transition else null,
             .request_headers = options.request_headers,
         });
-        return started;
+        return outcome;
     }
 
     /// HTML "reload" traversable `id`'s navigable, as the browser's reload

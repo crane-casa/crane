@@ -2194,23 +2194,23 @@ pub const Context = struct {
         request_headers: []const dom_mod.top_level_traversables.RequestHeader = &.{},
     };
 
-    /// `navigate` with `options`: the id of the cross-document navigation it
-    /// started (navigate step 7's navigation ID - the navigation observer's
-    /// `navigation_id`, CDP's loaderId), or 0 when none started (a
-    /// same-document navigation, or one refused or ignored).
-    pub fn navigateWithOptions(self: *Context, url: []const u8, options: NavigateOptions) !u64 {
+    /// `navigate` with `options`: what came of it - the id of the
+    /// cross-document navigation it started (navigate step 7's navigation ID -
+    /// the navigation observer's `navigation_id`, CDP's loaderId), a
+    /// same-document one, or none.
+    pub fn navigateWithOptions(self: *Context, url: []const u8, options: NavigateOptions) !html_mod.navigation.navigate_steps.Outcome {
         const record = self.traversable orelse return error.NoTraversable;
         const serialized = serializedUrlOf(self.allocator, url);
         defer if (serialized) |s| self.allocator.free(s);
-        var started: u64 = 0;
+        var outcome: html_mod.navigation.navigate_steps.Outcome = .none;
         dom_mod.top_level_traversables.navigate(record, serialized orelse url, .{
             .referrer = options.referrer,
             .referrer_policy = options.referrer_policy,
-            .started_navigation_id = &started,
+            .outcome = &outcome,
             .transition = options.transition,
             .request_headers = options.request_headers,
         });
-        return started;
+        return outcome;
     }
 
     /// `url` parsed and serialized; null when it does not parse.

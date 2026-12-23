@@ -143,6 +143,9 @@ const Change = struct {
     /// Its continuation was dequeued (14.8): it is in
     /// navigablesThatMustWaitBeforeHandlingSyncNavigation.
     continued: bool = false,
+    /// The navigable stays on the entry it displays (`giveWay`): its step-12
+    /// task, if it comes still, does nothing.
+    given_up: bool = false,
 };
 
 /// An apply on the traversable's queue (see the file comment).
@@ -196,6 +199,10 @@ pub const ApplyItem = struct {
     commit_navigable: u64 = 0,
     commit_id: u64 = 0,
     commit_ran: bool = false,
+
+    /// The browser's own side has navigated the traversable while this one's
+    /// beforeunload handlers ran (`giveWay`): it ends as they return.
+    gave_way: bool = false,
 
     // What the run decided, for the later phases.
     phase: enum { start, changes, nonchanging } = .start,
@@ -434,8 +441,8 @@ pub const ApplyItem = struct {
         if (self.kind != .update and !self.resumed) {
             if (try self.unloadingCanceled(top, history, target, crossing.items, skipped.items)) return .done;
             // The handlers ran script: the traversable - and its history -
-            // may be gone.
-            if (navigables.byId(self.top_id) != top) return .done;
+            // may be gone, or this traversal have given way (`giveWay`).
+            if (navigables.byId(self.top_id) != top or self.gave_way) return .done;
         }
 
         // A declarative refresh's reload: the refresh steps navigate (HTML
@@ -779,6 +786,7 @@ const JobTask = struct {
     /// Step 12 for one changing navigable.
     fn changeSteps(self: *JobTask, item: *ApplyItem, navigable: *BrowsingContext, history: *JointHistory) bool {
         const c = item.changeOf(self.navigable) orelse return false;
+        if (c.given_up) return false;
         // "Apply the push/replace history step" (lane nav2 F1): the rest of
         // the navigation's commit, whose new document's activation ends the
         // job (14.12.6).
@@ -1205,6 +1213,60 @@ pub fn coalesceDelta(top: *BrowsingContext, pending: *ApplyItem, delta: i32) voi
     // The pending one's step 20 (its destroy) comes first: the new delta
     // counts from its target.
     TraversalQueue.completeById(pending.navigables, top.id, pending.item.token);
+}
+
+/// The browser's own side navigates `navigable`: a traversal or a reload of it
+/// that was asked for before and has not shown its page yet gives way (the
+/// stated deviation at HTMLIFrameElement's navigate, [ruling str652-61]; GitHub
+/// #933). Of a tab, those that wait in the queue are not run. The one that runs
+/// ends, its page's load with it, and the history stays at its step - unless it
+/// changes other navigables too, which go on, as each frame's history
+/// navigation does in Chrome (content/browser/renderer_host/
+/// navigation_controller_impl.cc, NavigateToExistingPendingEntry: a request for
+/// each frame): then this navigable alone stays on the entry it displays.
+pub fn giveWay(navigable: *BrowsingContext) void {
+    const top = navigable.getTop();
+    const queue = top.traversal_queue orelse return;
+    if (navigable == top) {
+        var i: usize = 0;
+        while (i < queue.items.items.len) {
+            const item = queue.items.items[i];
+            if (leavesThePage(item)) {
+                _ = queue.items.orderedRemove(i);
+                item.destroy(item);
+            } else i += 1;
+        }
+    }
+    const item = queue.running orelse return;
+    if (!leavesThePage(item)) return;
+    const self: *ApplyItem = @fieldParentPtr("item", item);
+    // Its beforeunload handlers run, or a prompt of theirs is open.
+    if (item.in_run) {
+        if (navigable == top) self.gave_way = true;
+        return;
+    }
+    if (self.phase != .changes) return;
+    const change = self.changeOf(navigable.id) orelse return;
+    // Its page is there already.
+    if (self.mustWait(navigable.id)) return;
+    change.given_up = true;
+    const alone = self.changes.items.len == 1;
+    if (top.joint_history) |history| {
+        if (alone) history.abandonApply(item.token) else history.keepActiveEntry(navigable.id, change.from_entry) catch {};
+    }
+    if (dom.navigables.integrationOf(@ptrCast(navigable))) |integration| {
+        if (integration.ongoing_navigation == .traversal) integration.clearOngoingNavigation();
+    }
+    if (alone) {
+        TraversalQueue.completeById(queue.navigables, top.id, item.token);
+    } else TraversalQueue.populationEnded(queue.navigables, top.id, item.token, navigable.id);
+}
+
+/// Whether `item` is a traversal or a reload.
+fn leavesThePage(item: *Item) bool {
+    if (item.run != &ApplyItem.run) return false;
+    const apply: *ApplyItem = @fieldParentPtr("item", item);
+    return apply.kind == .traverse or apply.kind == .reload;
 }
 
 /// The reload rule (b) in History: a history.go(0) reload of `top`'s own

@@ -988,12 +988,12 @@ pub const NavigateOptions = struct {
     /// gives the request with `referrerPolicy`). BORROWED. Ignored when a
     /// sourceDocument or `reloading_document` decides the referrer.
     referrer_url: ?[]const u8 = null,
-    /// Where the navigation ID of the cross-document navigation this call
-    /// started is written (navigate step 7; the navigation observer's
-    /// `navigation_id`, CDP's loaderId), when it started one; left as it
-    /// was when none started (a same-document navigation, a navigation
-    /// refused or ignored). BORROWED for the call.
-    started_navigation_id: ?*u64 = null,
+    /// Where what came of the navigation is written, as the call returns: the
+    /// navigation ID of the cross-document one it started (navigate step 7;
+    /// the navigation observer's `navigation_id`, CDP's loaderId), or that it
+    /// was a same-document one. Left as it was when it was refused or ignored.
+    /// BORROWED for the call.
+    outcome: ?*navigate_steps.Outcome = null,
     /// A host's own navigation of a traversable may name the page
     /// transition the browser records for its history step (user agent
     /// data, never read by HTML: joint_history.NavigationEntryRecord) - CDP
@@ -2130,6 +2130,17 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         if (document_lifecycle.isUnloading(doc)) return;
     }
 
+    // STATED DEVIATION from step 18 below ([ruling str652-61];
+    // docs/deviations.md; GitHub #933): an address that the browser's own side
+    // gives, the user's or a tool's, comes before a traversal of the navigable
+    // that has not shown its page yet. HTML ignores every navigation of a
+    // navigable that is traversing; Chrome 160 and Firefox 162 give the
+    // traversal up, and the address's entry comes after the one that is shown
+    // (WebKit too, by its code: FrameLoader::loadWithDocumentLoader). Here,
+    // before anything reads the history, of which the documents read what the
+    // traversal was to show.
+    if (options.user_involvement == .browser_ui and options.traversal_entry == 0) html_core.navigation.apply_history_step.giveWay(browsing_context);
+
     // Steps 10-11: "Let container be navigable's container. If container is
     // an iframe element and will lazy load element steps given container
     // returns true, then stop intersection-observing a lazy loading element
@@ -2177,6 +2188,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // `response`) is never one: step 14 asks for a null documentResource and
     // a null response.
     if (options.traversal_entry == 0 and navigate_steps.isFragmentNavigation(url, active_url, options.srcdoc != null or options.post_resource != null or options.markup != null)) {
+        if (options.outcome) |out| out.* = .same_document;
         navigateToFragment(integration, url, active_url, history_handling, options);
         return;
     }
@@ -2213,7 +2225,8 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // Step 18: "If navigable's ongoing navigation is "traversal", then ...
     // return" - a navigable that is traversing ("apply the history step"
     // step 8.4, until its target document unloads the old one) ignores
-    // navigations. Not the traversal's own population.
+    // navigations. Not the traversal's own population, and not the browser's
+    // own (above).
     if (options.traversal_entry == 0 and integration.ongoing_navigation == .traversal) return;
 
     // Not a spec step ([ruling blank1-1], GH #212): whether this is the
@@ -2540,7 +2553,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         record.destroy();
         return;
     };
-    if (options.started_navigation_id) |out| out.* = id;
+    if (options.outcome) |out| out.* = .{ .started = id };
 
     // Step 20: a javascript: URL runs in a task, not the caller.
     if (navigate_steps.isJavascript(url)) {
@@ -8313,7 +8326,7 @@ fn navigateFromIntegration(integration: *IFrameIntegration, url: []const u8, req
         .user_involvement = if (request.browser_ui) .browser_ui else .none,
         .has_transient_activation = request.has_transient_activation,
         .referrer_url = request.referrer_url,
-        .started_navigation_id = request.started_navigation_id,
+        .outcome = request.outcome,
         .page_transition = request.page_transition,
         .request_headers = request.request_headers,
     });
@@ -10996,7 +11009,7 @@ fn navigateHostTraversable(record: *anyopaque, url: []const u8, options: dom_mod
         .markup = options.markup,
         .referrer_url = options.referrer,
         .referrer_policy = options.referrer_policy,
-        .started_navigation_id = options.started_navigation_id,
+        .outcome = options.outcome,
         .page_transition = options.transition,
         .request_headers = options.request_headers,
     });
