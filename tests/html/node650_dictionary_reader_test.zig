@@ -47,6 +47,18 @@ test "#843: a plain object is asked one by one for nothing it does not give" {
     }
 }
 
+test "#843: a page's first options objects are not asked for each member either" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const before = try fixture.counter("dictionary_member_gets");
+    try fixture.expectOk("for (let i = 0; i < 20; i++) new MouseEvent('x', { button: 1, clientX: i }); 'ok'");
+    const asked = try fixture.counter("dictionary_member_gets") - before;
+    errdefer std.debug.print("{d} members asked one by one\n", .{asked});
+    // No more than one conversion's.
+    try testing.expect(asked <= 40);
+}
+
 test "#843: the small dictionaries of every page have one too" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
@@ -71,6 +83,7 @@ const scenarios =
     \\const say = (name, value) => { log.push(name); return value; };
     \\const spy = { has(t, k) { log.push('has ' + String(k)); return Reflect.has(t, k); }, get(t, k, r) { log.push('get ' + String(k)); return Reflect.get(t, k, r); }, getOwnPropertyDescriptor(t, k) { log.push('own ' + String(k)); return Reflect.getOwnPropertyDescriptor(t, k); }, getPrototypeOf(t) { log.push('proto'); return Reflect.getPrototypeOf(t); } };
     \\class Init { get bubbles() { return say('bubbles', true); } get clientX() { return say('clientX', 11); } }
+    \\const event = new MouseEvent('y', { clientX: 15, relatedTarget: el });
     \\const inPrototype = (descriptor) => { Object.defineProperty(Object.prototype, 'clientX', { configurable: true, ...descriptor }); return { bubbles: true, clientY: 2 }; };
     \\const mouse = {
     \\  nothing: () => ({}),
@@ -90,7 +103,7 @@ const scenarios =
     \\  instance: () => new Init(),
     \\  proxy: () => new Proxy({ clientX: 13, bubbles: true }, spy),
     \\  aboveAProxy: () => Object.assign(Object.create(new Proxy({ clientX: 13 }, spy)), { clientY: 14 }),
-    \\  anEvent: () => new MouseEvent('y', { clientX: 15, relatedTarget: el }),
+    \\  anEvent: () => event,
     \\  anArray: () => Object.assign([1, 2], { clientX: 16 }),
     \\  aFunction: () => Object.assign(() => {}, { clientX: 17 }),
     \\  theArguments: () => (function () { arguments.clientX = 18; return arguments; })(1, 2),
