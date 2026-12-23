@@ -507,8 +507,6 @@ pub const Slice = struct {
     /// now. Null, and nothing changed, when the node has to go through its chain.
     pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) ?*NodeBase {
         if (!self.allowed) return null;
-        // The child before it goes next: its link says where that is (the last child's own, for the first one).
-        if (self.whole_trees) if (node.previous_or_last) |before| askForState(before);
         const plain = plainOf(node, instance, flags_mask) orelse {
             if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
             return null;
@@ -638,9 +636,10 @@ pub const Slice = struct {
 
     /// How many nodes beside its root `freeTree` frees of one tree, and of all the trees of one safe point. The time a safe
     /// point takes to let the dead wrappers' references go is bounded by their number, and what is in the trees below them is
-    /// not: a few times what the queue itself frees in one go when it has too much (DeferredTeardown.high_water).
-    pub const most_of_a_tree = 64;
-    const most_below = 4 * runtime.gc.DeferredTeardown.high_water;
+    /// not: it is as much as the queue itself frees in one go when it has too much (DeferredTeardown.high_water). A tree of
+    /// more, a page's own or a document's that was parsed, goes in the queue's slices.
+    pub const most_of_a_tree = 1024;
+    pub const most_below = runtime.gc.DeferredTeardown.high_water;
 
     /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last (`alike`): how many. A page
     /// that makes and drops elements has a hundred thousand of a kind at one safe point, and each was asked, found and entered
@@ -758,12 +757,7 @@ pub const Slice = struct {
     /// they were last read when the node was used.
     pub inline fn comesSoon(wrapper: runtime.lifetime.DeadWrapper) void {
         @prefetch(wrapper.instance, .{ .rw = .write });
-        askForState(wrapper.target);
-    }
-
-    /// Ask for as much of the State of the node at `node` as most kinds have.
-    inline fn askForState(node: *const anyopaque) void {
-        const state = @as([*]const u8, @ptrCast(node)) - node_base.offset_in_state;
+        const state = @as([*]const u8, @ptrCast(wrapper.target)) - node_base.offset_in_state;
         inline for (0..4) |line| @prefetch(state + 64 * line, .{ .rw = .write });
     }
 

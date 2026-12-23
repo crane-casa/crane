@@ -1,4 +1,4 @@
-//! Lane ins653 (GitHub #758): a tree of a few nodes that script dropped is freed where the last of its wrappers' references
+//! Lane ins653 (GitHub #758): a tree of up to a thousand nodes that script dropped is freed where the last of its wrappers' references
 //! goes, as a lone node is (dom.plain_teardown Slice.freeTree). A page that copies a template's row and takes it out again, or
 //! makes a list and drops it, leaves one such tree for each; by the agent's teardown queue it cost an item, a walk to weigh it
 //! and two to free it, more than its four nodes cost to free.
@@ -35,8 +35,8 @@ const page_start =
     \\'ok'
 ;
 
-/// What a round drops a hundred of: its nodes, and how many of the trees go without the queue.
-const Dropped = struct { make: []const u8, nodes: u64, trees: u64 = 1 };
+/// What a round drops a hundred of, or `of`: its nodes, and whether the tree goes without the queue.
+const Dropped = struct { make: []const u8, nodes: u64, trees: u64 = 1, of: u64 = 100 };
 
 const dropped = [_]Dropped{
     .{ .make = "row.cloneNode(true).nodeType;", .nodes = 4 },
@@ -48,7 +48,8 @@ const dropped = [_]Dropped{
     .{ .make = "const p = doc.createElement('p'); for (let k = 0; k < 5; k++) p.appendChild(doc.createElement('b')).nodeType;", .nodes = 6 },
     .{ .make = "const n = row.cloneNode(true); let at = n.firstChild.firstChild; while (at) at = at.parentNode;", .nodes = 4 },
     // More nodes than go in one go.
-    .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(65);", .nodes = 66, .trees = 0 },
+    .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1024); }", .nodes = 1025, .of = 10 },
+    .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1025); }", .nodes = 1026, .trees = 0, .of = 10 },
     // A listener on a node in it, and an object that a node keeps for script.
     .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b onclick=\"1\"></b><i></i>';", .nodes = 3, .trees = 0 },
 };
@@ -73,10 +74,10 @@ test "a small tree that dead wrappers held is freed with the last of them, and n
         errdefer std.debug.print("{s}\n  freed {d}, alone {d}, queued {d}\n", .{ case.make, after.freed_nodes - before.freed_nodes, after.freed_lone - before.freed_lone, after.queued - before.queued });
         try testing.expectEqual(live, dom.instance_bridge.entryCount(scope));
         try testing.expectEqual(held, scope.dom_memory.held());
-        try testing.expectEqual(100 * case.nodes, after.freed_nodes - before.freed_nodes);
-        try testing.expectEqual(100 * case.trees, after.freed_lone - before.freed_lone);
-        try testing.expectEqual(100 * (1 - case.trees), after.queued - before.queued);
-        try testing.expectEqual(@as(u64, 100), after.freed_trees - before.freed_trees);
+        try testing.expectEqual(case.of * case.nodes, after.freed_nodes - before.freed_nodes);
+        try testing.expectEqual(case.of * case.trees, after.freed_lone - before.freed_lone);
+        try testing.expectEqual(case.of * (1 - case.trees), after.queued - before.queued);
+        try testing.expectEqual(case.of, after.freed_trees - before.freed_trees);
     }
 }
 

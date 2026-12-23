@@ -297,8 +297,8 @@ pub fn resurrect(root: *NodeBase) void {
 /// sweeps such a node with its page; WebKit frees it at its last deref, which
 /// is its wrapper's destructor's. The time is bounded as the releases
 /// themselves are, by what one collection found dead, and less than they took.
-/// So is a tree of a few nodes that a dead wrapper was the last hold of, whichever
-/// of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
+/// So is a tree of up to a thousand nodes that a dead wrapper was the last hold of,
+/// whichever of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
 pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
     if (dead.len == 0) return 0;
     const refcount = @import("refcount.zig");
@@ -307,7 +307,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
     // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
-    if (frees) prepared_elements.openStorage(slice.scope, dead.len, dead.len *| (1 + plain_teardown.Slice.most_of_a_tree));
+    if (frees) prepared_elements.openStorage(slice.scope, dead.len, dead.len +| @min(plain_teardown.Slice.most_below, dead.len *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
