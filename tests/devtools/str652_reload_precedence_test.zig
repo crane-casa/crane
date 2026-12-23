@@ -67,17 +67,20 @@ test "an address that the user has given is not lost to a reload that the page a
     try start(&f);
     defer f.stop();
     try f.navigate("/a");
+    // A command would wait for the navigation; what the page asks for once it
+    // has heard of the navigation does not.
+    _ = try f.evaluate("onbeforeunload = () => { setTimeout(() => { location.reload(); history.go(0); navigation.reload().committed.catch(() => {}); fetch('/asked') }) }, ''");
     _ = try asked(&f);
     f.site.hold("/b");
     const command = try f.rec.send("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/b\"}}", .{f.origin}), f.session);
     try testing.expect(f.site.awaitHeld());
-    _ = try f.evaluate("location.reload(), ''");
-    _ = try f.evaluate("navigation.reload(), history.go(0), ''");
+    try testing.expect(f.site.awaitAsked("/asked"));
     f.site.letGo();
     _ = try f.rec.result(command);
     try f.settle();
     try testing.expectEqualStrings("/a a, */b b", try f.history());
-    try testing.expectEqualStrings("/b", try asked(&f));
+    const requests = try asked(&f);
+    try testing.expect(std.mem.eql(u8, requests, "/b /asked") or std.mem.eql(u8, requests, "/asked /b"));
 }
 
 test "the user's reload ends the navigation that a page has on its way, and the client hears of one that was cancelled" {
