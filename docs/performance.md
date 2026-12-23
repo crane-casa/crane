@@ -414,6 +414,8 @@ has to end right before the samples.)
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
+| `encoding.encode-into` | `encoder.encodeInto(text, memory)` of the same eight, into a WebAssembly memory (GitHub #906) | |
+| `encoding.encode-long` | `encoder.encode(text)` of 2,000 characters, one in a hundred of which takes two bytes (GitHub #906) | |
 | `encoding.base64-decode` | `atob(text)` of 60,000 bytes, as a page carries a font or a WebAssembly program | |
 | `encoding.base64-encode` | `btoa(text)` of the same 60,000 characters | |
 | `storage.local-set-get` | `localStorage.setItem` then `getItem` of one key, each value new (from crane/partition1-storage-blob-cost.html) | |
