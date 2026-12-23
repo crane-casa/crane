@@ -35,7 +35,8 @@ const page_start =
     \\'ok'
 ;
 
-/// What a round drops a hundred of, or `of`: its nodes, and whether the tree goes without the queue.
+/// What a round drops a hundred of, or `of`: its nodes, and how many trees go without the queue - none, and then it is one that
+/// the queue has.
 const Dropped = struct { make: []const u8, nodes: u64, trees: u64 = 1, of: u64 = 100 };
 
 const dropped = [_]Dropped{
@@ -54,6 +55,21 @@ const dropped = [_]Dropped{
     // A link whose url was asked for, and one that is changed after.
     .{ .make = "const a = doc.createElement('a'); a.href = '/x/' + i; a.pathname + a.search;", .nodes = 1 },
     .{ .make = "const a = doc.createElement('a'); a.href = '/x?' + i; a.search; a.search = '?y'; a.host;", .nodes = 1 },
+    // A template with what is in it: read, filled by its markup, the usual way to make a node of a text, and one in another. The
+    // node that was taken out of it is a tree of its own.
+    .{ .make = "doc.createElement('template').content.nodeType;", .nodes = 2 },
+    .{ .make = "const t = doc.createElement('template'); t.innerHTML = '<li><b>x</b></li>'; t.content.firstChild.nodeType;", .nodes = 5 },
+    .{ .make = "const t = doc.createElement('template'); t.innerHTML = '<li><b>x</b></li>'; const n = t.content.firstChild; el.append(n); n.remove();", .nodes = 5, .trees = 2 },
+    .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<template><i></i><template><b></b></template></template>x';", .nodes = 8 },
+    // A control that script wrote to, an option it chose, a form it asked for a control, and an img that was given a size alone.
+    .{ .make = "const n = doc.createElement('input'); n.type = 'checkbox'; n.checked = true; n.indeterminate = true;", .nodes = 1 },
+    .{ .make = "const n = doc.createElement('input'); n.value = 'a value that is longer than the state has room for'; n.setCustomValidity('no'); n.selectionStart;", .nodes = 1 },
+    .{ .make = "const n = doc.createElement('textarea'); n.value = 'text'; n.setCustomValidity('no');", .nodes = 1 },
+    .{ .make = "doc.createElement('option').selected = true;", .nodes = 1 },
+    .{ .make = "const n = doc.createElement('form'); n.appendChild(doc.createElement('input')).name = 'x'; n.x.value = 'y';", .nodes = 2 },
+    .{ .make = "const n = doc.createElement('img'); n.width = 3; n.height = 4; n.alt = 'x';", .nodes = 1 },
+    // One whose object script was given takes its chain.
+    .{ .make = "const n = doc.createElement('input'); n.value = 'x'; n.validity.valid;", .nodes = 1, .trees = 0 },
     // More nodes than go in one go.
     .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1024); }", .nodes = 1025, .of = 10 },
     .{ .make = "if (i < 10) { const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(1025); }", .nodes = 1026, .trees = 0, .of = 10 },
@@ -83,8 +99,8 @@ test "a small tree that dead wrappers held is freed with the last of them, and n
         try testing.expectEqual(held, scope.dom_memory.held());
         try testing.expectEqual(case.of * case.nodes, after.freed_nodes - before.freed_nodes);
         try testing.expectEqual(case.of * case.trees, after.freed_lone - before.freed_lone);
-        try testing.expectEqual(case.of * (1 - case.trees), after.queued - before.queued);
-        try testing.expectEqual(case.of, after.freed_trees - before.freed_trees);
+        try testing.expectEqual(if (case.trees == 0) case.of else 0, after.queued - before.queued);
+        try testing.expectEqual(case.of * @max(case.trees, 1), after.freed_trees - before.freed_trees);
     }
 }
 
