@@ -1619,6 +1619,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // reached it as a subject alone (Cached.keep_serial).
     cached.keep_serial = if (cached.invalidated) cached.keep_serial and subject_only else subject_only;
     cached.invalidated = true;
+    state.rules_moved = true;
     // Its pseudo-elements' styles too: a rule like `.a::before`, or an
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
@@ -1762,7 +1763,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // attribute: the element's own style is all there is.
     if (reads.isNobodyElse()) if (numbers) |known| if (!of.isMentioned(known, which)) {
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
-        if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
+        if (which == .style) {
+            if (invalidateOwn(node, document_base, styleOf(node))) handled(engine);
+        } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
         return;
     };
     // The serial this change's walk memos stand under (WalkMemo).
@@ -1814,7 +1817,14 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     const by_sets = relation.ancestor and !node.is_shadow_host and !change.whole;
     var own = relation;
     if (by_sets) own.ancestor = false;
+    // Its style attribute's change reaches no other element through a selector:
+    // it moves what the attribute declares for it, and the rules that matched it
+    // still do, unless one names the attribute in its subject
+    // (engine.styleAttributeNamed).
+    const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
+    const rules_moved = if (state) |known| known.rules_moved else true;
     if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return;
+    if (state) |known| known.rules_moved = rules_moved;
     if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return;
     if (!invalidateSiblings(node, relation)) return;
     handled(engine);
@@ -2010,8 +2020,20 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
         const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(node.instance()), .name = style_attribute, .record = record, .old = old, .new = .unwritten };
         if (!of.readers().isNobodyElse() or !countsSerials(engine, document_base) or !changeAsBefore(engine.rare.?.invalidation.features.?, .style, &of).eql(&.{})) invariant.fail(@src(), "a style attribute that no selector names is read by more than its element");
     }
+    if (invalidateOwn(node, document_base, state)) handled(engine);
+}
+
+/// `invalidateIn` of `node`, whose style state `state` is, for a change of its
+/// style attribute that no other element's style reads: it moves what the
+/// attribute declares, and the rules that matched the element still do, unless
+/// one names the attribute (engine.styleAttributeNamed, which its resolution
+/// asks).
+inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, state: ?*element_style.ElementStyle) bool {
     layoutHears(node, document_base);
-    if (invalidateState(node, state, !node.is_shadow_host)) handled(engine);
+    const known = state orelse return true;
+    const rules_moved = known.rules_moved;
+    defer known.rules_moved = rules_moved;
+    return invalidateState(node, known, !node.is_shadow_host);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -2786,6 +2808,7 @@ fn markInserted(node: *NodeBase) bool {
         if (state.cached) |*cached| {
             cached.keep_serial = false;
             cached.invalidated = true;
+            state.rules_moved = true;
             for (state.pseudo.items) |*p| p.cached.invalidated = true;
         }
         state.walk.subtree = true;

@@ -174,6 +174,23 @@ fn freeSheets(allocator: Allocator, sheets: *std.ArrayList(ActiveSheet)) void {
     sheets.deinit(allocator);
 }
 
+/// What is known of a build of the active sheets, once it was asked: a byte,
+/// where a `?bool` is two (the engine is embedded in Document's state, whose
+/// size is pinned).
+const Asked = enum(u8) {
+    unknown,
+    no,
+    yes,
+
+    fn answer(self: Asked) ?bool {
+        return if (self == .unknown) null else self == .yes;
+    }
+
+    fn of(found: bool) Asked {
+        return if (found) .yes else .no;
+    }
+};
+
 const Active = struct {
     sheets_version: u64,
     media: MediaValues,
@@ -186,8 +203,11 @@ const Active = struct {
     /// (generatedPseudoRules); null until first asked.
     generated_pseudo_rules: ?bool = null,
     /// Whether a sheet here has a style rule inside @starting-style
-    /// (startingStyleRules); null until first asked.
-    starting_style_rules: ?bool = null,
+    /// (startingStyleRules).
+    starting_style_rules: Asked = .unknown,
+    /// Whether a selector here, the user agent's included, names the style
+    /// attribute (`styleAttributeNamed`).
+    style_attribute_named: Asked = .unknown,
     /// Whether a sheet here declares an @property rule whose condition
     /// holds (propertyRegistry); null until first asked. A build is made
     /// for one set of sheets, their contents and the media values, all an
@@ -432,9 +452,12 @@ pub const StyleEngine = struct {
         /// `item(i)` asked for last (`customNames`; GitHub #424, #598). Made
         /// at the first that has any. Owned.
         custom_names: ?*custom_names.Kept = null,
-        /// Debug builds: the resolutions that took the rules kept of an earlier
-        /// match of their element - void in every other build. A test reads it
-        /// (tests/html/bst598_kept_match_test.zig).
+        /// The rules of the element that script restyles by its style
+        /// attribute and reads, over and over. Null in a document where no
+        /// such element was. Owned.
+        kept_match: ?*KeptMatch = null,
+        /// Debug builds: the resolutions that took them - void in every other
+        /// build. A test reads it (tests/html/bst598_kept_match_test.zig).
         kept_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
@@ -539,6 +562,10 @@ pub const StyleEngine = struct {
             if (self.read_proof) |proof| allocator.destroy(proof);
             if (self.custom_names) |kept| {
                 kept.clear(allocator);
+                allocator.destroy(kept);
+            }
+            if (self.kept_match) |kept| {
+                kept.matched.deinit(allocator);
                 allocator.destroy(kept);
             }
             if (self.mentions) |*mentions| mentions.deinit();
@@ -2306,6 +2333,10 @@ const Resolution = struct {
     /// walk's matches (match_sharing; readStyle sets it for each element):
     /// null for every other resolution.
     sharing: ?Sharing = null,
+    /// Nothing but its style attribute changed since the element's style was
+    /// last resolved (readStyle sets it for each element): the rules that
+    /// matched it match it still (`KeptMatch`).
+    same_rules: bool = false,
     /// An @container condition was evaluated since this was last cleared
     /// (`containerHolds`): what the rule's match read is its element's own.
     container_read: bool = false,
@@ -3907,6 +3938,11 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 const looks = r.memo.looks() and !is_focused_now and !entry.node.is_shadow_host;
                 res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path) else null;
             }
+            res.same_rules = !parent_volatile and !state.rules_moved and if (state.cached) |*cached|
+                cached.invalidated and !cached.@"volatile" and cached.inputsHold(res.key, is_focused_now) and cached.parent_serial == parent_serial and
+                    !styleAttributeNamed(res.active)
+            else
+                false;
             const event = styleChangeEvent(if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             const resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
                 .event = event,
@@ -3915,6 +3951,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .generation = &generation,
             });
             res.sharing = null;
+            res.same_rules = false;
             // It took a non-inherited value from its parent: the parent's
             // non-inherited changes reach it from now on.
             if (res.parent_non_inherited) if (parent_state) |ps| if (ps.cached) |*pc| {
@@ -4870,7 +4907,7 @@ fn startingStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
 /// tree's - has a style rule inside @starting-style (found once per build
 /// of the active sheets). Without one no element has a starting style.
 fn startingStyleRules(active: *Active) bool {
-    if (active.starting_style_rules) |known| return known;
+    if (active.starting_style_rules.answer()) |known| return known;
     const found = for (active.sheets.items) |*s| {
         if (s.contents.starting_rules) break true;
     } else for (active.scopes.items) |*scope| {
@@ -4878,7 +4915,24 @@ fn startingStyleRules(active: *Active) bool {
             if (s.contents.starting_rules) break true;
         } else false) break true;
     } else false;
-    active.starting_style_rules = found;
+    active.starting_style_rules = .of(found);
+    return found;
+}
+
+/// Whether a selector of the active sheets - the user agent's, the document's or
+/// a shadow tree's - names the style attribute (found once per build of the
+/// active sheets): what a rule matches can then change with an element's own.
+fn styleAttributeNamed(active: *Active) bool {
+    if (active.style_attribute_named.answer()) |known| return known;
+    const found = named: {
+        if (ua_sheet.get()) |ua| for ([_]*const Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen }) |contents| {
+            if (contents.names_style) break :named true;
+        };
+        for (active.sheets.items) |*s| if (s.contents.names_style) break :named true;
+        for (active.scopes.items) |*scope| for (scope.sheets.items) |*s| if (s.contents.names_style) break :named true;
+        break :named false;
+    };
+    active.style_attribute_named = .of(found);
     return found;
 }
 
@@ -6225,11 +6279,112 @@ fn rootOf(element: *runtime.Instance) ?*NodeBase {
 /// Cascade 5 section 5: every declaration block that applies to the
 /// element, with where it enters the cascade.
 fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
-    if (!forcedStartingStyle(element)) return collectMatchedKeyed(res, element, node, state, pseudo, reads);
+    if (!forcedStartingStyle(element)) {
+        const own = pseudo == null and !res.starting and res.inspect_collector == null;
+        if (own) if (res.engine.rare) |rare| if (rare.kept_match) |kept| if (kept.node == node) {
+            if (try takeKept(kept, res, element, node, state, reads)) return;
+        };
+        try collectMatchedKeyed(res, element, node, state, pseudo, reads);
+        if (own and res.same_rules and res.sharing == null) keepMatch(res, node, reads);
+        return;
+    }
     const starting = res.starting;
     res.starting = true;
     defer res.starting = starting;
     return collectMatchedKeyed(res, element, node, state, pseudo, reads);
+}
+
+/// What the rules declare for the element matched last whose style attribute
+/// alone had changed (`Resolution.same_rules`), for its next resolution: a drag,
+/// or a script's animation, writes `el.style.left` and reads the element's style
+/// or position again and again, and each read matched it against every rule its
+/// keys select.
+///
+/// The cascade starts from the declarations that matched, so the list stands
+/// for the match whatever the style attribute declares, and the element adds
+/// what that says now. Blink clones the element's old style and applies its
+/// declarations over it, where nothing but values of properties that no other
+/// one depends on moved (CanApplyStyleIncrementally,
+/// core/css/resolver/style_resolver.cc); Stylo keeps each element's rule node and
+/// replaces its style attribute's level in the rule tree
+/// (MatchMethods::replace_rules with RESTYLE_STYLE_ATTRIBUTE,
+/// RuleTree::replace_single_rule_at_level), for every property, at a pointer an
+/// element. Crane keeps no matches with its styles: one list serves the one
+/// element.
+///
+/// The conditions are those under which the element's cached style would still
+/// be valid had its style attribute not changed, so this list is no staler than
+/// a cached style is. Debug builds match the element in full as well, and fail
+/// on any difference (`checkReplayed`).
+const KeptMatch = struct {
+    /// Whose rules they are; null for none. By address alone: an element that
+    /// takes a freed one's address is resolved with none cached first, which
+    /// lets these go.
+    node: ?*const NodeBase = null,
+    /// The build of the active sheets their declarations are in.
+    rules_epoch: u64 = 0,
+    /// In the order a match finds them, all but its style attribute's own, the
+    /// last, whose place in the cascade is `own`.
+    matched: std.ArrayList(Matched) = .empty,
+    own: css.cascade.Source = .{ .origin = .author },
+    generated: element_style.Generated = .{},
+    reads: selector_matching.StateReads = .{},
+};
+
+/// `collectMatched` of the element `kept` is of: false when they are not its
+/// rules any more, and go.
+noinline fn takeKept(kept: *KeptMatch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!bool {
+    if (!res.same_rules or kept.rules_epoch != res.engine.rulesEpoch()) {
+        kept.node = null;
+        return false;
+    }
+    res.query_subject = .{ .node = node, .pseudo = false };
+    res.smil_entry = null;
+    res.smil_computed = false;
+    try res.matched.appendSlice(res.allocator, kept.matched.items);
+    if (try inlineBlock(element, state, res.active.quirks)) |block| {
+        try res.matched.append(res.allocator, .{ .block = block, .source = kept.own });
+        res.own_blocks = true;
+    }
+    res.generated = kept.generated;
+    reads.* = kept.reads;
+    if (builtin.mode == .debug) {
+        res.engine.rare.?.kept_matches += 1;
+        try checkReplayed(res, element, node, state, reads);
+    }
+    return true;
+}
+
+/// Keep what a full match of `node` just found, unless its rules are not all
+/// that stands before its style attribute (a presentational hint, SVG's animated
+/// block), or a state it read is read again at each resolution. No room for it
+/// keeps nothing.
+noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const selector_matching.StateReads) void {
+    if (reads.@"volatile" or res.smil_entry != null or res.smil_computed) return;
+    const own = res.matched.getLastOrNull() orelse return;
+    if (!own.source.per_element or !own.source.element_attached) return;
+    const rules = res.matched.items[0 .. res.matched.items.len - 1];
+    for (rules) |*declared| if (declared.source.per_element) return;
+    const rare = res.engine.ensureRare() catch return;
+    const kept = rare.kept_match orelse made: {
+        const made = res.engine.allocator.create(KeptMatch) catch return;
+        made.* = .{};
+        rare.kept_match = made;
+        break :made made;
+    };
+    kept.node = null;
+    kept.matched.clearRetainingCapacity();
+    kept.matched.appendSlice(res.engine.allocator, rules) catch return;
+    kept.own = own.source;
+    kept.generated = res.generated;
+    kept.reads = reads.*;
+    // What a test counts of a match is counted where it is made.
+    if (builtin.mode == .debug) {
+        kept.reads.easy_chains = 0;
+        kept.reads.new_marks = 0;
+    }
+    kept.rules_epoch = res.engine.rulesEpoch();
+    kept.node = node;
 }
 
 /// `collectMatched`, with the storage its keys are collected in.
