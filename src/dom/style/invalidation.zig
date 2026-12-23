@@ -423,6 +423,9 @@ pub const Features = struct {
     numbers: ?Numbers = null,
     /// There was no memory for them: every change asks by text.
     without_numbers: bool = false,
+    /// No selector names the style attribute: said where the numbers are made,
+    /// for `inlineStyleChanged`.
+    style_unnamed: bool = false,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -537,6 +540,7 @@ pub const Features = struct {
             self.without_numbers = true;
             return null;
         };
+        self.style_unnamed = self.numbers.?.find(.attribute, @backingInt(style_attribute)) == null;
         return &self.numbers.?;
     }
 
@@ -1167,7 +1171,11 @@ const AttributeChange = struct {
     });
 
     fn textOf(self: *const AttributeChange, value: ValueId) ?[]const u8 {
-        return if (value == ValueId.none) null else attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
+        if (value == ValueId.none) return null;
+        // A style attribute's value that nobody has read has no text yet (GitHub #766), and none is asked for: what reads
+        // that attribute is told by its name (`readersOf`, `changeByText`).
+        if (value == .unwritten) return "";
+        return attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
     }
 
     /// Whether the name is a static one in no namespace, whose answers are in the sets above.
@@ -1611,6 +1619,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // reached it as a subject alone (Cached.keep_serial).
     cached.keep_serial = if (cached.invalidated) cached.keep_serial and subject_only else subject_only;
     cached.invalidated = true;
+    state.rules_moved = true;
     // Its pseudo-elements' styles too: a rule like `.a::before`, or an
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
@@ -1635,7 +1644,7 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
         if (audits) if (node.registeredInstance()) |element| if (element_style.existingOf(element) != null) invariant.fail(@src(), "an element with a style state does not say so");
         return null;
     }
-    return element_style.existingOf(node.registeredInstance() orelse return null);
+    return element_style.existingOfNode(node);
 }
 
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
@@ -1754,7 +1763,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // attribute: the element's own style is all there is.
     if (reads.isNobodyElse()) if (numbers) |known| if (!of.isMentioned(known, which)) {
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
-        if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
+        if (which == .style) {
+            if (invalidateOwn(node, document_base, styleOf(node))) handled(engine);
+        } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
         return;
     };
     // The serial this change's walk memos stand under (WalkMemo).
@@ -1806,7 +1817,14 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     const by_sets = relation.ancestor and !node.is_shadow_host and !change.whole;
     var own = relation;
     if (by_sets) own.ancestor = false;
+    // Its style attribute's change reaches no other element through a selector:
+    // it moves what the attribute declares for it, and the rules that matched it
+    // still do, unless one names the attribute in its subject
+    // (engine.styleAttributeNamed).
+    const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
+    const rules_moved = if (state) |known| known.rules_moved else true;
     if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return;
+    if (state) |known| known.rules_moved = rules_moved;
     if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return;
     if (!invalidateSiblings(node, relation)) return;
     handled(engine);
@@ -1981,6 +1999,40 @@ inline fn countsSerials(engine: *engine_mod.StyleEngine, document_base: *const N
 noinline fn realmCountsSerials(document_base: *const NodeBase) bool {
     const document = document_base.registeredInstance() orelse return false;
     return @import("../animations/registry.zig").of(document.ctx) != null;
+}
+
+const style_attribute = attribute_names.comptimeLocalId("style");
+
+/// `attributeChanged` for the style attribute of `node` when CSSOM changed its
+/// declarations and its value waits for a reader: `engine` is the engine of
+/// `document_base`, its document, and `state` the element's style state. In a
+/// document none of whose selectors names the attribute, nothing but the
+/// element's own style reads it, and a script that moves an element pays the
+/// marks of that alone.
+pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *engine_mod.StyleEngine, state: *element_style.ElementStyle, old: ValueId) void {
+    const record = comptime attribute_names.staticRecord(style_attribute);
+    const alone = node.is_connected and !engine.resolving and engine.hasActiveSheets() and
+        (if (engine.rare) |rare| if (rare.invalidation.features) |features| features.style_unnamed and features.serials_counted and !features.opaque_selector else false else false) and
+        !inUseShadowTreeOf(node, document_base);
+    if (!alone) return attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
+    if (audits) {
+        const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(node.instance()), .name = style_attribute, .record = record, .old = old, .new = .unwritten };
+        if (!of.readers().isNobodyElse() or !countsSerials(engine, document_base) or !changeAsBefore(engine.rare.?.invalidation.features.?, .style, &of).eql(&.{})) invariant.fail(@src(), "a style attribute that no selector names is read by more than its element");
+    }
+    if (invalidateOwn(node, document_base, state)) handled(engine);
+}
+
+/// `invalidateIn` of `node`, whose style state `state` is, for a change of its
+/// style attribute that no other element's style reads: it moves what the
+/// attribute declares, and the rules that matched the element still do, unless
+/// one names the attribute (engine.styleAttributeNamed, which its resolution
+/// asks).
+inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, state: ?*element_style.ElementStyle) bool {
+    layoutHears(node, document_base);
+    const known = state orelse return true;
+    const rules_moved = known.rules_moved;
+    defer known.rules_moved = rules_moved;
+    return invalidateState(node, known, !node.is_shadow_host);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -2754,6 +2806,7 @@ fn markInserted(node: *NodeBase) bool {
         if (state.cached) |*cached| {
             cached.keep_serial = false;
             cached.invalidated = true;
+            state.rules_moved = true;
             for (state.pseudo.items) |*p| p.cached.invalidated = true;
         }
         state.walk.subtree = true;

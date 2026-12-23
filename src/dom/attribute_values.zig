@@ -88,10 +88,22 @@ const debug_checks = builtin.mode == .debug;
 /// folding). In a Debug build bits 22-29 are its slot's generation.
 pub const ValueId = enum(u32) {
     empty = 0,
+    /// A style attribute's value that CSSOM set and nobody has read: what its
+    /// element's declaration block serializes to. Nothing counts it, and only
+    /// dom.element_data's View meets it, which writes the text and puts its
+    /// record's id in the entry for the first reader (`ElementData.writeOut`,
+    /// GitHub #766).
+    unwritten = 1 << 30,
     _,
 
     /// No value's, for a reader that says "none" in one word: past the last slot a table has (`limit`).
     pub const none: ValueId = @fromBackingInt(std.math.maxInt(u32));
+
+    /// Whether it names a record: neither the empty value nor an unwritten
+    /// one does, whose index bits are 0 (a record's are its slot + 1).
+    inline fn hasRecord(self: ValueId) bool {
+        return @backingInt(self) & index_mask != 0;
+    }
 
     const one_token_bit: u32 = 1 << 31;
     const lowercase_bit: u32 = 1 << 30;
@@ -1134,7 +1146,7 @@ noinline fn firstTable(scope: *runtime.BrowserScope) error{OutOfMemory}!*Table {
 
 /// One more reference to `id` in `scope`'s table.
 pub fn retain(scope: *runtime.BrowserScope, id: ValueId) void {
-    if (id == .empty) return;
+    if (!id.hasRecord()) return;
     element_name.checkOwnerThread(scope);
     scope.existingTable(.attribute_values, Table).?.retain(id);
 }
@@ -1153,7 +1165,7 @@ pub fn retainIf(scope: *runtime.BrowserScope, id: ValueId, bytes: []const u8) bo
 /// Drop a reference `intern` or `retain` gave. After the scope's tables
 /// ended (its end freed every record) it touches nothing.
 pub fn release(scope: *runtime.BrowserScope, id: ValueId) void {
-    if (id == .empty) return;
+    if (!id.hasRecord()) return;
     const table = scope.existingTable(.attribute_values, Table) orelse return;
     element_name.checkOwnerThread(scope);
     table.release(id);
@@ -1180,7 +1192,10 @@ pub fn classTable(scope: *runtime.BrowserScope) ?*Table {
 /// `id`'s bytes in `table` ("" for .empty; any other id needs the table its
 /// element's Browser made).
 pub inline fn bytesIn(table: ?*const Table, id: ValueId) []const u8 {
-    if (id == .empty) return "";
+    if (!id.hasRecord()) {
+        if (debug_checks and id == .unwritten) @panic("a style attribute's value read before it was written (element_data.View.entryAt)");
+        return "";
+    }
     return table.?.get(id).bytes();
 }
 

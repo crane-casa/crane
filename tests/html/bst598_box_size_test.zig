@@ -13,6 +13,7 @@ const dom = @import("dom");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const platform = @import("platform");
+const loop_settle = @import("loop_settle.zig");
 const Browser = browser_mod.Browser;
 
 const Page = struct {
@@ -104,6 +105,50 @@ test "bst598: boxSize answers what layoutBox answers for each kind of box, in no
 
 test "bst598: boxSize answers what layoutBox answers for each kind of box, in quirks mode (the body's client box is the viewport's)" {
     try compareAll("<html style=\"border: 1px solid\">" ++ kinds_body ++ "</html>", &kinds_ids);
+}
+
+// Each number is Chrome 160's of the same page.
+const images =
+    \\<!doctype html><style>body { margin: 0; width: 400px }</style>
+    \\<img id=padded style="width:50px;height:20px;padding:10px;border:5px solid">
+    \\<img id=attributes width=30 height=10 style="padding:3px">
+    \\<img id=border-box style="box-sizing:border-box;width:50px;height:40px;padding:4px 6px;border:2px solid">
+    \\<img id=bare width=30 height=10>
+    \\<img id=percent style="width:100px;height:50px;padding:10%">
+    \\<img id=hidden style="display:none;width:7px" width=9 height=8>
+    \\<script>const sizes = (id) => { const e = document.getElementById(id); return [e.width, e.height, e.offsetWidth, e.clientWidth].join(); };</script>
+;
+
+test "bst598: an image's width and height are its content box's, with padding, a border and box-sizing: border-box (GitHub #875)" {
+    const page = try Page.open(images);
+    defer page.close();
+    try page.expectEval("sizes('padded')", "50,20,80,70");
+    try page.expectEval("sizes('attributes')", "30,10,36,36");
+    try page.expectEval("sizes('border-box')", "34,28,50,46");
+    try page.expectEval("sizes('bare')", "30,10,30,30");
+    try page.expectEval("sizes('percent')", "100,50,180,180");
+    // Not rendered: the attributes'.
+    try page.expectEval("sizes('hidden')", "9,8,0,0");
+    try page.expectEval("padded.style.padding = '1px'; sizes('padded')", "50,20,62,52");
+    try page.expectEval("attributes.style.padding = '0'; sizes('attributes')", "30,10,30,30");
+}
+
+test "bst598: a ResizeObserver's content box is the renderer's, a padding in per cent taken off (GitHub #875)" {
+    const page = try Page.open(
+        \\<!doctype html><style>body { margin: 0 } div { height: 20px; border: 1px solid }</style>
+        \\<section style="width:200px"><div id=percent style="width:50px;padding:10%"></div><div id=sides style="width:50px;padding:1px 2px 3px 4px"></div><span id=line style="padding:2px;border:1px solid">inline</span></section>
+        \\<script>
+        \\globalThis.seen = {};
+        \\new ResizeObserver((entries) => { for (const e of entries) { const r = e.contentRect, c = e.contentBoxSize[0], b = e.borderBoxSize[0];
+        \\  seen[e.target.id] = [r.x, r.y, r.width, r.height, c.inlineSize, c.blockSize, b.inlineSize, b.blockSize].join(); } }).observe(percent);
+        \\for (const e of [sides, line]) new ResizeObserver((entries) => { const r = entries[0].contentRect; seen[e.id] = [r.x, r.y, r.width, r.height].join(); }).observe(e);
+        \\</script>
+    );
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    try page.expectEval("seen.percent", "20,20,50,20,50,20,92,62");
+    try page.expectEval("seen.sides", "4,1,50,20");
+    try page.expectEval("seen.line", "0,0,0,0");
 }
 
 test "bst598: a loop of size reads asks for the box's sizes alone and builds no box metrics" {

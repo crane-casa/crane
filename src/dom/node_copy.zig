@@ -311,11 +311,13 @@ pub const Destination = struct {
     /// (attribute_change_steps.actsOnCopy).
     pub inline fn attributesAct(self: *Destination, source: *const NodeBase) bool {
         const view = self.reader.viewOf(source);
-        const entries = view.data.stored();
-        if (entries.len == 0) return false;
+        const count_of = view.getAttributeCount();
+        if (count_of == 0) return false;
         const tables: element_data.Tables = .of(self.scope);
-        for (entries) |entry| {
-            if (attribute_change_steps.actsOnCopy(&self.copies, view.name, tables, entry)) return true;
+        for (0..count_of) |index| {
+            // The copy shares the list, whose values are written from here
+            // (element_data.ElementData.shareFrom).
+            if (attribute_change_steps.actsOnCopy(&self.copies, view.name, tables, view.entryAt(index))) return true;
         }
         return false;
     }

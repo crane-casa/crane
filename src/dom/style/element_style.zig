@@ -13,7 +13,9 @@
 //! Nothing here holds a node: a computed style holds values only.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const css = @import("css");
 const hooks = @import("hooks.zig");
@@ -297,6 +299,11 @@ pub const ElementStyle = struct {
     /// (`Structure`): the child-list invalidation's flags
     /// (invalidation.childListChanged). In existing alignment padding.
     structure: Structure = .{},
+    /// Something happened since the cached style was resolved that can change
+    /// which rules match the element: anything the style invalidation reaches
+    /// it with but a change of its own style attribute that no selector names
+    /// (engine.KeptMatch). In existing alignment padding.
+    rules_moved: bool = true,
     sibling_counts: ?*SiblingCounts = null,
     cached: ?Cached = null,
     /// Typed OM §5.3 method identity. Wrapper edges keep this map live; this
@@ -637,12 +644,18 @@ pub const ElementStyle = struct {
     pub fn setCached(self: *ElementStyle, cached: Cached) void {
         if (self.cached) |old| old.release();
         self.cached = cached;
+        self.rules_moved = false;
         self.layout.own = true;
     }
 
     /// The element left the document (its removing steps): no cached style
-    /// of it is a before-change style any more.
+    /// of it is a before-change style any more. And what the layout read of
+    /// it is unknown from here, as after `dropCache`: a resolution tells
+    /// that an element lost its ::before and ::after boxes by `rendered`,
+    /// which is cleared here, so that under a parent with display: none it
+    /// would find nothing changed.
     pub fn markRemoved(self: *ElementStyle) void {
+        self.layout = .{ .state = self.layout.state };
         if (self.cached) |*c| c.rendered = false;
         for (self.pseudo.items) |*p| p.cached.rendered = false;
     }
@@ -696,6 +709,16 @@ comptime {
 /// `element`'s style state if it has one already.
 pub fn existingOf(element: *runtime.Instance) ?*ElementStyle {
     const slot = hooks.elementStyleSlot(element) orelse return null;
+    return slot.*;
+}
+
+/// `existingOf` the element whose node is `node`: its slot is at one distance
+/// from the node in every element type (hooks.elementStyleOffset), so this is
+/// an addition and two loads.
+pub inline fn existingOfNode(node: *const @import("../node_base.zig").NodeBase) ?*ElementStyle {
+    const offset = hooks.elementStyleOffset() orelse return null;
+    const slot: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) +% offset);
+    if (builtin.mode == .debug) invariant.assert(node.registeredInstance() == null or slot.* == existingOf(node.registeredInstance().?), @src());
     return slot.*;
 }
 
