@@ -24,6 +24,7 @@ const color_mod = @import("values/color.zig");
 const tokenizer = @import("tokenizer.zig");
 const box_transform_values = @import("box_transform_values.zig");
 const color_values = @import("color_values.zig");
+const font_family = @import("font_family.zig");
 
 const Longhand = properties.Longhand;
 const Shorthand = properties.Shorthand;
@@ -101,15 +102,19 @@ inline fn look(l: Longhand, text: []const u8) ?Value {
     };
 }
 
-/// `read`, and a transform's functions, which take memory of `allocator`: one
-/// reference, the caller's.
+/// `read`, and a transform's functions or a font's families, which take one block
+/// of `allocator`: one reference, the caller's.
 pub fn readIn(allocator: std.mem.Allocator, l: Longhand, text: []const u8) std.mem.Allocator.Error!?Value {
-    if (l == .transform and text.len != 0 and text[text.len - 1] == ')') {
-        const value: Value = .{ .transform_list = try box_transform_values.readPlain(allocator, text) orelse return null };
-        if (builtin.mode == .debug) properties.checkPlain(l, text, value);
-        return value;
-    }
-    return read(l, text);
+    const value: Value = switch (l) {
+        .transform => if (text.len != 0 and text[text.len - 1] == ')')
+            .{ .transform_list = try box_transform_values.readPlain(allocator, text) orelse return null }
+        else
+            return read(l, text),
+        .font_family => .{ .font_family = try font_family.readPlain(allocator, text) orelse return null },
+        else => return read(l, text),
+    };
+    if (builtin.mode == .debug) properties.checkPlain(l, text, value);
+    return value;
 }
 
 /// What a shorthand's text gives its longhands, each one's value read as `read`
@@ -398,6 +403,56 @@ test "a transform read at one look is its grammar's, and takes one block of memo
     }
 }
 
+test "a font's families read at one look are its grammar's, and take one block of memory" {
+    // The grammar's: readIn compares the two for every text it reads (properties.checkPlain).
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "Arial", "Arial" },
+        .{ "Arial, sans-serif", "Arial, sans-serif" },
+        .{ " Arial ,sans-serif ", "Arial, sans-serif" },
+        .{ "\"Helvetica Neue\", Helvetica, 'Segoe UI', Arial, sans-serif", "Helvetica Neue, Helvetica, Segoe UI, Arial, sans-serif" },
+        .{ "Helvetica Neue, SERIF", "Helvetica Neue, serif" },
+        .{ "-apple-system, BlinkMacSystemFont, system-ui", "-apple-system, BlinkMacSystemFont, system-ui" },
+        .{ "\"\"", "\"\"" },
+        .{ "\"serif\", 'a, b', \"1st\"", "\"serif\", \"a, b\", \"1st\"" },
+        .{ "Foo serif", "Foo serif" },
+        .{ "a, b, c, d, e, f, g, h, i, j, k, l", "a, b, c, d, e, f, g, h, i, j, k, l" },
+        // The grammar's to read, or to refuse.
+        .{ "a, b, c, d, e, f, g, h, i, j, k, l, m", null },
+        .{ "Foo  Bar", null },
+        .{ "serif Foo", null },
+        .{ "inherit", null },
+        .{ "default", null },
+        .{ "Foo, inherit", null },
+        .{ "Foo,", null },
+        .{ ", Foo", null },
+        .{ "", null },
+        .{ " ", null },
+        .{ "1st", null },
+        .{ "Foo 1st", null },
+        .{ "Foo/Bar", null },
+        .{ "\"Foo", null },
+        .{ "\"Foo' ", null },
+        .{ "\"Foo\" Bar", null },
+        .{ "F\\6f o", null },
+        .{ "\"F\\6f o\"", null },
+        .{ "\u{e9}t\u{e9}", null },
+        .{ "var(--x)", null },
+        .{ "Foo !important", null },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+        const value = try readIn(counting.allocator(), .font_family, row[0]) orelse {
+            try testing.expect(row[1] == null);
+            continue;
+        };
+        defer value.release();
+        try testing.expectEqual(@as(usize, 1), counting.allocations);
+        try testing.expectEqualStrings(row[1] orelse return error.TheGrammarsToRead, value.font_family.text);
+        var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+        try testing.expectError(error.OutOfMemory, readIn(none.allocator(), .font_family, row[0]));
+    }
+}
+
 test "a shorthand read at one look gives its longhands what its grammar gives them" {
     // The grammar's: readSet compares the two for every text it reads (properties.checkPlainSet).
     for ([_]struct { Shorthand, []const u8, bool }{
@@ -452,10 +507,10 @@ test "a shorthand read at one look gives its longhands what its grammar gives th
 
 test "texts of any functions and any parts are read at one look as by their grammars" {
     const pieces = [_][]const u8{
-        "translate", "translateX", "translate3d", "scale", "rotate", "skewY", "matrix", "perspective", "rgb", "rgba", "hsl",    "hsla", "calc", "var",  "(",  "(",      "(",    ")",          ")",
-        ")",         ",",          ",",           ", ",    " ",      " ",     " ",      "/",           "0",   "-0",   "1",      "2.5",  "-3",   "100",  "50", "255",    "1e2",  "px",         "px",
-        "px",        "%",          "%",           "deg",   "deg",    "em",    "turn",   "solid",       "red", "none", "dashed", "thin", "auto", "#0af", "\t", "rgb(1,", "2,3)", "10px, 2px)", "\\",
-        "\u{e9}",    "/**/",       "x",
+        "translate", "translateX", "translate3d", "scale", "rotate", "skewY", "matrix", "perspective", "rgb",     "rgba", "hsl",    "hsla", "calc", "var",  "(",  "(",      "(",    ")",          ")",
+        ")",         ",",          ",",           ", ",    " ",      " ",     " ",      "/",           "0",       "-0",   "1",      "2.5",  "-3",   "100",  "50", "255",    "1e2",  "px",         "px",
+        "px",        "%",          "%",           "deg",   "deg",    "em",    "turn",   "solid",       "red",     "none", "dashed", "thin", "auto", "#0af", "\t", "rgb(1,", "2,3)", "10px, 2px)", "\\",
+        "\u{e9}",    "/**/",       "x",           "serif", "Foo",    "\"",    "'",      "-",           "inherit",
     };
     var random = std.Random.DefaultPrng.init(testing.random_seed);
     var text: std.ArrayList(u8) = .empty;
@@ -470,6 +525,10 @@ test "texts of any functions and any parts are read at one look as by their gram
             found += 1;
         }
         if (read(.color, text.items) != null) found += 1;
+        if (try readIn(testing.allocator, .font_family, text.items)) |value| {
+            value.release();
+            found += 1;
+        }
         for ([_]Shorthand{ .margin, .border, .border_color, .gap }) |s| if (readSet(s, text.items) != null) {
             found += 1;
         };

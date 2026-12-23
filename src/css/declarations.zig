@@ -365,6 +365,10 @@ pub const DeclarationBlock = struct {
             const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
             return self.putParsed(property.longhand, value, important);
         }
+        if (plain_values.readSet(property.shorthand, value_text)) |set| {
+            for (property.shorthand.longhands(), 0..) |l, i| try self.putParsed(l, .{ .value = set.valueAt(l, i) }, important);
+            return;
+        }
         var assignments: std.ArrayList(Assignment) = .empty;
         defer assignments.deinit(self.allocator);
         if (!try properties.parseDeclaration(options, property, value_text, &assignments)) return;
@@ -681,6 +685,7 @@ pub const DeclarationBlock = struct {
             const value = try properties.parseLonghandDeclaration(eof_options, property.longhand, value_text) orelse return false;
             return self.setDeclaration(property.longhand, value, important);
         }
+        if (plain_values.readSet(property.shorthand, value_text)) |set| return self.setPlainSet(property.shorthand, &set, important);
         var assignments: std.ArrayList(Assignment) = .empty;
         defer assignments.deinit(self.allocator);
         if (!try properties.parseDeclaration(eof_options, property, value_text, &assignments)) return false;
@@ -704,11 +709,10 @@ pub const DeclarationBlock = struct {
         return self.setDeclaration(l, .{ .value = value }, false);
     }
 
-    /// `setSupportedProperty` of the shorthand `s`, whose longhands' values were
-    /// read at one look (`plain_values.readSet`): from its step 6. An element's own
-    /// block.
-    pub fn setPlainSet(self: *DeclarationBlock, s: Shorthand, set: *const plain_values.Set) Allocator.Error!bool {
-        invariant.assert(self.kind.context == .style, @src());
+    /// `setSupportedProperty` of the shorthand `s`, which this block allows, and
+    /// whose longhands' values were read at one look (`plain_values.readSet`): from
+    /// its step 6.
+    pub fn setPlainSet(self: *DeclarationBlock, s: Shorthand, set: *const plain_values.Set, important: bool) Allocator.Error!bool {
         const longhands = s.longhands();
         if (self.indexOf(longhands[0]) == null) try self.makeRoom(longhands.len);
         var changed = false;
@@ -717,7 +721,7 @@ pub const DeclarationBlock = struct {
         for (longhands, 0..) |l, i| {
             const entries = self.entries.items;
             const found = if (next < entries.len and entries[next] == .typed and entries[next].typed.longhand == l) next else self.indexOf(l);
-            if (try self.setFound(found, l, .{ .value = set.valueAt(l, i) }, false)) changed = true;
+            if (try self.setFound(found, l, .{ .value = set.valueAt(l, i) }, important)) changed = true;
             next = if (found) |index| index + 1 else 0;
         }
         return changed;

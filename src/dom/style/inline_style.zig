@@ -196,7 +196,7 @@ pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties
             return;
         },
         .shorthand => |s| if (css.plain_values.readSet(s, value)) |set| {
-            if (try edit.block.setPlainSet(s, &set)) try edit.endOf(true);
+            if (try edit.block.setPlainSet(s, &set, false)) try edit.endOf(true);
             return;
         },
     }

@@ -3892,7 +3892,7 @@ pub fn serializeValue(l: Longhand, value: Value, out: *std.ArrayList(u8), alloca
         .font_width_keyword => |v| try out.appendSlice(allocator, v.name()),
         .font_oblique => |v| try v.serialize(out, allocator),
         .font_settings => |v| try v.serialize(out, allocator),
-        .font_family => |v| try out.appendSlice(allocator, v.text.bytes),
+        .font_family => |v| try out.appendSlice(allocator, v.text),
         .font_size_adjust => |v| try v.serialize(out, allocator),
         .font_system => {}, // Pending specified system longhand (Q28).
         .gap_list => |list| try list.serialize(l, out, allocator),
