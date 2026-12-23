@@ -1616,7 +1616,7 @@ pub const ParseError = options_json.Error || error{NotAllowedError};
 pub fn parseConverter(instance: *Instance) ParseError!options_json.Converter {
     const realm = engine.currentRealm() orelse instance.ctx;
     const registry = ceremoniesOf(realm) orelse return error.NotAllowedError;
-    return .{ .a = registry.parseArena() };
+    return .{ .a = registry.parseArena(), .realm = realm };
 }
 
 pub const parseCreationOptions = options_json.creationOptions;
