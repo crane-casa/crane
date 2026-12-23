@@ -688,6 +688,17 @@ class Ring {
         items_[(head_ + size_) & mask_] = value;
         size_ += 1;
     }
+    /// `n` at once, from where `values` lie one after another: a T each, byte for byte.
+    void push_run(const void* values, size_t n) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        if (n == 0) return;
+        while (room() - size_ < n) grow();
+        const size_t at = (head_ + size_) & mask_;
+        const size_t first = std::min(n, room() - at);
+        std::memcpy(items_.data() + at, values, first * sizeof(T));
+        if (first != n) std::memcpy(items_.data(), static_cast<const char*>(values) + first * sizeof(T), (n - first) * sizeof(T));
+        size_ += n;
+    }
     void pop_front() { drop_front(1); }
     /// The first `n` go: there are as many.
     void drop_front(size_t n) {
@@ -696,12 +707,9 @@ class Ring {
         if (size_ == 0 && room() * sizeof(T) > 4096) clear();
     }
     /// The values from the front on that lie one after another in the block, at most `most` of them.
-    const T* front_run(size_t most, size_t* n) const { return run_from(0, most, n); }
-    /// The same from the `at`th on, of which there is one.
-    const T* run_from(size_t at, size_t most, size_t* n) const {
-        const size_t first = (head_ + at) & mask_;
-        *n = std::min(most, std::min(size_ - at, room() - first));
-        return items_.data() + first;
+    const T* front_run(size_t most, size_t* n) const {
+        *n = std::min(most, std::min(size_, room() - head_));
+        return items_.data() + head_;
     }
     void clear() {
         std::vector<T>().swap(items_);
@@ -763,12 +771,15 @@ class FinalizerList {
 
     void push_back(const Entry& entry) {
         items_.push_back(wordOf(entry));
-        if (newest_.count != 0 && newest_.epoch == entry.epoch) {
-            newest_.count += 1;
-            return;
-        }
-        if (newest_.count != 0) earlier_.push_back(newest_);
-        newest_ = {entry.epoch, 1};
+        count(entry.epoch, 1);
+    }
+
+    /// `n` records of caches, which collection `epoch` found dead, at once: it names them by the dozen, and one by one the list
+    /// was 60 of the 2,500 instructions of an event.
+    void push_cells(CraneWrapperCell* const* cells, size_t n, uint32_t epoch) {
+        static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
+        items_.push_run(cells, n);
+        count(epoch, static_cast<uint32_t>(n));
     }
 
     /// The collection that queued the oldest, and how many of its there are.
@@ -786,8 +797,6 @@ class FinalizerList {
     /// The words of the oldest, as many of at most `most` as lie one after
     /// another; and those `n` go.
     const uintptr_t* front_run(size_t most, size_t* n) const { return items_.front_run(most, n); }
-    /// The words from the `at`th on, as many of at most `most` as lie one after another.
-    const uintptr_t* run_from(size_t at, size_t most, size_t* n) const { return items_.run_from(at, most, n); }
     void drop_front(size_t n) {
         items_.drop_front(n);
         while (n != 0) {
@@ -862,6 +871,15 @@ class FinalizerList {
     }
 
     Run& oldest() { return earlier_.empty() ? newest_ : earlier_.front(); }
+
+    /// `n` more of collection `epoch`'s are at the end.
+    void count(uint32_t epoch, uint32_t n) {
+        if (newest_.count == 0 || newest_.epoch != epoch) {
+            if (newest_.count != 0) earlier_.push_back(newest_);
+            newest_ = {epoch, 0};
+        }
+        newest_.count += n;
+    }
 
     Ring<uintptr_t> items_;
     /// The runs before the newest, oldest first; the newest, which is empty
@@ -5914,14 +5932,13 @@ struct IsolateData {
     size_t (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     static constexpr size_t kQueueIt = 1;
     /// The same for all the records of the wrappers a young collection
-    /// dropped, at its end (gcMinorEpilogue): `words` are `n` of them, on the
-    /// agent's queue already, and the answer is their bytes. Null when the
-    /// caches are gone.
+    /// dropped, at its end (gcMinorEpilogue): `words` are `n` of them, which go
+    /// on the agent's queue with the answer, their bytes. Null when the caches
+    /// are gone.
     size_t (*platform_wrappers_died)(void* data, const uintptr_t* words, size_t n) = nullptr;
-    /// Those of the young collection under way: how many, and where they
-    /// begin on `unjudged_finalizers` (waitsForTheOthers).
-    size_t dropped_cells = 0;
-    size_t dropped_cells_from = 0;
+    /// Those of the young collection under way (waitsForTheOthers), until its
+    /// end: BORROWED, and none between two collections.
+    std::vector<CraneWrapperCell*> dropped_cells;
     /// A collection is at its end, a full one or not: the caches look for the
     /// records of the weak-handle kind it emptied, a young one among those it
     /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
@@ -6458,7 +6475,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
             record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
             record->dropped_slots_judge(record->node_wrappers);
         }
-        if (record->dropped_cells != 0) droppedCellsDied(record);
+        if (!record->dropped_cells.empty()) droppedCellsDied(record);
     }
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
@@ -8105,17 +8122,14 @@ static uint32_t keptCellNumber(const TracedReference<Object>& kept) {
     return static_cast<uint32_t>(I::SmiValue(smi));
 }
 
-/// `cell`, whose wrapper the young collection under way dropped, waits on the
-/// agent's queue from here, and the caches are told of all of them at the
-/// collection's end (droppedCellsDied): each was a call through a pointer, and
-/// its lines came from memory while V8 waited. False when nobody hears that
-/// end: the caller tells its cache of this one alone.
+/// `cell`, whose wrapper the young collection under way dropped, waits for the
+/// others, and the caches are told of all of them at the collection's end
+/// (droppedCellsDied), where they go on the agent's queue: each was a call
+/// through a pointer, and its lines came from memory while V8 waited. False
+/// when nobody hears that end: the caller tells its cache of this one alone.
 V8_INLINE static bool waitsForTheOthers(IsolateData* record, CraneWrapperCell* cell) {
     if (!record->open_slots || !record->platform_wrappers_died) [[unlikely]] return false;
-    FinalizerList& list = record->unjudged_finalizers;
-    if (record->dropped_cells == 0) record->dropped_cells_from = list.size();
-    record->dropped_cells += 1;
-    list.push_back({nullptr, cell, record->collection_serial});
+    record->dropped_cells.push_back(cell);
     return true;
 }
 
@@ -8644,24 +8658,19 @@ static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* ce
     if (answer & IsolateData::kQueueIt) queueEntry(record, {nullptr, cell});
 }
 
-/// The caches are told of the wrappers a young collection dropped, whose
-/// records are on the queue (waitsForTheOthers): each leaves its object, and
-/// what the objects held the figure, once for all of them. Between them stand
-/// the weak arms whose first passes ran among theirs, which the caches pass by.
-/// In the collection's epilogue callback, as `platformWrapperDied`.
+/// The caches are told of the wrappers a young collection dropped
+/// (waitsForTheOthers), and their records join the agent's queue: each leaves
+/// its object, and what the objects held the figure, once for all of them. In
+/// the collection's epilogue callback, as `platformWrapperDied`.
 static void droppedCellsDied(IsolateData* record) {
-    size_t at = record->dropped_cells_from;
-    size_t left = record->unjudged_finalizers.size() - at;
-    record->node_wrappers_dropped += record->dropped_cells;
-    record->dropped_cells = 0;
-    size_t held = 0;
-    while (left != 0) {
-        size_t here = 0;
-        const uintptr_t* words = record->unjudged_finalizers.run_from(at, left, &here);
-        held += record->platform_wrappers_died(record->platform_wrappers, words, here);
-        at += here;
-        left -= here;
-    }
+    std::vector<CraneWrapperCell*>& cells = record->dropped_cells;
+    record->node_wrappers_dropped += cells.size();
+    static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
+    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells.data()), cells.size());
+    record->unjudged_finalizers.push_cells(cells.data(), cells.size(), record->collection_serial);
+    // A page's burst leaves no room behind; its next one makes it again.
+    if (cells.capacity() > 4096) std::vector<CraneWrapperCell*>().swap(cells);
+    else cells.clear();
     if (held != 0) noteWrapperDead(record, held);
     noteQueued(record);
 }
@@ -9272,15 +9281,14 @@ extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell
     IsolateData* record = isolateData(isolate);
     if (!record || n == 0) return;
     for (size_t i = 0; i < n; i++) {
-        CraneWrapperCell* cell = cells[i];
-        if (PlatformAnchor* anchor = anchorNamedBy(cell)) {
-            leaveAnchor(cell);
-            // Which severs it.
-            if (young) record->spare_anchors.add(anchor);
-            else anchor->sever();
-        }
-        record->unjudged_finalizers.push_back({nullptr, cell, record->collection_serial});
+        PlatformAnchor* anchor = anchorNamedBy(cells[i]);
+        if (!anchor) continue;
+        leaveAnchor(cells[i]);
+        // Which severs it.
+        if (young) record->spare_anchors.add(anchor);
+        else anchor->sever();
     }
+    record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     // Their pointer-table entries wait for a full collection's sweep.
     if (young) record->node_wrappers_dropped += n;
     noteQueued(record);
@@ -9388,7 +9396,7 @@ extern "C" void v8_Isolate_SetUnwrappedTracedHook(Isolate* isolate,
 extern "C" void v8_Isolate_QueueDeadWrappers(Isolate* isolate, CraneWrapperCell* const* cells, size_t n) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->platform_finalize || n == 0) return;
-    for (size_t i = 0; i < n; i++) record->unjudged_finalizers.push_back({nullptr, cells[i], record->collection_serial});
+    record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     noteQueued(record);
 }
 

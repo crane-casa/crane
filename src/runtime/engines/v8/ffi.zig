@@ -2253,9 +2253,9 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     /// A run of the queued finalizers is over, outside any collection: how
     /// many objects ended plainly in it (`plain_object_ends`).
     drained: *const fn (?*anyopaque) callconv(.c) u64,
-    /// `dropped` for the `n` records whose addresses `words` are, on the
-    /// agent's queue already: a young collection dropped their wrappers, and is
-    /// at its end. Answers their bytes. Null: nobody is to be told.
+    /// `dropped` for the `n` records whose addresses `words` are, which go on
+    /// the agent's queue with the answer, their bytes: a young collection
+    /// dropped their wrappers, and is at its end. Null: nobody is to be told.
     died: ?*const fn (?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize,
     /// A collection, `full` or young, is over: V8 emptied the weak handles of
     /// the records whose wrappers it found dead, and says no more of them.
