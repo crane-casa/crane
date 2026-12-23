@@ -1993,15 +1993,17 @@ const element_rare_caches = [_]struct { definer: []const u8, attribute: []const 
     .{ .definer = "SVGElement", .attribute = "className", .field = "svg_class_name" },
 };
 
-/// The [SameObject] objects an element's impl keeps itself, in its rare
-/// data, with their edges: a generated copy would cache the same pointer a
-/// second time. Element's NamedNodeMap (rare data's `named_node_map`, traced
-/// by its getter) and HTMLElement's inline style object (`style`, traced on
-/// hand-out and freed whole with the element), and the live collections an
-/// element's impl keeps in its own state (dom.same_object_cache.KeptCollection).
+/// The [SameObject] objects an impl keeps itself, with their edges: a
+/// generated copy would cache the same pointer a second time, and draw a
+/// second edge. An element's in its rare data: Element's NamedNodeMap
+/// (`named_node_map`, traced by its getter) and HTMLElement's inline style
+/// object (`style`, traced on hand-out and freed whole with the element), and
+/// the live collections an element's impl keeps in its own state
+/// (dom.same_object_cache.KeptCollection). And a controller's signal.
 /// The impl says where, `kept_<attribute>`, as codegen does for its own caches:
 /// the binding answers a read with the child it finds there (lane bind621).
 const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []const u8 }{
+    .{ .interface = "AbortController", .attribute = "signal" },
     .{ .interface = "Element", .attribute = "attributes" },
     .{ .interface = "HTMLElement", .attribute = "style" },
     // Live collections an element's impl keeps itself, weakly - with their
@@ -2026,10 +2028,10 @@ pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObject
     if (attr.mixin == null) for (node_rare_caches) |cache| {
         if (std.mem.eql(u8, cache.interface, owner.interface_name) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .node_rare = cache.field };
     };
-    if (!owner.element) return .state;
     for (impl_kept_same_object) |kept| {
         if (std.mem.eql(u8, kept.interface, owner.interface_name) and std.mem.eql(u8, kept.attribute, attr.name)) return .impl;
     }
+    if (!owner.element) return .state;
     const definer = attr.mixin orelse owner.interface_name;
     for (element_rare_caches) |cache| {
         if (std.mem.eql(u8, cache.definer, definer) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .element_rare = cache.field };

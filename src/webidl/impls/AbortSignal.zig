@@ -51,9 +51,6 @@ const SignalRef = struct {
 pub const InternalState = struct {
     /// In the signal's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    /// Its wrapper's place for that of the object whose `signal` it is, a
-    /// controller or a request (codegen same_object_children.zig, `in_fields`).
-    pub const traced_fields: u8 = 1;
 
     /// Whether the signal is aborted: "abort reason is not undefined". Kept
     /// as its own flag because a reason can itself be the value undefined

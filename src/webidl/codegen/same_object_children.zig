@@ -389,7 +389,6 @@ pub const InFields = struct {
 };
 
 pub const in_fields = [_]InFields{
-    .{ .definer = "AbortController", .attribute = "signal" },
     .{ .definer = "Request", .attribute = "headers" },
     .{ .definer = "Response", .attribute = "headers" },
     .{ .definer = "URL", .attribute = "searchParams" },

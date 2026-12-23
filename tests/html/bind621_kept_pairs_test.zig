@@ -1,15 +1,16 @@
-//! Lane bind621 (GitHub #950): an object that a page's own object keeps for script - a controller's `signal`, a request's and a response's
-//! `headers`, a URL's `searchParams` - and the object that keeps it are tied to each other by an internal field of each one's wrapper.
+//! Lane bind621 (GitHub #950, #927): an object that a page's own object keeps for script - a controller's and a request's `signal`, a
+//! request's and a response's `headers`, a URL's `searchParams` - is kept by an internal field of its owner's wrapper, and the owner by one of
+//! the object's where the object reads and writes through it.
 //!
 //! Each read of such an attribute has to give the same object ([SameObject]), and what script put on that object has to be there, for as long as
-//! anybody can reach either of the two: the owner keeps the object, and the object, which reads and writes through its owner, the owner.
-//! They were tied by private properties, two or three to a pair. Each one looked for its key, moved its object to another map and so out of
-//! what a young collection may drop: `new AbortController().signal` cost 20,235 instructions, and Chrome's 4,318.
+//! anybody can reach the owner; and a Headers object, or a query object, that script holds alone is still its owner's. They were tied by private
+//! properties, two or three to a pair. Each one looked for its key, moved its object to another map and so out of what a young collection may
+//! drop: `new AbortController().signal` cost 20,235 instructions, and Chrome's 4,318.
 //!
 //! - the first read draws no private property;
-//! - each of the two keeps the other, with what script put on it, in the page, in a frame, and in an isolated world, through collections of both
-//!   kinds in any order, and past the end of the realm that made them;
-//! - nothing is left of a pair that script dropped.
+//! - the owner keeps the object with what script put on it, and the object the owner where it needs it, in the page, in a frame, and in an
+//!   isolated world, through collections of both kinds in any order, and past the end of the realm that made them;
+//! - nothing is left of a pair that script dropped, and nothing of an owner whose object script holds alone when that needs none.
 const std = @import("std");
 const testing = std.testing;
 const isolated_worlds = @import("browser").isolated_worlds;
@@ -23,10 +24,15 @@ const loopOf = bind621_page.loopOf;
 const kinds = [_][3][]const u8{
     .{ "AbortController", "new AbortController()", "signal" },
     .{ "Response", "new Response('x', { headers: { a: 'b' } })", "headers" },
-    .{ "Request", "new Request('http://bind621.test/x', { headers: { a: 'b' } })", "headers" },
     .{ "Request", "new Request('http://bind621.test/x')", "signal" },
+    .{ "Request", "new Request('http://bind621.test/x', { headers: { a: 'b' } })", "headers" },
     .{ "URL", "new URL('http://bind621.test/x?a=b')", "searchParams" },
 };
+
+/// Whether the object of this attribute keeps its owner: a signal asks nothing of the one it was made for.
+fn keepsOwner(attribute: []const u8) bool {
+    return !std.mem.eql(u8, attribute, "signal");
+}
 
 test "the first read of an object that a page's own object keeps ties the two with no private property" {
     if (!counts) return error.SkipZigTest;
@@ -58,7 +64,11 @@ const walk =
     \\  }
     \\  read(pair) {
     \\    const owner = pair.owner ?? pair.weak.deref();
-    \\    if (!owner) { if (pair.object) this.bad.push(pair.id + ': the object did not keep its owner'); return; }
+    \\    if (!owner) {
+    \\      if (pair.object && pair.attribute !== 'signal') this.bad.push(pair.id + ': the object did not keep its owner');
+    \\      if (pair.object && pair.object.mark !== pair.id) this.bad.push(pair.id + ': the object lost what script put on it with its owner');
+    \\      return;
+    \\    }
     \\    if (owner.mark !== pair.id) this.bad.push(pair.id + ': the owner lost what script put on it');
     \\    const object = owner[pair.attribute];
     \\    if (pair.object && object !== pair.object) this.bad.push(pair.id + ': another object');
@@ -121,7 +131,7 @@ test "a pair of a frame that went keeps its two together" {
     inline for (kinds, 0..) |kind, i| {
         const n = comptime std.fmt.comptimePrint("{d}", .{i});
         try fixture.expectOk("globalThis.owner" ++ n ++ " = its.eval(\"" ++ kind[1] ++ "\"); owner" ++ n ++ ".mark = 'o'; const o" ++ n ++ " = owner" ++ n ++ "." ++ kind[2] ++ "; o" ++ n ++ ".mark = 'c'; " ++
-            // Of the first kinds the owner alone is kept, of the others the object alone.
+            // Of the signals and the last the owner alone is kept, of the others the object alone.
             (if (i % 2 == 0) "" else "globalThis.object" ++ n ++ " = o" ++ n ++ "; globalThis.weak" ++ n ++ " = new WeakRef(owner" ++ n ++ "); delete globalThis.owner" ++ n ++ ";") ++ " 'ok'");
     }
     try fixture.expectOk("frame.remove(); globalThis.frame = null; globalThis.its = null; 'ok'");
@@ -137,6 +147,23 @@ test "a pair of a frame that went keeps its two together" {
         } else {
             try fixture.expectOk("object" ++ n ++ ".mark === 'c' && weak" ++ n ++ ".deref()?.mark === 'o' && weak" ++ n ++ ".deref()." ++ kind[2] ++ " === object" ++ n ++ " ? 'ok' : 'came apart: ' + object" ++ n ++ ".mark + ' ' + weak" ++ n ++ ".deref()?.mark");
         }
+    }
+}
+
+test "an owner whose object needs none goes, though script holds the object" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    inline for (kinds) |kind| {
+        try fixture.expectOk("globalThis.kept = []; " ++ comptime loopOf("const o = " ++ kind[1] ++ "; kept.push(o." ++ kind[2] ++ "); k++;"));
+        try fixture.collect();
+        try loop_settle.settle(fixture.browser);
+        const owners = live(&fixture, kind[0]);
+        errdefer std.debug.print("{s}.{s}: {d} owners\n", .{ kind[0], kind[2], owners });
+        // What a compiled function's frame and its feedback still name may be left.
+        if (comptime keepsOwner(kind[2])) try testing.expect(owners >= 100) else try testing.expect(owners <= 8);
+        try fixture.expectOk("delete globalThis.kept; 'ok'");
+        try fixture.collect();
+        try loop_settle.settle(fixture.browser);
     }
 }
 
