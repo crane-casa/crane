@@ -363,6 +363,10 @@ has to end right before the samples.)
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |
 | `style.css-escape` | `CSS.escape()` of eight class names and IDs in turn, five of which need it (GitHub #971) | |
 | `style.css-supports` | `CSS.supports(property, value)` of eight declarations in turn (GitHub #971) | |
+| `style.rule-insert` | `insertRule()` of one of eight rules as a style library writes them, at the end of a sheet of 1,000, and `deleteRule()` (GitHub #1011) | |
+| `style.rule-insert-nested` | the same with four rules that have rules in them | |
+| `style.rule-change` | `rule.style.color =` of one of the 1,000, two values in turn | |
+| `style.rule-insert-read` | the rule of `style.rule-insert`, an element's `getComputedStyle().display`, and the rule's end: the sheet's index is made again at each | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |
