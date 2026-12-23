@@ -28,6 +28,7 @@ const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
 const csp = @import("csp");
 const trusted_types = @import("trusted_types");
+const attribute_names = @import("attribute_names.zig");
 const process_start = @import("process_start.zig");
 const global_settings = @import("global_settings.zig");
 const csp_violations = @import("csp_violations.zig");
@@ -455,9 +456,12 @@ pub fn compliantStringFor(allocator: std.mem.Allocator, expected: Kind, this: *r
 /// The names of HTML's event handler content attributes: every event
 /// handler IDL attribute an element exposes (GlobalEventHandlers,
 /// DocumentAndElementEventHandlers, Element's own, the body element's
-/// WindowEventHandlers, HTMLMediaElement's and SVGAnimationElement's).
+/// WindowEventHandlers, HTMLMediaElement's and SVGAnimationElement's). Each is
+/// a static name: a direct writer of an attribute (Element's
+/// `direct_setAttribute`) knows by the name's static id that this step has to
+/// be asked, and would write a name it does not find there unasked.
 const event_handler_names = blk: {
-    @setEvalBranchQuota(200_000);
+    @setEvalBranchQuota(5_000_000);
     var names: []const []const u8 = &.{};
     for (.{
         interfaces.HTMLElement,
@@ -473,7 +477,9 @@ const event_handler_names = blk: {
             for (names) |n| {
                 if (std.mem.eql(u8, n, name)) seen = true;
             }
-            if (!seen) names = names ++ .{name};
+            if (seen) continue;
+            if (attribute_names.staticLocalId(name) == null) @compileError(name ++ " is an event handler content attribute: add it to attribute_names.names");
+            names = names ++ .{name};
         }
     }
     break :blk names;
