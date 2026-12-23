@@ -1476,7 +1476,7 @@ pub fn invokeCallbackFunctionAs(
             if (!callback.script_function or !callback.this_rooted or (R == JSValue and !callback.return_unread)) break :known;
             if (comptime @TypeOf(direct_args) == []const JSValue) if (direct_args.len != 0) break :known;
             const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
-            const answer = callKnownFunction(realm, handle, known, platformObjectOf(this_arg) orelse break :known, null, null, behavior, deferred) orelse break :known;
+            const answer = callKnownFunction(realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{}, behavior, deferred) orelse break :known;
             return if (comptime R == void) answer else unreadAnswer(answer);
         }
         // An observer's, which is its `this` and its second argument, after
@@ -1490,7 +1490,7 @@ pub fn invokeCallbackFunctionAs(
             const objects = @field(args, names[0]);
             // Each is wrapped in the realm the call has entered, its own.
             for (objects) |object| if (object.ctx != known.realm) break :known;
-            if (callKnownFunction(realm, handle, known, observer, observer, objects, behavior, deferred)) |answer| return answer;
+            if (callKnownFunction(realm, handle, known, observer, .{ objects, observer }, behavior, deferred)) |answer| return answer;
         }
         if (comptime R != JSValue) {
             if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
@@ -1874,7 +1874,7 @@ pub fn callUserObjectOperationAs(
             if (!callback.script_function or !callback.this_rooted or !callback.arguments_rooted) break :known;
             const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
             const argument = @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
-            if (callKnownFunction(realm, handle, known, platformObjectOf(this_arg) orelse break :known, argument, null, behavior, deferred)) |answer| return answer;
+            if (callKnownFunction(realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
         }
         if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
@@ -2563,7 +2563,7 @@ const KnownFunction = struct {
 };
 
 /// The sequence argument of `callKnownFunction`, made by its call into V8 once
-/// the callback's realm is entered (ffi.KnownCall.wrap; WebIDL 3.2.27).
+/// the callback's realm is entered (ffi.KnownObserverCall.wrap; WebIDL 3.2.27).
 const KnownSequence = struct {
     isolate: *ffi.Isolate,
     objects: []const *runtime.Instance,
@@ -2602,11 +2602,14 @@ const KnownSequence = struct {
 /// left of the steps but the questions whose answers script can have changed
 /// since the last call, the read of each wrapper and the call: no clean up
 /// after it (the stack is not empty), no backup incumbent (the function is its
-/// own), nothing converted, held or handed on. `objects` are the values of a
-/// sequence argument, before `argument`; the call makes their Array. Every one of these a call of `invokeDirectIn` found and
-/// passed on in a struct of 22 fields: 550 of the 3,280 instructions a
-/// listener call took in the published dispatch row (lane evt657 round 9,
-/// GitHub #657).
+/// own), nothing converted, held or handed on. Every one of these a call of
+/// `invokeDirectIn` found and passed on in a struct of 22 fields: 550 of the
+/// 3,280 instructions a listener call took in the published dispatch row (lane
+/// evt657 round 9, GitHub #657).
+///
+/// `args` is a tuple: of nothing, of one platform object, or of a sequence of
+/// them and one after it, whose Array the call makes. What a call has none of
+/// is not compiled into it: the listener's is the one that counts.
 ///
 /// Null - nothing ran, and `invokeDirect` decides - when any of it does not
 /// hold.
@@ -2615,11 +2618,12 @@ fn callKnownFunction(
     callable: *ffi.Value,
     known: KnownFunction,
     this: *runtime.Instance,
-    argument: ?*runtime.Instance,
-    objects: ?[]const *runtime.Instance,
+    args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) DirectAnswer(void) {
+    const arity = comptime @typeInfo(@TypeOf(args)).@"struct".field_types.len;
+    const has_sequence = comptime arity == 2;
     const callback_realm = known.realm;
     if (callback_realm.world != engine.main_world) return null;
     const isolate = realm_entry.agentOf(realm) orelse return null;
@@ -2638,10 +2642,13 @@ fn callKnownFunction(
     // Long Animation Frames 4.1, just before the call, unless the caller says
     // it is a no-op. It may allocate, so the wrappers are read after it - and
     // before it, for a call that does not go this way records its own.
+    // The Array of a sequence may allocate, and fail: with one, the call
+    // records it itself, after it has made that.
     const records = !known.timing_recorded and record.hooks.recordTimingInfoForUserCallback != null;
-    if (records and objects == null) {
+    const recorded = records and !has_sequence;
+    if (recorded) {
         if (support.lentWrapper(this) == null) return null;
-        if (argument) |object| if (support.lentWrapper(object) == null) return null;
+        if (comptime arity == 1) if (support.lentWrapper(args[0]) == null) return null;
         protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, known.identifier, callable);
     }
     // Last, with nothing between here and the call's own locals that
@@ -2650,24 +2657,28 @@ fn callKnownFunction(
         .isolate = isolate,
         .function = callable,
         .context = context,
-        .receiver = support.lentWrapper(this) orelse return if (records) error.OperationFailed else null,
-        .argument = if (argument) |object| (support.lentWrapper(object) orelse return if (records) error.OperationFailed else null) else null,
+        .receiver = support.lentWrapper(this) orelse return if (recorded) error.OperationFailed else null,
+        .argument = if (comptime arity == 0) null else support.lentWrapper(args[arity - 1]) orelse return if (recorded) error.OperationFailed else null,
     };
-    // The handles above are the call's locals before it wraps the first.
-    var sequence: KnownSequence = undefined;
-    if (objects) |values| {
-        sequence = .{ .isolate = isolate, .objects = values, .known = known, .callable = callable };
-        call.sequence_len = @intCast(values.len);
-        call.wrap = &KnownSequence.wrap;
-        // Once nothing can fail before the call ([ruling geo2-24]).
-        if (records) call.record = &KnownSequence.record;
-        call.data = &sequence;
-    }
     if (comptime builtin.mode == .debug) {
         checkLent(isolate, this, call.receiver);
-        if (argument) |object| checkLent(isolate, object, call.argument.?);
+        if (comptime arity != 0) checkLent(isolate, args[arity - 1], call.argument.?);
     }
-    const status = ffi.v8_Callback_CallKnownFunction(&call);
+    const status = if (comptime has_sequence) called: {
+        // The handles above are the call's locals before it wraps the first.
+        var sequence: KnownSequence = .{ .isolate = isolate, .objects = args[0], .known = known, .callable = callable };
+        var observer: ffi.KnownObserverCall = .{
+            .call = call,
+            .sequence_len = @intCast(sequence.objects.len),
+            .wrap = &KnownSequence.wrap,
+            // Once nothing can fail before the call ([ruling geo2-24]).
+            .record = if (records) &KnownSequence.record else null,
+            .data = &sequence,
+        };
+        const answered = ffi.v8_Callback_CallKnownObserver(&observer);
+        call = observer.call;
+        break :called answered;
+    } else ffi.v8_Callback_CallKnownFunction(&call);
     if (comptime builtin.mode == .debug) if (status >= 0) {
         const counts = &record.read_path_counts;
         counts.callback_known_calls += 1;
@@ -2675,7 +2686,7 @@ fn callKnownFunction(
         counts.callback_script_functions += 1;
         counts.callback_clean_ups_skipped += 1;
         counts.callback_receivers_lent += 1;
-        if (argument != null) counts.callback_arguments_lent += 1;
+        if (comptime arity != 0) counts.callback_arguments_lent += 1;
         if (known.timing_recorded) counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) counts.callback_context_reentries_skipped += 1;
     };

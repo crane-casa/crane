@@ -24055,21 +24055,15 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
 
 /// v8_Callback_CallKnownFunction's call: a script function, `this` and the one
 /// argument (null: none), each a handle the caller keeps, and the function's
-/// realm. What a
-/// CraneCallbackCall says beside these says nothing there: twenty-two fields,
-/// written and read for every listener of a dispatch, where seven are enough
-/// (lane evt657 round 9, GitHub #657).
+/// realm. What a CraneCallbackCall says beside these says nothing there:
+/// twenty-two fields, written and read for every listener of a dispatch, where
+/// seven are enough (lane evt657 round 9, GitHub #657).
 struct CraneKnownCall {
     Isolate* isolate;
     Global<Value>* function;
     Global<Context>* context;
     Global<Value>* receiver;
     Global<Value>* argument;
-    /// A sequence argument, before `argument`: below 0 for none.
-    int32_t sequence_len;
-    Global<Value>* (*wrap)(void* data, int32_t index);
-    void (*record)(void* data);
-    void* data;
     /// Out, written for status 1 alone: the exception, a new Global of the
     /// caller's, and where it was thrown (v8_FreeErrorInfo; may be null).
     Global<Value>* thrown;
@@ -24078,13 +24072,29 @@ struct CraneKnownCall {
     int32_t context_was_entered;
 };
 
+/// An observer's known call (v8_Callback_CallKnownObserver): `call`, and before
+/// its argument a sequence of platform objects, whose Array the call makes once
+/// the function's realm is entered. Kept apart from CraneKnownCall, which a
+/// listener's call writes and reads for every listener of a dispatch.
+struct CraneKnownObserverCall {
+    CraneKnownCall call;
+    int32_t sequence_len;
+    /// The wrapper of the sequence's object at `index`, BORROWED until the
+    /// next thing that allocates; null ends the call.
+    Global<Value>* (*wrap)(void* data, int32_t index);
+    /// Long Animation Frames 4.1, once nothing can fail before the call; null
+    /// when the host records nothing.
+    void (*record)(void* data);
+    void* data;
+};
+
 /// The known call's sequence argument, its function's realm entered: WebIDL
 /// 3.2.27, "a new Array object created as if by the expression []" with each
 /// value an element of its own, made of them at once (sequenceArgument). Each
 /// wrapper is this scope's local before the next one is made, which may
 /// collect. Empty when one could not be made.
-static MaybeLocal<Value> knownSequence(CraneKnownCall* call) {
-    Isolate* isolate = call->isolate;
+static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
+    Isolate* isolate = call->call.isolate;
     EscapableHandleScope scope(isolate);
     const int32_t count = call->sequence_len;
     constexpr int32_t few = 4;
@@ -24109,7 +24119,10 @@ static MaybeLocal<Value> knownSequence(CraneKnownCall* call) {
 /// returns nothing. Its steps are that function's, in its order. The answer is
 /// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
 /// nothing ran (a handle a collection emptied).
-int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
+///
+/// `observer` is `call`'s, for a call with a sequence argument, and a constant
+/// null for one without, in which nothing is left of it.
+__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer) {
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
     HandleScope handle_scope(isolate);
@@ -24117,15 +24130,15 @@ int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
     Local<Function> function = call->function->Get(isolate).As<Function>();
     Local<Value> receiver = call->receiver->Get(isolate);
     Local<Value> argv[2];
-    int argc = call->sequence_len >= 0 ? 1 : 0;
+    int argc = observer ? 1 : 0;
     if (call->argument) argv[argc++] = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
     MaybeContextScope context_scope(context, already);
-    if (call->sequence_len >= 0) {
-        if (!knownSequence(call).ToLocal(&argv[0])) return -1;
-        if (call->record) call->record(call->data);
+    if (observer) {
+        if (!knownSequence(observer).ToLocal(&argv[0])) return -1;
+        if (observer->record) observer->record(observer->data);
     }
     TryCatch try_catch(isolate);
     MaybeLocal<Value> result;
@@ -24143,6 +24156,10 @@ int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr); }
+
+int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer); }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable
