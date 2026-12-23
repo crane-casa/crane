@@ -1243,7 +1243,7 @@ const Pass = struct {
         }
         // Element boxes linked again where they are wanted, with their old
         // parents (a box whose parent changes lays out again); the others go.
-        var offered: box_tree.Offered = .{ .level = index };
+        var offered: box_tree.Offered = .{ .level = index, .has_fixed = tree.has_fixed };
         var dropped: std.ArrayList(Index) = .empty;
         const can_reuse = reuse and box.node_kind == .element and !style.base_select;
         for (old.items) |child| {
@@ -1272,7 +1272,7 @@ const Pass = struct {
                 break :kept !(self.lists_moved and self.reader.parent(c.node).id == 0);
             };
             if (kept) {
-                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.held_before.of(tree, c.parent) });
+                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.has_fixed and offered.held_before.of(tree, c.parent) });
             } else try dropped.append(self.scratch, child);
         }
         for (wrappers.items) |wrapper| {

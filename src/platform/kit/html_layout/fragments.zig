@@ -426,8 +426,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     // Line boxes are in this box itself, not in an anonymous one.
     var holds_lines = false;
     // The root's is the initial containing block's.
-    const contains = box.holdsPositioned() or box.parent == box_tree.none;
-    const contains_fixed = contains and box.holdsFixed();
+    const holds_fixed = box.holdsFixed();
+    const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed };
     var escapes = false;
     const child_x, const child_y = childOrigin(box);
     var child = box.first_child;
@@ -437,9 +437,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const x = child_x + c.x;
         const y = child_y + c.y;
         const moved = tree.offsetOf(child);
-        if ((c.out_of_flow == .absolute and !contains) or (c.out_of_flow == .fixed_held and !contains_fixed)) {
-            escapes = true;
-        } else if (c.out_of_flow != .fixed) {
+        if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
             const own_right, const own_bottom = reach(tree, child, contents);
             const flow_right, const flow_bottom = inFlowReach(tree, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
@@ -451,14 +449,14 @@ pub fn extent(tree: *Tree, index: Index) Reach {
                 end_right = @max(end_right, x + flow_end_right);
                 end_bottom = @max(end_bottom, y + flow_end_bottom);
             }
-        }
+        } else if (c.out_of_flow != .fixed) escapes = true;
         if (c.flags.escapes) {
-            if (contains) {
-                const escaped_right, const escaped_bottom = escaped(tree, child, .{ .fixed = contains_fixed });
+            if (held.absolute) {
+                const escaped_right, const escaped_bottom = escaped(tree, child, held);
                 max_right = @max(max_right, x + moved.x + escaped_right);
                 max_bottom = @max(max_bottom, y + moved.y + escaped_bottom);
             }
-            if (!contains or (!contains_fixed and holdsHeld(tree, child))) escapes = true;
+            if (!held.absolute or (!held.fixed and holdsHeld(tree, child))) escapes = true;
         }
         if (isFlat(c)) {
             flat_right = @max(flat_right, x + c.width);
@@ -486,7 +484,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         break :flat flat_right + kept.padding[right] > @max(max_right, kept.width - border[right]) or
             flat_bottom + kept.padding[bottom] > @max(max_bottom, kept.height - border[bottom]);
     };
-    if (tree.has_rtl) tree.lefts.items[index] = leftReach(tree, index, scrolls, .{ .absolute = contains, .fixed = contains_fixed });
+    if (tree.has_rtl) tree.lefts.items[index] = leftReach(tree, index, scrolls, held);
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
@@ -613,7 +611,7 @@ fn lineStart(tree: *const Tree, index: Index) f64 {
 
 /// The positioned boxes that a box is the containing block of.
 const Held = struct {
-    absolute: bool = true,
+    absolute: bool,
     fixed: bool,
 
     /// Whether a child that is `out_of_flow` counts in the box: every one in
@@ -700,9 +698,18 @@ inline fn takesOverflow(box: *const Box) bool {
     return box.isFrame() and !box.flags.promoted;
 }
 
-/// Whether a box of `style` lets out all that overflows it.
-inline fn letsAllOut(style: *const platform.LayoutStyle) bool {
-    return style.overflow_x == .visible and style.overflow_y == .visible and !style.paint_containment and !style.layout_containment;
+/// Whether a box of `style` lets out all that overflows it: `overflow` is
+/// `visible` on both axes, and it has neither paint nor layout containment.
+/// Asked for each child of each box whose extent is found again, so the four
+/// bytes, which stand beside one another, are read as one word.
+pub inline fn letsAllOut(style: *const platform.LayoutStyle) bool {
+    const at = @offsetOf(platform.LayoutStyle, "overflow_x");
+    comptime {
+        const beside = [_][]const u8{ "overflow_x", "overflow_y", "paint_containment", "layout_containment" };
+        for (beside, 0..) |name, i| std.debug.assert(@offsetOf(platform.LayoutStyle, name) == at + i);
+        std.debug.assert(@backingInt(platform.LayoutStyle.Overflow.visible) == 0);
+    }
+    return std.mem.readInt(u32, std.mem.asBytes(style)[at..][0..4], .native) == 0;
 }
 
 /// The axes on which `index`'s box clips what is in it at its overflow clip
@@ -725,7 +732,7 @@ pub const Edges = struct { left: f64, top: f64, right: f64, bottom: f64 };
 /// length.
 pub fn clipEdge(box: *const Box) Edges {
     const style = box.style;
-    const out = style.overflow_clip_margin;
+    const out: f64 = style.overflow_clip_margin;
     var in: [4]f64 = @splat(0);
     if (style.overflow_clip_box != .border_box) in = box.border();
     if (style.overflow_clip_box == .content_box) for (&in, box.padding) |*side, padding| {

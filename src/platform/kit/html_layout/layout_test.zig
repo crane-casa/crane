@@ -1582,7 +1582,7 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
 
 test "a box clips at its overflow clip edge: an edge of it, moved out, on the axes that clip; paint containment on both, whatever the viewport takes (CSS Overflow 3 3.2, CSS Contain 2 3.4; GitHub #898, #958)" {
     const Style = platform.LayoutStyle;
-    const Case = struct { overflow: [2]Style.Overflow = .{ .clip, .clip }, paint: bool = false, box: Style.ClipBox = .padding_box, margin: f64 = 0, edge: [2]f64 };
+    const Case = struct { overflow: [2]Style.Overflow = .{ .clip, .clip }, paint: bool = false, box: Style.ClipBox = .padding_box, margin: f32 = 0, edge: [2]f64 };
     // A 10x10 content box, 2 of padding and 3 of border around it, and 100x100 in it: its border box ends at 20.
     const cases = [_]Case{
         .{ .edge = .{ 17, 17 } },

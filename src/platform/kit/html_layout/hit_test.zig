@@ -119,7 +119,7 @@ fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform
     while (at != box_tree.none) : (at = tree.containingBlock(at)) {
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
-        if (a.style.overflow_x == .visible and a.style.overflow_y == .visible and !a.style.paint_containment) continue;
+        if (fragments.letsAllOut(a.style)) continue;
         const x = point.x - at_origins[at].x - a.x;
         const y = point.y - at_origins[at].y - a.y;
         if (fragments.isScrollContainer(tree, at)) {

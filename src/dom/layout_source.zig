@@ -1472,7 +1472,7 @@ fn clipEdge(value: Value, out: *LayoutStyle) void {
         .clip_padding, .max_lines_auto => .padding_box,
     };
     const margin = value.box_numeric.number;
-    if (margin == .literal and margin.literal.unit == .px) out.overflow_clip_margin = margin.literal.value;
+    if (margin == .literal and margin.literal.unit == .px) out.overflow_clip_margin = @floatCast(margin.literal.value);
 }
 
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):

@@ -1873,6 +1873,13 @@ pub const LayoutStyle = extern struct {
     float: Float = .none,
     clear: Clear = .none,
     box_sizing: BoxSizing = .content_box,
+    /// `overflow-clip-margin` (CSS Overflow 3 3.2): the overflow clip edge of
+    /// a box that clips there is its edge `overflow_clip_box`, moved out by
+    /// this many px. Its initial value on a box that does not. A scroll
+    /// container clips at its padding box, whatever this says. (An f32, whose
+    /// steps are finer than a browser's 1/64 px up to a margin of 131,072 px:
+    /// it fits where the struct had padding.)
+    overflow_clip_margin: f32 = 0,
     width: LayoutLength = .{},
     height: LayoutLength = .{},
     min_width: LayoutLength = .{},
@@ -1888,9 +1895,24 @@ pub const LayoutStyle = extern struct {
     border: [4]f64 = @splat(0),
     overflow_x: Overflow = .visible,
     overflow_y: Overflow = .visible,
+    /// Paint containment (CSS Contain 2 3.4: `contain: paint`, `content` or
+    /// `strict`, or `content-visibility`), none on a box it has no effect on
+    /// (an inline box, an internal table box that is no cell): what overflows
+    /// the box is clipped at its overflow clip edge, as by `overflow: clip`.
+    paint_containment: bool = false,
+    /// Layout containment (3.3: `contain: layout`, `content` or `strict`, or
+    /// `content-visibility`), on the boxes that paint containment has an
+    /// effect on: what overflows the box is in no scrollable overflow, and it
+    /// has no baseline. With either of the two the box holds its contents: it
+    /// is an independent formatting context, a stacking context, and the
+    /// containing block of the absolutely and the fixed positioned boxes in
+    /// it.
+    layout_containment: bool = false,
     visibility: BoxVisibility = .visible,
     pointer_events_none: bool = false,
     z_index_auto: bool = true,
+    /// The edge of the box that `overflow_clip_margin` is measured from.
+    overflow_clip_box: ClipBox = .padding_box,
     z_index: i32 = 0,
     opacity: f32 = 1,
     font_size: f64 = 16,
@@ -1961,25 +1983,6 @@ pub const LayoutStyle = extern struct {
     /// `container-type`). An `html` or `body` box with one keeps the body's
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
-    /// Paint containment (CSS Contain 2 3.4: `contain: paint`, `content` or
-    /// `strict`, or `content-visibility`), none on a box it has no effect on
-    /// (an inline box, an internal table box that is no cell): what overflows
-    /// the box is clipped at its overflow clip edge, as by `overflow: clip`.
-    paint_containment: bool = false,
-    /// Layout containment (3.3: `contain: layout`, `content` or `strict`, or
-    /// `content-visibility`), on the boxes that paint containment has an
-    /// effect on: what overflows the box is in no scrollable overflow, and it
-    /// has no baseline. With either of the two the box holds its contents: it
-    /// is an independent formatting context, a stacking context, and the
-    /// containing block of the absolutely and the fixed positioned boxes in
-    /// it.
-    layout_containment: bool = false,
-    /// `overflow-clip-margin` (CSS Overflow 3 3.2): the overflow clip edge of
-    /// a box that clips there is this edge of it, moved out by the margin in
-    /// px. Its initial value on a box that does not. A scroll container clips
-    /// at its padding box, whatever this says.
-    overflow_clip_box: ClipBox = .padding_box,
-    overflow_clip_margin: f64 = 0,
 
     pub const current_version: u32 = 1;
 
