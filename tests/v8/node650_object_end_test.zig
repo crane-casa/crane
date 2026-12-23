@@ -9,6 +9,8 @@
 //! - a dead object waits in the agent's queue by its cache's record alone;
 //! - one that holds nothing is freed without the chain, and one that holds something runs it, whatever it is that is held;
 //! - those that hold nothing are ended a run at a time, up to one that holds something, whichever slice they fall in;
+//! - the caches are told of a collection's dead together, when it is over, whatever held their wrappers and whichever kind
+//!   it was, and of each object by the first collection that can find it dead;
 //! - the rules of the safe point are what they were: nothing is freed in the collection, and in a callback's script only
 //!   what no algorithm on the stack can hold;
 //! - every object goes, and what the engine is told goes with it.
@@ -191,6 +193,65 @@ test "node650: the caches are told of a young collection's dead objects together
         safePoint(&page);
         try testing.expectEqual(@as(usize, 0), ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)));
         try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
+    }
+}
+
+test "node650: the caches are told of a full collection's dead objects together, too" {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.target = new EventTarget(); new Event('x'); 'ok'");
+    for (0..3) |_| {
+        ffi.v8_test_Isolate_CollectWithoutDrain(isolateOf(&page));
+        safePoint(&page);
+        const records = try counter("wrapper_cache_entries");
+        const alone = try counter("lone_wrapper_deaths");
+        const live = try counter("wrapped_instance_bytes_live");
+        // An event's wrapper has a property of its own and is held by a weak handle, a URLSearchParams' by a traced reference.
+        try ok(page.realm, "(() => { for (let i = 0; i < 1500; i++) { new Event('x'); if (i % 3 === 0) new URLSearchParams('a=b'); if (i % 7 === 0) target.dispatchEvent(new Event('y')); } })(); 'ok'");
+        ffi.v8_test_Isolate_CollectWithoutDrain(isolateOf(&page));
+        try testing.expect(ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)) >= 2150);
+        try testing.expect(try counter("wrapped_instance_bytes_live") <= live + 8 * 1024);
+        const told = try counter("lone_wrapper_deaths") - alone;
+        errdefer std.debug.print("the caches were told of {d} dead objects one at a time\n", .{told});
+        try testing.expect(told <= 8);
+        safePoint(&page);
+        try testing.expectEqual(@as(usize, 0), ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)));
+        try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
+    }
+}
+
+test "node650: an object let go of at any age goes with the collection that can find it: a young one up to its second, a full one after" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    // An event's wrapper is held by a weak handle from its birth, a URL's by a traced reference until the binding ties its
+    // searchParams to it, and theirs with it.
+    const make = "globalThis.held = Array.from({ length: 200 }, (_, i) => i % 2 ? new Event('x') : ((u) => { u.searchParams; return u; })(new URL('http://a.test/'))); 'ok'";
+    try ok(page.realm, make);
+    for (0..5) |age| {
+        ffi.v8_test_Isolate_CollectWithoutDrain(isolateOf(&page));
+        try ok(page.realm, "globalThis.held = null; 'ok'");
+        ffi.v8_test_Isolate_CollectWithoutDrain(isolateOf(&page));
+        safePoint(&page);
+        const before = try counter("wrapper_cache_entries");
+        try ok(page.realm, make);
+        for (0..age) |_| ffi.v8_test_Isolate_MinorGC(isolateOf(&page), 1);
+        try testing.expectEqual(@as(usize, 0), ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)));
+        try ok(page.realm, "globalThis.held = null; 'ok'");
+        const full = try counter("full_gc_count");
+        ffi.v8_test_Isolate_MinorGC(isolateOf(&page), 1);
+        try testing.expectEqual(full, try counter("full_gc_count"));
+        const young_found = ffi.v8_Debug_QueuedFinalizers(isolateOf(&page));
+        errdefer std.debug.print("age {d}: a young collection found {d} of 300 dead\n", .{ age, young_found });
+        if (age < 2) try testing.expect(young_found >= 290);
+        safePoint(&page);
+        ffi.v8_test_Isolate_CollectWithoutDrain(isolateOf(&page));
+        safePoint(&page);
+        try testing.expect(try counter("wrapper_cache_entries") <= before + 8);
     }
 }
 

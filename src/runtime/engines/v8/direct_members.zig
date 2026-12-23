@@ -150,6 +150,7 @@ const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 const context_manager = @import("context_manager.zig");
+const conversions = @import("conversions.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
@@ -520,23 +521,38 @@ pub inline fn construct(comptime Interface: type, comptime make: anytype, info: 
     return true;
 }
 
-/// One string argument, a construct call, and an object of the map a realm's prepared object has: then the realm is that
-/// one, the call is the main world's, and NewTarget is the interface object itself - nothing the constructor's steps ask
-/// can be different (plain_object_wrap.zig `Constructor`). What makes nothing different is asked last: with something owed
-/// at a binding's return the generic callback answers, and pays it.
+/// One string argument, or an options object beside it, a construct call, and an object of the map a realm's prepared
+/// object has: then the realm is that one, the call is the main world's, and NewTarget is the interface object itself -
+/// nothing the constructor's steps ask can be different (plain_object_wrap.zig `Constructor`). What makes nothing different
+/// is asked last: with something owed at a binding's return the generic callback answers, and pays it.
 inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const isolate = layout.isolateOf(info);
-    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const given = layout.argumentCount(info);
+    if (given != 1 and given != 2) return error.AskGeneric;
     const object = layout.constructed(info) orelse return error.AskGeneric;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
     const known = storage.constructors.find(&Interface.vtable, object) orelse return error.AskGeneric;
     if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
-    const instance = try make(known.realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    const instance = if (given == 1)
+        try make(known.realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, null)
+    else
+        try makeWith(make, isolate, info, known.realm);
     plain_object_wrap.takeReceiver(isolate, info, known, instance) catch {
         runtime.gc.releaseFailedConstruction(instance);
         return error.AskGeneric;
     };
     protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// `make` with the options object that is the call's second argument: one whose members are known, all data, and convert for
+/// certain with nothing of the page's run. Nobody can tell that it was read before the first argument, whose text lies in
+/// a table that a collection empties: the read may collect.
+noinline fn makeWith(comptime make: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, realm: runtime.Context) AskGeneric!*runtime.Instance {
+    const Init = @typeInfo(@typeInfo(@typeInfo(@TypeOf(make)).@"fn".param_types[2].?).optional.child).pointer.child;
+    // What `init` lends is here.
+    var reads: conversions.PlainReads(Init) = undefined;
+    const init = conversions.plainDictionaryArgument(Init, info, 1, &reads) orelse return error.AskGeneric;
+    return make(realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, &init);
 }
 
 inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!Left {
@@ -1001,6 +1017,23 @@ pub inline fn instanceOfLink(link: layout.PlatformLink) AskGeneric!*const runtim
 /// The net of `instanceOfLink`: the word is an address, as a freed slot's is not.
 inline fn hasVtable(instance: *const runtime.Instance) bool {
     return @intFromPtr(instance.vtable) -% 1 < (1 << 48) - 1;
+}
+
+/// The object the value in the slot at `slot` is the main world's wrapper of, when it implements `Interface`: a place of the
+/// call's HandleScope that a read lent (ffi.MemberRead `.lent`). Null for anything else.
+pub fn lentObject(comptime Interface: type, isolate: *ffi.Isolate, slot: usize) ?*runtime.Instance {
+    switch (layout.lentWrapped(isolate, slot)) {
+        .none => return null,
+        .node => |node_slot| {
+            const node = nodeOfSlot(node_slot orelse return null) catch return null;
+            const instance = node.instance();
+            return if (instance.implements(Interface.State)) @constCast(instance) else null;
+        },
+        .object => |link| {
+            const object = stateOfLink(Interface, link) catch return null;
+            return if (isMainWorlds(link, object.instance)) @constCast(object.instance) else null;
+        },
+    }
 }
 
 /// The node whose wrapper slot `slot` is; not one that is not registered.

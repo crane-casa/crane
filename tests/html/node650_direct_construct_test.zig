@@ -1,5 +1,5 @@
-//! `new Event(type)` and `new CustomEvent(type)` are answered from the call's own words (GitHub #650; engines/v8
-//! direct_members.zig `tryConstruct`).
+//! `new Event(type)` and `new CustomEvent(type)`, with a plain options object or without one, are answered from the call's
+//! own words (GitHub #650, #843; engines/v8 direct_members.zig `tryConstruct`).
 //!
 //! V8 makes the object, whoever is asked. What the binding did with it cost 5,500 of the 6,400 instructions of the call:
 //! the realm and its two contexts, `this` and its prototype, the text, the record, each found again and each through a
@@ -87,12 +87,53 @@ const setup =
     \\'ok'
 ;
 
-/// Constructions that ask for more than a type of a few bytes, or for none, and what each must come to.
-const generic_calls = [_][]const u8{
+/// Constructions whose options are data that nothing of the page's runs for, and what each must come to.
+const plain_options = [_][]const u8{
     "if (new Event('x', {}).bubbles === false) k++;",
     "if (new Event('x', undefined).bubbles === false) k++;",
+    "if (new Event('x', null).composed === false) k++;",
     "if (new Event('x', { bubbles: true }).bubbles === true) k++;",
-    "if (new Event('x', { cancelable: 1, composed: 'y' }).cancelable === true) k++;",
+    "{ const e = new Event('x', { cancelable: 1, composed: 'y', bubbles: '' }); if (e.cancelable && e.composed && !e.bubbles) k++; }",
+    "if (new Event('x', { bubbles: { no: 'valueOf is called' }, cancelable: undefined, composed: null }).bubbles === true) k++;",
+    "if (new Event('x', { nobody: 1, knows: 2 }).bubbles === false) k++;",
+    "if (new CustomEvent('x', undefined).detail === null) k++;",
+    "if (new CustomEvent('x', { detail: i }).detail === i) k++;",
+    "if (new CustomEvent('x', { detail: 'text ' + i, bubbles: true }).detail === 'text ' + i) k++;",
+    "{ const detail = { i }; const e = new CustomEvent('x', { detail }); if (e.detail === detail && !e.bubbles) k++; }",
+    "{ const detail = () => i; if (new CustomEvent('x', { detail }).detail() === i) k++; }",
+    "if (new CustomEvent('x', { detail: null }).detail === null) k++;",
+    "if (Object.is(new CustomEvent('x', { detail: -0 }).detail, -0)) k++;",
+    "if (new CustomEvent('x', { detail: el }).detail === el) k++;",
+};
+
+test "a plain options object is read from the call's own words too" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("new Event('first'); new CustomEvent('first'); 'ok'");
+    inline for (plain_options) |body| {
+        // Once and twice: dictionaries of so few members learn a shape at its second sight.
+        try fixture.expectOk("(() => { let k = 0; for (let i = 0; i < 2; i++) { " ++ body ++ " } return k === 2 ? 'ok' : 'k=' + k; })()");
+        const before = try fixture.bindingEntries();
+        try fixture.expectOk(comptime loopOf(body));
+        const entries = try fixture.bindingEntries() - before;
+        errdefer std.debug.print("call: {s}: {d} binding entries\n", .{ body, entries });
+        // A detail that is read back enters the bracket: one a call.
+        try testing.expect(entries <= 100 - nearly_all + if (std.mem.indexOf(u8, body, "detail") != null) @as(u64, 100) else 0);
+    }
+}
+
+/// Constructions that ask for more than a type of a few bytes and plain options, or for none, and what each must come to.
+const generic_calls = [_][]const u8{
+    "if (new Event('x', { get bubbles() { return true; } }).bubbles === true) k++;",
+    "if (new Event('x', Object.create({ bubbles: true })).bubbles === true) k++;",
+    "if (new Event('x', new Proxy({ bubbles: true }, {})).bubbles === true) k++;",
+    "if (new Event('x', Object.assign([], { bubbles: true })).bubbles === true) k++;",
+    "{ class Init { get cancelable() { return true; } } if (new Event('x', new Init()).cancelable === true) k++; }",
+    "{ Object.prototype.composed = true; try { if (new Event('x', {}).composed === true) k++; } finally { delete Object.prototype.composed; } }",
+    "try { new Event('x', 5); } catch (e) { if (e instanceof TypeError) k++; }",
+    "try { new CustomEvent('x', 'y'); } catch (e) { if (e instanceof TypeError) k++; }",
+    "try { new CustomEvent('x', { get detail() { throw i; } }); } catch (e) { if (e === i) k++; }",
     "if (new Event(null).type === 'null') k++;",
     "if (new Event(i).type === String(i)) k++;",
     "if (new Event({ toString() { return 'made'; } }).type === 'made') k++;",
@@ -101,8 +142,6 @@ const generic_calls = [_][]const u8{
     "{ const e = new Mine('x'); if (e.mine && e instanceof Mine && Object.getPrototypeOf(e) === Mine.prototype) k++; }",
     "{ const e = Reflect.construct(Event, ['x'], Mine); if (!e.mine && Object.getPrototypeOf(e) === Mine.prototype) k++; }",
     "{ function F() {} F.prototype = null; const e = Reflect.construct(Event, ['x'], F); if (Object.getPrototypeOf(e) === Event.prototype) k++; }",
-    "if (new CustomEvent('x', { detail: i }).detail === i) k++;",
-    "if (new CustomEvent('x', undefined).detail === null) k++;",
     "{ class Custom extends CustomEvent {} const e = new Custom('x'); if (e.detail === null && Object.getPrototypeOf(e) === Custom.prototype) k++; }",
     // What throws.
     "try { new Event(); } catch (e) { if (e instanceof TypeError) k++; }",
@@ -177,7 +216,7 @@ test "a page with a dozen realms constructs each one's events directly, in turn 
 test "the event is the one the constructor steps make, to every read" {
     var fixture = try Fixture.start();
     defer fixture.stop();
-    // The oracle is the same construction with options, which the generic callback answers.
+    // The oracle is the same construction with options kept in a dictionary, which the generic callback answers.
     try fixture.expectOk(
         \\new Event('first'); new CustomEvent('first');
         \\const bad = [];
@@ -191,9 +230,12 @@ test "the event is the one the constructor steps make, to every read" {
         \\// wall-clock: lower bound: two readings of the one clock an event's time is read on, before and after it was made: the later is no smaller, however long that took
         \\const now = () => performance.now();
         \\for (const Type of [Event, CustomEvent]) for (const type of ['x', 'click', '', 'é', '日本', 'a-type-of-23-bytes-long', 'DOMContentLoaded', 'with space']) {
-        \\  const before = now(), got = new Type(type), after = now(), want = new Type(type, {});
-        \\  for (const [what, read] of Object.entries(facts)) if (!Object.is(read(got), read(want))) bad.push(Type.name + ' ' + JSON.stringify(type) + ' ' + what + ': ' + String(read(got)) + ' for ' + String(read(want)));
+        \\  const compare = (got, want, given) => { for (const [what, read] of Object.entries(facts)) if (!Object.is(read(got), read(want))) bad.push(Type.name + ' ' + JSON.stringify(type) + ' ' + given + ' ' + what + ': ' + String(read(got)) + ' for ' + String(read(want))); };
+        \\  const before = now(), got = new Type(type), after = now();
+        \\  compare(got, new Type(type, Object.create(null)), 'alone');
         \\  if (!(before <= got.timeStamp && got.timeStamp <= after)) bad.push('time ' + got.timeStamp + ' between ' + before + ' and ' + after);
+        \\  for (const init of [{}, { bubbles: true }, { cancelable: true, composed: true }, { bubbles: 0, cancelable: 'x', composed: {} }, { detail: 5 }, { detail: got, bubbles: true }, { bubbles: undefined, detail: undefined }])
+        \\    for (let i = 0; i < 3; i++) compare(new Type(type, { ...init }), new Type(type, Object.assign(Object.create(null), init)), JSON.stringify(Object.keys(init)));
         \\}
         \\bad.length ? bad.slice(0, 12).join('; ') : 'ok'
     );

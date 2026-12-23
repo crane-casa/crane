@@ -1,11 +1,10 @@
-//! Lane bind621 (GitHub #621, #843): the members of an options object are read by V8's own code once a type of them is read
-//! often (v8_wrapper.cpp "DICTIONARY READERS"), and script cannot tell.
+//! Lane bind621 (GitHub #621, #843): a plain options object is asked for what it has, and script cannot tell (v8_wrapper.cpp
+//! "WHAT AN OPTIONS OBJECT GIVES").
 //!
 //! WebIDL 3.2.18 asks the object for every member its type has: 30 for `new MouseEvent('click', { bubbles: true })`, which were 30
-//! searches of the object and its prototype chain, two thirds of the call. A function of V8's own reads them with its inline caches.
+//! searches of the object and its prototype chain, two thirds of the call.
 //!
-//! What each test compares is one call before the type has its reader with the same call hundreds of times over, by when it has: a
-//! reader is made once some 4,000 members were read that no object gave, 140 mouse events. Compared are the reads in their order
+//! What each test compares is the first call with the same call many times over. Compared are the reads in their order
 //! with what runs between them, the results, the errors with their stacks, and what a getter finds of who called it.
 const std = @import("std");
 const Fixture = @import("bind621_page.zig").Fixture;
@@ -25,8 +24,8 @@ const setup =
     \\  try { const made = make(); said = read(made); } catch (why) { said = why instanceof Error ? why.name + ': ' + why.message : 'thrown ' + String(why); }
     \\  return JSON.stringify([log, said]);
     \\};
-    \\// The first answer, before the type has a reader, against sixty later ones. (Every one of them is of a Proxy, or has one of
-    \\// its members from one: a reader leaves those to be asked as ever.)
+    \\// The first answer against sixty later ones. (Every one of them is of a Proxy, or has one of its members from one: those
+    \\// are asked as ever.)
     \\globalThis.steady = (name, make, read) => {
     \\  const first = tell(make, read);
     \\  if (JSON.parse(first)[0].length === 0) return name + ': nothing was asked';
