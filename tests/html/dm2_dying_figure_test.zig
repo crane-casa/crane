@@ -530,15 +530,19 @@ const make_hosts =
 ;
 
 /// Runs script that makes no node and never lets the event loop turn until the collector, of its own accord, has let go of
-/// `trees` dead trees more than `from`; answers the most nodes that waited after any of it. (TestUtils.gc() would not do: a
-/// collection that script asks for frees all it finds, there and then.)
-fn untilLetGo(page: h.Page, from: usize, trees: usize) !usize {
+/// `trees` dead trees more than `from`. (TestUtils.gc() would not do: a collection that script asks for frees all it finds,
+/// there and then.) Answers the most nodes, of trees of `nodes_a_tree`, that a run of it found waiting and left so. Not those
+/// of its own trees: a return frees what is past the queue's bound and then tells the collector the figure, which may let go
+/// of more, and those the next return finds.
+fn untilLetGo(page: h.Page, from: usize, trees: usize, nodes_a_tree: usize) !usize {
     const queue = queueOf(page);
     var most: usize = 0;
     for (0..4000) |_| {
-        if (queue.queued_total - from >= trees and !queue.finalizersWaiting()) return most;
-        try page.run("globalThis.last = new ArrayBuffer(8 << 20); " ++ a_binding_exit);
-        most = @max(most, queue.pendingNodes());
+        const all = queue.queued_total - from >= trees and !queue.finalizersWaiting();
+        const queued = queue.queued_total;
+        try page.run(if (all) a_binding_exit else "globalThis.last = new ArrayBuffer(8 << 20); " ++ a_binding_exit);
+        most = @max(most, queue.pendingNodes() -| nodes_a_tree * (queue.queued_total - queued));
+        if (all) return most;
     }
     return error.NothingLetGo;
 }
@@ -562,7 +566,7 @@ fn aCostlyTreeWaits(page: h.Page) !void {
     const nodes_before = dom.instance_bridge.entryCount(page.browser.scope);
     const queued_before = queue.queued_total;
     try page.run("root.textContent = '';");
-    _ = try untilLetGo(page, queued_before, hosts);
+    _ = try untilLetGo(page, queued_before, hosts, 3);
     for (0..8) |_| try page.run(a_binding_exit);
     // A host, its paragraph and the text in it.
     const counted = 3 * hosts;
@@ -592,7 +596,7 @@ fn costlyTreesAreBounded(page: h.Page) !void {
     try page.run(std.fmt.comptimePrint("fill({d}, 20);", .{hosts}));
     const queued_before = queue.queued_total;
     try page.run("root.textContent = '';");
-    const most = try untilLetGo(page, queued_before, hosts);
+    const most = try untilLetGo(page, queued_before, hosts, 41);
     // The bound every tree has: what waits past it is freed at the return that finds it so.
     if (most > DeferredTeardown.high_water or most < DeferredTeardown.high_water / 4) std.debug.print("at most {d} nodes of dead shadow hosts waited in one task\n", .{most});
     try testing.expect(most <= DeferredTeardown.high_water);
