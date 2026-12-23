@@ -641,8 +641,11 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 pub fn noteChange(document: *runtime.Instance) void {
     const frames = framesOf(document.ctx) orelse return;
     const loop = frames.event_loop orelse return;
+    const generation = runtime.SlabAllocator.generationOf(document);
+    // By its watch and for its images both.
+    for (frames.changed.items) |one| if (one.document == document and one.generation == generation) return;
     if (frames.changed.items.len == 0) frames.changed_ns = frames.nowNs();
-    frames.changed.append(frames.allocator, .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) }) catch return requestFrame(document);
+    frames.changed.append(frames.allocator, .{ .document = document, .generation = generation }) catch return requestFrame(document);
     loop.changes_noted = true;
 }
 
@@ -1251,6 +1254,18 @@ fn updateTheRendering(frames: *Frames) void {
         if (html_mod.focus.topLevelDocumentOf(document.document) != document.document) continue;
         html_mod.autofocus.flush(document.document);
     }
+    // From here on, those who wait for a change are told of the ones before,
+    // and one that comes after is looked at when the update is over: the
+    // documents in which somebody waits are watched again
+    // (update_the_rendering.watch).
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current()) update_the_rendering.forgetFrames(document.document);
+    }
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current()) update_the_rendering.watch(document.document);
+    }
     // 8. The resize steps.
     runOwnerStep(frames, &token, documents.items, .resize, frame);
     // 9. The scroll steps (CSSOM View 13.2). Listeners run script: revalidate.
@@ -1337,13 +1352,6 @@ fn updateTheRendering(frames: *Frames) void {
     }
     if (dispatchState(frames, &token) != null) {
         if (last_realm) |realm| if (realm.hasEngine()) Context.performMicrotaskCheckpoint(realm);
-    }
-
-    // What changes from here on is for the next opportunity: the documents
-    // in which somebody waits are watched again (update_the_rendering.watch).
-    for (documents.items) |document| {
-        if (dispatchState(frames, &token) == null) break;
-        if (document.current()) update_the_rendering.watch(document.document);
     }
 
     // 15. Let unsafeStyleAndLayoutStartTime be the unsafe shared current time.
@@ -2263,8 +2271,8 @@ test "a container inside a container comes after it: an object's frame after the
             );
             var documents = try collectDocuments(std.testing.allocator, null, context.realm.?);
             defer documents.deinit(std.testing.allocator);
-            var turns: usize = 0;
-            while (documents.items.len != 4 and turns < 200) : (turns += 1) {
+            // A hang is the launcher's to end.
+            while (documents.items.len != 4) {
                 _ = try browser.runEventLoopBlocking(10);
                 documents.deinit(std.testing.allocator);
                 documents = .empty;

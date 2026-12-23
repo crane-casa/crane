@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const clock = @import("clock");
 const fetch = @import("fetch");
 const network = fetch.network;
@@ -278,12 +279,12 @@ const Squatter = struct {
         // As LoopbackListener.stop: a host short of ephemeral ports frees
         // them as their TIME_WAITs end, so that is retried.
         var address = loopback(self.port);
-        var attempt: u32 = 0;
-        const wake: std.c.fd_t = while (true) : (attempt += 1) {
+        const waiting: give_up.Deadline = .default();
+        const wake: std.c.fd_t = while (true) {
             const fd = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
             if (fd >= 0 and std.c.connect(fd, @ptrCast(&address), @sizeOf(std.c.sockaddr.in)) == 0) break fd;
             if (fd >= 0) _ = std.c.close(fd);
-            if (attempt >= 6000) std.debug.panic("Squatter.stop: cannot wake the accept thread", .{});
+            if (!waiting.on("a connection that wakes the accept thread")) std.debug.panic("Squatter.stop: cannot wake the accept thread", .{});
             std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
         };
         self.thread.join();

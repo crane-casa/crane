@@ -13,6 +13,7 @@
 //! browser exposes a holder of them to script.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 /// What script sees of the shims on the page's global: `typeof GLOBAL` and
@@ -82,7 +83,8 @@ fn runWorker(worker_source: []const u8, want: []const u8) !void {
 
     // The worker's answer arrives as a task: turn the loop until the page
     // has it.
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(want)) {
         _ = try browser.runEventLoopBlocking(10);
         const state = try page.evaluateScriptToString("String(globalThis.state)", testing.allocator);
         defer testing.allocator.free(state);

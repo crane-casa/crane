@@ -3406,6 +3406,7 @@ pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
 pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
     const parent = node.parent_node orelse return engine.domChangesHandled(moves);
+    if (engine.resourceState()) |resources| if (parent.is_connected) resources.textsChanged(parent);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by

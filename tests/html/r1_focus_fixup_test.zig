@@ -6,11 +6,12 @@
 //! fixup's own half (html.focus.focusedAreaOf, Codex row 129): these cases
 //! read only the designation (document.activeElement), never a blur.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -26,8 +27,8 @@ fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
 /// load asked for (its reveal) have run, so a later fixup frame is the
 /// focus's own.
 fn settle(page: helpers.Page) !void {
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("!page.browser.event_loop.?.renderingArmed()")) {
         _ = try page.browser.runEventLoopBlocking(5);
         if (!page.browser.event_loop.?.renderingArmed()) return;
     }
@@ -54,7 +55,7 @@ fn focusRuleHidesTheFocusedElement() !void {
     defer std.testing.allocator.free(at_once);
     try std.testing.expectEqualStrings("true", at_once);
     // No animation frame was asked for: the fixup's frame comes anyway.
-    try pumpUntil(page, "document.activeElement === document.body", 100);
+    try pumpUntil(page, "document.activeElement === document.body");
 }
 
 test "a :focus rule that hides the focused element gets the fixup's frame without rAF" {
@@ -72,11 +73,11 @@ fn disablingTheFocusedElement() !void {
         \\requestAnimationFrame(() => requestAnimationFrame(() => { framed = true; }));
     );
     // The frames the focus asked for have run and found it focusable.
-    try pumpUntil(page, "framed && document.activeElement === button", 100);
+    try pumpUntil(page, "framed && document.activeElement === button");
     // A later mutation makes it unfocusable, with no frame requested by
     // script: the watched document asks for the fixup's frame.
     try page.run("button.disabled = true;");
-    try pumpUntil(page, "document.activeElement === document.body", 100);
+    try pumpUntil(page, "document.activeElement === document.body");
 }
 
 test "disabling the focused element later gets the fixup's frame without rAF" {

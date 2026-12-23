@@ -1,6 +1,7 @@
 //! Static module requests preserve their creator's referrer-policy default
 //! without sharing a settings object between Browser or worker threads.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -30,7 +31,8 @@ fn runBrowser(allocator: std.mem.Allocator, server: *http.Server, policy: []cons
         \\'started'
     , allocator);
     allocator.free(start);
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(expected)) {
         _ = try browser.runEventLoopBlocking(10);
         const answer = try page.evaluateScriptToString("answer", allocator);
         defer allocator.free(answer);

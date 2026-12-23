@@ -17,6 +17,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
@@ -37,8 +38,8 @@ fn truthy(browser: *Browser, source: []const u8) !bool {
 }
 
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }

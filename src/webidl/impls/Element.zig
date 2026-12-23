@@ -281,8 +281,8 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 }
 
 /// A generic children changed step: the style resources that the document uses are looked for again where a child came or went
-/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and the
-/// style invalidation, which finds that one, says so itself (invalidation.characterDataChanged).
+/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and may
+/// need another face: the style invalidation, which hears of it, says so itself (invalidation.textChanged).
 fn resourcesFollowChildren(parent: *dom.NodeBase, change: dom.mutation.ChildrenChange) bool {
     return change != .replaced_data and dom.style.engine.resource_loading.childrenChanged(parent, change);
 }
@@ -1702,7 +1702,7 @@ inline fn attributeChanges(
     // the next frame after each change of a data-* attribute: GitHub #59.)
     const restyled = !as_it_was and (!styled or dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change));
     if (restyled and !own.resource and node.is_connected and (if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
-        _ = dom.style.invalidation.usedResourcesStale(d);
+        dom.style.engine.resource_loading.otherAttributeChanged(node, d, id);
     };
 
     if (hearers == .nobody) {

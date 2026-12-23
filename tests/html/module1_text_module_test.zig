@@ -8,6 +8,7 @@
 //! destination's, and a JavaScript import of the same URL is a different
 //! module map entry, which the MIME type check still fails.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -50,7 +51,8 @@ fn evaluate(page: anytype, source: []const u8) ![]u8 {
 
 fn waitForString(browser: *Browser, source: []const u8) ![]u8 {
     const page = browser.current_context orelse return error.NoPage;
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const answer = try evaluate(page, source);
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         std.testing.allocator.free(answer);

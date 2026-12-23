@@ -15,6 +15,7 @@
 const std = @import("std");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const v8 = @import("v8");
 const protocol = @import("engine");
@@ -59,11 +60,12 @@ const Holder = struct {
     const bound_ms = 10_000;
 
     fn run(self: *Holder) void {
-        var waited: u64 = 0;
-        while (!self.go.load(.acquire) and waited < 10 * bound_ms) : (waited += 1) pause();
+        const waiting: give_up.Deadline = .start(10 * bound_ms);
+        while (!self.go.load(.acquire) and waiting.on("the collection to be asked for")) pause();
         v8.protocol_agents.lockAgentsForTest();
         self.holding.store(true, .release);
-        waited = 0;
+        var waited: u64 = 0;
+        // counted wait: an absence: no collection may run while the lock is held.
         while (!self.probe.ran_while_held.load(.acquire) and waited < bound_ms) : (waited += 1) pause();
         self.holding.store(false, .release);
         v8.protocol_agents.unlockAgentsForTest();
@@ -86,10 +88,10 @@ const Collect = struct {
     fn steps(data: ?*anyopaque) void {
         const self: *Collect = @ptrCast(@alignCast(data.?));
         self.holder.go.store(true, .release);
-        var spins: u32 = 0;
-        // Until the helper holds the lock, within its own bound: a
-        // collection asked for before that proves nothing.
-        while (!self.holder.holding.load(.acquire) and spins < Holder.bound_ms) : (spins += 1) Holder.pause();
+        // Until the helper holds the lock: a collection asked for before that
+        // proves nothing.
+        const waiting: give_up.Deadline = .default();
+        while (!self.holder.holding.load(.acquire) and waiting.on("the helper to hold the lock")) Holder.pause();
         v8.ffi.v8_Isolate_RequestGarbageCollection(self.isolate);
     }
 };

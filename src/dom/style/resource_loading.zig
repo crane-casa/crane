@@ -17,7 +17,6 @@ const css = @import("css");
 const platform = @import("platform");
 const hooks = @import("hooks.zig");
 const StyleEngine = @import("engine.zig").StyleEngine;
-const window_documents = @import("../window_documents.zig");
 const document_activity = @import("../document_activity.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
@@ -353,6 +352,24 @@ pub const Entry = struct {
 /// Allocated only for a style resource or external SVG reference. This is
 /// owned by StyleEngine.Rare; its document pointer is a back link, not a hold.
 pub const State = struct {
+    /// An element of `touched`, by address and generation: it may be gone, or
+    /// in another document, before the selection looks.
+    pub const Touched = struct {
+        element: *runtime.Instance,
+        generation: u64,
+        below: bool,
+
+        /// Its node, while it is an element of `document`'s.
+        pub fn nodeIn(self: *const Touched, document: *runtime.Instance) ?*NodeBase {
+            if (runtime.SlabAllocator.generationOf(self.element) != self.generation) return null;
+            const node = instance_bridge.getNodeBase(self.element) orelse return null;
+            return if (isElementIn(node, document)) node else null;
+        }
+    };
+    /// A page that restyles more than this at once walks its elements for it
+    /// anyway.
+    const most_touched = 4096;
+
     allocator: Allocator,
     document: *runtime.Instance,
     document_generation: u64,
@@ -368,15 +385,21 @@ pub const State = struct {
     /// The styles the last rendering step's selection read (tests: GitHub
     /// #119, engine.ResourceSelection).
     last_selection_reads: usize = 0,
-    /// The style mark of the last complete selection (engine.StyleMark):
-    /// the next step reads only the elements whose style changed since
-    /// (GitHub #119, [ruling load119-6]). Null when the next step must read
-    /// every element: the first one, after a sheet or font environment
-    /// change, after a step that did not complete.
-    mark: ?@import("engine.zig").StyleMark = null,
-    /// The font faces the last font pass looked for: a step that looks for
-    /// more (a face added since) reads every text and generated text again.
-    font_entries: usize = 0,
+    /// Whose images and fonts may be others than the last complete selection
+    /// found: what the next one looks at (`touch`; GitHub #314). An element may
+    /// be in it more than once.
+    touched: std.ArrayList(Touched) = .empty,
+    /// The next selection looks at every element: the first one, after a sheet
+    /// or a font environment change, after a step that did not complete, and
+    /// where more were touched than a list is good for.
+    everything: bool = true,
+    /// A selection runs: what it resolves itself it looks at (`touch`).
+    selecting: bool = false,
+    /// Debug: what is found now is known already (`auditSelection`).
+    auditing: bool = false,
+    /// How many faces the font set had at the last font pass: a step that
+    /// finds more reads every text and generated text again.
+    font_members: usize = 0,
     cache: Cache,
     svg: svg_resources.Cache,
     fonts: ?*font_loading.ResourceCache = null,
@@ -394,6 +417,7 @@ pub const State = struct {
     }
 
     pub fn destroy(self: *State) void {
+        self.touched.deinit(self.allocator);
         if (self.fonts) |fonts| {
             fonts.deinit();
             self.allocator.destroy(fonts);
@@ -415,12 +439,58 @@ pub const State = struct {
         if ((!self.css_interested and !self.font_interested) or self.pending) return;
         if (document_activity.activity(self.document, self.document_generation) == .gone) return;
         self.pending = true;
-        window_documents.requestRendering(self.document);
+        // Whether there is anything to look at is seen when the task is over (`waits`).
+        @import("../update_the_rendering.zig").noteChange(self.document);
     }
 
     pub fn noteInterest(self: *State) void {
+        // Nothing was noted before.
+        if (!self.css_interested) self.touchAll();
         self.css_interested = true;
         self.invalidate();
+    }
+
+    /// Whether what the document's styles use is looked for at all.
+    pub fn interested(self: *const State) bool {
+        return self.css_interested or self.font_interested;
+    }
+
+    /// `element` may use other images and fonts from here on: it, or a pseudo-element of it, was given another style (the engine,
+    /// where it keeps the new one), a text that is shown in it is another, or a control's value is. Every way to another image
+    /// or font of one element is one of these, so the next selection looks at those that were touched and at no other: Blink
+    /// selects an element's images where its style is made (StyleResolver::ResolveStyle ends with LoadPendingResources), and
+    /// here the first request is the rendering step's, whoever made the style. `below`: its contents were skipped and are not
+    /// any more, so the texts in all of them are shown now.
+    pub fn touch(self: *State, element: *runtime.Instance, below: bool) void {
+        if (self.everything or self.selecting) return;
+        // What is under it in the flat tree may be elsewhere in the document, where there are slots.
+        if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen) return self.touchAll();
+        const items = self.touched.items;
+        if (items.len != 0) {
+            // Script restyles one element over and over.
+            const last = &items[items.len - 1];
+            if (last.element == element and last.generation == runtime.SlabAllocator.generationOf(element)) {
+                last.below = last.below or below;
+                return;
+            }
+            if (items.len == most_touched) return self.touchAll();
+        }
+        self.touched.append(self.allocator, .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .below = below }) catch self.touchAll();
+    }
+
+    /// A text in `parent` came, or has other characters, which may need another face: the element that shows it is touched, a
+    /// shadow root's host. A page with no web font looks for none.
+    pub fn textsChanged(self: *State, parent: *NodeBase) void {
+        if (!self.font_interested) return;
+        const shows = if (parent.node_type == NodeBase.ELEMENT_NODE) parent else @import("../refcount.zig").hostIncludingParent(parent) orelse return;
+        self.touch(shows.registeredInstance() orelse return, false);
+        self.invalidate();
+    }
+
+    /// Every element may.
+    pub fn touchAll(self: *State) void {
+        self.everything = true;
+        self.touched.clearAndFree(self.allocator);
     }
 
     pub fn fontSet(self: *State) ?*font_loading.Set {
@@ -435,7 +505,7 @@ pub const State = struct {
 pub fn fontEnvironmentChanged(document: *runtime.Instance) void {
     const style = hooks.engineOf(document) orelse return;
     const state = style.resourceState() orelse return;
-    state.mark = null;
+    state.touchAll();
     const set = state.fontSet() orelse return;
     set.environmentChanged();
 }
@@ -771,7 +841,7 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
     if (engine.resourceState()) |state| {
         // A sheet change can apply resources to styles it does not re-key
         // (a CSSOM edit, an @font-face): the next step reads everything.
-        state.mark = null;
+        state.touchAll();
         if (state.css_interested) return state.invalidate();
     }
     if (!sheetMayHaveResources(record)) return;
@@ -782,9 +852,32 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
 /// DOM children-changed covers insertion/removal/move and text mutations.
 /// A previously discovered resource can start applying after any of them.
 /// A generic step for a connected parent (dom.node_steps).
+///
+/// An element that came is in the style update's walk, and is touched where
+/// its style is made. A text is in none (`State.textsChanged`); its new data
+/// comes by the style invalidation (invalidation.textChanged).
 pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").ChildrenChange) bool {
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
-    return @import("invalidation.zig").usedResourcesStale(parent.getNodeDocument() orelse return false);
+    const state = (@import("invalidation.zig").engineOfNode(parent.getNodeDocument() orelse return false) orelse return false).resourceState() orelse return false;
+    state.textsChanged(parent);
+    state.invalidate();
+    return true;
+}
+
+/// An attribute of the connected element `node` of `document_node` changed, whose name can bring no style resource itself: what
+/// the document uses is looked for again where the change gave an element another style. A control may show its value or its
+/// placeholder, and a details that is opened shows its contents.
+pub fn otherAttributeChanged(node: *NodeBase, document_node: *NodeBase, name: attribute_names.NameId) void {
+    const state = (@import("invalidation.zig").engineOfNode(document_node) orelse return).resourceState() orelse return;
+    if (state.font_interested) if (node.registeredInstance()) |element| state.touch(element, name == comptime attribute_names.comptimeLocalId("open"));
+    state.invalidate();
+}
+
+/// Styles of `document` may be others with no change of its tree - a state that selectors read, a sheet, the size of its
+/// viewport - and use other images and fonts (dom.update_the_rendering.changed).
+pub fn stale(document: *runtime.Instance) void {
+    const style_engine = hooks.engineOf(document) orelse return;
+    if (style_engine.resourceState()) |state| state.invalidate();
 }
 
 /// Tests: the styles the last rendering step's resource selection of
@@ -805,6 +898,17 @@ pub fn hasPending(document: *runtime.Instance) bool {
     return state.pending;
 }
 
+/// Whether the next selection has anything to look at, with no style resolved to know it (dom.update_the_rendering, `look`):
+/// where it has not, nothing is pending any more, and no update is needed for it.
+pub fn waits(document: *runtime.Instance) bool {
+    const style_engine = hooks.engineOf(document) orelse return false;
+    const state = style_engine.resourceState() orelse return false;
+    if (!state.pending) return false;
+    if (state.everything or state.touched.items.len != 0 or @import("engine.zig").stylesWait(document)) return true;
+    state.pending = false;
+    return false;
+}
+
 /// HTML update the rendering, after rAF and its microtasks: resolve used
 /// values for connected boxes. runInRealm only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
@@ -819,33 +923,67 @@ fn renderingSteps(context: ?*anyopaque) void {
     const state = style_engine.resourceState() orelse return;
     if (!state.pending or !document_activity.fullyActive(document, state.document_generation)) return;
     state.pending = false;
+    // The styles that a change made stale are made again first, and what is
+    // another then is touched where the engine keeps it. (In a document that
+    // declares a transition or an animation the update of its styles, just
+    // before this, did it.)
+    @import("engine.zig").updateForSelection(document);
     // One selection for both passes: the answers the image pass finds, the
     // font pass shares.
     var selection = ResourceSelection.init(state.allocator);
     defer selection.deinit();
     defer state.last_selection_reads = selection.style_reads;
-    // The elements whose style is the one it had at the last complete step
-    // select nothing new (engine.styleUnchangedSince): a step reads only the
-    // ones a change reached. The mark is taken before either pass reads a
-    // style, and kept only once both have completed.
-    const since = state.mark;
-    const now = @import("engine.zig").styleMark(document);
-    state.mark = null;
-    if (state.css_interested) selectDocumentResources(state, &selection, since, now) catch {
+    select(state, &selection) catch {
         // Allocation failure must not permanently consume the invalidation.
+        state.touchAll();
         state.invalidate();
         return;
     };
-    selectDocumentFonts(state, &selection, since, now) catch {
-        state.invalidate();
-        return;
-    };
-    state.mark = now;
     // Font selection marks faces loading before the environment can settle.
     if (state.fontSet()) |set| set.environmentReady();
 }
 
-fn selectDocumentFonts(state: *State, selection: *ResourceSelection, since: ?@import("engine.zig").StyleMark, now: ?@import("engine.zig").StyleMark) !void {
+/// The images and the fonts of the elements that were touched since the last selection, or of every element, whose styles stand.
+fn select(state: *State, selection: *ResourceSelection) !void {
+    // A volatile style is another at each read, the selection's own too: those reads are looked at here.
+    state.selecting = true;
+    defer state.selecting = false;
+    var touched = state.touched;
+    state.touched = .empty;
+    defer if (touched.capacity > 256) touched.deinit(state.allocator) else {
+        touched.clearRetainingCapacity();
+        state.touched = touched;
+    };
+    const some: ?[]const State.Touched = if (state.everything) null else touched.items;
+    // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
+    state.everything = false;
+    if (state.css_interested) {
+        if (some) |elements| {
+            for (elements) |one| if (one.nodeIn(state.document)) |node| try selectElementResources(state, selection, node);
+        } else try selectDocumentResources(state, selection);
+        // What an animation puts on its target is another at each frame, and no style was kept for it.
+        if (some != null) try selectAnimatedResources(state, selection);
+    }
+    try selectDocumentFonts(state, selection, some);
+    if (audits) if (some != null) try auditSelection(state);
+}
+
+/// Whether this build looks at every element after a selection that looked at some, and fails where one of the others uses an
+/// image or a font that was not asked for: Debug, the tests and the bug-finding runner.
+const audits = builtin.mode == .debug;
+
+fn auditSelection(state: *State) !void {
+    // A large document's selections would cost what they did: a test counts what one reads there.
+    if ((@import("../refcount.zig").documentCounts(state.document) orelse return).referencing_nodes > 4096) return;
+    var selection = ResourceSelection.init(state.allocator);
+    defer selection.deinit();
+    state.auditing = true;
+    defer state.auditing = false;
+    if (state.css_interested) try selectDocumentResources(state, &selection);
+    if (state.fontSet()) |set| try font_loading.selectUsedFonts(set, &selection, .{ .touched = null, .prior_members = &state.font_members, .auditing = true });
+}
+
+fn selectDocumentFonts(state: *State, selection: *ResourceSelection, touched: ?[]const State.Touched) !void {
     var set = state.fontSet();
     if (set == null and state.css_interested) {
         const Find = struct {
@@ -864,7 +1002,7 @@ fn selectDocumentFonts(state: *State, selection: *ResourceSelection, since: ?@im
     }
     if (set) |fonts| {
         try fonts.reconcile();
-        try font_loading.selectUsedFonts(fonts, selection, .{ .since = since, .now = now, .prior_entries = &state.font_entries });
+        try font_loading.selectUsedFonts(fonts, selection, .{ .touched = touched, .prior_members = &state.font_members });
     }
 }
 
@@ -873,41 +1011,50 @@ fn eligibleOrigin(selection: *ResourceSelection, element: *runtime.Instance) All
     return @import("engine.zig").isCssImageResourceOriginIn(selection, element);
 }
 
-fn selectDocumentResources(state: *State, selection: *ResourceSelection, since: ?@import("engine.zig").StyleMark, now: ?@import("engine.zig").StyleMark) Allocator.Error!void {
-    const root = instance_bridge.getNodeBase(state.document) orelse return;
-    var nodes = try @import("../tree_helpers.zig").getShadowIncludingInclusiveDescendants(state.allocator, root);
-    defer nodes.deinit();
-    for (nodes.items()) |node| {
-        if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) continue;
-        const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse continue));
-        // Its style, and its ::before's and ::after's, are the ones the last
-        // step selected from: nothing of it to select again. In tree order,
-        // so an ancestor read again below has its new serial in place first.
-        if (since) |s| if (now) |n| if (@import("engine.zig").styleUnchangedSince(element, s, n)) continue;
-        if (!try eligibleOrigin(selection, element)) continue;
+fn selectDocumentResources(state: *State, selection: *ResourceSelection) Allocator.Error!void {
+    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(instance_bridge.getNodeBase(state.document) orelse return);
+    while (walk.next()) |node| if (node.node_type == NodeBase.ELEMENT_NODE and node.is_connected) try selectElementResources(state, selection, node);
+}
+
+fn selectAnimatedResources(state: *State, selection: *ResourceSelection) Allocator.Error!void {
+    var targets = @import("../animations/effect_stack.zig").targetsIn(state.document.ctx) orelse return;
+    while (targets.next()) |target| {
+        const node = instance_bridge.getNodeBase(target) orelse continue;
+        if (isElementIn(node, state.document)) try selectElementResources(state, selection, node);
+    }
+}
+
+fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
+    return node.node_type == NodeBase.ELEMENT_NODE and node.is_connected and node.documentInstance() == document;
+}
+
+/// The images that the styles of the element `node`, of its ::before and of its ::after use, and the documents that its SVG
+/// references name.
+fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!void {
+    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
+    if (!try eligibleOrigin(selection, element)) return;
+    selection.style_reads += 1;
+    const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return;
+    defer style_hold.release();
+    const style = style_hold.style;
+    if (style.display().box != .contents) {
+        try selectStyleResources(state, style);
+        try selectSvgReferences(state, element, style);
+    }
+    // CSS Pseudo 4: before/after generate a box only for non-normal,
+    // non-none content. Their originating display:contents element
+    // need not generate its own box for a pseudo-element to exist.
+    for ([_][]const u8{ "before", "after" }) |pseudo| {
+        // No rule makes it: no box, no image (engine.pseudoMayGenerate).
+        if (!@import("engine.zig").pseudoMayGenerate(element, pseudo)) continue;
         selection.style_reads += 1;
-        const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse continue;
-        defer style_hold.release();
-        const style = style_hold.style;
-        if (style.display().box != .contents) {
-            try selectStyleResources(state, style);
-            try selectSvgReferences(state, element, style);
-        }
-        // CSS Pseudo 4: before/after generate a box only for non-normal,
-        // non-none content. Their originating display:contents element
-        // need not generate its own box for a pseudo-element to exist.
-        for ([_][]const u8{ "before", "after" }) |pseudo| {
-            // No rule makes it: no box, no image (engine.pseudoMayGenerate).
-            if (!@import("engine.zig").pseudoMayGenerate(element, pseudo)) continue;
-            selection.style_reads += 1;
-            const generated_hold = (try @import("engine.zig").computedStyle(element, pseudo)) orelse continue;
-            defer generated_hold.release();
-            const generated = generated_hold.style;
-            if (generated.display().box == .none or generated.display().box == .contents) continue;
-            const content = generated.get(.content);
-            if (content != .content or content.content.items.len == 0) continue;
-            try selectStyleResources(state, generated);
-        }
+        const generated_hold = (try @import("engine.zig").computedStyle(element, pseudo)) orelse continue;
+        defer generated_hold.release();
+        const generated = generated_hold.style;
+        if (generated.display().box == .none or generated.display().box == .contents) continue;
+        const content = generated.get(.content);
+        if (content != .content or content.content.items.len == 0) continue;
+        try selectStyleResources(state, generated);
     }
 }
 
@@ -1095,6 +1242,7 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl) All
         .origin_clean = if (source) |s| s.origin_clean else true,
     };
     applyModifiers(&key, occurrence.modifiers);
+    if (state.auditing and state.svg.find(key) == null) invariant.fail(@src(), "a style names a document that was not asked for: its element was not touched");
     // A request that could not start stays failed in the cache.
     _ = try state.svg.getOrStart(state.document, key);
 }
@@ -1166,6 +1314,7 @@ fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode:
     };
     // Step 5: the url()'s request modifier steps.
     applyModifiers(&key, occurrence.modifiers);
+    if (state.auditing and state.cache.entries.get(key) == null) invariant.fail(@src(), "a style uses an image that was not asked for: its element was not touched");
     const cached = try state.cache.getOrPut(key);
     if (cached.found_existing) return;
     cached.entry.start(state.document, .css) catch |err| switch (err) {

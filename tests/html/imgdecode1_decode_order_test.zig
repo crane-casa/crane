@@ -27,6 +27,7 @@ const platform = @import("platform");
 const http = @import("module1_http_server.zig");
 
 const testing = std.testing;
+const give_up = @import("give_up");
 
 const page_url = "http://imgorder.test/page.html";
 
@@ -43,7 +44,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 fn waitFor(browser: *Browser, condition: []const u8) !void {
     var buffer: [512]u8 = undefined;
     const source = try std.fmt.bufPrint(&buffer, "({s}) ? 'yes' : 'no'", .{condition});
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the answer yes")) {
         const answer = try evaluate(browser, source);
         defer browser.allocator.free(answer);
         if (std.mem.eql(u8, answer, "yes")) return;

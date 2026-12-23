@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -96,8 +97,8 @@ const Fixture = struct {
 
     /// Run the event loop until `condition` (a script) is true.
     fn waitFor(self: *Fixture, comptime condition: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 200) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const answer = try engine.evaluateClassicScriptToString(try self.realm(), .{ .utf8 = "(" ++ condition ++ ") ? 'yes' : 'no'" }, "", null, testing.allocator, .{ .report = ignoreReport });
             defer testing.allocator.free(answer);
             if (std.mem.eql(u8, answer, "yes")) return;

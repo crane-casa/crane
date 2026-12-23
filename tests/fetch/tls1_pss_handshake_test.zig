@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const kit = @import("kit_curl_share");
 const curl = fetch.network.curl_ffi;
@@ -45,8 +46,8 @@ fn serveOnce(scheme: tls12.Scheme) !struct { fetched: tls12.Fetched, report: tls
     defer store.deinit();
     const fetched = try tls12.get(server.port, &store, fixture_root);
     // The server records the connection when it ends: wait for it.
-    var waited: usize = 0;
-    while (server.connections.load(.acquire) < 1 and waited < 2000) : (waited += 1) platform.sleepThread(5 * std.time.ns_per_ms);
+    const waiting: give_up.Deadline = .default();
+    while (server.connections.load(.acquire) < 1 and waiting.on("server.connections")) platform.sleepThread(5 * std.time.ns_per_ms);
     try testing.expectEqual(@as(u32, 1), server.connections.load(.acquire));
     return .{ .fetched = fetched, .report = server.report(0) };
 }

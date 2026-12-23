@@ -76,9 +76,9 @@ const GatedSite = struct {
     /// Wait (10 s) until `count` gated requests have arrived: the
     /// navigations that made them are past their request's start.
     fn awaitArrived(self: *GatedSite, count: u32) !void {
-        var waited: u32 = 0;
-        while (self.arrived.load(.acquire) < count) : (waited += 1) {
-            if (waited >= 10_000) return error.Timeout;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < count) {
+            if (!waiting.on("the requests")) return error.Timeout;
             std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }
     }
@@ -397,10 +397,10 @@ test "a session's held commands are dropped, unanswered, when it detaches" {
     defer gpa.allocator().free(second);
     var url_buffer: [96]u8 = undefined;
     const gated = try setup.site.url(&url_buffer, "/gated.html");
-    var tries: u32 = 0;
-    while (true) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         if (std.mem.eql(u8, try setup.stringResult(try setup.sendEvaluate(second, "location.href")), gated)) break;
-        if (tries > 2000) return error.NeverCommitted;
+        if (!waiting.on("the page to commit")) return error.NeverCommitted;
         std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     }
     try testing.expectEqualStrings("none", try setup.stringResult(try setup.sendEvaluate(second, "localStorage.getItem('ran') || 'none'")));
@@ -637,9 +637,9 @@ test "a tab closed while it navigates takes its navigation out of the record, an
     _ = try r.result(try r.send("Target.closeTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\"}}", .{created}), ""));
     // (Target.targetDestroyed is discovery's, not asked for here.)
     _ = try r.awaitEvent("Target.detachedFromTarget", "", 0, &.{.{ .path = "params.sessionId", .equals = other }});
-    var tries: u32 = 0;
-    while (try setup.inFlight() != 0) : (tries += 1) {
-        if (tries > 2000) return error.RecordKept;
+    const waiting: give_up.Deadline = .default();
+    while (try setup.inFlight() != 0) {
+        if (!waiting.on("nothing in flight")) return error.RecordKept;
         std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     }
     try testing.expectEqual(@as(?usize, null), r.responseIndex(held));

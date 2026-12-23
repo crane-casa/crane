@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -137,8 +138,8 @@ test "an idle callback a parent window made runs in the iframe's idle task: the 
         \\frames[0].requestIdleCallback(function parent_idle() { busy(60); done = true; });
     );
     // Bounded: with the entry queued elsewhere, `seen` never changes.
-    var turns: usize = 0;
-    while (!try truthy(browser, "done && seen !== 'none'") and turns < 50) : (turns += 1) try loop_settle.settle(browser);
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, "done && seen !== 'none'") and waiting.on("done && seen !== 'none'")) try loop_settle.settle(browser);
     // "false:none" would be an idle period that never came; "true:none"
     // the entry queued to the page instead.
     try expectString(browser, "done + ':' + seen", "true:ancestor:true");
@@ -187,8 +188,8 @@ test "an input task in a same-origin iframe that asks for no rendering ends its 
     html.user_input.pointerUp(&pointer, 0, .{});
     inner_answers[2] = dom.update_the_rendering.renderingExpected(inner);
     parent_answers[2] = dom.update_the_rendering.renderingExpected(top);
-    var turns: usize = 0;
-    while ((dom.frame_timing.hasActiveFrameTimingInfo(top) or dom.frame_timing.hasActiveFrameTimingInfo(inner)) and turns < 50) : (turns += 1) try loop_settle.settle(browser);
+    const waiting: give_up.Deadline = .default();
+    while ((dom.frame_timing.hasActiveFrameTimingInfo(top) or dom.frame_timing.hasActiveFrameTimingInfo(inner)) and waiting.on("the frames' timing to end")) try loop_settle.settle(browser);
 
     const got = try std.fmt.bufPrint(&buffer, "iframe expects a render: move {s}, down {s}, up {s}; entry in iframe {s}, in parent {s}", .{
         yesNo(inner_answers[0]),                                                    yesNo(inner_answers[1]),                                                yesNo(inner_answers[2]),
@@ -210,8 +211,8 @@ test "the frame timing state is the Browser scope's frame_timing table, made at 
 
     // A frame with a script, so the state holds something of its own.
     _ = try browser.evaluateScript("setTimeout(function timed() { busy(60); done = true; }, 0);");
-    var turns: usize = 0;
-    while (!try truthy(browser, "done") and turns < 50) : (turns += 1) try loop_settle.settle(browser);
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, "done") and waiting.on("done")) try loop_settle.settle(browser);
     try testing.expect(scope.existingTable(.frame_timing, dom.frame_timing.State) != null);
     // Reached through the table, one load, not a supplement found by name.
     try testing.expect(scope.existing(dom.frame_timing.State) == null);

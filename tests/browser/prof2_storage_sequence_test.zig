@@ -16,6 +16,7 @@
 //! exists only for the test.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const storage = @import("storage");
 const platform = @import("platform");
@@ -298,8 +299,8 @@ fn endDrainsPendingWrites() !void {
             return err;
         };
         // Until the commit is handed over: the one post in this window.
-        var turns: usize = 0;
-        while (sequence.postedCount() == posted and turns < 2000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (sequence.postedCount() == posted and waiting.on("a checkpoint to be posted")) {
             _ = browser.runEventLoopBlocking(10) catch false;
         }
         if (sequence.postedCount() == posted) {

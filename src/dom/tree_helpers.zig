@@ -464,7 +464,7 @@ pub fn getDescendantsInTreeOrder(allocator: Allocator, root: anytype) !infra.Lis
 // tests/dom/slot_algorithms_test.zig since they require proper DOM tree setup
 
 // ============================================================================
-// Shadow-Including Tree Traversal (DOM §4.10.3)
+// Shadow-Including Tree Traversal (DOM §4.8)
 // ============================================================================
 // Shadow-including algorithms traverse into shadow roots to handle Shadow DOM
 

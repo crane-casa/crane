@@ -177,10 +177,11 @@ fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
     return browser;
 }
 
-/// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load - was asked in this
-/// update of the rendering about boxes of `document`, and no script has run since: which layout had them is remembered, and
-/// which one each document around it had, where the viewports of those inside are boxes. The first of an update to ask counts,
-/// not the last: what moves a box between the two is news for the first.
+/// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load, or what in a frame hears
+/// of the size that the page gives it (dom.update_the_rendering.viewportIsHeard) - was asked in this update of the rendering
+/// about boxes of `document`, and no script has run since: which layout had them is remembered, and which one each document
+/// around it had, where the viewports of those inside are boxes. The first of an update to ask counts, not the last: what moves
+/// a box between the two is news for the first.
 ///
 /// A box may change and no layout be due when somebody asks whether there is anything to tell (`boxesMoved`): script changed it
 /// and read it in one task, or the callback of an observer did. That the layout is current does not say who was asked by it.
@@ -195,6 +196,12 @@ pub fn asked(document: *runtime.Instance) void {
         const container = @import("focus.zig").containerOf(at) orelse return;
         at = (interfaces.Node.get_ownerDocument(container) catch null) orelse return;
     }
+}
+
+/// `asked` for the box that is the viewport of `document`, a frame's: something in the frame was told of its size.
+pub fn askedForViewport(document: *runtime.Instance) void {
+    const container = @import("focus.zig").containerOf(document) orelse return;
+    asked((interfaces.Node.get_ownerDocument(container) catch null) orelse return);
 }
 
 /// `asked` for the documents of an observer's targets: `observations` are whatever has a `target`, a dom.same_object.Link.

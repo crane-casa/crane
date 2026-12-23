@@ -311,6 +311,7 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 /// change that focused it (`:focus { display: none }`), so designating one
 /// asks for a frame and starts the watch.
 pub fn focusedAreaChanged(document: *runtime.Instance, element: ?*runtime.Instance) void {
+    style_engine.resource_loading.stale(document);
     if (element == null) {
         // What `:focus` styled is styled otherwise from here on, and the
         // watch has other reasons than the focus.
@@ -348,7 +349,39 @@ fn observed(document: *runtime.Instance) bool {
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else.
 fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return @import("lazy_load_observer.zig").hasTargets(document) or observed(document);
+    return frameViewportsHeard(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document);
+}
+
+/// Whether something in a frame of `document`, or in a frame of one, hears of
+/// the size of its viewport (NodeBase.DocumentBits.frame_viewports_heard).
+fn frameViewportsHeard(document: *runtime.Instance) bool {
+    const node = @import("instance_bridge.zig").getNodeBase(document) orelse return false;
+    return node.node_type == @import("node_base.zig").NodeBase.DOCUMENT_NODE and node.documentBits().frame_viewports_heard;
+}
+
+/// Whether something in `document`, a frame's, hears of the size of its
+/// viewport at a rendering opportunity and nowhere else: its Window of
+/// `resize` (step 8), or what style_engine.viewportIsRead names (10 and
+/// 16.2.1).
+pub fn viewportIsHeard(document: *runtime.Instance) bool {
+    if (style_engine.viewportIsRead(document)) return true;
+    const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
+    return @import("event_listener_types.zig").hasListenersOfType(window, "resize");
+}
+
+/// The viewport of `document` is a box of the page around it, and something
+/// in it hears of its size: every document around it is watched, for a change
+/// of its boxes.
+pub fn watchAround(document: *runtime.Instance) void {
+    var inner = document;
+    while (true) {
+        const container = @import("html").focus.containerOf(inner) orelse return;
+        const around = (@import("interfaces").Node.get_ownerDocument(container) catch null) orelse return;
+        const node = @import("instance_bridge.zig").getNodeBase(around) orelse return;
+        node.documentBits().frame_viewports_heard = true;
+        refcount.watchRendering(around, true);
+        inner = around;
+    }
 }
 
 /// Whether somebody hears of a change of `document` at a rendering
@@ -373,6 +406,7 @@ pub fn noteChange(document: *runtime.Instance) void {
 /// style sheet, a state that selectors read, an image's size. Noted as a
 /// mutation is, when the document is watched.
 pub fn changed(document: *runtime.Instance) void {
+    style_engine.resource_loading.stale(document);
     const counts = refcount.documentCounts(document) orelse return;
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
@@ -397,6 +431,9 @@ pub const Look = enum {
 /// needed to know, there is work.
 pub fn look(document: *runtime.Instance) Look {
     const counts = refcount.documentCounts(document) orelse return .nobody;
+    // The images and the fonts that its styles use, which only an update looks
+    // for; what made that pending noted the change.
+    if (style_engine.resource_loading.waits(document)) return .work;
     var waits = false;
     if (style_engine.declaresAnimations(document)) {
         waits = true;
@@ -417,13 +454,21 @@ pub fn look(document: *runtime.Instance) Look {
     return if (waits) .nothing else .nobody;
 }
 
-/// The loop's, for each document of an update before any observer is told:
-/// what changes from here on is for the next one, and the observers that are
-/// told in this one say about which boxes (html.layout_reads.asked).
+/// The loop's, for each document of an update, before the first of those who
+/// wait are told (the resize steps, 8): what changes from here on is looked at
+/// when the update is over, and each who is told says about which boxes
+/// (html.layout_reads.asked). `forgetFrames` for each of the documents first.
 pub fn watch(document: *runtime.Instance) void {
     const counts = refcount.documentCounts(document) orelse return;
     counts.boxes_asked = false;
     if (somebodyWaits(document)) counts.version.rendering_watch = true;
+    if (@import("html").focus.containerOf(document) != null and viewportIsHeard(document)) watchAround(document);
+}
+
+/// What the frames of `document` hear of is found again (`watch`).
+pub fn forgetFrames(document: *runtime.Instance) void {
+    const node = @import("instance_bridge.zig").getNodeBase(document) orelse return;
+    node.documentBits().frame_viewports_heard = false;
 }
 
 // ============================================================================

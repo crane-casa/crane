@@ -1,4 +1,5 @@
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const engine = @import("engine");
 const Server = @import("pv1_socket_server.zig").Server;
@@ -9,7 +10,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const held = try browser.evaluateScript(source);
         const yes = engine.toBoolean(browser.getRealm().?, held.borrow());
         held.release();
@@ -59,9 +61,9 @@ const Side = struct {
         try run(browser, try std.fmt.bufPrint(&script, "globalThis.echoes=[]; globalThis.socket=new WebSocket('{s}'); socket.onmessage=e=>echoes.push(e.data);", .{try server.url(&url)}));
         try waitFor(browser, "socket.readyState===WebSocket.OPEN");
         _ = self.shared.opened.fetchAdd(1, .acq_rel);
-        var turns: usize = 0;
-        while (self.shared.opened.load(.acquire) != 2) : (turns += 1) {
-            if (self.shared.failed.load(.acquire) or turns == 1000) return error.OtherBrowserFailed;
+        const opening: give_up.Deadline = .default();
+        while (self.shared.opened.load(.acquire) != 2) {
+            if (self.shared.failed.load(.acquire) or !opening.on("both sockets to open")) return error.OtherBrowserFailed;
             _ = try browser.runEventLoopBlocking(10);
         }
         // Both sockets are OPEN. A's teardown must not cancel B's timer/transport.
@@ -70,9 +72,9 @@ const Side = struct {
             ended = true;
             self.shared.first_ended.store(true, .release);
         } else {
-            turns = 0;
-            while (!self.shared.first_ended.load(.acquire)) : (turns += 1) {
-                if (self.shared.failed.load(.acquire) or turns == 1000) return error.OtherBrowserFailed;
+            const ending: give_up.Deadline = .default();
+            while (!self.shared.first_ended.load(.acquire)) {
+                if (self.shared.failed.load(.acquire) or !ending.on("the other Browser's end")) return error.OtherBrowserFailed;
                 _ = try browser.runEventLoopBlocking(10);
             }
             try run(browser, "socket.send('after-other-browser-ended')");
@@ -80,7 +82,8 @@ const Side = struct {
             try run(browser, "socket.close(1000)");
             try waitFor(browser, "socket.readyState===WebSocket.CLOSED");
         }
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("server.ended.load(.acquire)")) {
             if (server.ended.load(.acquire)) break;
             std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
         }
@@ -123,7 +126,8 @@ fn workerEnds() !void {
         \\worker.onmessage=()=>workerOpened=true;
     , .{try server.url(&url)}));
     try waitFor(browser, "workerOpened");
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("server.close_code.load(.acquire) != 0")) {
         if (server.close_code.load(.acquire) != 0) break;
         _ = try browser.runEventLoopBlocking(10);
     }

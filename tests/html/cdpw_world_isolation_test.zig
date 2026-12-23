@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -57,9 +58,9 @@ fn expect(realm: runtime.Context, source: []const u8, expected: []const u8) !voi
 
 /// Pump the Browser's loop until `condition` evaluates to "true" in `realm`:
 /// at most `turns` turns of at most 5 ms each.
-fn pumpUntil(browser: *browser_mod.Browser, realm: runtime.Context, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(browser: *browser_mod.Browser, realm: runtime.Context, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try browser.runEventLoopBlocking(5);
         const value = try evaluate(realm, condition);
         defer testing.allocator.free(value);
@@ -109,8 +110,8 @@ test "an uncaught error of a world's script fires no error event at the page, an
         \\'ok'
     , "ok");
     try expect(page, "setTimeout(() => { throw new Error('from-page'); }, 0); 'ok'", "ok");
-    try pumpUntil(browser, page, "pageErrors.length >= 2", 200);
-    try pumpUntil(browser, world, "worldErrors.length >= 1", 200);
+    try pumpUntil(browser, page, "pageErrors.length >= 2");
+    try pumpUntil(browser, world, "worldErrors.length >= 1");
     _ = try browser.runEventLoopBlocking(20);
     // Each world saw its own error, and only it: the page's handler and
     // listener never heard of the world's, and the world's listener - handed
@@ -153,7 +154,7 @@ test "cancelAnimationFrame cancels a world's frame from that world and from the 
     var buffer: [64]u8 = undefined;
     const cancel = try std.fmt.bufPrint(&buffer, "cancelAnimationFrame({s}); 'ok'", .{id_text});
     try expect(page, cancel, "ok");
-    try pumpUntil(browser, world, "ran.length > 0", 400);
+    try pumpUntil(browser, world, "ran.length > 0");
     _ = try browser.runEventLoopBlocking(20);
     try expect(world, "ran.join(' ')", "kept");
 }
@@ -166,8 +167,8 @@ test "a world's frame callback runs in the world, and the page cancels none of i
 
     try expect(page, "globalThis.marker = 'page'; globalThis.pageRan = false; globalThis.pageFrame = requestAnimationFrame(() => { pageRan = true; }); 'ok'", "ok");
     try expect(world, "globalThis.marker = 'world'; globalThis.worldSaw = ''; requestAnimationFrame(() => { worldSaw = marker; }); 'ok'", "ok");
-    try pumpUntil(browser, page, "pageRan", 400);
-    try pumpUntil(browser, world, "worldSaw !== ''", 400);
+    try pumpUntil(browser, page, "pageRan");
+    try pumpUntil(browser, world, "worldSaw !== ''");
     try expect(world, "worldSaw", "world");
 }
 
@@ -202,7 +203,7 @@ test "a world's own policy replaces the page's: it allows what the page's blocks
     try expect(world, eval_probe, "allowed");
     try expect(world, function_probe, "allowed");
     try expect(world, "globalThis.worldTimer = false; setTimeout('globalThis.worldTimer = true', 0); 'ok'", "ok");
-    try pumpUntil(browser, world, "worldTimer", 200);
+    try pumpUntil(browser, world, "worldTimer");
     // The page's own checks are unchanged by it.
     try expect(page, function_probe, "EvalError");
 }
@@ -284,7 +285,7 @@ test "a dictionary an operation returns crosses worlds member by member: navigat
         \\r.finished.catch(() => {});
         \\String(Object.getPrototypeOf(r) === Object.prototype && r.committed instanceof Promise && r.finished instanceof Promise)
     , "true");
-    try pumpUntil(browser, world, "settled !== ''", 200);
+    try pumpUntil(browser, world, "settled !== ''");
     try expect(world, "String(settled === 'fulfilled' || settled === 'rejected:true')", "true");
 }
 

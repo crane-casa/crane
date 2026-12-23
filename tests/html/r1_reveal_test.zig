@@ -3,11 +3,12 @@
 //! callbacks, and a shown document gets the rendering opportunity that
 //! reveals it even when no script asked for a frame.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -35,7 +36,7 @@ fn revealBeforeTheFirstCallbacks() !void {
         \\globalThis.done = false;
         \\document.body.appendChild(child);
     );
-    try pumpUntil(page, "done", 400);
+    try pumpUntil(page, "done");
     const result = try page.evaluate("log.join()");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("pagereveal:PageRevealEvent:null,rAF,rAF2", result);
@@ -58,13 +59,13 @@ fn revealWithoutAnimationFrames() !void {
         \\<\/script>`;
         \\document.body.appendChild(child);
     );
-    try pumpUntil(page, "revealed === 1", 400);
+    try pumpUntil(page, "revealed === 1");
     // Once per activation: later frames do not reveal it again.
     try page.run(
         \\globalThis.later = false;
         \\child.contentWindow.requestAnimationFrame(() => requestAnimationFrame(() => { later = true; }));
     );
-    try pumpUntil(page, "later", 400);
+    try pumpUntil(page, "later");
     const result = try page.evaluate("String(revealed)");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("1", result);
