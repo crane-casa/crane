@@ -25,11 +25,13 @@
 //!   world - gets one: an Instance is made with the numbers, and the object is its wrapper from then on, as if it had been made with
 //!   it (`become`). Every way from an object to its instance is v8_wrapper.cpp `instanceOfObject`, which asks here.
 //!
-//! ## Which constructions
+//! ## Which are made
 //!
-//! Those whose object V8 made with the map of the realm's prepared object, as of an object with no state (stateless_objects.zig),
-//! and whose arguments are Numbers, undefined or missing. A realm's first, a class's, another NewTarget's, an isolated world's, and
-//! one whose arguments are to be converted have an Instance from the start.
+//! - By a direct member that answers with the numbers (dom.NewRect: `el.getBoundingClientRect()`), a copy of the realm's prepared object
+//!   (`give`).
+//! - By a constructor, for a call whose object V8 made with the map of the realm's prepared object, as of an object with no state
+//!   (stateless_objects.zig), and whose arguments are Numbers, undefined or missing. A realm's first, a class's, another NewTarget's, an isolated world's, and
+//!   one whose arguments are to be converted have an Instance from the start.
 //!
 //! No browser keeps such an object's state in the engine's: Blink's DOMRectReadOnly is a block of its C++ heap, whose end nobody
 //! hears of either but which only a collection of that whole heap gives back; Gecko's and WebKit's are counted, with a wrapper
@@ -173,6 +175,17 @@ noinline fn giveNumbers(comptime Interface: type, info: *const ffi.FunctionCallb
         break :defaults all;
     };
     return ffi.v8_FunctionCallbackInfo_GiveNumbers(info, comptime kindOf(Interface), &unless_given, unless_given.len);
+}
+
+/// The return value of the call `info`, of a member of an object of `realm`, is a new object of `Interface` there, with `numbers`. False with
+/// nothing done while the realm has no prepared object of the interface, which the first one that the generic callback makes leaves.
+pub inline fn give(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, realm: runtime.Context, numbers: *const [Interface.numbers.len]f64) bool {
+    const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return false));
+    // (A realm that has ended, or is detached, has no open table.)
+    if (cache.plain_objects.isolate != isolate) return false;
+    const known = cache.plain_objects.find(&Interface.vtable) orelse return false;
+    ffi.v8_FunctionCallbackInfo_ReturnNumbers(info, known.prepared, comptime kindOf(Interface), numbers, numbers.len);
+    return true;
 }
 
 /// v8_wrapper.cpp's question (`instanceOfNumbers`): the instance that `object`, OWNED, is the wrapper of from here, with the numbers

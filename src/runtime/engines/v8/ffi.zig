@@ -3291,6 +3291,9 @@ pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, instanc
 /// The object V8 made for the construct call `info` is one of numbers, of the interface numbered `kind`: the call's arguments, or for one that
 /// is missing or undefined the one in `unless_given`. False, with nothing done, where an argument is no Number.
 pub extern fn v8_FunctionCallbackInfo_GiveNumbers(info: *const FunctionCallbackInfo, kind: u16, unless_given: [*]const i32, count: c_int) bool;
+/// The return value is a new object of numbers, of the interface numbered `kind`: a copy of `prepared`, its realm's prepared object of the
+/// interface, by the weak handle v8_Context_PreparedObject made, with `numbers`.
+pub extern fn v8_FunctionCallbackInfo_ReturnNumbers(info: *const FunctionCallbackInfo, prepared: *const Object, kind: u16, numbers: [*]const f64, count: u32) void;
 /// Number `place` of `this` is the call's argument from here. False, with nothing done, when `this` is no object of numbers of the interface
 /// numbered `kind`, or the argument no Number.
 pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, kind: u16, place: u32) bool;

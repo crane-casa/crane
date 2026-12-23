@@ -365,9 +365,15 @@ fn makes(comptime Read: type) bool {
     const Of = function.param_types[0].?;
     if (Of != *const NodeBase and Of != *const runtime.Instance) return false;
     return switch (@typeInfo(function.return_type.?)) {
-        .error_union => |failable| failable.payload == *NodeBase or failable.payload == *runtime.Instance,
+        .error_union => |failable| failable.payload == *NodeBase or failable.payload == *runtime.Instance or isOfNumbers(failable.payload),
         else => false,
     };
+}
+
+/// Whether a maker's answer is the numbers that the object it makes is, and not the object (number_objects.zig; dom.NewRect).
+fn isOfNumbers(comptime Answer: type) bool {
+    // hasdecl: a type of src/dom's own, whose mark is pub (dom.client_rects.NewRect)
+    return @typeInfo(Answer) == .@"struct" and @hasDecl(Answer, "object_of_numbers");
 }
 
 /// Answer the call `info` is, of an operation of `Interface` that makes an object, with `make`: from nothing, from a text, from a node
@@ -400,6 +406,12 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
         6 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2), try madeFrom(takes[4].?, isolate, info, 3), try madeFrom(takes[5].?, isolate, info, 4)),
         else => @compileError("a maker takes none, one, three or five arguments"),
     };
+    if (comptime isOfNumbers(@TypeOf(made))) {
+        // The realm's first is the generic callback's, with an instance: it leaves what the next ones are copies of.
+        if (!number_objects.give(@field(@import("interfaces"), @TypeOf(made).object_of_numbers), isolate, info, realm, &made.numbers())) return error.AskGeneric;
+        if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return teardown.returnToScript();
+    }
     const instance = if (comptime @TypeOf(made) == *NodeBase) made.instance() else made;
     // Its interface's first wrapper in this realm takes the long way, as the first of any object's does.
     if (copyOfPrepared(isolate, instance)) |wrapper| {

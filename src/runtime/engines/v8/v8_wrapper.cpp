@@ -25687,6 +25687,16 @@ bool v8_FunctionCallbackInfo_GiveNumbers(const FunctionCallbackInfo<Value>* info
     return true;
 }
 
+void v8_FunctionCallbackInfo_ReturnNumbers(const FunctionCallbackInfo<Value>* info, const Global<Object>* prepared, uint16_t kind, const double* numbers, uint32_t count) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    Local<Object> made = pattern->Clone(isolate);
+    made->SetInternalField(0, Integer::New(isolate, kStatelessMark + kind));
+    for (uint32_t i = 0; i < count && i + 1 < kNumberObjectFields; i++) made->SetInternalField(static_cast<int>(1 + i), Number::New(isolate, numbers[i]));
+    info->GetReturnValue().Set(made);
+}
+
 bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint16_t kind, uint32_t place) {
     IsolateData* record = isolateData(info->GetIsolate());
     Local<Value> number = (*info)[0];

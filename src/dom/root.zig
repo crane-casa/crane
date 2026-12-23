@@ -469,6 +469,8 @@ pub const boundary_points = @import("boundary_points.zig");
 /// CSSOM View: the bounding rect getBoundingClientRect() derives from a
 /// getClientRects() list (Range and Element).
 pub const client_rects = @import("client_rects.zig");
+/// A new DOMRect, as a direct member answers one.
+pub const NewRect = client_rects.NewRect;
 /// UI Events getModifierState for KeyboardEvent and MouseEvent: one modifier
 /// state, one query.
 pub const modifier_state = @import("modifier_state.zig");
