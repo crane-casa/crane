@@ -52,6 +52,7 @@ const css = @import("css");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const character_data = @import("../character_data.zig");
 const refcount = @import("../refcount.zig");
 const script_timing = @import("../script_timing.zig");
 const document_internals = @import("../document_internals.zig");
@@ -7299,21 +7300,22 @@ pub fn nodeDocumentChanged(node: *NodeBase, old: ?*runtime.Instance, new: ?*runt
 
 /// DOM "replace data" for `node`, after its tree version move
 /// (CharacterData's owner calls it beside refcount.characterDataChanged):
-/// the style invalidation's (invalidation.characterDataChanged).
-pub fn characterDataChanged(node: *NodeBase) void {
-    invalidation.characterDataChanged(node);
+/// the style invalidation's (invalidation.characterDataChanged). `was_empty`:
+/// the node had no data before.
+pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
+    invalidation.characterDataChanged(node, was_empty);
 }
 
 /// `characterDataChanged` for a caller that has `document`, the node document's own node, whose styles were read.
-pub fn characterDataChangedIn(node: *NodeBase, document: *NodeBase) void {
-    invalidation.textChanged(node, document, 1);
+pub fn characterDataChangedIn(node: *NodeBase, was_empty: bool, document: *NodeBase) void {
+    invalidation.textChanged(node, was_empty, document, 1);
 }
 
-/// The Text `node` took the place of the Text that was the one child of its parent ("replace all"), for a caller that has
-/// `document`, the node document's own node, whose styles were read: what `childListChanged` says of the one that went and
-/// of the one that came, whose tree version moves both were made, said once (invalidation.textChanged).
-pub fn textReplaced(node: *NodeBase, document: *NodeBase) void {
-    invalidation.textChanged(node, document, 2);
+/// The Text `node` took the place of `old`, the Text that was the one child of its parent ("replace all"), for a caller that
+/// has `document`, the node document's own node, whose styles were read: what `childListChanged` says of the one that went
+/// and of the one that came, whose tree version moves both were made, said once (invalidation.textChanged).
+pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) void {
+    invalidation.textChanged(node, character_data.Data.ofLeaf(old).byteLength() == 0, document, 2);
 }
 
 /// A style attribute whose value mentions a transition or an animation
