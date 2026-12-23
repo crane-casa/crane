@@ -29,6 +29,8 @@ const direct_writes = [_]Direct{
     .{ "const v = i & 1 ? 'aa' : 'bb'; el.id = v; if (el.id === v) k++;", 1 },
     .{ "const v = i & 1 ? 'aa' : 'bb'; el.className = v; if (el.className === v) k++;", 1 },
     .{ "const v = i & 1 ? 'aa' : 'bb'; el.title = v; if (el.getAttribute('title') === v) k++;", 1 },
+    .{ "const v = i & 1 ? 'aa' : 'bb'; el.slot = v; if (el.getAttribute('slot') === v) k++;", 1 },
+    .{ "const v = i & 1 ? 'aa' : 'bb'; el.setAttribute('slot', v); if (el.slot === v) k++;", 1 },
     .{ "const v = i & 1 ? 'aa' : 'bb'; el.setAttribute('id', v); if (el.id === v) k++;", 1 },
     .{ "const v = i & 1 ? 'aa' : 'bb'; el.setAttribute('class', v); if (el.className === v) k++;", 1 },
     .{ "const v = i & 1 ? 'aa' : 'bb'; el.setAttribute('data-x', v); if (el.getAttribute('data-x') === v) k++;", 1 },
@@ -179,7 +181,6 @@ const generic_writes = [_]Generic{
     // The attribute's own steps.
     .{ .what = "style", .write = "el.setAttribute('style', i & 1 ? 'color: red' : 'color: blue'); if (el.style.color === (i & 1 ? 'red' : 'blue')) k++;" },
     .{ .what = "an event handler", .write = "globalThis.clicked = 0; el.setAttribute('onclick', 'clicked = ' + (i + 1)); el.click(); if (clicked === i + 1) k++;" },
-    .{ .what = "slot", .write = "el.setAttribute('slot', 's' + i); if (el.slot === 's' + i) k++;" },
     .{ .what = "name", .write = "el.setAttribute('name', 'n' + i); if (el.attributes.name.value === 'n' + i) k++;" },
     .{ .what = "an attribute that names elements", .write = "el.ariaLabelledByElements = [span]; el.setAttribute('aria-labelledby', 'none'); if (el.ariaLabelledByElements.length === 0) k++;" },
     .{ .what = "background, a style resource", .write = "el.setAttribute('background', ''); if (el.attributes.background.value === '') k++;" },

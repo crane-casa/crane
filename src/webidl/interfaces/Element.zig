@@ -2006,6 +2006,7 @@ pub const Element = struct {
     pub const direct_set_id = ElementImpl.direct_set_id;
     pub const direct_className = ElementImpl.direct_className;
     pub const direct_set_className = ElementImpl.direct_set_className;
+    pub const direct_set_slot = ElementImpl.direct_set_slot;
     pub const direct_shadowRoot = ElementImpl.direct_shadowRoot;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;

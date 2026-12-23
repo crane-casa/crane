@@ -859,8 +859,8 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     if (seen.mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(@constCast(element), .attributes, record.local_name, null)) return false;
     // Step 2, attributeChangedCallback.
     if (element.element.customElementState() == .custom) return false;
-    // Step 3, the attribute change steps of the name: Element's own but the ID map's, a form owner that is kept, those
-    // installed for every element of a namespace. (heading_offsets' fact of the document with them.)
+    // Step 3, the attribute change steps of the name: Element's own but the ID map's and a slottable's name, a form owner that
+    // is kept, those installed for every element of a namespace. (heading_offsets' fact of the document with them.)
     if (dom.attribute_change_steps.mayTell(name, attributes.data.name, seen)) return false;
     // ... and of the element's type.
     if (dom.node_steps.ofInstance(element.instance())) |steps| if (steps.attribute_changed) |*own| if (own.takes(.inNoNamespace(name))) return false;
@@ -876,6 +876,10 @@ pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGene
 
 pub fn direct_set_className(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
     return setDirectly(element, comptime dom.attribute_names.comptimeLocalId("class"), value);
+}
+
+pub fn direct_set_slot(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return setDirectly(element, comptime dom.attribute_names.comptimeLocalId("slot"), value);
 }
 
 /// DOM "set an attribute value" of the static name `name` in no namespace, for a direct writer: also
@@ -1028,10 +1032,10 @@ inline fn changedDirectly(
 }
 
 /// Debug: what a change that tells nobody leaves as it was: the agent's queue of trees to tear down, its mutation
-/// observers to notify, and the element's custom element reactions.
+/// observers to notify (a slot can wait for its event, `ownAttributeChangeSteps`), and the element's custom element reactions.
 const Told = if (@import("builtin").mode == .debug) struct {
     queued: usize,
-    observers_idle: bool,
+    observers: usize,
     enqueued: bool,
 
     fn now(instance: *runtime.Instance, internal: *InternalState) Told {
@@ -1039,7 +1043,7 @@ const Told = if (@import("builtin").mode == .debug) struct {
         const observers = dom.mutation_observer_algorithms.agentOf(instance.ctx);
         return .{
             .queued = if (queue) |trees| trees.queued_total else 0,
-            .observers_idle = if (observers) |agent| agent.isIdle() else true,
+            .observers = if (observers) |agent| agent.pending_observers.len else 0,
             .enqueued = internal.bits().custom_element_ever_enqueued,
         };
     }
@@ -1575,10 +1579,16 @@ inline fn attributeChanges(
     if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
 
     if (hearers == .nobody) {
-        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the installed
-        // steps that say so, a use element's shadow tree that shows the element (SVG 2 5.5.1), which a task builds again,
-        // and CDP's DOM agents, one of which is enabled for as long as an agent drives a page.
-        if (own.id) idChanged(node, internal, instance, change.old, &audit);
+        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the slots of a
+        // host's child, which are told by a microtask, the installed steps that say so, a use element's shadow tree that shows
+        // the element (SVG 2 5.5.1), which a task builds again, and CDP's DOM agents, one of which is enabled for as long as an
+        // agent drives a page.
+        if (own.id) {
+            idChanged(node, internal, instance, change.old, &audit);
+        } else if (own.slot) {
+            audit.ran(.slot, null);
+            dom.shadow_dom_algorithms.slottableNameChanged(instance, if (change.old == no_value) .empty else change.old);
+        }
         if (own.installed_quiet) dom.attribute_change_steps.runQuiet(instance, internal.data.name, key, local_name, change.oldValue(), change.newValue(), &audit);
         if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
         if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, change.oldValue(), change.newValue());
