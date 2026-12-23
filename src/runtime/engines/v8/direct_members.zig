@@ -747,8 +747,9 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
     // (dom.mutation `Going`), and its node is held by the wrapper it is.
     if (comptime checks and takes[0].? == *NodeBase) invariant.assert(!object.rc_flags.garbage, @src());
     if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
-    // A walker or an iterator that moved changed no tree.
-    if (comptime takes.len != 1 or takes[0].? == *NodeBase) protocol_agents.countReadPath(isolate, "direct_writes");
+    // A walker, an iterator or a range that moved changed no tree.
+    const moves = comptime takes[0].? != *NodeBase and (takes.len == 1 or std.mem.eql(u8, Interface.Meta.name, "Range"));
+    if (comptime checks and !moves) protocol_agents.countReadPath(isolate, "direct_writes");
     leaveWriter(isolate, teardown);
 }
 

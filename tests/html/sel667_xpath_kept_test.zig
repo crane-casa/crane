@@ -30,7 +30,7 @@ test "an expression is compiled once for a document, at whatever node it is aske
         .{ "rows.every((row) => ask('td[2]', row).singleNodeValue === row.children[1]) ? 'ok' : 'another cell'", 1 },
         .{ "rows.every((row) => ask('td[2]', row).singleNodeValue === row.children[1]) ? 'ok' : 'another cell'", 0 },
         // Of any type, by an evaluator, and with a resolver that it has no question for.
-        .{ "ask('td[2]', rows[3], null, 7).snapshotLength + new XPathEvaluator().evaluate('td[2]', rows[3], null, 1).snapshotLength === 1 ? 'no' : 'ok'", 0 },
+        .{ "ask('td[2]', rows[3], null, 7).snapshotLength + new XPathEvaluator().evaluate('td[2]', rows[3], null, 6).snapshotLength === 2 ? 'ok' : 'another number'", 0 },
         .{ "let asked = 0; rows.every((row) => ask('td[2]', row, () => { asked++; return 'x'; }).singleNodeValue === row.children[1]) && asked === 0 ? 'ok' : 'asked ' + asked", 0 },
         // Three in turn, and one text in one that is longer.
         .{ "rows.every((row) => ask('td[1]', row).singleNodeValue.textContent === 'a' && ask('td[1]/text()', row).singleNodeValue.data === 'a' && ask('td[3]', row).singleNodeValue.textContent === 'c') ? 'ok' : 'not so'", 3 },
