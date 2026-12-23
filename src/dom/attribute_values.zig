@@ -605,6 +605,16 @@ pub const Table = struct {
         return if (id == ValueId.none) null else id;
     }
 
+    /// `find` for a value an attribute has, or a holder: a parked record is none's. A query compares the values of
+    /// attributes with it to its end, and no attribute changes while it runs, so a value none has is no match. The id of
+    /// a parked record would be no number to compare with: a class name the query asks for next may push that record out
+    /// of the ring, and the tokens of a value it reads are records made in the slots that come free.
+    pub inline fn findCounted(self: *const Table, bytes: []const u8) ?ValueId {
+        const id = self.numberOf(bytes);
+        if (id == ValueId.none) return null;
+        return if (id == .empty or self.recordAt(id.slot()).references != 0) id else null;
+    }
+
     /// `find`, with `.none` for no record: one word, the answer of a function
     /// that is not in line.
     pub noinline fn numberOf(self: *const Table, bytes: []const u8) ValueId {

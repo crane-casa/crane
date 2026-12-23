@@ -390,7 +390,7 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
                     // inline is kept in memory, and the filter's would be
                     // stored for every element.
                     const ok = switch (combinators) {
-                        .open => matcher.matchesFiltered(node, &list.selectors[0], reader.viewOf(node)),
+                        .open => if (knownOf(walk)) |known| matcher.matchesFilteredBut(node, &list.selectors[0], reader.viewOf(node), known) else matcher.matchesFiltered(node, &list.selectors[0], reader.viewOf(node)),
                         .decided => matcher.matchesPastFilter(.{ .node = node }, &list.selectors[0].compound, reader.viewOf(node)),
                     };
                     if (debug_checks) checkTestedInline(matcher, node, list, ok);
@@ -441,6 +441,11 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
             if (ok) if (!try take(context, node)) return;
         },
     }
+}
+
+/// The simple selector that every element of `walk` matches, when its elements come from a list of the ones that do.
+inline fn knownOf(walk: anytype) ?*const SimpleSelector {
+    return if (@TypeOf(walk) == *CandidatesWalk) walk.known else null;
 }
 
 /// A walk's subject filter, read once for the walk. A class is its id in the
@@ -862,11 +867,13 @@ noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const
     // A copy, as `testEachOfListWith`'s.
     var own = walk.*;
     defer walk.* = own;
+    const known = knownOf(&own);
     while (own.next()) |node| {
         const passes = filter.passes(matcher, reader, node);
         if (@TypeOf(passed) != void) if (passes) passed.add(node);
         const ok = passes and
-            (filter_is_compound or matcher.matchesCompoundData(.{ .node = node }, compound, reader.viewOf(node))) and
+            (filter_is_compound or
+                if (known) |simple| matcher.matchesPastFilterBut(simple, .{ .node = node }, compound, reader.viewOf(node)) else matcher.matchesPastFilter(.{ .node = node }, compound, reader.viewOf(node))) and
             chain.holds(node);
         if (debug_checks) checkTestedInline(matcher, node, list, ok);
         if (ok) if (!try take(context, node)) return;
@@ -1926,12 +1933,13 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
         return each.at;
     };
     const own = if (all and whole) filterKey(matcher, fast, scope) else null;
-    const candidates = (plan.candidates(matcher, index, null, own, asked) orelse return null).candidates;
+    const found = plan.candidates(matcher, index, null, own, asked) orelse return null;
+    const candidates = found.candidates;
     // An element's query tests each candidate for being inside it, a walk
     // up the tree: past a few dozen candidates the walk of its own subtree
     // is the cheaper answer.
     if (!whole and candidates.count() > max_scoped_candidates) return null;
-    var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = if (whole) null else scope_node };
+    var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = if (whole) null else scope_node, .known = found.known };
     try testEach(matcher, &walk, list, fast, .open, {}, context, take);
     return walk.candidates.at;
 }
@@ -1957,6 +1965,8 @@ fn filterKey(matcher: *const Matcher, fast: FastPath, scope: *runtime.BrowserSco
 const CandidatesWalk = struct {
     candidates: query_index.Candidates.Iterator,
     inside: ?*NodeBase,
+    /// A simple selector that each of them matches (`IndexPlan.Found.known`).
+    known: ?*const SimpleSelector = null,
 
     inline fn next(self: *CandidatesWalk) ?*NodeBase {
         while (self.candidates.next()) |node| {
@@ -2239,6 +2249,8 @@ const IndexPlan = struct {
         /// The elements with it are the ones its simple selector matches, and
         /// no others.
         exact: bool = false,
+        /// That simple selector.
+        simple: *const SimpleSelector,
 
         /// Its elements, when there is a list of them.
         fn made(self: *const Requirement, index: *query_index.Index) ?query_index.Candidates {
@@ -2278,7 +2290,7 @@ const IndexPlan = struct {
                     const token = classOperand(.of(matcher), matcher.quirks, table, class);
                     if (token == by_bytes) continue;
                     if (token == .empty) return .nothing;
-                    break :blk .{ .key = .class(token), .exact = true };
+                    break :blk .{ .key = .class(token), .exact = true, .simple = simple };
                 },
                 .Attribute => |*attribute| blk: {
                     if (attribute.namespace != .none) continue;
@@ -2290,14 +2302,14 @@ const IndexPlan = struct {
                         // One name for every element.
                         const name = (if (cased and matcher.html_document) lower else written) orelse return .nothing;
                         if (exactValue(attribute, matcher)) |bytes| {
-                            const value = valueIdOf(scope, bytes) orelse return .nothing;
-                            break :blk .{ .key = .name(name, name), .value = value, .exact = true };
+                            const value = valueFor(attribute, bytes, matcher, scope) orelse return .nothing;
+                            break :blk .{ .key = .name(name, name), .value = value, .exact = true, .simple = simple };
                         }
-                        break :blk .{ .key = .name(name, name), .exact = attribute.matcher == .Presence };
+                        break :blk .{ .key = .name(name, name), .exact = attribute.matcher == .Presence, .simple = simple };
                     }
                     // Lowercase for HTML elements, as written for the rest.
                     const first = lower orelse written orelse return .nothing;
-                    break :blk .{ .key = .name(first, written orelse first) };
+                    break :blk .{ .key = .name(first, written orelse first), .simple = simple };
                 },
                 .PseudoClass => |*pseudo| {
                     const of = Narrowing.nthOf(pseudo) orelse continue;
@@ -2312,7 +2324,8 @@ const IndexPlan = struct {
     }
 
     /// Adds `requirement`; a second one with the same key keeps the one with
-    /// an exact value.
+    /// an exact value. The simple selector stays the first's: an element with
+    /// the second's value has the name the first asks for.
     fn add(self: *IndexPlan, requirement: Requirement) void {
         for (self.requirements[0..self.len]) |*held| {
             if (held.key != requirement.key) continue;
@@ -2328,6 +2341,9 @@ const IndexPlan = struct {
         candidates: query_index.Candidates,
         key: query_index.Key,
         value: ?attribute_values.ValueId,
+        /// The requirement's simple selector, when every one of the candidates
+        /// matches it: it is not tested again (`Matcher.matchesFilteredBut`).
+        known: ?*const SimpleSelector,
     };
 
     /// The smallest made requirement's candidates - after making, in one
@@ -2380,7 +2396,14 @@ const IndexPlan = struct {
                 index.withValue(requirement.key, @fromBackingInt(requirement.key.first), value) orelse .{ .nodes = nodes }
             else
                 .{ .nodes = nodes };
-            if (best == null or these.count() < best.?.candidates.count()) best = .{ .candidates = these, .key = requirement.key, .value = if (these.refs != null) requirement.value else null };
+            if (best != null and these.count() >= best.?.candidates.count()) continue;
+            const has_value = these.refs != null;
+            best = .{
+                .candidates = these,
+                .key = requirement.key,
+                .value = if (has_value) requirement.value else null,
+                .known = if (requirement.exact and (has_value or requirement.value == null)) requirement.simple else null,
+            };
         }
         return best;
     }
@@ -2403,7 +2426,15 @@ const IndexPlan = struct {
     fn valueIdOf(scope: *runtime.BrowserScope, value: []const u8) ?attribute_values.ValueId {
         if (value.len == 0) return .empty;
         const table = attribute_values.tableOf(scope) orelse return null;
-        return table.find(value);
+        return table.findCounted(value);
+    }
+
+    /// `valueIdOf` for `value`, the exact value of `attribute`: looked up once
+    /// for the query, whose matching asks for it too (`AttributeOperands`).
+    inline fn valueFor(attribute: *const AttributeSelector, value: []const u8, matcher: *const Matcher, scope: *runtime.BrowserScope) ?attribute_values.ValueId {
+        const operands = matcher.attribute_operands orelse return valueIdOf(scope, value);
+        const held = operands.of(attribute, scope) orelse return valueIdOf(scope, value);
+        return if (held.value == attribute_values.ValueId.none) null else held.value;
     }
 };
 
@@ -3416,7 +3447,7 @@ pub fn parse(allocator: std.mem.Allocator, selectors: []const u8) Error!Selector
 /// names has in the query's Browser (attribute_names.find) - the name as
 /// written, and the lowercase one an HTML element in an HTML document
 /// compares - and, for an exact value, the value's id (attribute_values
-/// Table.find). Looked up when the query first meets the selector, with no
+/// Table.findCounted). Looked up when the query first meets the selector, with no
 /// record made and no reference taken: matching runs no script, so no
 /// attribute of the Browser changes while the query runs, and a name or a
 /// value no record has is no attribute's. An element's attributes are then
@@ -3467,7 +3498,7 @@ const AttributeOperands = struct {
         const value: attribute_values.ValueId = switch (attribute.matcher) {
             .Exact => |m| if (m.value.len == 0)
                 .empty
-            else if (attribute_values.tableOf(self.scope)) |table| table.find(m.value) orelse .none else .none,
+            else if (attribute_values.tableOf(self.scope)) |table| table.findCounted(m.value) orelse .none else .none,
             else => .none,
         };
         self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
@@ -4165,6 +4196,15 @@ const Matcher = struct {
         return self.matchesFromSubject(complex, subject);
     }
 
+    /// `matchesFiltered` for an element that matches the subject compound's
+    /// simple selector `known`: the list it comes from says so.
+    fn matchesFilteredBut(self: *const Matcher, node: *NodeBase, complex: *const ComplexSelector, data: ElementData, known: *const SimpleSelector) bool {
+        const subject: Subject = .{ .node = node };
+        if (!self.matchesPastFilterBut(known, subject, &complex.compound, data)) return false;
+        if (complex.combinators.len == 0 and !complex.is_relative) return true;
+        return self.matchesFromSubject(complex, subject);
+    }
+
     /// "Match a selector against an element": any complex selector of the
     /// list.
     fn matchesList(self: *const Matcher, subject: Subject, list: *const SelectorList) bool {
@@ -4448,8 +4488,20 @@ const Matcher = struct {
         return self.matchesSimples(subject, compound, compound.simple_selectors[1..], data);
     }
 
+    /// `matchesPastFilter` for an element that matches `known`, one of them.
+    inline fn matchesPastFilterBut(self: *const Matcher, known: *const SimpleSelector, subject: Subject, compound: *const CompoundSelector, data: ElementData) bool {
+        return self.matchesSimplesBut(known, subject, compound, compound.simple_selectors[1..], data);
+    }
+
     inline fn matchesSimples(self: *const Matcher, subject: Subject, compound: *const CompoundSelector, simples: []const SimpleSelector, data: ElementData) bool {
+        return self.matchesSimplesBut(null, subject, compound, simples, data);
+    }
+
+    /// `matchesSimples` without `known`, a simple selector the element is known
+    /// to match, or null.
+    inline fn matchesSimplesBut(self: *const Matcher, known: anytype, subject: Subject, compound: *const CompoundSelector, simples: []const SimpleSelector, data: ElementData) bool {
         for (simples) |*simple| {
+            if (@TypeOf(known) != @TypeOf(null)) if (simple == known) continue;
             // The kinds most compounds are made of tested here, the rest
             // through matchesSimple's out-of-line switch (lane sel667,
             // GitHub #667, [ruling sel667-3] B3b): the call and its dispatch
