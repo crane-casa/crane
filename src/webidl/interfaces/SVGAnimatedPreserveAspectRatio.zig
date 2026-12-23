@@ -122,7 +122,7 @@ pub const SVGAnimatedPreserveAspectRatio = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedPreserveAspectRatioImpl, "init") and @hasDecl(SVGAnimatedPreserveAspectRatioImpl, "initOwn")) @compileError("SVGAnimatedPreserveAspectRatioImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedPreserveAspectRatioImpl, "init")) return SVGAnimatedPreserveAspectRatioImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedPreserveAspectRatioImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

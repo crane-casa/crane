@@ -137,7 +137,7 @@ pub const ValidityState = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ValidityStateImpl, "init") and @hasDecl(ValidityStateImpl, "initOwn")) @compileError("ValidityStateImpl defines both init and initOwn");
         if (comptime @hasDecl(ValidityStateImpl, "init")) return ValidityStateImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ValidityStateImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

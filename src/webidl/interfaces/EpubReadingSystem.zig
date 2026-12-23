@@ -110,7 +110,7 @@ pub const EpubReadingSystem = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EpubReadingSystemImpl, "init") and @hasDecl(EpubReadingSystemImpl, "initOwn")) @compileError("EpubReadingSystemImpl defines both init and initOwn");
         if (comptime @hasDecl(EpubReadingSystemImpl, "init")) return EpubReadingSystemImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EpubReadingSystemImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

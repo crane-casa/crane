@@ -132,7 +132,7 @@ pub const BluetoothCharacteristicProperties = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BluetoothCharacteristicPropertiesImpl, "init") and @hasDecl(BluetoothCharacteristicPropertiesImpl, "initOwn")) @compileError("BluetoothCharacteristicPropertiesImpl defines both init and initOwn");
         if (comptime @hasDecl(BluetoothCharacteristicPropertiesImpl, "init")) return BluetoothCharacteristicPropertiesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BluetoothCharacteristicPropertiesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

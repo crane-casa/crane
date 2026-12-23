@@ -118,7 +118,7 @@ pub const DigitalGoodsService = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DigitalGoodsServiceImpl, "init") and @hasDecl(DigitalGoodsServiceImpl, "initOwn")) @compileError("DigitalGoodsServiceImpl defines both init and initOwn");
         if (comptime @hasDecl(DigitalGoodsServiceImpl, "init")) return DigitalGoodsServiceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DigitalGoodsServiceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

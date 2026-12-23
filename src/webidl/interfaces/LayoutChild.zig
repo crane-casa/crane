@@ -121,7 +121,7 @@ pub const LayoutChild = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LayoutChildImpl, "init") and @hasDecl(LayoutChildImpl, "initOwn")) @compileError("LayoutChildImpl defines both init and initOwn");
         if (comptime @hasDecl(LayoutChildImpl, "init")) return LayoutChildImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LayoutChildImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -315,7 +315,7 @@ pub const PaintRenderingContext2D = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PaintRenderingContext2DImpl, "init") and @hasDecl(PaintRenderingContext2DImpl, "initOwn")) @compileError("PaintRenderingContext2DImpl defines both init and initOwn");
         if (comptime @hasDecl(PaintRenderingContext2DImpl, "init")) return PaintRenderingContext2DImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PaintRenderingContext2DImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

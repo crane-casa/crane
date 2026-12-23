@@ -130,7 +130,7 @@ pub const GPUAdapterInfo = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUAdapterInfoImpl, "init") and @hasDecl(GPUAdapterInfoImpl, "initOwn")) @compileError("GPUAdapterInfoImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUAdapterInfoImpl, "init")) return GPUAdapterInfoImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUAdapterInfoImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

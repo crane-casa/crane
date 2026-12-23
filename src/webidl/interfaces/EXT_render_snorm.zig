@@ -105,7 +105,7 @@ pub const EXT_render_snorm = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_render_snormImpl, "init") and @hasDecl(EXT_render_snormImpl, "initOwn")) @compileError("EXT_render_snormImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_render_snormImpl, "init")) return EXT_render_snormImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_render_snormImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

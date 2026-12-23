@@ -122,7 +122,7 @@ pub const ChapterInformation = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ChapterInformationImpl, "init") and @hasDecl(ChapterInformationImpl, "initOwn")) @compileError("ChapterInformationImpl defines both init and initOwn");
         if (comptime @hasDecl(ChapterInformationImpl, "init")) return ChapterInformationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ChapterInformationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -151,7 +151,7 @@ pub const Screen = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ScreenImpl, "init") and @hasDecl(ScreenImpl, "initOwn")) @compileError("ScreenImpl defines both init and initOwn");
         if (comptime @hasDecl(ScreenImpl, "init")) return ScreenImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ScreenImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

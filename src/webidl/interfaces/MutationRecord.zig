@@ -145,7 +145,7 @@ pub const MutationRecord = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MutationRecordImpl, "init") and @hasDecl(MutationRecordImpl, "initOwn")) @compileError("MutationRecordImpl defines both init and initOwn");
         if (comptime @hasDecl(MutationRecordImpl, "init")) return MutationRecordImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MutationRecordImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

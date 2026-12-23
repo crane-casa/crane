@@ -105,7 +105,7 @@ pub const EXT_conservative_depth = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_conservative_depthImpl, "init") and @hasDecl(EXT_conservative_depthImpl, "initOwn")) @compileError("EXT_conservative_depthImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_conservative_depthImpl, "init")) return EXT_conservative_depthImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_conservative_depthImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -108,7 +108,7 @@ pub const LaunchQueue = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LaunchQueueImpl, "init") and @hasDecl(LaunchQueueImpl, "initOwn")) @compileError("LaunchQueueImpl defines both init and initOwn");
         if (comptime @hasDecl(LaunchQueueImpl, "init")) return LaunchQueueImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LaunchQueueImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -125,7 +125,7 @@ pub const RTCEncodedVideoFrame = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCEncodedVideoFrameImpl, "init") and @hasDecl(RTCEncodedVideoFrameImpl, "initOwn")) @compileError("RTCEncodedVideoFrameImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCEncodedVideoFrameImpl, "init")) return RTCEncodedVideoFrameImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCEncodedVideoFrameImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

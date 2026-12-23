@@ -173,6 +173,12 @@ owns it. It frees in slices of `slice_budget` = 512 nodes between tasks, with `h
    [SameObject] object. What such a node moves outside itself (its document's `referencing_nodes`, the Browser's
    live nodes and DOM memory) is settled once a slice. A Debug build runs the chain of such a node too, and stops
    where the two differ.
+4. **A small tree goes at once** (2026-12-23, GitHub #650, #758, #921). Where the last hold of a tree was a dead
+   wrapper's, and the queue's slices may run, the agent's safe point after the collection frees it by itself
+   (`refcount_teardown.releaseDead`, `plain_teardown.Slice.freeTree`): a lone node, a row, a component with its
+   shadow tree. It has at most 1,024 nodes beside its root, and each is one that step 3 frees without its chain. One
+   safe point frees up to `high_water` nodes so. Any other tree is queued, with what is left of it. The nodes'
+   storage waits with their document for its next nodes of the kind (`runtime.DeadStorage`).
 4. **Drains.** The queue drains at realm end (`drainOwner`), at agent end (`drainAll` then `close`), and
    under memory pressure, all as built.
 5. **The item.** Today each item is a heap `Item`. For nodes it can be intrusive: a root's

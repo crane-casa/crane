@@ -118,7 +118,7 @@ pub const Module = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ModuleImpl, "init") and @hasDecl(ModuleImpl, "initOwn")) @compileError("ModuleImpl defines both init and initOwn");
         if (comptime @hasDecl(ModuleImpl, "init")) return ModuleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ModuleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

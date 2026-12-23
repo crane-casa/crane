@@ -19,9 +19,10 @@ test "a node that its maker drops goes at once, and the teardown queue never hea
     // Every one of these converts its nodes into one.
     try fixture.expectOk("box.append(a, b); box.prepend(b, a); box.replaceChildren(a, b); a.before(b, a); b.after(a, b); a.replaceWith(a, b); box.childNodes.length === 2 && a.nextSibling === b ? 'ok' : box.innerHTML");
     try testing.expectEqual(before, queue.books.queued);
-    // The count counts: a tree script drops is the queue's. (A lone node goes with its wrapper, and never sees the queue:
+    // The count counts: a tree script drops is the queue's when a node of it has more to end than its storage, here a
+    // listener. (A lone node and a small tree go with their last wrapper, and never see the queue:
     // DeferredTeardown.books.freed_lone.)
-    try fixture.expectOk("box.append(doc.createElement('u')); box.lastChild.append('text'); box.lastChild.remove(); 'ok'");
+    try fixture.expectOk("box.append(doc.createElement('u')); box.lastChild.append('text'); box.lastChild.onclick = () => {}; box.lastChild.remove(); 'ok'");
     try fixture.collect();
     try testing.expect(queue.books.queued > before);
 }

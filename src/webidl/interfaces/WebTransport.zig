@@ -188,7 +188,7 @@ pub const WebTransport = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WebTransportImpl, "init") and @hasDecl(WebTransportImpl, "initOwn")) @compileError("WebTransportImpl defines both init and initOwn");
         if (comptime @hasDecl(WebTransportImpl, "init")) return WebTransportImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WebTransportImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

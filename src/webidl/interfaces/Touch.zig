@@ -152,7 +152,7 @@ pub const Touch = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TouchImpl, "init") and @hasDecl(TouchImpl, "initOwn")) @compileError("TouchImpl defines both init and initOwn");
         if (comptime @hasDecl(TouchImpl, "init")) return TouchImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TouchImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
