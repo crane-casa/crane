@@ -314,7 +314,6 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
             left -= slice.freeAlike(dead[0..left]);
             if (left == 0) break;
         }
-        if (left > plain_teardown.Slice.ahead) plain_teardown.Slice.comesSoon(dead[left - 1 - plain_teardown.Slice.ahead]);
         const wrapper = dead[left - 1];
         // Freed, or its teardown begun, since the collection: that teardown
         // let the reference go.
