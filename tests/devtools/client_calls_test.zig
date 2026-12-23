@@ -95,6 +95,9 @@ const Calls = struct {
     failures: std.ArrayList(u8) = .empty,
     /// The data of the drag that was intercepted.
     dragged: ?std.json.Value = null,
+    /// How many load events the client has heard: one may come before the answer of the
+    /// command that it is of.
+    loads: u32 = 0,
 
     const Where = enum {
         page,
@@ -147,6 +150,8 @@ const Calls = struct {
         } else if (std.mem.eql(u8, method, "Input.dragIntercepted")) {
             self.dragged = cdp.at(message, "params.data");
             try self.hears("drag intercepted", .{});
+        } else if (std.mem.eql(u8, method, "Page.loadEventFired")) {
+            self.loads += 1;
         } else if (std.mem.eql(u8, method, "Page.fileChooserOpened")) {
             try self.hears("file chooser {s}", .{cdp.stringAt(message, "params.mode") orelse "?"});
         }
@@ -287,35 +292,8 @@ const Calls = struct {
         } else .{ .key = key, .code = try std.fmt.allocPrint(self.arena, "Key{c}", .{std.ascii.toUpper(key[0])}), .virtual = std.ascii.toUpper(key[0]), .text = key };
         // A shortcut writes nothing.
         const text = if (modifiers & Modifiers.control != 0) null else described.text;
-        _ = try self.send("Input.dispatchKeyEvent", .{ .type = if (text != null) "keyDown" else "rawKeyDown", .modifiers = modifiers, .windowsVirtualKeyCode = described.virtual, .code = described.code, .commands = self.commandsFor(described.code, modifiers), .key = described.key, .text = text, .unmodifiedText = text, .autoRepeat = false, .location = 0, .isKeypad = false });
+        _ = try self.send("Input.dispatchKeyEvent", .{ .type = if (text != null) "keyDown" else "rawKeyDown", .modifiers = modifiers, .windowsVirtualKeyCode = described.virtual, .code = described.code, .commands = [_][]const u8{}, .key = described.key, .text = text, .unmodifiedText = text, .autoRepeat = false, .location = 0, .isKeypad = false });
         _ = try self.send("Input.dispatchKeyEvent", .{ .type = "keyUp", .modifiers = modifiers, .key = described.key, .windowsVirtualKeyCode = described.virtual, .code = described.code, .location = 0, .isKeypad = false });
-    }
-
-    /// The editor's commands that Playwright sends with a key on macOS, where the
-    /// browser names them and not the page (its macEditingCommands).
-    fn commandsFor(self: *Calls, code: []const u8, modifiers: u32) []const []const u8 {
-        _ = self;
-        if (builtin.os.tag != .macos) return &.{};
-        const Command = struct { []const u8, u32, []const []const u8 };
-        for ([_]Command{
-            .{ "KeyA", Modifiers.control, &.{"selectAll"} },
-            .{ "Backspace", 0, &.{"deleteBackward"} },
-            .{ "Delete", 0, &.{"deleteForward"} },
-            .{ "ArrowLeft", 0, &.{"moveLeft"} },
-            .{ "ArrowRight", 0, &.{"moveRight"} },
-            .{ "ArrowUp", 0, &.{"moveUp"} },
-            .{ "ArrowDown", 0, &.{"moveDown"} },
-            .{ "ArrowLeft", Modifiers.shift, &.{"moveLeftAndModifySelection"} },
-            .{ "Home", 0, &.{"scrollToBeginningOfDocument"} },
-            .{ "End", 0, &.{"scrollToEndOfDocument"} },
-            .{ "Home", Modifiers.shift, &.{"moveToBeginningOfDocumentAndModifySelection"} },
-            .{ "End", Modifiers.shift, &.{"moveToEndOfDocumentAndModifySelection"} },
-            .{ "PageDown", 0, &.{"scrollPageDown"} },
-        }) |command| {
-            const name, const held, const commands = command;
-            if (std.mem.eql(u8, name, code) and held == modifiers) return commands;
-        }
-        return &.{};
     }
 
     fn write(self: *Calls, text: []const u8) !void {
@@ -346,18 +324,17 @@ const Calls = struct {
     /// A new page, the pointer at its corner, and nothing that was heard so far.
     fn open(self: *Calls) !void {
         const path = if (self.where == .page) "/widgets" else "/framed";
-        _ = try self.send("Page.navigate", .{ .url = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ self.origin, path }) });
-        try self.load();
+        const url = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ self.origin, path });
+        try self.load("Page.navigate", .{ .url = url });
         try self.move(.{ .x = 1, .y = 1 });
         try self.forget();
     }
 
-    /// Until the page that is on its way has loaded.
-    fn load(self: *Calls) !void {
-        while (true) {
-            const message = try self.next();
-            if (std.mem.eql(u8, cdp.stringAt(message, "method") orelse continue, "Page.loadEventFired")) return;
-        }
+    /// Send `method`, and wait until the page that it loads has loaded.
+    fn load(self: *Calls, method: []const u8, params: anytype) !void {
+        const before = self.loads;
+        _ = try self.send(method, params) orelse return error.LoadsNothing;
+        while (self.loads == before) _ = try self.next();
     }
 
     fn forget(self: *Calls) !void {
@@ -650,12 +627,10 @@ const sends = struct {
         _ = try c.send("DOM.scrollIntoViewIfNeeded", .{ .objectId = try c.object("far") orelse return error.NoElement });
     }
     fn reload(c: *Calls) !void {
-        _ = try c.send("Page.reload", .{});
-        try c.load();
+        try c.load("Page.reload", .{});
     }
     fn goBack(c: *Calls) !void {
-        _ = try c.send("Page.navigate", .{ .url = try std.fmt.allocPrint(c.arena, "{s}/framed", .{c.origin}) });
-        try c.load();
+        try c.load("Page.navigate", .{ .url = try std.fmt.allocPrint(c.arena, "{s}/framed", .{c.origin}) });
         const history = try c.send("Page.getNavigationHistory", .{}) orelse return;
         const at: usize = @intCast(cdp.at(history, "currentIndex").?.integer);
         const entry = cdp.at(history, "entries").?.array.items[at - 1];
