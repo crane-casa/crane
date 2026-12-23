@@ -279,6 +279,9 @@ pub const ReadPathCounts = struct {
     /// GitHub #829: String arguments, and attribute values, copied to the heap for the member that takes them (conversions.
     /// argumentStringBytes): one longer than the binding's buffer is, and one the member's type cannot borrow.
     argument_text_copies: DebugCount = debug_zero,
+    /// GitHub #621: nulls that a generic callback answered with at once, no handle made of them (binding_plumbing.finishGetter and
+    /// finishOperation).
+    null_results: DebugCount = debug_zero,
     /// GitHub #621: the iterator objects whose fields a step asked the C++ API
     /// for (iterator_objects.zig).
     iterator_api_reads: DebugCount = debug_zero,
