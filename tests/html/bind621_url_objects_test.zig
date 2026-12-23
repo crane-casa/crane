@@ -110,13 +110,33 @@ test "a url of a frame that is gone gives its query object" {
     try fixture.expectOk("left.every((url) => { url.search = 'c=3'; return [...url.searchParams].join() === 'c,3' && url.href.endsWith('?c=3'); }) ? 'ok' : 'no'");
 }
 
+/// What the Browser's heap is given back while this looks. (`heap.watchFrees` is the Debug check's own of a plain end: one at a time.)
+const Freed = struct {
+    count: std.atomic.Value(usize) = .init(0),
+
+    fn begin(self: *Freed, fixture: *Fixture) !void {
+        (fixture.browser.scope.existingHeapEngine() orelse return error.NoHeap).setAllocObserver(.{ .context = self, .on_alloc = pass, .on_free = note });
+    }
+
+    fn end(fixture: *Fixture) void {
+        fixture.browser.scope.existingHeapEngine().?.setAllocObserver(null);
+    }
+
+    fn pass(_: ?*anyopaque, _: runtime.heap.PartitionId, _: usize, _: usize) void {}
+
+    fn note(context: ?*anyopaque, _: runtime.heap.PartitionId, _: usize) void {
+        const self: *Freed = @ptrCast(@alignCast(context.?));
+        _ = self.count.fetchAdd(1, .monotonic);
+    }
+};
+
 /// How many blocks of the Browser's heap the page gives back while it runs `source`.
 fn freesOf(fixture: *Fixture, source: []const u8) !usize {
-    const heap = fixture.browser.scope.existingHeapEngine() orelse return error.NoHeap;
-    heap.watchFrees();
-    errdefer _ = heap.endFreeWatch();
+    var freed: Freed = .{};
+    try freed.begin(fixture);
+    defer Freed.end(fixture);
     try fixture.expectOk(source);
-    return heap.endFreeWatch();
+    return freed.count.load(.monotonic);
 }
 
 test "what a page makes and asks of URLs gives the heap nothing back but what the call itself stood on" {
@@ -145,13 +165,13 @@ test "what a page makes and asks of URLs gives the heap nothing back but what th
 
 /// How many blocks of the Browser's heap go back as the page drops what it `kept`, and all of it ends.
 fn freesOfEnds(fixture: *Fixture) !usize {
-    const heap = fixture.browser.scope.existingHeapEngine() orelse return error.NoHeap;
-    heap.watchFrees();
-    errdefer _ = heap.endFreeWatch();
+    var freed: Freed = .{};
+    try freed.begin(fixture);
+    defer Freed.end(fixture);
     try fixture.expectOk("kept.length = 0; 'ok'");
     try fixture.collect();
     try loop_settle.settle(fixture.browser);
-    return heap.endFreeWatch();
+    return freed.count.load(.monotonic);
 }
 
 test "a URL's text stands in its object, unless it is long or a setter made it" {
