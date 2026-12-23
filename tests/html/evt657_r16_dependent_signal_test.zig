@@ -4,7 +4,8 @@
 //! Each side had a list of the other in a block of its own, "source signals" and "dependent signals" (DOM 3.3). Most signals of
 //! `any()` have a source or two, most sources one signal that follows them, and a block that comes and goes takes 1,700
 //! instructions of the hardened heap: of the 23,800 of `AbortSignal.any([signal])`, 3,400 were those two. The first entry of
-//! each list is in the signal now (infra.FirstInPlaceList).
+//! each list is in the signal now (infra.FirstInPlaceList). A third block held the list of its listeners, empty: a signal that
+//! follows another hears of them (dom.event_listener_changes), and a list that is watched had a block for that.
 //!
 //! The first test counts the blocks of signals that a page keeps; the second has one signal followed by many, most of which
 //! go, before it is aborted.
@@ -39,10 +40,8 @@ fn followsWithNoBlock() !void {
     defer page.close();
     const apart = try keptPerThousand(page, "(() => { const { signal } = new AbortController(); return [signal, AbortSignal.abort(1)]; })()");
     const following = try keptPerThousand(page, "(() => { const { signal } = new AbortController(); return [signal, AbortSignal.any([signal])]; })()");
-    // One that follows another hears of its own listeners (dom.event_listener_changes), and its list of them has a block for that.
-    const most = apart + 1000 + 50;
-    if (following > most) std.debug.print("a thousand signals that each follow another: {d} blocks, and that follow none {d}\n", .{ following, apart });
-    try testing.expect(following <= most);
+    if (following > apart + 50) std.debug.print("a thousand signals that each follow another: {d} blocks, and that follow none {d}\n", .{ following, apart });
+    try testing.expect(following <= apart + 50);
 }
 
 test "evt657 r16: a signal that follows one other, and that other, keep no list in a block of its own" {

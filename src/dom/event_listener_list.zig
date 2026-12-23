@@ -593,7 +593,7 @@ pub const Header = packed struct(u64) {
     capacity: u31,
     /// The target's owner hears every change of the list
     /// (dom.event_listener_changes.watch). In the block, not in every
-    /// target: an owner that asks makes the block (lesson
+    /// target (lesson
     /// architecture-keep-while-listening-needs-the-listener-list-to-tell-its-owner.md).
     watched: bool,
 };
@@ -835,7 +835,7 @@ pub const List = struct {
     /// The bytes the list has allocated (its block), for measurements.
     pub fn allocatedBytes(self: List) usize {
         const header = self.header orelse return 0;
-        return blockBytes(header.capacity);
+        return if (header == &unheard) 0 else blockBytes(header.capacity);
     }
 
     pub fn watched(self: List) bool {
@@ -843,11 +843,18 @@ pub const List = struct {
         return header.watched;
     }
 
-    /// Mark the list watched, making its block (with room for nothing) if
-    /// the target has none yet.
-    pub fn watch(self: *List, allocator: std.mem.Allocator) error{OutOfMemory}!void {
-        if (self.header == null) self.header = try make(allocator, 0);
-        self.header.?.watched = true;
+    /// The header of every watched list that never had a listener, so that
+    /// watching one takes no block: most signals that follow another
+    /// (`AbortSignal.any`) are never listened to. Never written.
+    const unheard: Header = .{ .len = 0, .capacity = 0, .watched = true };
+
+    /// Mark the list watched.
+    pub fn watch(self: *List) void {
+        const header = self.header orelse {
+            self.header = @constCast(&unheard);
+            return;
+        };
+        if (header != &unheard) header.watched = true;
     }
 
     /// Whether the block has room for `count` more listeners now: then
@@ -867,12 +874,16 @@ pub const List = struct {
     /// callback whenever it is asked, and seldom the same for two. It is not
     /// asked about an event handler's.
     pub fn ensureUnusedCapacity(self: *List, allocator: std.mem.Allocator, count: usize, numbers: anytype) error{OutOfMemory}!void {
-        const header = self.header orelse {
+        const old = self.header;
+        if (old == null or old == &unheard) {
             // The first listener's block holds exactly one (most targets that
             // have one have only one).
-            self.header = try make(allocator, std.math.ceilPowerOfTwoAssert(usize, @max(count, 1)));
+            const first = try make(allocator, std.math.ceilPowerOfTwoAssert(usize, @max(count, 1)));
+            first.watched = old != null;
+            self.header = first;
             return;
-        };
+        }
+        const header = old.?;
         const needed = @as(usize, header.len) + count;
         if (needed <= header.capacity) return;
         // The places of listeners that are gone are room as well, when they
@@ -1018,7 +1029,7 @@ pub const List = struct {
     /// Free the block. What its listeners own must have been released.
     pub fn deinit(self: *List, allocator: std.mem.Allocator) void {
         const header = self.header orelse return;
-        allocator.free(block(header));
+        if (header != &unheard) allocator.free(block(header));
         self.header = null;
     }
 
@@ -1504,16 +1515,30 @@ test "a list is one pointer; an empty list has no block; the first listener's bl
     try testing.expectEqual(@as(usize, 8 + 4 * 32), list.allocatedBytes());
 }
 
-test "watching makes a block with room for nothing, and the first listener grows it to one" {
+test "a list is watched with no block before it has a listener, and the first one's block is watched" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
     try testing.expect(!list.watched());
-    try list.watch(testing.allocator);
+    list.watch();
+    list.watch();
     try testing.expect(list.watched());
-    try testing.expectEqual(@as(usize, 8), list.allocatedBytes());
+    try testing.expectEqual(@as(usize, 0), list.allocatedBytes());
+    try testing.expectEqual(@as(usize, 0), list.len());
+    try testing.expect(!list.hasUnusedCapacity(1));
     try list.append(testing.allocator, testListener(5, try EventType.init(testing.allocator, "change")), TestNumbers{});
     try testing.expect(list.watched());
     try testing.expectEqual(@as(usize, 40), list.allocatedBytes());
+    // One that has a listener is watched where it is, and another list that waits is still as it was.
+    var heard: List = .{};
+    defer heard.deinit(testing.allocator);
+    try heard.append(testing.allocator, testListener(6, try EventType.init(testing.allocator, "change")), TestNumbers{});
+    try testing.expect(!heard.watched());
+    heard.watch();
+    try testing.expect(heard.watched());
+    var waiting: List = .{};
+    waiting.watch();
+    waiting.deinit(testing.allocator);
+    try testing.expect(!waiting.watched());
 }
 
 test "removeAt keeps the order of the rest; indexOfId finds by id" {

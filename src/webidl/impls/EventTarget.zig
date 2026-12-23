@@ -447,14 +447,14 @@ const Listeners = struct {
         }
     }
 
-    fn watch(self: Listeners, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+    fn watch(self: Listeners) error{OutOfMemory}!void {
         switch (self.place) {
-            .own => |list| try list.watch(allocator),
+            .own => |list| list.watch(),
             .node => |node| {
                 if (!node.stands()) return error.OutOfMemory;
                 try node.reserveEventListeners();
                 var list = node.eventListeners();
-                try list.watch(node.satelliteAllocator());
+                list.watch();
                 node.setEventListeners(list);
             },
         }
@@ -608,7 +608,7 @@ pub fn installHooks() void {
 /// (`listenersChanged`). Its owner calls this from its construction steps.
 fn watchListeners(target: *runtime.Instance) error{OutOfMemory}!void {
     const listeners = ensureListeners(target) catch return error.OutOfMemory;
-    try listeners.watch(runtime.allocatorOf(target));
+    try listeners.watch();
 }
 
 /// After `target`'s event listener list changed - a listener appended, or
