@@ -118,6 +118,19 @@ pub fn PlaceTable(comptime Place: type) type {
             self.len = len;
         }
 
+        /// The table has the keys of `kept` alone, which are not in its own places, where it is.
+        pub fn refill(self: *Self, kept: []const Place) void {
+            invariant.assert(@as(u64, kept.len) * 4 <= @as(u64, self.len) * 3, @src());
+            @memset(self.items(), Place.free);
+            const mask = self.len - 1;
+            for (kept) |place| {
+                var at = place.home() & mask;
+                while (!self.places[at].isFree()) at = (at + 1) & mask;
+                self.places[at] = place;
+            }
+            self.count = @intCast(kept.len);
+        }
+
         /// A table with no key keeps its places, but for one that had more than `most`.
         pub fn clear(self: *Self, allocator: std.mem.Allocator, most: u32) void {
             if (self.len > most) return self.deinit(allocator);

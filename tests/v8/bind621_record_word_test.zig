@@ -124,6 +124,7 @@ test "a page that makes and drops objects of every shape gives each its storage 
         \\    () => new Headers({ a: 'b' }), () => new Blob(['a']), () => new TextDecoder(), () => new DOMParser(),
         \\    () => new ReadableStream().getReader(), () => new MessageChannel().port1, () => document.createElement('div').classList,
         \\    () => document.createElement('div').children, () => document.createElement('div').dataset, () => document.createElement('div').style,
+        \\    () => document.createElement('a').relList, () => document.createElement('div').part, () => document.createElement('div').attributes,
         \\    () => new Response('x').headers, () => document.createRange(), () => new MutationObserver(() => {}),
         \\    () => document.createTreeWalker(document), () => new FormData(),
         \\  ];

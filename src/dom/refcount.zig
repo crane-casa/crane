@@ -1250,6 +1250,16 @@ pub inline fn holderRef(node: *NodeBase) void {
     firstHolderRef(node);
 }
 
+/// `holderRef` as many times as one owner holds `node`: a new range starts and ends in one node.
+pub inline fn holderRefs(node: *NodeBase, comptime times: u32) void {
+    if (node.rc -% NodeBase.rc_one < std.math.maxInt(u32) - (times + 1) * NodeBase.rc_one and !node.rc_flags.destroying) {
+        refcount_audit.checkRead(node, .reference, @returnAddress());
+        node.rc +%= times * NodeBase.rc_one;
+        return;
+    }
+    for (0..times) |_| holderRef(node);
+}
+
 noinline fn firstHolderRef(node: *NodeBase) void {
     unledgeredRef(node, "a holder");
 }
@@ -1264,16 +1274,23 @@ pub inline fn holderDeref(node: *NodeBase) void {
     lastHolderDeref(node);
 }
 
-/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
-/// nothing. Not said of a Document that has work of its own, whose every end is looked at (`unledgeredDeref`): one that
-/// is loaded has none.
+/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and has nothing
+/// to look at. Of a Document the references that are its own pending work do not count (`unledgeredDeref`): what is left when
+/// there are no others is looked at (refcount_teardown.documentDereffed).
 pub inline fn isHeldBesides(node: *const NodeBase) bool {
     return isHeldBesidesBy(node, 1);
 }
 
 /// `isHeldBesides` for a holder with `ends` references that lets all of them go.
 pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
-    return node.rc / NodeBase.rc_one > ends and (node.node_type != NodeBase.DOCUMENT_NODE or !refcount_teardown.mayHaveOwnWork(@constCast(node)));
+    const held = node.rc / NodeBase.rc_one;
+    return held > ends and (node.node_type != NodeBase.DOCUMENT_NODE or held - ends > refcount_teardown.ownWorkOf(@constCast(node)));
+}
+
+/// The `ends` references that `isHeldBesidesBy` answered for end: `node` has others, so nothing is freed and nothing looked at.
+pub inline fn holderDerefBesides(node: *NodeBase, ends: u32) void {
+    if (builtin.mode == .debug) invariant.assert(isHeldBesidesBy(node, ends), @src());
+    node.rc -%= ends * NodeBase.rc_one;
 }
 
 noinline fn lastHolderDeref(node: *NodeBase) void {

@@ -12,6 +12,11 @@ const rare_data = dom.node_rare_data;
 const Definition = dom.custom_elements.Definition;
 const Holder = rare_data.Holder;
 
+/// Whether `field` is another whose value is the holder's word while it is alone: a hold, or a listener list.
+fn isWord(comptime field: rare_data.Field) bool {
+    return comptime field == .event_listeners or std.mem.findScalar(rare_data.Field, &rare_data.object_holds, field) != null;
+}
+
 test "a custom element's definition is the holder's word while it is alone, and the block's from the first other field on" {
     @setEvalBranchQuota(20_000);
     var memory: runtime.gc.ExternalMemory = .{};
@@ -51,12 +56,12 @@ test "a custom element's definition is the holder's word while it is alone, and 
         rare_data.destroy(context, &holder);
         try testing.expect(holder.isEmpty());
         try testing.expectEqual(@as(usize, 0), memory.live);
-        // A field that came first keeps its place.
-        if (comptime field == .style_object) try rare_data.put(context, &holder, field, hold) else try rare_data.reserve(context, &holder, field);
+        // A field that came first keeps its place, and the value that was the word itself.
+        if (comptime isWord(field)) try rare_data.put(context, &holder, field, @ptrCast(@alignCast(hold))) else try rare_data.reserve(context, &holder, field);
         try rare_data.put(context, &holder, .custom_element_definition, first);
         try testing.expect(rare_data.get(holder, .custom_element_definition).? == first and holder.loneDefinition() == null);
-        if (comptime field == .style_object) {
-            try testing.expect(rare_data.get(holder, field).? == hold);
+        if (comptime isWord(field)) {
+            try testing.expect(@as(*anyopaque, @ptrCast(rare_data.get(holder, field).?)) == hold);
             rare_data.clear(&holder, field);
         }
         // What ends with the element's own part leaves nothing of it.

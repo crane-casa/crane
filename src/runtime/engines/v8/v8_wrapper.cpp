@@ -688,6 +688,17 @@ class Ring {
         items_[(head_ + size_) & mask_] = value;
         size_ += 1;
     }
+    /// `n` at once, from where `values` lie one after another: a T each, byte for byte.
+    void push_run(const void* values, size_t n) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        if (n == 0) return;
+        while (room() - size_ < n) grow();
+        const size_t at = (head_ + size_) & mask_;
+        const size_t first = std::min(n, room() - at);
+        std::memcpy(items_.data() + at, values, first * sizeof(T));
+        if (first != n) std::memcpy(items_.data(), static_cast<const char*>(values) + first * sizeof(T), (n - first) * sizeof(T));
+        size_ += n;
+    }
     void pop_front() { drop_front(1); }
     /// The first `n` go: there are as many.
     void drop_front(size_t n) {
@@ -696,12 +707,9 @@ class Ring {
         if (size_ == 0 && room() * sizeof(T) > 4096) clear();
     }
     /// The values from the front on that lie one after another in the block, at most `most` of them.
-    const T* front_run(size_t most, size_t* n) const { return run_from(0, most, n); }
-    /// The same from the `at`th on, of which there is one.
-    const T* run_from(size_t at, size_t most, size_t* n) const {
-        const size_t first = (head_ + at) & mask_;
-        *n = std::min(most, std::min(size_ - at, room() - first));
-        return items_.data() + first;
+    const T* front_run(size_t most, size_t* n) const {
+        *n = std::min(most, std::min(size_, room() - head_));
+        return items_.data() + head_;
     }
     void clear() {
         std::vector<T>().swap(items_);
@@ -763,12 +771,15 @@ class FinalizerList {
 
     void push_back(const Entry& entry) {
         items_.push_back(wordOf(entry));
-        if (newest_.count != 0 && newest_.epoch == entry.epoch) {
-            newest_.count += 1;
-            return;
-        }
-        if (newest_.count != 0) earlier_.push_back(newest_);
-        newest_ = {entry.epoch, 1};
+        count(entry.epoch, 1);
+    }
+
+    /// `n` records of caches, which collection `epoch` found dead, at once: it names them by the dozen, and one by one the list
+    /// was 60 of the 2,500 instructions of an event.
+    void push_cells(CraneWrapperCell* const* cells, size_t n, uint32_t epoch) {
+        static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
+        items_.push_run(cells, n);
+        count(epoch, static_cast<uint32_t>(n));
     }
 
     /// The collection that queued the oldest, and how many of its there are.
@@ -786,8 +797,6 @@ class FinalizerList {
     /// The words of the oldest, as many of at most `most` as lie one after
     /// another; and those `n` go.
     const uintptr_t* front_run(size_t most, size_t* n) const { return items_.front_run(most, n); }
-    /// The words from the `at`th on, as many of at most `most` as lie one after another.
-    const uintptr_t* run_from(size_t at, size_t most, size_t* n) const { return items_.run_from(at, most, n); }
     void drop_front(size_t n) {
         items_.drop_front(n);
         while (n != 0) {
@@ -847,6 +856,17 @@ class FinalizerList {
         std::swap(newest_, other.newest_);
     }
 
+    /// Those of the newest collection wait in another order, which `seed` draws (v8_test_ShuffleFinalizers): xorshift64.
+    void shuffleNewest(uint64_t seed) {
+        const size_t from = items_.size() - newest_.count;
+        for (size_t n = newest_.count; n > 1; n--) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            std::swap(items_[from + n - 1], items_[from + seed % n]);
+        }
+    }
+
  private:
     struct Run {
         uint32_t epoch = 0;
@@ -862,6 +882,15 @@ class FinalizerList {
     }
 
     Run& oldest() { return earlier_.empty() ? newest_ : earlier_.front(); }
+
+    /// `n` more of collection `epoch`'s are at the end.
+    void count(uint32_t epoch, uint32_t n) {
+        if (newest_.count == 0 || newest_.epoch != epoch) {
+            if (newest_.count != 0) earlier_.push_back(newest_);
+            newest_ = {epoch, 0};
+        }
+        newest_.count += n;
+    }
 
     Ring<uintptr_t> items_;
     /// The runs before the newest, oldest first; the newest, which is empty
@@ -5920,14 +5949,13 @@ struct IsolateData {
     size_t (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     static constexpr size_t kQueueIt = 1;
     /// The same for all the records of the wrappers a young collection
-    /// dropped, at its end (gcMinorEpilogue): `words` are `n` of them, on the
-    /// agent's queue already, and the answer is their bytes. Null when the
-    /// caches are gone.
+    /// dropped, at its end (gcMinorEpilogue): `words` are `n` of them, which go
+    /// on the agent's queue with the answer, their bytes. Null when the caches
+    /// are gone.
     size_t (*platform_wrappers_died)(void* data, const uintptr_t* words, size_t n) = nullptr;
-    /// Those of the young collection under way: how many, and where they
-    /// begin on `unjudged_finalizers` (waitsForTheOthers).
-    size_t dropped_cells = 0;
-    size_t dropped_cells_from = 0;
+    /// Those of the young collection under way (waitsForTheOthers), until its
+    /// end: BORROWED, and none between two collections.
+    std::vector<CraneWrapperCell*> dropped_cells;
     /// A collection is at its end, a full one or not: the caches look for the
     /// records of the weak-handle kind it emptied, a young one among those it
     /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
@@ -6464,7 +6492,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
             record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
             record->dropped_slots_judge(record->node_wrappers);
         }
-        if (record->dropped_cells != 0) droppedCellsDied(record);
+        if (!record->dropped_cells.empty()) droppedCellsDied(record);
     }
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
@@ -7640,6 +7668,13 @@ extern "C" void v8_test_SetFinalizerSlicing(Isolate* isolate, const FinalizerSli
     record->finalizer_slicing = *slicing;
 }
 
+/// Tests only: what the last collection of `isolate` found dead ends in another order, which `seed` - not 0 - draws. A
+/// collection finds an object and what it made in the order of their places in the heap, which no test can choose, and
+/// either may be the first to end.
+extern "C" void v8_test_ShuffleFinalizers(Isolate* isolate, uint64_t seed) {
+    if (IsolateData* record = isolateData(isolate)) record->unjudged_finalizers.shuffleNewest(seed);
+}
+
 /// What v8_Debug_NodeAnchorStats reads (ffi.zig's NodeAnchorStats mirrors
 /// it): the agent's node anchors that name a node now, the spare anchors
 /// (SpareAnchors), the anchors made and taken again so far, and
@@ -8096,32 +8131,59 @@ V8_INLINE static ThreadName runningThread() {
 }
 #endif
 
-/// The number of the hold cell a kept held object carries in its second field
-/// (v8_FunctionCallbackInfo_ReturnKept), read from the object where it is: the
-/// one caller is inside a collection, which is no time to make a handle.
+/// Where the second internal field of an object whose template asks for two is, and what a field's tagged word is.
+static constexpr int kSecondField = v8::internal::Internals::kJSAPIObjectWithEmbedderSlotsHeaderSize + v8::internal::Internals::kEmbedderDataSlotSize;
+#ifdef V8_COMPRESS_POINTERS
+using FieldWord = uint32_t;
+#else
+using FieldWord = v8::internal::Address;
+#endif
+
+/// A KEPT held object's second field (v8_FunctionCallbackInfo_ReturnKept): the
+/// number of its hold cell, above the number of its kind (held_objects.zig),
+/// which a member that is called on it reads (v8_layout_reads.zig heldOf).
+static constexpr int kKeptKindBits = 4;
+/// The highest cell number that a positive Smi has room for beside a kind.
+static constexpr uint32_t kMostKeptCell = (uint32_t{1} << (v8::internal::kSmiValueSize - 1 - kKeptKindBits)) - 1;
+
+/// The cell's number, read from the object where it is: the one caller is
+/// inside a collection, which is no time to make a handle.
 static uint32_t keptCellNumber(const TracedReference<Object>& kept) {
     using I = v8::internal::Internals;
     const v8::internal::Address object = **reinterpret_cast<const v8::internal::Address* const*>(&kept);
-    const int field = I::kJSAPIObjectWithEmbedderSlotsHeaderSize + I::kEmbedderDataSlotSize;
-#ifdef V8_COMPRESS_POINTERS
-    const v8::internal::Address smi = I::ReadRawField<uint32_t>(object, field);
-#else
-    const v8::internal::Address smi = I::ReadRawField<v8::internal::Address>(object, field);
-#endif
-    return static_cast<uint32_t>(I::SmiValue(smi));
+    return static_cast<uint32_t>(I::SmiValue(I::ReadRawField<FieldWord>(object, kSecondField))) >> kKeptKindBits;
 }
 
-/// `cell`, whose wrapper the young collection under way dropped, waits on the
-/// agent's queue from here, and the caches are told of all of them at the
-/// collection's end (droppedCellsDied): each was a call through a pointer, and
-/// its lines came from memory while V8 waited. False when nobody hears that
-/// end: the caller tells its cache of this one alone.
+/// Writes the field, of an object that was made a moment ago as a copy of one
+/// whose field has nothing in it. A Smi names no object, so no barrier has to
+/// hear of it: the store is V8's own (15.7.112.43
+/// src/objects/embedder-data-slot-inl.h EmbedderDataSlot::store_smi).
+/// Object::SetInternalField takes a handle for the number, looks the field's
+/// place up by the object's type and asks for the barrier: 150 instructions of a
+/// first `element.classList` (GitHub #945).
+V8_INLINE static void setKeptField(Local<Object> made, uint32_t cell, uint32_t kind) {
+    using I = v8::internal::Internals;
+    const uint32_t number = cell << kKeptKindBits | kind;
+    const v8::internal::Address object = v8::internal::ValueHelper::ValueAsAddress(*made);
+    const FieldWord smi = static_cast<FieldWord>(I::IntegralToSmi(static_cast<int>(number)));
+    __atomic_store_n(reinterpret_cast<FieldWord*>(object - v8::internal::kHeapObjectTag + kSecondField), smi, __ATOMIC_RELAXED);
+#if CRANE_FOR_TESTS
+    Local<Data> field = made->GetInternalField(1);
+    if (!field->IsValue() || !field.As<Value>()->IsUint32() || field.As<Value>().As<Uint32>()->Value() != number) {
+        fprintf(stderr, "v8_wrapper: a kept object's second field does not read the number written into it\n");
+        abort();
+    }
+#endif
+}
+
+/// `cell`, whose wrapper the young collection under way dropped, waits for the
+/// others, and the caches are told of all of them at the collection's end
+/// (droppedCellsDied), where they go on the agent's queue: each was a call
+/// through a pointer, and its lines came from memory while V8 waited. False
+/// when nobody hears that end: the caller tells its cache of this one alone.
 V8_INLINE static bool waitsForTheOthers(IsolateData* record, CraneWrapperCell* cell) {
     if (!record->open_slots || !record->platform_wrappers_died) [[unlikely]] return false;
-    FinalizerList& list = record->unjudged_finalizers;
-    if (record->dropped_cells == 0) record->dropped_cells_from = list.size();
-    record->dropped_cells += 1;
-    list.push_back({nullptr, cell, record->collection_serial});
+    record->dropped_cells.push_back(cell);
     return true;
 }
 
@@ -8650,24 +8712,19 @@ static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* ce
     if (answer & IsolateData::kQueueIt) queueEntry(record, {nullptr, cell});
 }
 
-/// The caches are told of the wrappers a young collection dropped, whose
-/// records are on the queue (waitsForTheOthers): each leaves its object, and
-/// what the objects held the figure, once for all of them. Between them stand
-/// the weak arms whose first passes ran among theirs, which the caches pass by.
-/// In the collection's epilogue callback, as `platformWrapperDied`.
+/// The caches are told of the wrappers a young collection dropped
+/// (waitsForTheOthers), and their records join the agent's queue: each leaves
+/// its object, and what the objects held the figure, once for all of them. In
+/// the collection's epilogue callback, as `platformWrapperDied`.
 static void droppedCellsDied(IsolateData* record) {
-    size_t at = record->dropped_cells_from;
-    size_t left = record->unjudged_finalizers.size() - at;
-    record->node_wrappers_dropped += record->dropped_cells;
-    record->dropped_cells = 0;
-    size_t held = 0;
-    while (left != 0) {
-        size_t here = 0;
-        const uintptr_t* words = record->unjudged_finalizers.run_from(at, left, &here);
-        held += record->platform_wrappers_died(record->platform_wrappers, words, here);
-        at += here;
-        left -= here;
-    }
+    std::vector<CraneWrapperCell*>& cells = record->dropped_cells;
+    record->node_wrappers_dropped += cells.size();
+    static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
+    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells.data()), cells.size());
+    record->unjudged_finalizers.push_cells(cells.data(), cells.size(), record->collection_serial);
+    // A page's burst leaves no room behind; its next one makes it again.
+    if (cells.capacity() > 4096) std::vector<CraneWrapperCell*>().swap(cells);
+    else cells.clear();
     if (held != 0) noteWrapperDead(record, held);
     noteQueued(record);
 }
@@ -9278,15 +9335,14 @@ extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell
     IsolateData* record = isolateData(isolate);
     if (!record || n == 0) return;
     for (size_t i = 0; i < n; i++) {
-        CraneWrapperCell* cell = cells[i];
-        if (PlatformAnchor* anchor = anchorNamedBy(cell)) {
-            leaveAnchor(cell);
-            // Which severs it.
-            if (young) record->spare_anchors.add(anchor);
-            else anchor->sever();
-        }
-        record->unjudged_finalizers.push_back({nullptr, cell, record->collection_serial});
+        PlatformAnchor* anchor = anchorNamedBy(cells[i]);
+        if (!anchor) continue;
+        leaveAnchor(cells[i]);
+        // Which severs it.
+        if (young) record->spare_anchors.add(anchor);
+        else anchor->sever();
     }
+    record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     // Their pointer-table entries wait for a full collection's sweep.
     if (young) record->node_wrappers_dropped += n;
     noteQueued(record);
@@ -9394,7 +9450,7 @@ extern "C" void v8_Isolate_SetUnwrappedTracedHook(Isolate* isolate,
 extern "C" void v8_Isolate_QueueDeadWrappers(Isolate* isolate, CraneWrapperCell* const* cells, size_t n) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->platform_finalize || n == 0) return;
-    for (size_t i = 0; i < n; i++) record->unjudged_finalizers.push_back({nullptr, cells[i], record->collection_serial});
+    record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     noteQueued(record);
 }
 
@@ -16790,13 +16846,17 @@ static void* heldNodeSlot(Isolate* isolate, Local<Object> object) {
     return anchor ? anchor->slot_ : nullptr;
 }
 
-/// `heldNodeSlot` of the object at `address`, and whether it is a kept one:
-/// v8_layout.zig's comparison (heldOf). Debug builds only.
-void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, bool* kept) {
+/// `heldNodeSlot` of the object at `address`, and the number of its kind, 0 for
+/// one that is not kept: v8_layout.zig's comparison (heldOf). Debug builds only.
+void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, uint32_t* kind) {
     uintptr_t* slot = &address;
     Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
     void* of = heldNodeSlot(isolate, object);
-    *kept = of && object->InternalFieldCount() == 2;
+    *kind = 0;
+    if (of && object->InternalFieldCount() == 2) {
+        Local<Value> second = object->GetInternalField(1).As<Value>();
+        *kind = second->IsUint32() ? second.As<Uint32>()->Value() & ((1u << kKeptKindBits) - 1) : ~0u;
+    }
     return of;
 }
 
@@ -16829,21 +16889,28 @@ void v8_FunctionCallbackInfo_ReturnHeld(const FunctionCallbackInfo<Value>* info,
 }
 
 /// The call returns the held object its `this` - a node's wrapper - keeps from
-/// here (held_objects.zig "Kept objects"): a new one of `prepared`'s kind, held
-/// by `cell`, the hold the node has for it, empty now, or by a new one. The
-/// hold is droppable: V8 may take the object in a young collection when nothing
-/// reaches it and script cannot tell it from the next one (THE HOLD SLAB,
-/// above IsolateData). Returns the cell, the node's to trace (v8_Tracer_
-/// TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing returned,
-/// without memory for one.
-void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell) {
+/// here (held_objects.zig "Kept objects"): a new one of `prepared`'s kind, whose
+/// number is `kind`, held by `cell`, the hold the node has for it, empty now, or
+/// by a new one. The hold is droppable: V8 may take the object in a young
+/// collection when nothing reaches it and script cannot tell it from the next one
+/// (THE HOLD SLAB, above IsolateData). Returns the cell, the node's to trace
+/// (v8_Tracer_TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing
+/// returned, without memory for one - or without a number for the cell in the
+/// object's field, which takes 67 million holds in one agent.
+void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell, uint32_t kind) {
     Isolate* isolate = info->GetIsolate();
     HoldCell* hold = static_cast<HoldCell*>(cell);
     if (!hold) hold = holdSlabOf(isolate)->take();
     if (!hold) return nullptr;
+    const uint32_t number = HoldSlab::numberOf(hold);
+    if (V8_UNLIKELY(number > kMostKeptCell)) {
+        // A new one: the one that a node has has made an object before.
+        holdSlabOf(isolate)->giveBack(hold);
+        return nullptr;
+    }
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
     made->SetInternalField(0, info->This());
-    made->SetInternalField(1, Integer::NewFromUnsigned(isolate, HoldSlab::numberOf(hold)));
+    setKeptField(made, number, kind);
     hold->ref.Reset(isolate, made.As<Value>(), TracedReference<Value>::IsDroppable{});
     info->GetReturnValue().Set(made);
     return hold;
@@ -30545,6 +30612,9 @@ struct CraneInspectorHooks {
     /// (V8InspectorClient::valueSubtype): STATIC NUL-terminated UTF-8, or
     /// null for none. Null hook: none.
     const char* (*value_subtype)(void* host, void* instance);
+    /// The same of `object`, BORROWED, which has no instance: a held one
+    /// (held_objects.zig).
+    const char* (*held_subtype)(void* host, Global<Object>* object);
     /// Its description (descriptionForValueSubtype), written into `buffer`
     /// (at most `capacity` bytes): the length, 0 for none.
     size_t (*description)(void* host, void* instance, char* buffer, size_t capacity);
@@ -30703,9 +30773,14 @@ public:
     /// another platform object's - through instanceOfObject.
     std::unique_ptr<v8_inspector::StringBuffer> valueSubtype(Local<Value> value) override {
         if (!hooks_.value_subtype || value.IsEmpty() || !value->IsObject()) return nullptr;
-        void* instance = instanceOfObject(isolate_, value.As<Object>());
-        if (!instance) return nullptr;
-        const char* subtype = hooks_.value_subtype(hooks_.host, instance);
+        Local<Object> object = value.As<Object>();
+        const char* subtype = nullptr;
+        if (void* instance = instanceOfObject(isolate_, object)) {
+            subtype = hooks_.value_subtype(hooks_.host, instance);
+        } else if (hooks_.held_subtype && !heldNodeWrapper(isolate_, object).IsEmpty()) {
+            Global<Object> held(isolate_, object);
+            subtype = hooks_.held_subtype(hooks_.host, &held);
+        }
         if (!subtype) return nullptr;
         return v8_inspector::StringBuffer::create(v8_inspector::StringView(reinterpret_cast<const uint8_t*>(subtype), strlen(subtype)));
     }

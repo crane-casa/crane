@@ -566,8 +566,9 @@ pub fn Reads(comptime moved: ?Moved) type {
             return wrappedOf(isolate, frameOf(info)[receiver_index]);
         }
 
-        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and whether that node keeps it.
-        pub const Held = struct { slot: *NodeSlot, kept: bool };
+        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and the number of its kind, 0 for one
+        /// that the node does not keep.
+        pub const Held = struct { slot: *NodeSlot, kind: u8 };
 
         /// What `this` is, when it is a held object; null for any other receiver.
         pub inline fn receiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
@@ -576,7 +577,8 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// What the heap object `object` is, when it is a held object: an API object whose template has an interceptor and
         /// one internal field - or two, of a kept one - which no anchor wraps, and whose first field holds a node's own
-        /// wrapper (`Object::GetInternalField`). Null for any other object.
+        /// wrapper (`Object::GetInternalField`). Null for any other object. A kept one's second field is a Smi, whose low bits
+        /// are the number of its kind (v8_wrapper.cpp setKeptField).
         ///
         /// Each test makes the next read lawful. The type: only an API object keeps a CppHeap pointer where one is read. No
         /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
@@ -591,12 +593,15 @@ pub fn Reads(comptime moved: ?Moved) type {
                 if (!kept and words != comptime wordsWithFields(1)) break :held null;
                 const field = taggedField(object, placed("internal_fields_offset"));
                 if (!isHeapObject(field)) break :held null;
-                break :held .{ .slot = nodeSlotOf(isolate, field) orelse break :held null, .kept = kept };
+                const slot = nodeSlotOf(isolate, field) orelse break :held null;
+                if (!kept) break :held .{ .slot = slot, .kind = 0 };
+                const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
+                break :held .{ .slot = slot, .kind = @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift)) };
             };
             if (comptime compared) {
-                var kept = false;
-                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kept) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
-                agree(kept == (held != null and held.?.kept), @src());
+                var kind: u32 = 0;
+                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kind) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
+                agree(kind == if (held) |is| is.kind else 0, @src());
             }
             return held;
         }
@@ -745,6 +750,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             const slot = nodeSlotOfEntry(ownEntry(isolate, holder));
             if (comptime compared) agree(ffi.v8_Debug_NodeSlot(isolate, holder) == @as(?*anyopaque, slot), @src());
             return slot;
+        }
+
+        /// The wrapper slot of the node that the holder is a kept object of (held_objects.zig), for an interceptor of such
+        /// objects' own template.
+        pub inline fn holderKeptSlot(isolate: *Isolate, info: *const PropertyCallbackInfo) ?*NodeSlot {
+            const held = heldOf(isolate, holderOf(info)) orelse return null;
+            return if (held.kind != 0) held.slot else null;
         }
 
         /// The String a named interceptor is asked about: `property` is its `Local<Name>`, whose one word is the address of the

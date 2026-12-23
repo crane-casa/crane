@@ -421,10 +421,11 @@ fn required(comptime takes: []const ?type) c_int {
 /// Argument `index` of a maker's call as its parameter takes it. One that script would have to convert, or that the member does not
 /// take, is the generic callback's.
 inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!Takes {
+    // (dom.NumberOr)
+    if (comptime @typeInfo(Takes) == .@"enum" and Takes != dom.Omitted) return if (try optionalNumber(isolate, info, index)) |given| @fromBackingInt(given) else .given_none;
     return switch (Takes) {
         *dom.CallText => string_caches.textArgument(isolate, info, index) orelse error.AskGeneric,
         *NodeBase => nodeToWrite(isolate, info, index),
-        ?u32 => optionalNumber(isolate, info, index),
         // Left out, or null or undefined in its place.
         dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
         else => @compileError("a maker takes no " ++ @typeName(Takes)),
@@ -460,7 +461,14 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    const node = try if (comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2)
+    const copies_receiver = comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2;
+    // A copy is of its document's realm. A node that was moved into the document of a frame is of the realm that made it, and its
+    // copy is not: the generic callback makes that a wrapper in the frame's realm, as it does for each node below it.
+    if (comptime copies_receiver) {
+        if (!receiver.documentIsLive()) return error.AskGeneric;
+        if ((receiver.documentInstance() orelse return error.AskGeneric).ctx != realm) return error.AskGeneric;
+    }
+    const node = try if (comptime copies_receiver)
         make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
     else
         make(receiver, try nodeToWrite(isolate, info, 0), try optionalBoolean(isolate, info, 1) orelse false);
@@ -708,6 +716,24 @@ noinline fn makeWith(comptime make: anytype, isolate: *ffi.Isolate, info: *const
     return make(realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, &init);
 }
 
+/// Answer the call `info` is, of a member of the kept object of `node` that `this` is (held_objects.zig), with `read`, the direct
+/// member its interface's view has. False with nothing done when the generic steps are to answer.
+pub inline fn answerOfKept(comptime read: anytype, node: *const NodeBase, info: *const ffi.FunctionCallbackInfo) bool {
+    const isolate = layout.isolateOf(info);
+    const left = answerWith(read, node, isolate, info) catch return false;
+    return left == .nothing or out_of_line.give(isolate, info, @ptrFromInt(@backingInt(left)));
+}
+
+/// `write` for a member of the kept object of `node`, whose view `Interface` is.
+pub inline fn writeOfKept(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, node: *const NodeBase, info: *const ffi.FunctionCallbackInfo) bool {
+    if (!dom.node_steps.directWritesNow()) return false;
+    if (comptime arguments == .any_number) if (layout.argumentCount(info) > dom.call_lists.most) return false;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return false;
+    writeWith(Interface, change, arguments, @constCast(node), isolate, teardown, info) catch return false;
+    return true;
+}
+
 inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!Left {
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
@@ -722,6 +748,12 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
         if (comptime Payload(read) == runtime.JSValue) if (protocol_worlds.realmMayHaveWorlds(object.instance.ctx)) return error.AskGeneric;
         break :object partOf(Of, object);
     };
+    return answerWith(read, receiver, isolate, info);
+}
+
+/// The answer of `read`, whose object `receiver` is, to the call `info`.
+inline fn answerWith(comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!Left {
+    const function = @typeInfo(@TypeOf(read)).@"fn";
     if (comptime writesTexts(read)) {
         try answerTexts(read, receiver, info);
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
@@ -844,12 +876,8 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const isolate = layout.isolateOf(info);
     const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
-    const takes_nodes = comptime takes.len == 2 and takes[1].? == *const dom.CallNodes;
-    const takes_texts = comptime takes.len == 2 and takes[1].? == *const dom.CallTexts;
-    const takes_list = comptime takes_nodes or takes_texts;
-    if (comptime takes_list != (arguments == .any_number)) @compileError("a direct member of an operation that takes any number of arguments is given a list of them, and no other is");
     // The commonest no of a member that takes a list, before anything is read of the object.
-    if (comptime takes_list) if (layout.argumentCount(info) > dom.call_lists.most) return error.AskGeneric;
+    if (comptime arguments == .any_number) if (layout.argumentCount(info) > dom.call_lists.most) return error.AskGeneric;
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const object = if (comptime takes[0].? == *NodeBase)
         @constCast(try nodeReceiver(Interface, checked, isolate, info))
@@ -857,6 +885,15 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         const linked = try objectReceiver(Interface, checked, isolate, info, returnsWrapper(@typeInfo(@TypeOf(change)).@"fn".return_type.?));
         break :object if (comptime takes[0].? == *Interface.State) @constCast(linked.state) else dom.ToWrite(Interface.State){ .instance = @constCast(linked.instance), .state = @constCast(linked.state) };
     };
+    return writeWith(Interface, change, arguments, object, isolate, teardown, info);
+}
+
+/// The change that `change`, a member of `Interface`, makes to `object` for the call `info`, and its result.
+inline fn writeWith(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, object: anytype, isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
+    const takes_nodes = comptime takes.len == 2 and takes[1].? == *const dom.CallNodes;
+    const takes_texts = comptime takes.len == 2 and takes[1].? == *const dom.CallTexts;
+    if (comptime (takes_nodes or takes_texts) != (arguments == .any_number)) @compileError("a direct member of an operation that takes any number of arguments is given a list of them, and no other is");
     const queued = if (comptime checks) teardown.queued_total else {};
     // Two nodes: the second is the one the member hands back (replaceChild), or a place, which may be null (insertBefore).
     const hands_back_second = comptime takes.len == 3 and takes[2].? == *NodeBase;
@@ -1537,27 +1574,43 @@ pub fn declarationOf(comptime function: []const u8) []const u8 {
     return declarationName(function["call_".len..]);
 }
 
-/// `Definer`'s part of `state`, the State of an interface that is `Definer` or an heir of it: a State nests its parent's
-/// (runtime.FlattenedState).
-pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) *const Definer.State {
-    return if (comptime @TypeOf(state) == *const Definer.State) state else stateOfDefiner(Definer, &state.base);
+/// Whose template an interceptor is on, and so what its holder is: an interface's own, whose holder is the wrapper of an object of it,
+/// or the one of the objects that nodes keep and that have no instance (held_objects.zig), whose direct members are functions of
+/// the node.
+pub const Holder = enum {
+    wrapper,
+    kept,
+
+    /// What a direct member of `Interface` is given of the holder.
+    fn Of(comptime self: Holder, comptime Interface: type) type {
+        return if (self == .kept) *const NodeBase else *const Interface.State;
+    }
+};
+
+/// What a direct member of `Definer`'s is given of `state`, which `holderState` answered for an interface that is `Definer` or an
+/// heir of it: of a State the definer's part, which nests its parent's (runtime.FlattenedState); of a kept object its node.
+pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) if (@TypeOf(state) == *const NodeBase) *const NodeBase else *const Definer.State {
+    if (comptime @TypeOf(state) == *const NodeBase or @TypeOf(state) == *const Definer.State) return state;
+    return stateOfDefiner(Definer, &state.base);
 }
 
-/// What `read`, `Definer`'s direct member of an indexed getter, says of the object whose State `state` is and of `index`: it takes
-/// the object's node, or the definer's part of the State.
+/// What `read`, `Definer`'s direct member of an indexed getter, says of `index` in the object that `state` is of (`stateOfDefiner`): it
+/// takes the object's node, or the definer's part of the State.
 pub inline fn askIndexed(comptime how: std.builtin.CallModifier, comptime Definer: type, comptime read: anytype, state: anytype, index: u32) Answered(read) {
-    if (comptime @typeInfo(@TypeOf(read)).@"fn".param_types[0].? == *const NodeBase) return @call(how, read, .{ dom.node_base.ofState(state), index });
+    const takes_node = comptime @typeInfo(@TypeOf(read)).@"fn".param_types[0].? == *const NodeBase;
+    if (comptime takes_node and @TypeOf(state) != *const NodeBase) return @call(how, read, .{ dom.node_base.ofState(state), index });
     return @call(how, read, .{ stateOfDefiner(Definer, state), index });
 }
 
 /// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `Definer`'s direct
 /// member of the operation that is `Interface`'s indexed getter (`item`; `definerOf`): the item's own wrapper, or no such
 /// index. `list[i]` is the read `list.item(i)` is but for its null, so the one function answers both.
-pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
+pub inline fn answerIndexed(comptime Interface: type, comptime holder: Holder, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
     const isolate = layout.isolateOfProperty(info);
-    const list = holderState(Interface, isolate, info, true) catch |why| switch (why) {
+    const list = holderState(Interface, holder, isolate, info, true) catch |why| switch (why) {
         error.AskGeneric => return .ask_generic,
-        error.Elsewhere => return world_members.indexed(Interface, Definer, read, index, info),
+        // A kept object is the page's.
+        error.Elsewhere => return if (comptime holder == .kept) .ask_generic else world_members.indexed(Interface, Definer, read, index, info),
     };
     const item = (askIndexed(page_call, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
     // A node, by its own slot; no other list's getter is a direct member's.
@@ -1571,8 +1624,10 @@ pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, co
 }
 
 /// `Interface`'s State of the object an interceptor's holder - a list, a form; for `heir[i]` too - is the own wrapper of; with
-/// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment).
-pub inline fn holderState(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) Unanswered!*const Interface.State {
+/// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment). Of a `kept`
+/// one, the node that keeps it.
+pub inline fn holderState(comptime Interface: type, comptime holder: Holder, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) Unanswered!holder.Of(Interface) {
+    if (comptime holder == .kept) return nodeOfSlot(layout.holderKeptSlot(isolate, info) orelse return error.AskGeneric);
     if (comptime Interface.vtable.counted != null) {
         const instance = (try nodeOfSlot(layout.holderNodeSlot(isolate, info) orelse return error.Elsewhere)).instance();
         // The interceptor is the interface's own template's, and it has no heirs that are nodes.

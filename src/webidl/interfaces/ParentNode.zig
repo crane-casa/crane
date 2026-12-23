@@ -192,6 +192,7 @@ pub const ParentNode = struct {
     pub const direct_append = ParentNodeImpl.direct_append;
     pub const direct_replaceChildren = ParentNodeImpl.direct_replaceChildren;
     pub const direct_querySelector = ParentNodeImpl.direct_querySelector;
+    pub const direct_querySelectorAll = ParentNodeImpl.direct_querySelectorAll;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

@@ -129,13 +129,12 @@ fn loopOf(comptime body: []const u8) []const u8 {
 
 /// The members the lean path answers: each read or call is one count. One that
 /// only reads its node - `nodeType`, `nodeName`, `namespaceURI`, `firstChild`, `body`,
-/// `id`, `matches`, `children`, `querySelector`, `baseURI`, `isEqualNode` - is a direct
+/// `id`, `matches`, `children`, `querySelector`, `baseURI`, `isEqualNode`, `compareDocumentPosition` - is a direct
 /// member since lane bind621 (bind621_direct_members_test.zig, bind621_state_members_test.zig,
 /// bind621_object_reads_test.zig): no bracket, and no lean count.
 const lean_members = [_][]const u8{
     "k += el.contentEditable.length;",
     "k += doc.lastModified.length;",
-    "k += el.compareDocumentPosition(doc);",
     "if (el.translate) k++;",
 };
 
@@ -304,9 +303,11 @@ const same_object_reads = [_]struct { []const u8, i64 }{
     // ins653; dom.same_object_cache keepByWalk).
     .{ "owner.children", 0 },
     .{ "owner.childNodes", 0 },
-    .{ "owner.classList", 1 },
-    .{ "owner.attributes", 1 },
-    .{ "owner.dataset", 1 },
+    // An element's own views of its attributes have no instance, and are tied to nothing: the element holds them (GitHub #764, #945).
+    .{ "owner.classList", 0 },
+    .{ "owner.attributes", 0 },
+    .{ "owner.dataset", 0 },
+    .{ "owner.attributeStyleMap", 1 },
     // Kept in a place of the controller's wrapper, and by no edge of either's (GitHub #927).
     .{ "ctl.signal", 0 },
 };

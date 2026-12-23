@@ -6,9 +6,11 @@
 //! their strings, looked their privates up in the isolate's registry and set
 //! both properties again: about 5,000 instructions of a ~5,600-instruction
 //! `controller.signal` read on Linux, and as much of every `el.classList`,
-//! `el.dataset` (#563) and `el.style` read. (`el.style` has no edge of this
-//! kind since GitHub #764: its object has no instance, and the element holds
-//! it by a cell of the agent's: tests/v8/bst598_kept_objects_test.zig.)
+//! `el.dataset` (#563) and `el.style` read. (Those three, `el.attributes`,
+//! `el.part` and `a.relList` have no edge of this kind since GitHub #764 and
+//! #945: their objects have no instance, and the element holds each by a cell of
+//! the agent's: tests/v8/bst598_kept_objects_test.zig,
+//! node650_kept_children_test.zig.)
 //!
 //! The edges change nothing a caller sees, so the first test counts what is
 //! drawn (docs/lessons/testing-a-fast-reject-that-only-skips-work-needs-a-
@@ -129,18 +131,22 @@ const Member = struct {
     owner: []const u8,
     attribute: []const u8,
     /// The edges between the two wrappers: none where the walk of the owner's tree keeps the child
-    /// (engine.TracedSlot.by_walk), nor where the owner's wrapper keeps it in a place of its own (GitHub #927).
+    /// (engine.TracedSlot.by_walk; dom.wrapper_tracing's kept objects), nor where the owner's wrapper keeps it in a place of its own
+    /// (GitHub #927).
     edges: u64 = 2,
 };
 
 const members = [_]Member{
     .{ .owner = "new AbortController()", .attribute = "signal", .edges = 0 },
-    .{ .owner = "doc.createElement('div')", .attribute = "classList" },
-    .{ .owner = "doc.createElement('div')", .attribute = "dataset" },
-    .{ .owner = "doc.createElement('div')", .attribute = "attributes" },
+    .{ .owner = "doc.createElement('output')", .attribute = "htmlFor" },
+    .{ .owner = "doc.createElement('a')", .attribute = "relList", .edges = 0 },
+    .{ .owner = "doc.createElement('div')", .attribute = "attributeStyleMap" },
+    .{ .owner = "doc.createElement('div')", .attribute = "classList", .edges = 0 },
+    .{ .owner = "doc.createElement('div')", .attribute = "dataset", .edges = 0 },
+    .{ .owner = "doc.createElement('div')", .attribute = "attributes", .edges = 0 },
     .{ .owner = "doc.createElement('div')", .attribute = "children", .edges = 0 },
     .{ .owner = "doc.createElement('div')", .attribute = "childNodes", .edges = 0 },
-    .{ .owner = "doc.createElement('div')", .attribute = "part" },
+    .{ .owner = "doc.createElement('div')", .attribute = "part", .edges = 0 },
 };
 
 const make_doc = "globalThis.doc = new Document().implementation.createHTMLDocument(''); 'ok'";
@@ -214,7 +220,7 @@ test "the [SameObject] keys are made once per attribute for the isolate: another
     defer if (!second_ended) protocol.destroyWindowRealm(second, .global_detached);
     const reads =
         \\(() => { const doc = new Document().implementation.createHTMLDocument('');
-        \\  const el = doc.createElement('div'); void el.classList; void el.style; void new AbortController().signal; return 'ok'; })()
+        \\  const el = doc.createElement('div'); void el.attributeStyleMap; void el.style; void new AbortController().signal; return 'ok'; })()
     ;
     try Page.expectIn(second, reads, "ok");
     const made = page.keyCount();

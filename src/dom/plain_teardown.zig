@@ -22,9 +22,9 @@
 //!     `rare`   - its rare block: an Attr node, a shadow root, a custom element definition. Not
 //!                its event listeners, or its registered observers, where it has nothing rare
 //!                beside them (dom.node_rare_data.hasListAlone), which are its content, as its
-//!                attributes are; nor the hold of an inline style object that the engine alone
-//!                kept and the collector took (dom.node_rare_data.isSpent): it ends with the
-//!                node.
+//!                attributes are; nor the hold of an object that the engine alone kept for it -
+//!                its style, class list, attributes or data set - and the collector took
+//!                (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a

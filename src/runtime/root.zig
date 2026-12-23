@@ -125,6 +125,8 @@ pub const DeadStorage = @import("dead_storage.zig").DeadStorage;
 pub const DeadObjectStorage = @import("dead_storage.zig").DeadObjectStorage;
 /// A realm's, for its objects that are no nodes.
 pub const DeadObjects = @import("dead_objects.zig").DeadObjects;
+/// The interfaces whose dead objects leave their storage there.
+pub const dead_object_interfaces = @import("dead_objects.zig").interfaces;
 pub const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
 /// The state arena's size classes: the scheme it uses and every scheme's classes
 /// (lane perf2 batch 5; the fallback is one constant away).
