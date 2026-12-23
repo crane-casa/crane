@@ -24,6 +24,7 @@
 //! be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -189,8 +190,8 @@ const Fixture = struct {
     /// Wait until every frame of /top.html runs: each activity path has
     /// been requested at least twice.
     fn waitForFrames(self: *Fixture) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("two requests for each frame")) {
             var all = true;
             for (activity) |path| {
                 if (self.server.count(path) < 2) all = false;
@@ -204,8 +205,8 @@ const Fixture = struct {
 
     /// Turn the event loop until `realm` answers true for `source`.
     fn waitIn(self: *Fixture, bc: *html.BrowsingContext, comptime source: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
             if (activeRealm(bc)) |realm| {
                 if (try isTrue(realm, source)) return;
             }
@@ -283,8 +284,8 @@ const Fixture = struct {
         const held = try evaluateIn(realm, "hopHold = true; 1");
         testing.allocator.free(held);
         const ticks_at_hold = self.server.count("/tick-hop");
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(url)) {
             if (self.server.count("/tick-hop") >= ticks_at_hold + 2 and pageLoaded(bc)) {
                 const ran = try evaluateIn(realm, "location.href = '" ++ url ++ "'; 1");
                 testing.allocator.free(ran);
@@ -386,12 +387,11 @@ test "a popup that may not be kept navigates away: its frames unload and stop" {
     const navigated = try fixture.browser.evaluateScript("w.location.href = 'http://unload1.test/b.html'; 1");
     navigated.release();
     const host = fixture.browser.getRealm() orelse return error.NoRealm;
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("w to show /b.html")) {
         if (try isTrue(host, "(() => { try { return w.location.pathname === '/b.html' && w.document.readyState === 'complete'; } catch (e) { return false; } })()")) break;
         try fixture.turn(10);
-    }
-    try testing.expect(turns < 1000);
+    } else return error.TimedOut;
     try fixture.expectFramesGone(300);
 }
 

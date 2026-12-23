@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -84,7 +85,8 @@ test "a navigation ends the document's world realms and keeps the world for the 
     // The tab goes to another page. (Browser.navigate makes another tab in
     // its place, whose worlds are its own.)
     _ = try page.navigateWithOptions("data:text/html,<title>next</title>", .{});
-    const after = for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    const after = while (waiting.on("the next page's realm")) {
         _ = try browser.runEventLoopBlocking(10);
         const realm = (browser.current_context orelse return error.NoContext).realm orelse continue;
         if (realm != before) break realm;

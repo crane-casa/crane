@@ -29,6 +29,7 @@
 //! BasePrincipal::FastEquals).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const dom = @import("dom");
 const html = @import("html");
@@ -54,8 +55,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 
 /// Turn the loop until the top page's `report` is set; it, OWNED.
 fn report(browser: *Browser) ![]u8 {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.report)")) {
         const value = try evaluate(browser, "String(globalThis.report)");
         if (!std.mem.eql(u8, value, "undefined")) return value;
         testing.allocator.free(value);

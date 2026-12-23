@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -65,9 +66,9 @@ fn openPage(browser: *browser_mod.Browser, script: []const u8) !void {
     // it when that work is done. Wait for that, up to 10 s, rather than for a
     // fixed time: a loaded machine overran a 30 ms timer and failed the page
     // (fetches settled 20 of 40, 2 runs of 3 at load 40).
-    var waits: usize = 0;
-    while (try pagePending(page)) : (waits += 1) {
-        if (waits == 200) {
+    const waiting: give_up.Deadline = .default();
+    while (try pagePending(page)) {
+        if (!waiting.on("the page's work to settle")) {
             std.debug.print("page check failed: its work never settled\n", .{});
             return error.PageCheckFailed;
         }

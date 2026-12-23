@@ -1,6 +1,7 @@
 //! Exercise the MessageEvent producers through script, with an owned local
 //! server for the network producers. No shared WPT server is required.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const h = @import("refcount_holders_helpers.zig");
@@ -172,7 +173,8 @@ fn exercise(comptime producer: Producer) !void {
         \\postMessage('transfer', '*', [channel.port2]);
         ,
     });
-    for (0..250) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("answer")) {
         _ = try browser.runEventLoopBlocking(20);
         const answer = try page.evaluateScriptToString("answer", std.testing.allocator);
         defer std.testing.allocator.free(answer);

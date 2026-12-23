@@ -6,6 +6,7 @@
 //! network next pumps, so a test can look at a dispatch while it is in
 //! flight.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const fetch = @import("fetch");
@@ -86,8 +87,8 @@ const Page = struct {
 
     /// Turn the event loop until `heard` hears its dispatch end.
     fn turnUntilEnded(self: *Page, heard: *const Heard) !void {
-        var turns: usize = 0;
-        while (heard.ends == 0 and turns < 100) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (heard.ends == 0 and waiting.on("the end of the page's fetches")) {
             _ = try self.browser.runEventLoopBlocking(20);
         }
     }
@@ -138,8 +139,8 @@ test "send is fire-and-forget: accepted, and nothing is left once the fetch ends
             const before = page.fetches().inFlight();
             try std.testing.expect(try keepalive_fetch.send(try page.window(), try page.request(8), .{}));
             try std.testing.expectEqual(before + 1, page.fetches().inFlight());
-            var turns: usize = 0;
-            while (page.fetches().inFlight() != before and turns < 100) : (turns += 1) {
+            const waiting: give_up.Deadline = .default();
+            while (page.fetches().inFlight() != before and waiting.on("the page's fetches to end")) {
                 _ = try page.browser.runEventLoopBlocking(20);
             }
             try std.testing.expectEqual(before, page.fetches().inFlight());
@@ -199,8 +200,8 @@ fn groupOf(page: *Page) !*dom.document_fetches.FetchGroup {
 
 /// Turn the event loop until no fetch is left in flight on the agent.
 fn turnUntilIdle(page: *Page, before: usize) !void {
-    var turns: usize = 0;
-    while (page.fetches().inFlight() != before and turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (page.fetches().inFlight() != before and waiting.on("the page's fetches to end")) {
         _ = try page.browser.runEventLoopBlocking(20);
     }
     try std.testing.expectEqual(before, page.fetches().inFlight());

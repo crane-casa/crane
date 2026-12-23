@@ -25,10 +25,10 @@ const ask =
 
 /// Turns the loop, with nothing to do, until the lists are gone; at most the give-up limit.
 fn waitForRelease(fixture: *Fixture) !void {
-    const turn_ms = 20;
-    for (0..give_up.default_ms / turn_ms) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the lists to be released")) {
         if (lists(fixture) == 0) return;
-        _ = try fixture.browser.runEventLoopBlocking(turn_ms);
+        _ = try fixture.browser.runEventLoopBlocking(20);
     }
     return error.TheListsAreKept;
 }

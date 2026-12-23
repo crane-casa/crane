@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const sw = @import("service_worker");
@@ -60,8 +61,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 }
 
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 2000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -83,9 +84,9 @@ const Shared = struct {
 
     fn meet(self: *Shared, point: u32) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var spins: usize = 0;
-        while (self.arrived.load(.acquire) < 2 * point) : (spins += 1) {
-            if (spins > 50_000_000) return error.TheOtherBrowserNeverArrived;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < 2 * point) {
+            if (!waiting.on("the other Browser")) return error.TheOtherBrowserNeverArrived;
             std.Thread.yield() catch {};
         }
     }

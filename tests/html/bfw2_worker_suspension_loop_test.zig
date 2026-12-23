@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const html = @import("html");
 const WorkerLink = html.WorkerLink;
@@ -87,9 +88,9 @@ const Heard = struct {
     }
 
     fn waitFor(counter: *std.atomic.Value(u32), n: u32) !void {
-        var waited: u64 = 0;
-        while (counter.load(.acquire) < n) : (waited += 1) {
-            if (waited > 5000) return error.TimedOut;
+        const waiting: give_up.Deadline = .default();
+        while (counter.load(.acquire) < n) {
+            if (!waiting.on("the tasks")) return error.TimedOut;
             sleepMs(1);
         }
     }
@@ -128,9 +129,9 @@ test "bfw2: an idle worker suspended before its timer is due fires it no earlier
     // asserts what runs no earlier than it, never what runs within it.
     var arm: ArmTimer = .{ .loop = &running.loop, .delay_ms = 1000 };
     try testing.expect(running.link.worker_sink.post(.{ .run = ArmTimer.run, .drop = ArmTimer.noop, .data = &arm, .source = .internal }));
-    var waited: u64 = 0;
-    while (!arm.armed.load(.acquire)) : (waited += 1) {
-        if (waited > 5000) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (!arm.armed.load(.acquire)) {
+        if (!waiting.on("the timer to be armed")) return error.TimedOut;
         sleepMs(1);
     }
     // Suspended at once, with no post: the loop waits for its timer. For
@@ -142,9 +143,9 @@ test "bfw2: an idle worker suspended before its timer is due fires it no earlier
     _ = running.link.resumeFromSuspension();
     sleepMs(500);
     try testing.expect(!arm.fired.load(.acquire));
-    waited = 0;
-    while (!arm.fired.load(.acquire)) : (waited += 1) {
-        if (waited > 5000) return error.TimedOut;
+    const firing: give_up.Deadline = .default();
+    while (!arm.fired.load(.acquire)) {
+        if (!firing.on("the timer to fire")) return error.TimedOut;
         sleepMs(1);
     }
 }

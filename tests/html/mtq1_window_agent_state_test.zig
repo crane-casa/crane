@@ -20,6 +20,7 @@
 //! here depends on timing.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -56,8 +57,8 @@ fn expectIn(realm: runtime.Context, source: []const u8, expected: []const u8) !v
 
 /// The host page's frame that shows a loaded document at `url`.
 fn loadedFrame(fixture: *Fixture, host: *BrowsingContext, comptime url: []const u8) !*BrowsingContext {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(url)) {
         for (host.children.items) |frame| {
             const realm = fixture_mod.activeRealm(frame) orelse continue;
             if (try fixture_mod.isTrue(realm, "document.readyState === 'complete' && location.href === '" ++ url ++ "'")) return frame;
@@ -70,8 +71,8 @@ fn loadedFrame(fixture: *Fixture, host: *BrowsingContext, comptime url: []const 
 /// A tab the host opens at `url`, loaded.
 fn hostOpenedTab(fixture: *Fixture, comptime url: []const u8, comptime path: []const u8) !*BrowsingContext {
     const id = try fixture.browser.createTab(.{ .url = url });
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(path)) {
         if (fixture.tab(id)) |bc| if (try fixture.shows(bc, path)) return bc;
         try fixture.turn(10);
     }
@@ -233,8 +234,8 @@ test "the event loop's checkpoint runs the host's after-checkpoint steps once, a
         \\true
     );
     try fixture.waitFor(other, "done === true");
-    var turns: usize = 0;
-    const script = while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    const script = while (waiting.on("the script that resolves the promise")) {
         if (try onlyScriptSince(document, before, .resolve_promise)) |found| break found;
         try fixture.turn(10);
     } else return error.NoScript;

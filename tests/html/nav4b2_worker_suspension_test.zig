@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const html = @import("html");
 const WorkerLink = html.WorkerLink;
@@ -149,9 +150,9 @@ const Counter = struct {
 
     /// Wait, bounded, until `n` tasks have run.
     fn waitFor(self: *Counter, n: u32) !void {
-        var waited: u64 = 0;
-        while (self.ran.load(.acquire) < n) : (waited += 1) {
-            if (waited > 5000) return error.TimedOut;
+        const waiting: give_up.Deadline = .default();
+        while (self.ran.load(.acquire) < n) {
+            if (!waiting.on("the tasks")) return error.TimedOut;
             sleepMs(1);
         }
     }
@@ -237,9 +238,9 @@ test "a suspended worker's timers do not fire; they fire once it is resumed" {
 
     var arm: ArmTimer = .{ .loop = &loop };
     try testing.expect(link.worker_sink.post(.{ .run = ArmTimer.run, .drop = ArmTimer.noop, .data = &arm, .source = .internal }));
-    var waited: u64 = 0;
-    while (!arm.armed.load(.acquire)) : (waited += 1) {
-        if (waited > 5000) return error.TimedOut;
+    const arming: give_up.Deadline = .default();
+    while (!arm.armed.load(.acquire)) {
+        if (!arming.on("the timer to be armed")) return error.TimedOut;
         sleepMs(1);
     }
     // Suspended at once, and for longer than the timer's 150 ms: it must
@@ -249,9 +250,9 @@ test "a suspended worker's timers do not fire; they fire once it is resumed" {
     sleepMs(400);
     try testing.expect(!arm.fired.load(.acquire));
     _ = link.resumeFromSuspension();
-    waited = 0;
-    while (!arm.fired.load(.acquire)) : (waited += 1) {
-        if (waited > 5000) return error.TimedOut;
+    const firing: give_up.Deadline = .default();
+    while (!arm.fired.load(.acquire)) {
+        if (!firing.on("the timer to fire")) return error.TimedOut;
         sleepMs(1);
     }
 }

@@ -12,6 +12,7 @@
 //! navigation ended while its task waited.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -47,8 +48,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -77,8 +78,8 @@ fn inFlight(browser: *Browser) usize {
 }
 
 fn waitForRequests(browser: *Browser, server: *http.Server, path: []const u8, n: u32) !void {
-    var t: usize = 0;
-    while (t < 300 and server.count(path) < n) : (t += 1) _ = try browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (server.count(path) < n and waiting.on(path)) _ = try browser.runEventLoopBlocking(10);
     try testing.expect(server.count(path) >= n);
 }
 
@@ -138,9 +139,9 @@ const Shared = struct {
 
     fn meet(self: *Shared, point: u32) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var spins: usize = 0;
-        while (self.arrived.load(.acquire) < 2 * point) : (spins += 1) {
-            if (spins > 50_000_000) return error.TheOtherBrowserNeverArrived;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < 2 * point) {
+            if (!waiting.on("the other Browser")) return error.TheOtherBrowserNeverArrived;
             std.Thread.yield() catch {};
         }
     }
@@ -171,8 +172,8 @@ const Side = struct {
         try openPage(browser, self.url, self.frames);
         var buffer: [160]u8 = undefined;
         try run(browser, try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) document.getElementById('f' + i).src = '{s}';", .{ self.frames, self.path }));
-        var t: usize = 0;
-        while (t < 300 and inFlight(browser) < self.frames) : (t += 1) _ = try browser.runEventLoopBlocking(10);
+        const waiting: give_up.Deadline = .default();
+        while (inFlight(browser) < self.frames and waiting.on("the frames' fetches")) _ = try browser.runEventLoopBlocking(10);
         // Each Browser's list holds its own navigations in flight.
         try testing.expectEqual(self.frames, inFlight(browser));
         try self.shared.meet(1);

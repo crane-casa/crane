@@ -42,6 +42,16 @@
 //!   single read in the test. `hostCall` holds a give-up to the floor when
 //!   the test compiles; `assertedTimeout` names a product timeout the test
 //!   asserts, and says what. Its baseline is zero.
+//! - `counted-wait` (GitHub #930): a loop that turns an event loop or sleeps
+//!   until something is there, and gives up after a number of its turns -
+//!   `while (turns < 500) : (turns += 1)`, `for (0..500) |_|`, or a counter
+//!   that a guard in the loop compares (`if (turns > 500) return
+//!   error.TimedOut`). The count is a clock that nobody set: 10 ms a turn on
+//!   a quiet host, and next to nothing on a page that keeps its own timers
+//!   busy, so the test fails though the product did what it should. Such a
+//!   loop asks a limit instead: `while (waiting.on("the answer"))`
+//!   (give_up.Deadline). A loop that has no way out but its count is none: it
+//!   makes rounds. Its baseline is zero.
 //!
 //! Scanned: every .zig file under tests/, except tests/wpt/ (the WPT tree:
 //! never scanned or baselined, upstream or Crane's) and
@@ -51,7 +61,9 @@
 //!
 //! Exempt: a read whose line is directly under a
 //! `// wall-clock: lower bound: <why>` line (in a script, the same text after
-//! `\\`): a lower bound the product must honour, said why.
+//! `\\`): a lower bound the product must honour, said why. A counted wait
+//! directly under a `// counted wait: <why>` line: its rounds are what the
+//! test means.
 //!
 //! A ratchet: a file's count above its baseline - or a file the baseline
 //! lacks - fails; `-- --update` records a lower count and refuses a rise;
@@ -67,6 +79,9 @@ const baseline_path = "tools/test_clocks_baseline.txt";
 
 /// The marker that exempts the reads on the line below it.
 pub const marker = "// wall-clock: lower bound:";
+
+/// The marker that exempts the counted wait on the line below it.
+pub const wait_marker = "// counted wait:";
 
 /// The give-up helper: its reads are the give-up limits.
 const give_up_file = "tests/support/give_up.zig";
@@ -99,6 +114,7 @@ pub const Kind = enum {
     host_clock,
     js_clock,
     host_limit,
+    counted_wait,
 
     /// The kind's name in the baseline and the output.
     pub fn name(kind: Kind) []const u8 {
@@ -106,6 +122,7 @@ pub const Kind = enum {
             .host_clock => "host-clock",
             .js_clock => "js-clock",
             .host_limit => "host-limit",
+            .counted_wait => "counted-wait",
         };
     }
 
@@ -173,14 +190,18 @@ fn inRanges(ranges: []const [2]u32, token: u32) bool {
 /// Whether the line before the one holding byte `at` is a marker with a
 /// reason (a `\\` before it is a script's line in a Zig string).
 fn markedAbove(source: []const u8, at: usize) bool {
+    return saidAbove(source, at, marker);
+}
+
+fn saidAbove(source: []const u8, at: usize, said: []const u8) bool {
     const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |nl| nl + 1 else 0;
     if (line_start == 0) return false;
     const above_end = line_start - 1;
     const above_start = if (std.mem.lastIndexOfScalar(u8, source[0..above_end], '\n')) |nl| nl + 1 else 0;
     var above = std.mem.trim(u8, source[above_start..above_end], " \t\r");
     if (std.mem.startsWith(u8, above, "\\\\")) above = std.mem.trim(u8, above[2..], " \t");
-    if (!std.mem.startsWith(u8, above, marker)) return false;
-    return std.mem.trim(u8, above[marker.len..], " \t").len > 0;
+    if (!std.mem.startsWith(u8, above, said)) return false;
+    return std.mem.trim(u8, above[said.len..], " \t").len > 0;
 }
 
 /// Every counted read in `source`, held to `scope`. error.ParseError for a
@@ -249,6 +270,7 @@ pub fn scan(gpa: std.mem.Allocator, source: [:0]const u8, scope: Scope) !std.Arr
         try found.append(gpa, .{ .line = @intCast(location.line + 1), .column = @intCast(location.column + 1), .kind = .host_clock });
     }
     try scanHostLimits(gpa, &tree, scope, test_blocks.items, &found);
+    try scanCountedWaits(gpa, &tree, scope, test_blocks.items, &found);
     std.mem.sort(Found, found.items, {}, foundLessThan);
     return found;
 }
@@ -349,6 +371,99 @@ fn checkLimit(gpa: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index, fo
     }
     const location = tree.tokenLocation(0, tree.firstToken(node));
     try found.append(gpa, .{ .line = @intCast(location.line + 1), .column = @intCast(location.column + 1), .kind = .host_limit });
+}
+
+// ============================================================================
+// counted-wait: a wait that gives up after a number of turns (GitHub #930)
+// ============================================================================
+
+/// The calls that let time pass: a loop that makes one waits.
+const passing_calls = [_][]const u8{
+    "runEventLoopBlocking", "runEventLoop", "runEventLoopUntilIdle", "runOnceBlocking", "runEngineTasks", "performMicrotaskCheckpoint",
+    "sleep",                "sleepMs",      "sleepThread",           "yield",           "pause",          "futexWaitTimeout",
+    "turn",                 "settle",       "waitForWork",           "waitForSockets",
+};
+
+/// Every loop of `tree` that waits for something and gives up after a number
+/// of its turns, without a `wait_marker` above it.
+fn scanCountedWaits(gpa: std.mem.Allocator, tree: *const Ast, scope: Scope, test_blocks: []const [2]u32, found: *std.ArrayList(Found)) !void {
+    var i: u32 = 1;
+    while (i < tree.nodes.len) : (i += 1) {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        const token, const waits = if (tree.fullWhile(node)) |loop|
+            .{ loop.ast.while_token, countsTurns(tree, loop) }
+        else if (tree.fullFor(node)) |loop|
+            .{ loop.ast.for_token, isRange(tree, loop) and passesTime(tree, loop.ast.then_expr) and endsEarly(tree, loop.ast.then_expr) }
+        else
+            continue;
+        if (!waits) continue;
+        if (scope == .tests_only and !inRanges(test_blocks, token)) continue;
+        if (saidAbove(tree.source, tree.tokens.items(.start)[token], wait_marker)) continue;
+        const location = tree.tokenLocation(0, token);
+        try found.append(gpa, .{ .line = @intCast(location.line + 1), .column = @intCast(location.column + 1), .kind = .counted_wait });
+    }
+}
+
+/// `for (0..n) |_|`.
+fn isRange(tree: *const Ast, loop: Ast.full.For) bool {
+    return loop.ast.inputs.len == 1 and tree.nodeTag(loop.ast.inputs[0]) == .for_range;
+}
+
+/// A while loop with a counter - `: (turns += 1)` - that waits: it ends at a
+/// count in its condition or in a guard of its body, and at what it waits for.
+fn countsTurns(tree: *const Ast, loop: Ast.full.While) bool {
+    const body = loop.ast.then_expr;
+    if (!passesTime(tree, body)) return false;
+    const step = loop.ast.cont_expr.unwrap() orelse return false;
+    if (tree.nodeTag(step) != .assign_add) return false;
+    const counter = tree.firstToken(step);
+    if (counter != tree.lastToken(tree.nodeData(step).node_and_node[0])) return false;
+    const name = tree.tokenSlice(counter);
+    const condition = loop.ast.cond_expr;
+    if (compares(tree, tree.firstToken(condition), tree.lastToken(condition), name)) return tree.nodeTag(condition) == .bool_and or endsEarly(tree, body);
+    return compares(tree, tree.firstToken(body), tree.lastToken(body), name);
+}
+
+/// Whether `name` is compared with a number between the tokens `from` and
+/// `to`: with a literal, or with what has a name.
+fn compares(tree: *const Ast, from: u32, to: u32, name: []const u8) bool {
+    var t = from;
+    while (t < to) : (t += 1) {
+        if (tree.tokenTag(t) != .identifier or !std.mem.eql(u8, tree.tokenSlice(t), name)) continue;
+        if (t > 0 and tree.tokenTag(t - 1) == .period) continue;
+        switch (tree.tokenTag(t + 1)) {
+            .angle_bracket_left, .angle_bracket_left_equal, .angle_bracket_right, .angle_bracket_right_equal, .equal_equal => return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Whether `body` makes one of the `passing_calls`.
+fn passesTime(tree: *const Ast, body: Ast.Node.Index) bool {
+    var t = tree.firstToken(body);
+    const last = tree.lastToken(body);
+    while (t < last) : (t += 1) {
+        if (tree.tokenTag(t) == .identifier and tree.tokenTag(t + 1) == .l_paren and isOneOf(tree.tokenSlice(t), &passing_calls)) return true;
+    }
+    return false;
+}
+
+/// Whether `body` can end its loop with what it waited for: it breaks, or
+/// returns anything but an error.
+fn endsEarly(tree: *const Ast, body: Ast.Node.Index) bool {
+    var t = tree.firstToken(body);
+    const last = tree.lastToken(body);
+    while (t < last) : (t += 1) switch (tree.tokenTag(t)) {
+        .keyword_break => return true,
+        .keyword_return => {
+            if (tree.tokenTag(t + 1) == .keyword_error) continue;
+            if (tree.tokenTag(t + 1) == .identifier and std.mem.eql(u8, tree.tokenSlice(t + 1), "err")) continue;
+            return true;
+        },
+        else => {},
+    };
+    return false;
 }
 
 // ============================================================================
@@ -549,6 +664,10 @@ const how =
     \\                          -> give_up.hostCall(ms), 30 s or more: a give-up
     \\                             give_up.assertedTimeout(ms, "what the test asserts"):
     \\                             a product timeout the test asserts
+    \\  a wait for something (counted-wait)
+    \\                          -> const waiting: give_up.Deadline = .default();
+    \\                             while (waiting.on("what must come")) ...
+    \\                             or `// counted wait: <why>` above a loop whose rounds are meant
     \\  a lower bound the product must honour
     \\                          -> give_up.Elapsed.expectAtLeast, or the read under
     \\                             `// wall-clock: lower bound: <why>`
@@ -584,12 +703,12 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout_writer.interface;
     defer out.flush() catch {};
 
-    var totals = [_]usize{ 0, 0, 0 };
+    var totals = [_]usize{ 0, 0, 0, 0 };
     for (sites.items) |site| totals[@backingInt(site.kind)] += 1;
 
     if (list) {
         for (sites.items) |site| try out.print("{s}:{d}:{d} {s}\n", .{ site.path, site.line, site.column, site.kind.name() });
-        try out.print("{d} host-clock + {d} js-clock reads and {d} host-limit left in test code\n", .{ totals[0], totals[1], totals[2] });
+        try out.print("{d} host-clock + {d} js-clock reads, {d} host-limit and {d} counted-wait left in test code\n", .{ totals[0], totals[1], totals[2], totals[3] });
         return;
     }
 
@@ -600,7 +719,7 @@ pub fn main(init: std.process.Init) !void {
     var baseline_storage: Counts = .empty;
     const baseline: ?*const Counts = if (text) |t| blk: {
         baseline_storage = parseBaseline(arena, t) catch |err| {
-            try out.print("lint-test-clocks: {s} is malformed ({s}): every line is `path kind count`, kind host-clock, js-clock or host-limit, count above 0.\n", .{ baseline_path, @errorName(err) });
+            try out.print("lint-test-clocks: {s} is malformed ({s}): every line is `path kind count`, kind host-clock, js-clock, host-limit or counted-wait, count above 0.\n", .{ baseline_path, @errorName(err) });
             try out.flush();
             std.process.exit(1);
         };
@@ -629,11 +748,11 @@ pub fn main(init: std.process.Init) !void {
     }
     if (decision.write or (baseline == null and update)) {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = baseline_path, .data = try formatBaseline(arena, &current) });
-        try out.print("lint-test-clocks: baseline {s} - {d} host-clock + {d} js-clock reads and {d} host-limit left in test code.\n", .{ if (baseline == null) "recorded" else "lowered", totals[0], totals[1], totals[2] });
+        try out.print("lint-test-clocks: baseline {s} - {d} host-clock + {d} js-clock reads, {d} host-limit and {d} counted-wait left in test code.\n", .{ if (baseline == null) "recorded" else "lowered", totals[0], totals[1], totals[2], totals[3] });
     } else if (decision.lowered > 0) {
         try out.print("lint-test-clocks: {d} key(s) paid down; record it with `zig build lint-test-clocks -- --update`.\n", .{decision.lowered});
     } else {
-        try out.print("lint-test-clocks: {d} host-clock + {d} js-clock reads and {d} host-limit left in test code, none above the baseline.\n", .{ totals[0], totals[1], totals[2] });
+        try out.print("lint-test-clocks: {d} host-clock + {d} js-clock reads, {d} host-limit and {d} counted-wait left in test code, none above the baseline.\n", .{ totals[0], totals[1], totals[2], totals[3] });
     }
 }
 
@@ -821,6 +940,51 @@ test "host-limit: in src/ only a test block's host call counts; the product's ow
         \\
     ;
     try expectScan(source, .tests_only, &.{.{ .line = 5, .column = 37, .kind = .host_limit }});
+}
+
+test "counted-wait: a loop that waits and gives up after a number of its turns, in its condition or by a guard; rounds, and a wait with a limit, are none (GitHub #930)" {
+    try expectScan(
+        \\fn f() !void {
+        \\    while (turns < 500) : (turns += 1) {
+        \\        if (try truthy(browser, source)) return;
+        \\        _ = try browser.runEventLoopBlocking(10);
+        \\    }
+        \\    const answer = for (0..500) |_| {
+        \\        if (asked()) |a| break a;
+        \\        clock.sleep(10);
+        \\    } else return error.TimedOut;
+        \\    while (popup() == null and turns < 200) : (turns += 1) try fixture.turn(10);
+        \\    while (!flag.load(.acquire)) : (spins += 1) {
+        \\        if (spins > 5_000) return error.TimedOut;
+        \\        std.Thread.yield() catch {};
+        \\    }
+        \\    const waiting: give_up.Deadline = .default();
+        \\    while (waiting.on("the answer")) {
+        \\        if (try truthy(browser, source)) return;
+        \\        _ = try browser.runEventLoopBlocking(10);
+        \\    }
+        \\    for (0..30) |_| _ = try browser.runEventLoopBlocking(10);
+        \\    for (0..4) |_| {
+        \\        const page = current orelse return error.NoPage;
+        \\        try page.collect();
+        \\        try page.turn();
+        \\    }
+        \\    // counted wait: the rounds are the allocations that fail in turn
+        \\    for (0..500) |round| {
+        \\        if (try worked(round)) return;
+        \\        _ = try browser.runEventLoopBlocking(10);
+        \\    }
+        \\    while (i < list.len) : (i += 1) {
+        \\        if (list[i] == wanted) return;
+        \\    }
+        \\}
+        \\
+    , .whole, &.{
+        .{ .line = 2, .column = 5, .kind = .counted_wait },
+        .{ .line = 6, .column = 20, .kind = .counted_wait },
+        .{ .line = 10, .column = 5, .kind = .counted_wait },
+        .{ .line = 11, .column = 5, .kind = .counted_wait },
+    });
 }
 
 test "a file that does not parse is an error, not a pass" {

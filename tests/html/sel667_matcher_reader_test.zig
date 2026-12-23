@@ -8,11 +8,12 @@
 //! check at every read that the element is of the reader's Browser and that
 //! the read is the checked hook's (element_data.checkOfNode).
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn waitFor(page: helpers.Page, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const answer = try page.evaluate(source);
         defer std.testing.allocator.free(answer);
         if (std.mem.eql(u8, answer, "true")) return;

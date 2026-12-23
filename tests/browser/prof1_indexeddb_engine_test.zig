@@ -12,6 +12,7 @@
 //! readwrite transactions commit beside it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 const page_url = "https://example.test/";
@@ -44,7 +45,8 @@ const helpers =
 fn expectInPage(browser: *Browser, comptime body: []const u8, want: []const u8) !void {
     const launch = helpers ++ "globalThis.answer = 'pending'; (async () => {" ++ body ++ "})().then(r => { answer = String(r); }, e => { answer = 'threw:' + (e && e.name || e); }); 'ok'";
     testing.allocator.free(try evaluate(browser, launch));
-    for (0..4000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(want)) {
         const answer = try evaluate(browser, "globalThis.answer");
         defer testing.allocator.free(answer);
         if (!std.mem.eql(u8, answer, "pending")) return testing.expectEqualStrings(want, answer);

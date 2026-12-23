@@ -15,6 +15,7 @@
 //! at once, at main and under the margin alike).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -81,8 +82,8 @@ const Page = struct {
 
     fn until(self: *Page, condition: []const u8) !void {
         const context = self.browser.current_context orelse return error.NoPage;
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const got = try context.evaluateScriptToString(condition, testing.allocator);
             defer testing.allocator.free(got);
             if (std.mem.eql(u8, got, "true")) return;
@@ -109,8 +110,8 @@ fn crossOriginChildHasNoMargin() !void {
     // Scrolled into its viewport: it loads.
     try page.until("(f.contentWindow.postMessage('scroll', '*'), true)");
     try page.until("said.includes('scrolled')");
-    var waited: usize = 0;
-    while (page.server.count("/frame.html") == 0 and waited < 500) : (waited += 1) try page.spin(1);
+    const waiting: give_up.Deadline = .default();
+    while (page.server.count("/frame.html") == 0 and waiting.on("a request for /frame.html")) try page.spin(1);
     try testing.expectEqual(@as(u32, 1), page.server.count("/frame.html"));
 }
 
@@ -125,8 +126,8 @@ fn sameOriginChildKeepsTheMargin() !void {
     try page.until("said.includes('settled')");
     // 1000 px below the same-origin frame's viewport: inside the 2500 px
     // frame margin, so it loads without a scroll.
-    var waited: usize = 0;
-    while (page.server.count("/frame.html") == 0 and waited < 500) : (waited += 1) try page.spin(1);
+    const waiting: give_up.Deadline = .default();
+    while (page.server.count("/frame.html") == 0 and waiting.on("a request for /frame.html")) try page.spin(1);
     try testing.expectEqual(@as(u32, 1), page.server.count("/frame.html"));
 }
 

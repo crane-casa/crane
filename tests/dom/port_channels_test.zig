@@ -16,6 +16,7 @@ const End = port_channels.End;
 const PortMessage = port_channels.PortMessage;
 const TaskSink = runtime.TaskSink;
 const testing = std.testing;
+const give_up = @import("give_up");
 
 const count = 5_000;
 
@@ -88,10 +89,10 @@ fn numbered(n: u32) !*PortMessage {
 }
 
 fn waitUntil(side: *Side, n: usize) void {
-    var spins: usize = 0;
+    const waiting: give_up.Deadline = .default();
     // The side's own thread appends to `got` and then publishes the count;
     // this thread reads only the count until it has joined that thread.
-    while (side.received.load(.acquire) < n and spins < 20_000) : (spins += 1) {
+    while (side.received.load(.acquire) < n and waiting.on("side.received")) {
         @import("clock").sleep(1 * std.time.ns_per_ms);
     }
 }
@@ -116,8 +117,8 @@ test "both directions across two threads: every message once, in order, on the o
     channel.end(0).disentangle();
     a.stop.store(true, .release);
     ta.join();
-    var spins: usize = 0;
-    while (b.closes.load(.acquire) == 0 and spins < 5_000) : (spins += 1) @import("clock").sleep(1 * std.time.ns_per_ms);
+    const waiting: give_up.Deadline = .default();
+    while (b.closes.load(.acquire) == 0 and waiting.on("b.closes")) @import("clock").sleep(1 * std.time.ns_per_ms);
     b.stop.store(true, .release);
     tb.join();
 

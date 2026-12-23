@@ -6,13 +6,14 @@
 //! shows at a rendering opportunity to ask for one"): each case starts from a
 //! settled loop, so an unrelated frame cannot pass it.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Pump until no rendering opportunity is armed: the frames the page's load
 /// asked for (its reveal) have run.
 fn settle(page: helpers.Page) !void {
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("!page.browser.event_loop.?.renderingArmed()")) {
         _ = try page.browser.runEventLoopBlocking(5);
         if (!page.browser.event_loop.?.renderingArmed()) return;
     }
