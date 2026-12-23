@@ -114,7 +114,8 @@ pub const Node = struct {
     /// An element's attributes: `attributes[first_attribute..][0..attribute_count]`.
     first_attribute: u32 = 0,
     attribute_count: u16 = 0,
-    /// A text node's data, its character references decoded.
+    /// A text node's data, its character references decoded; an element's attributes as the input has them, from its name's
+    /// end to the last one's.
     text: []const u8 = "",
     parent: u32,
 
@@ -286,6 +287,8 @@ pub const Parser = struct {
     /// given back. A small fragment's lists allocate nothing.
     scratch: []align(16) u8 = &.{},
     scratch_used: usize = 0,
+    /// Whether a list went on in memory of the allocator's (`move`).
+    allocated: bool = false,
     nodes: std.ArrayListUnmanaged(Node) = .empty,
     attributes: std.ArrayListUnmanaged(Attribute) = .empty,
     /// Decoded text and lower-cased names, reserved before a parse and never moved while the
@@ -302,6 +305,7 @@ pub const Parser = struct {
     }
 
     pub fn deinit(self: *Parser) void {
+        if (!self.allocated) return;
         self.letGo(Node, &self.nodes);
         self.letGo(Attribute, &self.attributes);
         self.letGo(u8, &self.bytes);
@@ -323,6 +327,7 @@ pub const Parser = struct {
     /// The list goes on in memory of the allocator's, of room for `n`.
     noinline fn move(self: *Parser, comptime T: type, list: *std.ArrayListUnmanaged(T), n: usize) Allocator.Error!void {
         const memory = self.allocator.rawAlloc(n * @sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
+        self.allocated = true;
         const items = @as([*]T, @ptrCast(@alignCast(memory)))[0..list.items.len];
         @memcpy(items, list.items);
         self.letGo(T, list);
@@ -371,7 +376,32 @@ pub const Parser = struct {
         return (try self.scan(.run, input, start, base)).?;
     }
 
+    /// The longest input whose lists have their first room in the scratch at once, each in a place of its own: one
+    /// paragraph's, a row's. What such a list has room for is `reserve`'s for an input of this length.
+    const small_input = 448;
+    const small = struct {
+        const nodes = small_input / 8 + 4;
+        const attributes = small_input / 16 + 2;
+        const attributes_at = nodes * @sizeOf(Node);
+        const bytes_at = attributes_at + attributes * @sizeOf(Attribute);
+
+        comptime {
+            std.debug.assert(attributes_at % @alignOf(Attribute) == 0 and bytes_at + small_input <= scratch_bytes);
+        }
+    };
+
     fn reserve(self: *Parser, input_len: usize, max_bytes: usize) Allocator.Error!void {
+        if (input_len <= small_input and self.scratch.len >= scratch_bytes and self.nodes.capacity == 0) {
+            const room = self.scratch.ptr;
+            self.scratch_used = self.scratch.len;
+            self.nodes.items = @as([*]Node, @ptrCast(room))[0..0];
+            self.nodes.capacity = small.nodes;
+            self.attributes.items = @as([*]Attribute, @ptrCast(@alignCast(room + small.attributes_at)))[0..0];
+            self.attributes.capacity = small.attributes;
+            self.bytes.items = (room + small.bytes_at)[0..0];
+            self.bytes.capacity = small_input;
+            return;
+        }
         self.nodes.clearRetainingCapacity();
         self.attributes.clearRetainingCapacity();
         self.bytes.clearRetainingCapacity();
@@ -486,6 +516,7 @@ pub const Parser = struct {
             }
             const first_attribute: u32 = @intCast(self.attributes.items.len);
             at = name.end;
+            var attributes_end = at;
             // Attributes, then ">" or "/>".
             while (true) {
                 const before = at;
@@ -503,6 +534,7 @@ pub const Parser = struct {
                 // Whitespace before every attribute.
                 if (at == before) break :tokens false;
                 at = try self.attribute(extent, input, at, first_attribute) orelse break :tokens false;
+                attributes_end = at;
             }
             const index: u32 = @intCast(self.nodes.items.len);
             if (!spec.is_void) {
@@ -518,6 +550,7 @@ pub const Parser = struct {
                 .tag = tag,
                 .first_attribute = first_attribute,
                 .attribute_count = @intCast(self.attributes.items.len - first_attribute),
+                .text = input[name.end..attributes_end],
                 .parent = element_parent,
             });
         } else true;

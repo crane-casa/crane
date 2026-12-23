@@ -140,6 +140,7 @@ pub const Implementation = struct {
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
     set_parsed: *const fn (element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void,
     set_scanned: *const fn (element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void,
+    run_new_steps: *const fn (element: *runtime.Instance, copies: *Copies) void,
     clone_from: *const fn (copy: *runtime.Instance, node: *runtime.Instance) Error!void,
     style_write: *const fn (element: *runtime.Instance) ?StyleWrite,
     style_set: *const fn (write: *const StyleWrite, plain: bool) Error!void,
@@ -193,6 +194,12 @@ pub fn setParsed(element: *runtime.Instance, attributes: []const Attribute, cach
 pub fn setScanned(element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
     return impl.set_scanned(element, attributes, cache, copies, ids);
+}
+
+/// The change steps of `setScanned` for `element`, which was given its whole list (`ParserRun.texts`).
+pub fn runNewSteps(element: *runtime.Instance, copies: *Copies) void {
+    const impl = implementation.get() orelse return;
+    impl.run_new_steps(element, copies);
 }
 
 /// DOM "clone a single node" step 3 for element `copy`, which has no

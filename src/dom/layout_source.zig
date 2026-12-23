@@ -14,8 +14,8 @@
 //! is its originating element's id with the pseudo-element's kind in two
 //! bits.
 //!
-//!     bits 63..32  the slot's place in the Browser's heap window (offset >> 4: the
-//!                  head of its node's block, runtime.heap.node_head_bytes)
+//!     bits 63..32  the slot's place in the Browser's heap window (offset >> 4:
+//!                  its Instance's, runtime.heap.NodeParts)
 //!     bits 31..30  the box: the node itself, ::before, ::after or ::marker
 //!     bits 29..0   the slot's generation, its low 30 bits
 //!

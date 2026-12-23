@@ -8,7 +8,9 @@
 //! A seeded sequence of inserts (at the front, the back and the middle) and
 //! removals (first, last, middle, only child) is checked after every step
 //! against a plain array of the same children: first, last, every previous
-//! and next link, the count, index() and the reverse walk.
+//! and next link, the count, index() and the reverse walk. One in two of the
+//! children that come last is linked by linkLast, and of those that go from
+//! there by unlinkDead, a dead tree's own unlink.
 //!
 //! The nodes are real ones with no node document (real_nodes.zig `bare`;
 //! lane wb1), linked and unlinked by hand through NodeBase's two functions:
@@ -69,12 +71,16 @@ test "the first child's previous link is the last child: inserts and removals at
             const at = random.uintAtMost(usize, model.items.len);
             const before: ?*NodeBase = if (at == model.items.len) null else model.items[at];
             child.parent_node = parent;
-            parent.linkChildBefore(child, before);
+            if (before == null and random.boolean()) parent.linkLast(child) else parent.linkChildBefore(child, before);
             model.insertAssumeCapacity(at, child);
         } else {
             const at = random.uintLessThan(usize, model.items.len);
             const child = model.orderedRemove(at);
-            parent.unlinkChild(child);
+            if (at == model.items.len and random.boolean()) {
+                try testing.expectEqual(if (at == 0) null else model.items[at - 1], parent.unlinkDead(child));
+                // Its own links stay, for nobody: it is freed next.
+                child.previous_or_last = null;
+            } else parent.unlinkChild(child);
             child.parent_node = null;
             try testing.expect(child.previous_or_last == null and child.next_sibling == null);
             try testing.expect(child.previousSibling() == null);

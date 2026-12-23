@@ -228,8 +228,8 @@ test "innerHTML of a list links every node with a clone's append, and is the lis
     try listByHand(&page, by_hand, .with_attributes);
     const nodes = try expectSameTree(by_hand, host);
     try testing.expectEqual(@as(usize, 2 + rows * 9), nodes);
-    // All but the host and the list, which is inserted in it.
-    try testing.expectEqual(@as(u64, nodes - 2), links);
+    // All but the host: the list too, which is made in it (dom_parser.Into.context).
+    try testing.expectEqual(@as(u64, nodes - 1), links);
 }
 
 fn contextOf(name: []const u8) []const u8 {

@@ -489,30 +489,45 @@ pub fn parseFragment(
 /// fast fragment parser's own rules say so (html_core.parser.fast_fragment).
 pub fn isOnlyText(context: *runtime.Instance, markup: []const u8) bool {
     if (!html_core.parser.fast_fragment.isPlainText(markup)) return false;
-    return (fastModel(context) orelse return false) == .flow and xmlFragmentContext(context) == null;
+    const node = dom.instance_bridge.getNodeBase(context) orelse return false;
+    return (fastModel(node) orelse return false) == .flow and xmlFragmentContext(context) == null;
 }
 
 /// What the children of a fragment parsed for `context` start in, or null for a context the fast
 /// fragment parser does not take: any but an HTML element with no prefix of a tag it knows.
-fn fastModel(context: *runtime.Instance) ?html_core.parser.fast_fragment.Model {
-    const names = dom.node_creation.elementNames(context) orelse return null;
-    if (names.prefix != null or !std.mem.eql(u8, names.namespace orelse return null, "http://www.w3.org/1999/xhtml")) return null;
-    return html_core.parser.fast_fragment.contextModel(html_core.parser.tag_name_intern.tagId(names.local_name));
+fn fastModel(context: *const dom.NodeBase) ?html_core.parser.fast_fragment.Model {
+    if (context.node_type != dom.NodeBase.ELEMENT_NODE) return null;
+    return html_core.parser.fast_fragment.contextModel(html_core.parser.tag_name_intern.htmlTagId(dom.element_data.ofElement(context).name));
 }
+
+/// Where the sink of `parseFragmentForInsertion` puts what the parse made.
+pub const Into = enum {
+    /// Somewhere: it takes the fragment.
+    fragment,
+    /// At the end of the context element itself. Where that is in no document and nobody is told of its
+    /// new children, they are made there: the fragment, its insertion and the walk over the nodes it
+    /// brings would do nothing more.
+    context,
+};
 
 /// `parseFragment` for a caller that inserts the fragment at once and then destroys it,
 /// before any script can reach it - the legacy sinks' parse (innerHTML, outerHTML,
 /// insertAdjacentHTML: html_insertion.legacyParse with no options from a default policy):
 /// FragmentOptions.for_insertion. Never for a fragment that goes to script
-/// (createContextualFragment's).
+/// (createContextualFragment's). Null for `.context` alone (`Into`): the nodes are in `target`.
 pub fn parseFragmentForInsertion(
     allocator: Allocator,
     ctx: runtime.Context,
     html: []const u8,
     target: *runtime.Instance,
-) ParseError!*runtime.Instance {
-    const by_list = try listForInsertion(ctx, html, target);
-    if (by_list == .made) return by_list.made;
+    into: Into,
+) ParseError!?*runtime.Instance {
+    const by_list = try listForInsertion(ctx, html, target, into);
+    switch (by_list) {
+        .made => |made| return made,
+        .in_place => return null,
+        .refused, .untried => {},
+    }
     // As parseFragmentIn's step 2: an XML document's context takes the XML fragment
     // parsing algorithm.
     if (xmlFragmentContext(target)) |context| {
@@ -756,7 +771,7 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
 }
 
 fn fastFragmentIn(room: *ListRoom, allocator: Allocator, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, document: *runtime.Instance, conversion: Conversion, for_insertion: bool) ParseError!?*runtime.Instance {
-    const model = fastModel(context) orelse return null;
+    const model = fastModel(dom.instance_bridge.getNodeBase(context) orelse return null) orelse return null;
     // No markup: the fragment the fast parser's empty list builds, with nothing to validate
     // (in a context the fast path takes, the full parser makes no node from it either).
     if (html.len == 0) return try emptyFragment(allocator, ctx, document);
@@ -786,6 +801,8 @@ fn holdUnnotified(fragment: *runtime.Instance) ParseError!void {
 const ForInsertion = union(enum) {
     /// The fragment's one child, or the fragment.
     made: *runtime.Instance,
+    /// The nodes are at the end of the context element (`Into.context`).
+    in_place,
     /// The markup is not the fast parser's.
     refused,
     /// Not looked at: a context another parse takes - a shadow root, an element of an XML document or
@@ -793,17 +810,17 @@ const ForInsertion = union(enum) {
     untried,
 };
 
-fn listForInsertion(ctx: runtime.Context, html: []const u8, context: *runtime.Instance) ParseError!ForInsertion {
+fn listForInsertion(ctx: runtime.Context, html: []const u8, context: *runtime.Instance, into: Into) ParseError!ForInsertion {
     // As fastFragment: the room without its fill.
     @setRuntimeSafety(false);
     var room: ListRoom = undefined;
-    return listForInsertionIn(&room, ctx, html, context);
+    return listForInsertionIn(&room, ctx, html, context, into);
 }
 
-fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, context: *runtime.Instance) ParseError!ForInsertion {
+fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, into: Into) ParseError!ForInsertion {
     const context_base = dom.instance_bridge.getNodeBase(context) orelse return .untried;
-    if (context_base.node_type != dom.NodeBase.ELEMENT_NODE or html.len == 0) return .untried;
-    const model = fastModel(context) orelse return .untried;
+    if (html.len == 0) return .untried;
+    const model = fastModel(context_base) orelse return .untried;
     const document = (context_base.documentBase() orelse return .untried).registeredInstance() orelse return .untried;
     // HTML 8.5 "the fragment parsing algorithm steps" step 2: the XML fragment parsing algorithm's.
     if (document_internals.getDocumentType(document) == .xml) return .untried;
@@ -813,6 +830,21 @@ fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, c
     if (!room.births.beginFor(context_base, document)) return .untried;
     var attribute_run = dom.element_attributes.ParserRun.begin(document, .fragment);
     defer attribute_run.end();
+    if (into == .context) if (room.births.linksUnderUnheard(context_base)) |links| {
+        const last = context_base.lastChild();
+        const made = room.births.makeUnder(&links, context_base, &parser, 0, &attribute_run);
+        // The figures are given before anything made could be freed.
+        room.births.settle();
+        made catch |err| {
+            // A fragment that could not be made would have left the element as it was.
+            links.takeBack(context_base, last);
+            return siteError(err);
+        };
+        if (dom.inspector_probes.active()) for (parser.nodes.items) |*node| {
+            if (node.parent == html_core.parser.fast_fragment.Node.top_level) links.tellAgents(node.base);
+        };
+        return .in_place;
+    };
     if (try onlyChild(&room.births, &parser, &attribute_run)) |child| return .{ .made = child };
     const fragment = try listFragment(ctx.allocator, ctx, &room.births, &parser, document, &attribute_run) orelse return .untried;
     try holdUnnotified(fragment);

@@ -260,7 +260,14 @@ pub fn legacyFragmentParsingAlgorithmSteps(target: *runtime.Instance, markup: []
 /// options says so (dom_parser.parseFragmentForInsertion; GitHub #677).
 pub fn legacyParse(context: *runtime.Instance, markup: []const u8, options: ?*const ParserOptions) !*runtime.Instance {
     if (options) |given| return legacyFragmentParsingAlgorithmSteps(context, markup, given);
-    return dom_parser.parseFragmentForInsertion(context.ctx.allocator, context.ctx, markup, context);
+    return (try dom_parser.parseFragmentForInsertion(context.ctx.allocator, context.ctx, markup, context, .fragment)).?;
+}
+
+/// `legacyParse` for a sink that puts the fragment at the end of `context` itself. Null: its nodes are
+/// there, and nobody could tell that they never were a fragment's (dom_parser.Into.context).
+pub fn legacyParseAtEnd(context: *runtime.Instance, markup: []const u8, options: ?*const ParserOptions) !?*runtime.Instance {
+    if (options) |given| return try legacyFragmentParsingAlgorithmSteps(context, markup, given);
+    return dom_parser.parseFragmentForInsertion(context.ctx.allocator, context.ctx, markup, context, .context);
 }
 
 fn optionalEql(a: ?[]const u8, b: []const u8) bool {
