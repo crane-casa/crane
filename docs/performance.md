@@ -1139,6 +1139,11 @@ toolchain. Where the bytes were timed made no difference. A copy is the same byt
   the V8 archive root's tree digest, and on macOS the SDK and ld64 versions. `pairProblem` takes two
   consoles from two hosts when both name the same `toolchain=`, and refuses two toolchains on one host
   or two; a console without `toolchain=` pairs only with its own host's, as before;
+- **one V8 and one target, whichever host made the console** (GitHub #805): an arm64 host makes the
+  same x86-64 Linux program byte for byte (stripped, without its build ID), so who made a console is no
+  condition; BUILD_INFO's `made_on=<host>:<machine>` says it and the window prints it. `v8_lib=` (the
+  sum of the V8 library) and `built_for=` (the target) must be the same on both sides; a console that
+  names no `v8_lib=` is taken as before, and the window says that it was not compared;
 - **a copy is timed where it was copied**: `consoleHostProblem` takes a console built on X on host Y
   when its BUILD_INFO names `copied_to=Y` and a `toolchain=`, and `checkConsole` hashes every file
   against SHA256SUMS on Y before anything runs; a copy without `toolchain=` (a freeze from before) is
