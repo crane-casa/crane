@@ -242,6 +242,8 @@ const Fake = struct {
     /// Per worker: how often each test ran in its current process.
     in_process: [4][4]u32 = @splat(@splat(0)),
     starts: std.atomic.Value(u32) = .init(0),
+    /// How long a run of each test takes: its first run half as long again, as on a busy host.
+    takes: [4]u64 = @splat(1),
 
     fn executor(f: *Fake) sched.Executor {
         return .{ .ptr = f, .vtable = &.{ .start = start, .run = run, .stop = stop } };
@@ -264,9 +266,22 @@ const Fake = struct {
             else => .pass,
         };
         const out: []u8 = if (status.ok()) &.{} else try std.fmt.allocPrint(f.gpa, "test {d} said no on run {d}\n", .{ t, overall });
-        return .{ .status = status, .ns = 1, .output = out };
+        return .{ .status = status, .ns = if (overall == 1) f.takes[t] + f.takes[t] / 2 else f.takes[t], .output = out };
     }
 };
+
+test "verify: a test whose every run takes more than ten seconds is named with its fastest, the slowest first" {
+    const seconds = std.time.ns_per_s;
+    var fake: Fake = .{ .gpa = testing.allocator, .takes = .{ 11 * seconds, 63 * seconds, 9 * seconds, 1 } };
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2, 3 }, .{ .batched = 2, .alone = 2, .jobs = 1 });
+    defer v.deinit();
+    try v.execute();
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try v.writeReport(&out.writer, &.{ "a.test.zero", "a.test.one", "a.test.two", "a.test.three" });
+    const slow = out.written()[std.mem.indexOf(u8, out.written(), "  slow: ") orelse return error.NoSlowTestNamed ..];
+    try testing.expectEqualStrings("  slow: 63.0 s: a.test.one\n  slow: 11.0 s: a.test.zero\n", slow);
+}
 
 test "verify: a test that passes every run passes; one that fails once in ten, or only after itself, fails, naming its first bad run" {
     var fake: Fake = .{ .gpa = testing.allocator };
