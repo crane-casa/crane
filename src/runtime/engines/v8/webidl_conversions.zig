@@ -25,6 +25,7 @@ const runtime = @import("runtime");
 const EngineError = runtime.EngineError;
 
 const ffi = @import("ffi.zig");
+const layout = @import("v8_layout.zig");
 const engine = @import("engine.zig");
 const conversions = @import("conversions.zig");
 const value_operations = @import("value_operations.zig");
@@ -331,6 +332,8 @@ pub fn convertToSequenceOfDOMStrings(
 /// is a TypeError with nothing thrown; what a toString throws is left
 /// pending.
 fn toStringOf(isolate: *ffi.Isolate, context: *ffi.Context, value: *ffi.Value, allocator: std.mem.Allocator) EngineError![]u8 {
+    // Nearly every one is a String of one byte a character, whose ASCII is its UTF-8.
+    if (layout.textOfHandle(value)) |text| if (isAscii(text)) return allocator.dupe(u8, text) catch EngineError.OutOfMemory;
     if (ffi.v8_Value_IsSymbol(value)) return EngineError.TypeError;
     const result = ffi.v8_Value_ToString_Safe(value, context);
     defer ffi.v8_FreeToStringResult(result);
@@ -344,6 +347,12 @@ fn toStringOf(isolate: *ffi.Isolate, context: *ffi.Context, value: *ffi.Value, a
     const buffer = allocator.alloc(u8, @intCast(length)) catch return EngineError.OutOfMemory;
     _ = ffi.v8_String_WriteUtf8(string, buffer.ptr, length);
     return buffer;
+}
+
+fn isAscii(text: []const u8) bool {
+    var bits: u8 = 0;
+    for (text) |c| bits |= c;
+    return bits < 0x80;
 }
 
 /// `value` as a DOMString, whatever kind of JSValue it arrived as. OWNED.
@@ -476,7 +485,47 @@ pub fn enumerableOwnPropertyKeys(realm: runtime.Context, value: runtime.JSValue,
     const object = try ownHandle(isolate, context, value);
     defer ffi.v8_Global_Dispose(object);
     if (!ffi.v8_Value_IsObject(object)) return EngineError.TypeError;
+    if (ffi.v8_Object_EnumerableOwnNames(context, object)) |names| {
+        defer ffi.v8_Global_Dispose(names);
+        const listed = try namesOf(isolate, context, @ptrCast(names), allocator);
+        if (builtin.mode == .debug) try checkNames(isolate, context, object, allocator, listed);
+        return listed;
+    }
+    return enumerableNames(isolate, context, object, allocator);
+}
 
+/// The Strings of `names`, V8's own Array of them. OWNED.
+fn namesOf(isolate: *ffi.Isolate, context: *ffi.Context, names: *ffi.Array, allocator: std.mem.Allocator) EngineError![][]u8 {
+    const listed = allocator.alloc([]u8, ffi.v8_Array_Length(names)) catch return EngineError.OutOfMemory;
+    var count: usize = 0;
+    errdefer {
+        for (listed[0..count]) |name| allocator.free(name);
+        allocator.free(listed);
+    }
+    while (count < listed.len) : (count += 1) {
+        const name = ffi.v8_Array_Get(context, names, @intCast(count)) orelse return EngineError.OperationFailed;
+        defer ffi.v8_Global_Dispose(name);
+        listed[count] = try toStringOf(isolate, context, name, allocator);
+    }
+    return listed;
+}
+
+/// Debug builds: `listed` is what the steps one by one list, which nobody hears of this object.
+fn checkNames(isolate: *ffi.Isolate, context: *ffi.Context, object: *ffi.Value, allocator: std.mem.Allocator, listed: []const []const u8) EngineError!void {
+    const walked = enumerableNames(isolate, context, object, allocator) catch |err| switch (err) {
+        error.OutOfMemory => return,
+        else => return err,
+    };
+    defer {
+        for (walked) |name| allocator.free(name);
+        allocator.free(walked);
+    }
+    if (walked.len != listed.len) invariant.fail(@src(), "an object's own names asked at once are not those of its steps");
+    for (walked, listed) |a, b| if (!std.mem.eql(u8, a, b)) invariant.fail(@src(), "an object's own names asked at once are not those of its steps");
+}
+
+/// `enumerableOwnPropertyKeys` of `object`, an Object, step by step: a Proxy hears each.
+fn enumerableNames(isolate: *ffi.Isolate, context: *ffi.Context, object: *ffi.Value, allocator: std.mem.Allocator) EngineError![][]u8 {
     var results: std.ArrayListUnmanaged([]u8) = .empty;
     errdefer {
         for (results.items) |name| allocator.free(name);

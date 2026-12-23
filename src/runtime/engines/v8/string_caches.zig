@@ -189,13 +189,35 @@ pub const Arguments = struct {
     ///
     /// Out of line: a page that builds its strings pays for the call, one that has them does not.
     noinline fn newText(self: *Arguments, info: *const FunctionCallbackInfo, index: c_int, object: usize, slot: Index) ?*CallText {
-        const text = self.flatText(object, slot, .{ .argument = @truncate(@as(u32, @bitCast(index))) }) orelse return null;
+        const use: Use = .{ .argument = @truncate(@as(u32, @bitCast(index))) };
+        const text = self.flatText(object, slot, use) orelse self.halvesText(object, slot, use) orelse return null;
         if (comptime layout.compared) compareArgument(info, index, text.bytes());
         return text;
     }
 
     /// What a String is to a call.
     const Use = union(enum) { argument: u1, property_name };
+
+    /// `newText` of a String that is two flat ones, one behind the other: what `'row ' + i` is from 13 characters on, and
+    /// what most of them are read as once, for a class, a text, a style. V8 puts the two together in a third String first,
+    /// in its young generation (String::Flatten): 375 of the 967 instructions that such an argument took, and the memory
+    /// that a loop of them fills. Read where they stand, there is no third.
+    inline fn halvesText(self: *Arguments, object: usize, slot: Index, use: Use) ?*CallText {
+        const halves = layout.flatHalves(object) orelse return null;
+        const first = layout.flatLength(halves[0]);
+        const length = first +| layout.flatLength(halves[1]);
+        if (length > longest) return null;
+        const key: u32 = @truncate(object);
+        const again = use == .property_name or self.keys.keys[slot] == key | asked_once;
+        const kept = if (again) &self.short[slot] else &self.once[use.argument];
+        if (!copyAscii(&kept.room, layout.flatCharacters(halves[0])[0..first])) return null;
+        if (!copyAscii(kept.room[first..].ptr, layout.flatCharacters(halves[1])[0 .. length - first])) return null;
+        kept.text = .about(kept.room[0..length]);
+        if (again) self.texts[slot] = &kept.text;
+        self.keys.keys[slot] = if (again) key else key | asked_once;
+        self.keys.used = 1;
+        return &kept.text;
+    }
 
     /// `newText` of the String `object`, whatever passed it. A property's name is a String V8 keeps, and gets its place at once.
     inline fn flatText(self: *Arguments, object: usize, slot: Index, use: Use) ?*CallText {
@@ -289,11 +311,25 @@ noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, in
 /// `v8_FunctionCallbackInfo_ReadArgument` of a flat String of ASCII that the buffer has room for: copied from where V8 keeps
 /// it, with no call. False for every other value, and `read` is not written.
 inline fn readInPlace(info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) bool {
-    const characters = layout.oneByteArgument(info, index) orelse return false;
-    if (characters.len > buffer.len or !copyAscii(buffer.ptr, characters)) return false;
-    read.* = .{ .kind = .string, .length = @intCast(characters.len), .number = 0, .boolean = characters.len != 0, .fits = true, .instance = null };
-    if (comptime layout.compared) compareArgument(info, index, buffer[0..characters.len]);
+    const length = if (layout.oneByteArgument(info, index)) |characters| flat: {
+        if (characters.len > buffer.len or !copyAscii(buffer.ptr, characters)) return false;
+        break :flat characters.len;
+    } else halvesInPlace(info, index, buffer) orelse return false;
+    read.* = .{ .kind = .string, .length = @intCast(length), .number = 0, .boolean = length != 0, .fits = true, .instance = null };
+    if (comptime layout.compared) compareArgument(info, index, buffer[0..length]);
     return true;
+}
+
+/// The text of a String that is two flat ones (`Arguments.halvesText`), in `buffer`: how long it is. Null for any other
+/// value, and for a text that the buffer has no room for or that is not ASCII; what is in the buffer then is nothing.
+inline fn halvesInPlace(info: *const FunctionCallbackInfo, index: c_int, buffer: []u8) ?usize {
+    const halves = layout.flatHalves(layout.heapObjectArgument(info, index) orelse return null) orelse return null;
+    const first = layout.flatLength(halves[0]);
+    const length = first +| layout.flatLength(halves[1]);
+    if (length > buffer.len) return null;
+    if (!copyAscii(buffer.ptr, layout.flatCharacters(halves[0])[0..first])) return null;
+    if (!copyAscii(buffer[first..].ptr, layout.flatCharacters(halves[1])[0 .. length - first])) return null;
+    return length;
 }
 
 /// Copy `from`, Latin-1, to `to`: true when every character is ASCII, and so its own UTF-8. When one is not, the copy is

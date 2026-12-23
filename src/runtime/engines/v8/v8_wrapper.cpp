@@ -24577,6 +24577,29 @@ Global<Value>* v8_Object_OwnPropertyKeysCatching(Global<Context>* context, Globa
     return trackHandle(new Global<Value>(isolate, keys.ToLocalChecked().As<Value>()));
 }
 
+/// The names that EnumerableOwnProperties(O, key) (ECMA-262 7.3.24) lists, as Strings in
+/// order, asked at once: of an object whose [[OwnPropertyKeys]] and [[GetOwnProperty]]
+/// nobody can hear, no Proxy and no platform object with members of its own by name or by
+/// index. V8 has them beside the shape of an object that a page wrote. A new Global of an
+/// Array, which the caller owns; null for any other object, and where V8 throws: the steps
+/// one by one are the caller's then (GitHub #968).
+Global<Value>* v8_Object_EnumerableOwnNames(Global<Context>* context, Global<Value>* object) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    if (!context || !object || object->IsEmpty()) return nullptr;
+    Local<Value> value = object->Get(isolate);
+    if (!value->IsObject() || value->IsProxy()) return nullptr;
+    Local<Object> owner = value.As<Object>();
+    if (owner->HasNamedLookupInterceptor() || owner->HasIndexedLookupInterceptor()) return nullptr;
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    TryCatch try_catch(isolate);
+    const auto enumerable = static_cast<PropertyFilter>(PropertyFilter::ONLY_ENUMERABLE | PropertyFilter::SKIP_SYMBOLS);
+    Local<Array> names;
+    if (!owner->GetOwnPropertyNames(ctx, enumerable, KeyConversionMode::kConvertToString).ToLocal(&names)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, names.As<Value>()));
+}
+
 /// O.[[GetOwnProperty]](key), answering what the record conversion asks of
 /// it: whether the property exists AND is enumerable (`*enumerable`). `key` is
 /// a String or Symbol from v8_Object_OwnPropertyKeysCatching. Returns the

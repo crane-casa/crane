@@ -416,6 +416,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return characters;
         }
 
+        /// `oneByteText` of what the handle `value` holds: a Global's word, or a frame's (`argumentHandle`), is its slot's
+        /// address. Null for an empty handle too. The text is V8's, until anything that can collect.
+        pub inline fn textOfHandle(value: *const ffi.Value) ?[]const u8 {
+            const slot = load(usize, @intFromPtr(value), 0);
+            return if (slot != 0) oneByteText(slot) else null;
+        }
+
         /// The String in the slot at `slot` is `text`, one byte a character: past ASCII the API writes two, which nothing here compares.
         fn debugIsText(slot: usize, text: []const u8) bool {
             var word = slot;
@@ -433,6 +440,17 @@ pub fn Reads(comptime moved: ?Moved) type {
             comptime std.debug.assert(std.math.isPowerOfTwo(constant("first_nonstring_type")));
             const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
             return instanceType(value) & told_by == placed("string_sequential_one_byte");
+        }
+
+        /// The two halves of the heap object `value` when it is a String that is two others (v8_layout.h, `string_pair_*`), each
+        /// flat and one-byte by its own map: `flatLength` and `flatCharacters` read them, before anything that can collect.
+        /// The second is empty in one that V8 has put together since. Null for any other value: a half that is a pair, a
+        /// piece, a link or external is V8's to read.
+        pub inline fn flatHalves(value: Tagged) ?[2]Tagged {
+            const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
+            if (instanceType(value) & told_by != placed("string_pair_one_byte")) return null;
+            const halves = [2]Tagged{ taggedField(value, placed("string_pair_first_offset")), taggedField(value, placed("string_pair_second_offset")) };
+            return if (isFlatOneByte(halves[0]) and isFlatOneByte(halves[1])) halves else null;
         }
 
         pub inline fn flatLength(value: Tagged) u32 {
