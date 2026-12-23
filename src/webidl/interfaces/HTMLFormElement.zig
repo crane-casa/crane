@@ -715,8 +715,8 @@ pub const HTMLFormElement = struct {
         return try HTMLFormElementImpl.call_checkValidity(instance);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_length = HTMLFormElementImpl.direct_length;
     pub const direct_getter = HTMLFormElementImpl.direct_getter;
     pub const direct_getter__1 = HTMLFormElementImpl.direct_getter__1;

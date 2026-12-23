@@ -215,8 +215,8 @@ pub const Storage = struct {
         return try StorageImpl.call_key(instance, index);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_length = StorageImpl.direct_length;
     pub const direct_key = StorageImpl.direct_key;
     pub const direct_getItem = StorageImpl.direct_getItem;

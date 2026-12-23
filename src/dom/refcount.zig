@@ -1276,6 +1276,17 @@ pub fn releaseCreatorReference(node: *NodeBase) void {
     unledgeredDeref(node, "a creator");
 }
 
+/// `releaseCreatorReference` where the creator tears `node` down itself, now
+/// (`dom.node_creation.destroyUninserted`): nothing is queued, which the
+/// teardown would only take back out of the queue. A Document's reference ends
+/// as any other's: its parser and its pending work hear of it.
+pub fn endCreatorReferenceForTeardown(node: *NodeBase) void {
+    if (node.node_type == NodeBase.DOCUMENT_NODE) return releaseCreatorReference(node);
+    if (!node.rc_flags.creator) return;
+    node.rc_flags.creator = false;
+    dropRootReferenceForLink(node, "a creator's reference", null);
+}
+
 /// `node`, a root about to be linked under a parent or a host, has its
 /// creator's reference still: the tree takes it over, so it ends now (the
 /// parent bit, or the hosted link, keeps the node). O(1): only the node's
@@ -1292,7 +1303,8 @@ inline fn endCreatorReferenceForLink(node: *NodeBase, document: ?SharedDocument)
 /// takes over (the creator's, a remover's): O(1), only the node's own word
 /// and - a detached root of its document - its document's foreign holds
 /// move; the link then carries what is left. Never garbage: the node is
-/// being linked. `document`: the node's, where the caller has read it.
+/// being linked, or torn down by the caller. `document`: the node's, where the
+/// caller has read it.
 fn dropRootReferenceForLink(node: *NodeBase, comptime what: []const u8, document: ?SharedDocument) void {
     if (node.rc < NodeBase.rc_one) {
         violate(null, "node {*} gave up " ++ what ++ " it does not hold", .{node});
@@ -1579,7 +1591,7 @@ pub fn copiesLinked(copy: *NodeBase, counts: *DocumentCounts) void {
 /// thing less below the old parent and one more of its document's foreign
 /// holds.
 pub fn unlinkChild(node: *NodeBase) void {
-    unlink(node, SharedDocument.of(node, parentToLeave(node) orelse return), .none);
+    unlinkChildOf(node, null, .none);
 }
 
 /// `unlinkChild` by a remover that keeps `node` across the steps that follow
@@ -1594,16 +1606,20 @@ pub fn unlinkChild(node: *NodeBase) void {
 /// still works on it. Ended by the node's next link (`linkChild`, O(1)
 /// before its climb) or by the remover (`endRemovalHold`).
 pub fn unlinkChildHeld(node: *NodeBase) void {
-    if (SharedDocument.of(node, parentToLeave(node) orelse return)) |document| return unlinkChildHeldIn(node, document);
-    unlink(node, null, .remover);
+    unlinkChildOf(node, null, .remover);
 }
 
-/// `unlinkChildHeld` for a node and a parent of one node document, `document`, which the caller has
-/// read.
-pub fn unlinkChildHeldIn(node: *NodeBase, document: SharedDocument) void {
-    document.check(node, parentToLeave(node) orelse return);
-    unlink(node, document, .remover);
+/// `unlinkChild`, or `unlinkChildHeld`, for a caller that has read the node document the node and
+/// its parent both name: `known`, null where it knows none.
+pub fn unlinkChildOf(node: *NodeBase, known: ?SharedDocument, comptime hold: UnlinkHold) void {
+    const parent = parentToLeave(node) orelse return;
+    const document = known orelse return unlink(node, SharedDocument.of(node, parent), hold);
+    document.check(node, parent);
+    unlink(node, document, hold);
 }
+
+/// Whether a remover holds the node from its unlink on (`unlinkChildHeld`).
+pub const UnlinkHold = enum { none, remover };
 
 fn parentToLeave(node: *NodeBase) ?*NodeBase {
     return node.parent_node orelse {
@@ -1648,7 +1664,7 @@ inline fn holdRemovedRoot(node: *NodeBase, document: ?SharedDocument) void {
 
 /// `unlinkChild` of `node`, which has a parent; `shared` is the node document the two both name,
 /// where there is one, and `hold` whether a remover holds `node` from here on.
-inline fn unlink(node: *NodeBase, shared: ?SharedDocument, comptime hold: enum { none, remover }) void {
+inline fn unlink(node: *NodeBase, shared: ?SharedDocument, comptime hold: UnlinkHold) void {
     const parent = node.parent_node.?;
     const subtree_held = node.subtree_holds != 0;
     node.setParent(null);

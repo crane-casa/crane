@@ -54,6 +54,7 @@ pub const holderPlatformLink = reads.holderPlatformLink;
 pub const holderNodeSlot = reads.holderNodeSlot;
 pub const nameString = reads.nameString;
 pub const returnPropertyWrapper = reads.returnPropertyWrapper;
+pub const returnArgument = reads.returnArgument;
 pub const returnKeptPropertyString = reads.returnKeptPropertyString;
 pub const returnEmptyPropertyString = reads.returnEmptyPropertyString;
 pub const returnBool = reads.returnBool;

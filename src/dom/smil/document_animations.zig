@@ -125,7 +125,7 @@ pub const AnimationState = struct {
     /// The animation element's insertion and removing steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676): SVGAnimationElement's
     /// InternalState is this type. SVGSVGElement declares the same two.
-    pub const node_steps: @import("../node_steps.zig").Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = &attributeChanged };
+    pub const node_steps: @import("../node_steps.zig").Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = .ofEvery(attributeChanged) };
 
     allocator: Allocator,
     timed: TimedElement,

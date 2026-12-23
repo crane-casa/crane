@@ -45,7 +45,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The details element's insertion steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom_module.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
 
@@ -62,7 +62,7 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     @import("html").details.installHooks();
-    dom_module.attribute_change_steps.install("details", &attributeChangeSteps);
+    dom_module.attribute_change_steps.install("details", InternalState.node_steps.attribute_changed.?);
     dom_module.activation.install(.{ .has = &hasSummaryActivation, .run = &runSummaryActivation });
 }
 
@@ -157,29 +157,24 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 // The attribute change and insertion steps
 // ============================================================================
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { name, open };
+
 /// The attribute change steps for every details element, given element,
 /// localName, oldValue, value and namespace.
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    // 1. If namespace is not null, then return.
-    if (namespace != null) return;
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
+    // 1. If namespace is not null, then return: the names of `Stepped` are in none.
     // An SVG or other element named "details" is not this element.
     if (getInternal(element) == null) return;
 
     // 2. If localName is name, then ensure details exclusivity by closing the
     // given element if needed given element.
-    if (std.mem.eql(u8, local_name, "name")) {
+    if (name == .name) {
         ensureExclusivityClosingGiven(element);
         return;
     }
 
     // 3. If localName is open, then:
-    if (!std.mem.eql(u8, local_name, "open")) return;
     // 3.1. If one of oldValue or value is null and the other is not null, run
     // the details notification task steps: queue a details toggle event task
     // given element, "closed" and "open" when oldValue is null, and "open"

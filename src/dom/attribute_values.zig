@@ -752,30 +752,36 @@ pub const Table = struct {
     /// A counted reference to the record of `bytes`, made the first time
     /// they are asked for; .empty for "". The caller keeps it until its
     /// `release`.
-    pub fn intern(self: *Table, bytes: []const u8) error{OutOfMemory}!ValueId {
+    pub inline fn intern(self: *Table, bytes: []const u8) error{OutOfMemory}!ValueId {
+        const id = self.numberFor(bytes);
+        return if (id == ValueId.none) error.OutOfMemory else id;
+    }
+
+    /// `intern`, with `.none` for no memory: one word, the answer of a
+    /// function in a register. An error union is two, written to the
+    /// caller's stack in parts and read back whole at once, which no store
+    /// buffer forwards: a trace of `el.id = x` found the read waiting for
+    /// its store (lane ins653).
+    fn numberFor(self: *Table, bytes: []const u8) ValueId {
         if (bytes.len == 0) return .empty;
         const key: BytesKey = .{ .bytes = bytes, .hash = hashOf(bytes) };
         var found: ?*Value = null;
         if (debug_checks) self.map_walks += 1;
         // One walk: it ends at the value's slot of the map, or at the one a new value takes.
-        const place = try self.records.getOrPutContextAdapted(self.allocator, key, KeyAdapter{ .table = self, .found = &found }, self.context());
+        const place = self.records.getOrPutContextAdapted(self.allocator, key, KeyAdapter{ .table = self, .found = &found }, self.context()) catch return .none;
         if (place.found_existing) {
             const slot = place.key_ptr.*;
             // One read of the record - the compare's: its count and its id's
             // flags.
             const value: *Value = found.?;
-            // A parked record comes back: out of the ring, with its id.
-            if (value.references == 0) self.unpark(slot, value);
-            if (value.references == std.math.maxInt(u32)) @panic("an attribute value record's count overflowed");
-            value.references += 1;
-            return ValueId.of(slot, self.ids.generation(slot), value.flags());
+            return self.takeAgain(slot, value);
         }
         // The map has a place that names no record yet: nothing below reads the map before it does, or before it is
         // given back.
-        const slot = self.recordOf(bytes) catch |err| {
+        const slot = self.recordOf(bytes) catch {
             self.records.removeByPtr(place.key_ptr);
             self.tombstones.noteRemoval(&self.records);
-            return err;
+            return .none;
         };
         place.key_ptr.* = slot;
         self.tombstones.afterInsert(&self.records, self.context());
@@ -783,6 +789,30 @@ pub const Table = struct {
         self.bytes_held += value.blockSize();
         self.noteMade(value.blockSize());
         self.records_made +%= 1;
+        return ValueId.of(slot, self.ids.generation(slot), value.flags());
+    }
+
+    /// `intern` of a text that is passed again and again, which has in `kept` the id it was given last, as `recall`'s
+    /// readers have: the bytes in the slot decide, so an id whose slot went to another value is looked for again.
+    pub inline fn internAgain(self: *Table, bytes: []const u8, kept: *ValueId) error{OutOfMemory}!ValueId {
+        if (kept.* != .empty) {
+            const slot = kept.slot();
+            if (self.ids.isLive(slot)) {
+                const value = self.ids.get(slot);
+                if (sameText(value.bytes(), bytes)) return self.takeAgain(slot, value);
+            }
+        }
+        const id = try self.intern(bytes);
+        kept.* = id;
+        return id;
+    }
+
+    /// One reference more to a value a look-up found.
+    inline fn takeAgain(self: *Table, slot: u32, value: *Value) ValueId {
+        // A parked record comes back: out of the ring, with its id.
+        if (value.references == 0) self.unpark(slot, value);
+        if (value.references == std.math.maxInt(u32)) @panic("an attribute value record's count overflowed");
+        value.references += 1;
         return ValueId.of(slot, self.ids.generation(slot), value.flags());
     }
 
@@ -1133,19 +1163,33 @@ fn destroyClassNames(allocator: std.mem.Allocator, names: *ClassNames) void {
 
 /// A counted reference to `bytes` in `scope`'s table (.empty for ""), which
 /// the caller keeps until its `release`.
-pub fn intern(scope: *runtime.BrowserScope, bytes: []const u8) error{OutOfMemory}!ValueId {
+pub inline fn intern(scope: *runtime.BrowserScope, bytes: []const u8) error{OutOfMemory}!ValueId {
+    const id = numberFor(scope, bytes);
+    return if (id == ValueId.none) error.OutOfMemory else id;
+}
+
+/// `intern`, with `.none` for no memory: `Table.numberFor`'s one word.
+fn numberFor(scope: *runtime.BrowserScope, bytes: []const u8) ValueId {
     if (bytes.len == 0) return .empty;
     element_name.checkOwnerThread(scope);
     // Every attribute write's call, kept small enough to need no frame: the
     // table is made out of line (`firstTable`), so this is a load and a jump
-    // to Table.intern. Batch 3's class reads gave Table.intern three more
-    // callers and the compiler stopped inlining it here; with the table's
-    // making inlined too, each write paid two frames and two stack checks
-    // (~35 instructions; the cost pair's setter row, 2026-11-11). Forcing
-    // Table.intern inline here instead copied its body, and the copies' new
+    // to Table.numberFor. Batch 3's class reads gave the table's function
+    // three more callers and the compiler stopped inlining it here; with the
+    // table's making inlined too, each write paid two frames and two stack
+    // checks (~35 instructions; the cost pair's setter row, 2026-11-11).
+    // Forcing it inline here instead copied its body, and the copies' new
     // callers pushed the lookup and the unpark out of line in both.
+    const table = scope.existingTable(.attribute_values, Table) orelse firstTable(scope) catch return .none;
+    return table.numberFor(bytes);
+}
+
+/// `intern` of a text a script passes (dom.CallText), which keeps the number it had.
+pub inline fn internText(scope: *runtime.BrowserScope, text: *@import("call_text.zig").CallText) error{OutOfMemory}!ValueId {
+    if (text.len == 0) return .empty;
+    element_name.checkOwnerThread(scope);
     const table = scope.existingTable(.attribute_values, Table) orelse try firstTable(scope);
-    return table.intern(bytes);
+    return table.internAgain(text.bytes(), &text.value);
 }
 
 /// `scope`'s values table, made on its first value: out of line, as it runs

@@ -9689,8 +9689,27 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// A [CEReactions] attribute's setter is dispatched in a
                 /// binding catch scope (engine.withPendingExceptionSetAside).
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    // Lane ins653: a write that nothing is told of, by the
+                    // direct member (direct_members.zig); any other from its
+                    // first step.
+                    if (comptime direct) return direct_members.answer(Interface, .any, @field(Interface, direct_members.declarationName(setter_name_param)), info, generic);
+                    return generic(info);
+                }
+
+                fn generic(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     binding_plumbing.attributeSetter(info, &plumbing);
                 }
+
+                /// The setter is a direct member (codegen's direct_members.zig):
+                /// everything that is a step of the generic callback's alone
+                /// keeps a setter off this path.
+                const direct = blk: {
+                    if (!@hasDecl(Interface, direct_members.declarationName(setter_name_param))) break :blk false;
+                    // [LegacyNullToEmptyString]'s null is no String, which alone the direct path takes.
+                    if (is_global_interface or plumbing.checks_receiver or plumbing.lenient_this or plumbing.window_access != null)
+                        @compileError(interface_name ++ "." ++ setter_name_param ++ ": a direct member must have no step of the generic callback's");
+                    break :blk true;
+                };
 
                 const zig_setter = @field(Interface, setter_name_param);
                 const setter_params = zig017ParamsOf(@typeInfo(@TypeOf(zig_setter)).@"fn");

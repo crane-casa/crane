@@ -64,7 +64,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The iframe element's removing and post-connection steps (HTML 4.8.5),
     /// dispatched by kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps, .attribute_changed = &iframeAttributeChangeSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps, .attribute_changed = .of(Stepped, iframeAttributeChangeSteps) };
 
     /// The iframe integration managing the browsing context lifecycle
     integration: *IFrameIntegration,
@@ -212,7 +212,7 @@ pub fn installHooks() void {
         .load_delay_may_have_ended = &childLoadDelayMayHaveEnded,
         .load_stopped = &contentDocumentLoadStopped,
     });
-    dom_module.attribute_change_steps.install("iframe", &iframeAttributeChangeSteps);
+    dom_module.attribute_change_steps.install("iframe", InternalState.node_steps.attribute_changed.?);
     dom_module.navigables.install(.{
         .navigate_by_target = &navigateByTarget,
         .choose_navigable = &chooseNavigableHook,
@@ -10942,6 +10942,9 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
     try attributes.append(instance, .{ .namespace = null, .prefix = null, .local_name = "srcdoc", .value = compliant });
 }
 
+/// The attributes `iframeAttributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { sandbox, loading, srcdoc, src };
+
 /// dom.attribute_change_steps for iframe elements (HTML §4.8.5):
 ///
 /// - "Whenever an iframe element with a non-null content navigable has its
@@ -10955,17 +10958,9 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
 ///   "When an iframe element's sandbox attribute is set or changed while it
 ///   has a non-null content navigable, the user agent must parse the
 ///   sandboxing directive"; removal clears it).
-fn iframeAttributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    _ = old_value;
-    if (namespace != null) return;
+fn iframeAttributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
-    if (std.mem.eql(u8, local_name, "sandbox")) {
+    if (name == .sandbox) {
         if (value) |v| internal.integration.setSandbox(v) else internal.integration.clearSandbox();
         return;
     }
@@ -10974,7 +10969,7 @@ fn iframeAttributeChangeSteps(
     // (`resumeLazyLoad`, steps 1-4). Missing and invalid are Eager. The
     // observer lets the element go too; with null steps its callback would
     // do nothing.
-    if (std.mem.eql(u8, local_name, "loading")) {
+    if (name == .loading) {
         const eager = if (value) |v| !std.ascii.eqlIgnoreCase(v, "lazy") else true;
         if (eager and internal.lazy_resume_url != null) {
             if (nodeDocumentOf(element)) |document| dom_module.lazy_load_observer.stopObserving(document, element);
@@ -10982,10 +10977,8 @@ fn iframeAttributeChangeSteps(
         }
         return;
     }
-    const is_srcdoc = std.mem.eql(u8, local_name, "srcdoc");
-    if (!is_srcdoc and !std.mem.eql(u8, local_name, "src")) return;
     if (!hasContentNavigable(element)) return;
-    if (!is_srcdoc) {
+    if (name == .src) {
         if (interfaces.Element.call_hasAttribute(element, runtime.DOMString.initInterned("srcdoc")) catch false) return;
     }
     processIframeAttributes(element, false);
