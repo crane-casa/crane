@@ -44,6 +44,8 @@ const Ask = struct {
     /// The page that it leads to.
     to: []const u8 = "next",
     frame_only: bool = false,
+    /// A form's navigation is planned: it starts in a task of its own.
+    planned: bool = false,
 };
 
 const reloads = [_]Ask{
@@ -60,8 +62,8 @@ const navigations = [_]Ask{
     .{ .name = "navigation.navigate()", .script = "quiet(navigation.navigate('/next.html'))" },
     .{ .name = "open(_self)", .script = "open('/next.html', '_self')" },
     .{ .name = "a link", .script = "document.getElementById('link').click()" },
-    .{ .name = "form.submit()", .script = "document.forms[0].submit()" },
-    .{ .name = "a form's button", .script = "document.getElementById('button').click()" },
+    .{ .name = "form.submit()", .script = "document.forms[0].submit()", .planned = true },
+    .{ .name = "a form's button", .script = "document.getElementById('button').click()", .planned = true },
     .{ .name = "a blob's address", .script = "location.href = " ++ blob_page, .to = "blob" },
     .{ .name = "frame.src", .script = "frameElement.src = '/next.html'", .frame_only = true },
     .{ .name = "frame.srcdoc", .script = "frameElement.srcdoc = `<title>srcdoc</title><script>sessionStorage.made = (sessionStorage.made ?? '') + 'srcdoc '</` + `script>`", .to = "srcdoc", .frame_only = true },
@@ -226,6 +228,8 @@ test "the text that a script's address gives is the page that stays, whatever wa
         defer other.deinit(testing.allocator);
         for (navigations ++ more) |first| {
             if (first.frame_only and !frame) continue;
+            // Its navigation starts after the script's address was given.
+            if (first.planned) continue;
             try place.show("/first.html");
             const both = try std.fmt.allocPrint(testing.allocator, "const quiet = r => {{ r.committed.catch(() => {{}}); r.finished.catch(() => {{}}) }}; {s}; {s}", .{ first.script, text.script });
             defer testing.allocator.free(both);
