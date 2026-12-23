@@ -1959,6 +1959,17 @@ pub const LayoutStyle = extern struct {
     /// `container-type`). An `html` or `body` box with one keeps the body's
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
+    /// Paint containment (CSS Contain 2 3.4: `contain: paint`, `content` or
+    /// `strict`, or `content-visibility`), none on a box it has no effect on
+    /// (an inline box, an internal table box that is no cell): what overflows
+    /// the box is clipped at its overflow clip edge, as by `overflow: clip`.
+    paint_containment: bool = false,
+    /// `overflow-clip-margin` (CSS Overflow 3 3.2): the overflow clip edge of
+    /// a box that clips there is this edge of it, moved out by the margin in
+    /// px. Its initial value on a box that does not. A scroll container clips
+    /// at its padding box, whatever this says.
+    overflow_clip_box: ClipBox = .padding_box,
+    overflow_clip_margin: f64 = 0,
 
     pub const current_version: u32 = 1;
 
@@ -1968,6 +1979,7 @@ pub const LayoutStyle = extern struct {
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };
     pub const Clear = enum(u8) { none = 0, left = 1, right = 2, both = 3 };
     pub const BoxSizing = enum(u8) { content_box = 0, border_box = 1 };
+    pub const ClipBox = enum(u8) { padding_box = 0, content_box = 1, border_box = 2 };
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };

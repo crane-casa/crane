@@ -106,28 +106,28 @@ fn contains(tree: *const Tree, box: *const Box, origin: platform.Point, point: p
     return point.x >= x and point.x < x + box.width and point.y >= y and point.y < y + box.height;
 }
 
-/// Whether an ancestor scroll container (or overflow: clip) of `index`
-/// clips `point` away. Its used overflow decides: the root's and a body's
+/// Whether an ancestor of `index` clips `point` away: a scroll container at
+/// its padding box, one with `overflow: clip` or paint containment at its
+/// overflow clip edge. Its used overflow decides: the root's and a body's
 /// that is the viewport's (CSS Overflow 3 3.1.4) are visible, and clip
 /// nothing (GitHub #788).
 fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform.Point) bool {
     var at = tree.containingBlock(index);
     while (at != box_tree.none) : (at = tree.containingBlock(at)) {
         const a = tree.get(at);
-        if (a.parent == box_tree.none) break;
-        const clips_x = a.style.overflow_x != .visible;
-        const clips_y = a.style.overflow_y != .visible;
+        if (a.parent == box_tree.none and !a.style.paint_containment) break;
+        if (a.style.overflow_x == .visible and a.style.overflow_y == .visible and !a.style.paint_containment) continue;
+        const x = point.x - at_origins[at].x - a.x;
+        const y = point.y - at_origins[at].y - a.y;
+        if (fragments.isScrollContainer(tree, at)) {
+            const border = a.border();
+            if (x < border[left] or x >= a.width - border[right] or y < border[top] or y >= a.height - border[bottom]) return true;
+        }
+        const clips_x, const clips_y = fragments.clipsAt(tree, at);
         if (!clips_x and !clips_y) continue;
-        if (fragments.propagatesToViewport(tree, at)) continue;
-        const border = a.border();
-        const ax = at_origins[at].x + a.x;
-        const ay = at_origins[at].y + a.y;
-        const x0 = ax + border[left];
-        const y0 = ay + border[top];
-        const x1 = ax + a.width - border[right];
-        const y1 = ay + a.height - border[bottom];
-        if (clips_x and (point.x < x0 or point.x >= x1)) return true;
-        if (clips_y and (point.y < y0 or point.y >= y1)) return true;
+        const edge = fragments.clipEdge(a);
+        if (clips_x and (x < edge.left or x >= edge.right)) return true;
+        if (clips_y and (y < edge.top or y >= edge.bottom)) return true;
     }
     return false;
 }

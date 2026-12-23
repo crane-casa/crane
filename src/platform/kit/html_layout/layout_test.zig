@@ -1580,6 +1580,60 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
     try expectScrollSize(&f, around, 200, 100);
 }
 
+test "a box clips at its overflow clip edge: an edge of it, moved out, on the axes that clip; paint containment on both, whatever the viewport takes (CSS Overflow 3 3.2, CSS Contain 2 3.4; GitHub #898, #958)" {
+    const Style = platform.LayoutStyle;
+    const Case = struct { overflow: [2]Style.Overflow = .{ .clip, .clip }, paint: bool = false, box: Style.ClipBox = .padding_box, margin: f64 = 0, edge: [2]f64 };
+    // A 10x10 content box, 2 of padding and 3 of border around it, and 100x100 in it: its border box ends at 20.
+    const cases = [_]Case{
+        .{ .edge = .{ 17, 17 } },
+        .{ .margin = 7, .edge = .{ 24, 24 } },
+        .{ .box = .content_box, .margin = 7, .edge = .{ 22, 22 } },
+        .{ .box = .border_box, .margin = 7, .edge = .{ 27, 27 } },
+        .{ .overflow = .{ .clip, .visible }, .margin = 7, .edge = .{ 24, 105 } },
+        .{ .overflow = .{ .visible, .clip }, .margin = 7, .edge = .{ 105, 24 } },
+        .{ .overflow = .{ .hidden, .hidden }, .margin = 7, .edge = .{ 17, 17 } },
+        .{ .overflow = .{ .visible, .visible }, .margin = 7, .edge = .{ 105, 105 } },
+        .{ .overflow = .{ .visible, .visible }, .paint = true, .margin = 7, .edge = .{ 24, 24 } },
+        .{ .overflow = .{ .clip, .visible }, .paint = true, .margin = 7, .edge = .{ 24, 24 } },
+    };
+    for (cases, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const around = try scrollBox(&f, body, .hidden);
+        // Its border box ends where the container's padding box does.
+        var style = relative(sized(test_tree.block(), 10, 10), .{ fixed(80), null, null, fixed(180) });
+        style.padding = @splat(fixed(2));
+        style.border = @splat(3);
+        style.overflow_x, style.overflow_y = case.overflow;
+        style.paint_containment = case.paint;
+        style.overflow_clip_box = case.box;
+        style.overflow_clip_margin = case.margin;
+        const box = try f.tree.element(around, "div", style);
+        const inner = try f.tree.element(box, "p", sized(test_tree.block(), 100, 100));
+        f.start();
+        // The box's own border edge is at 20 whatever is clipped.
+        try expectScrollSize(&f, around, 180 + @max(20, case.edge[0]), 80 + @max(20, case.edge[1]));
+        // A scroll container's end padding counts in its own.
+        const own: f64 = if (case.overflow[0] == .hidden) 104 else 102;
+        try expectScrollSize(&f, box, own, own);
+        // Hits, in a tree where nothing clips but the box: 5 is its content's corner.
+        var g = try Fixture.init();
+        defer g.deinit();
+        _, const page = try test_tree.page(&g.tree);
+        style.inset = @splat(.{});
+        const alone = try g.tree.element(page, "div", style);
+        const child = try g.tree.element(alone, "p", sized(test_tree.block(), 100, 100));
+        g.start();
+        try testing.expectEqual(@as(?u64, child), try g.hit(case.edge[0] - 1, 6));
+        try testing.expect((try g.hit(case.edge[0], 6)) != child);
+        try testing.expectEqual(@as(?u64, child), try g.hit(6, case.edge[1] - 1));
+        try testing.expect((try g.hit(6, case.edge[1])) != child);
+        _ = inner;
+    }
+}
+
 test "a line box counts in the scrollable overflow where the flow put it, whatever moves what is on it (CSS Overflow 3 3.3, as Chrome, Firefox and Safari; GitHub #647)" {
     var f = try Fixture.init();
     defer f.deinit();

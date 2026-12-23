@@ -285,6 +285,7 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
+    if (index == tree.root and box.style.paint_containment) return rootOverflow(tree);
     const flat_right, const flat_bottom = if (box.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
     return .{
@@ -294,6 +295,18 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
             @max(0, @max(box.width - border[right], contents_right, flat_right) - border[left]),
         @max(0, @max(box.height - border[bottom], contents_bottom, flat_bottom) - border[top]),
     };
+}
+
+/// `overflow` of a root element with paint containment: its scroll size is
+/// the viewport's, to which the root's box is a box like any other, and lets
+/// nothing out past its overflow clip edge. (Safari 27.3 has no such edge.)
+noinline fn rootOverflow(tree: *Tree) struct { f64, f64 } {
+    const own_right, const own_bottom = reach(tree, tree.root, extent(tree, tree.root));
+    const root = tree.get(tree.root);
+    const border = root.border();
+    const to_right = @max(0, own_right - border[left]);
+    const to_left = if (tree.has_rtl and scrollsToTheLeft(tree, tree.root)) root.width - border[right] - @min(border[left], ownLeft(tree, tree.root, tree.lefts.items[tree.root])) else null;
+    return .{ @max(0, to_left orelse to_right), @max(0, own_bottom - border[top]) };
 }
 
 /// Whether `index`'s box is scrolled to the left from its right edge: its own
@@ -524,7 +537,7 @@ fn escapedLeft(tree: *const Tree, index: Index) f64 {
 /// lets them out.
 fn ownLeft(tree: *const Tree, index: Index, contents: f64) f64 {
     const box = tree.get(index);
-    const in_left = if (box.style.overflow_x == .visible and box.style.overflow_y == .visible) contents else clippedLeft(tree, index, contents);
+    const in_left = if (letsAllOut(box.style)) contents else clippedLeft(tree, index, contents);
     if (box.flags.promoted) return in_left;
     if (in_left == no_left and !hasArea(box)) return no_left;
     return @min(0, in_left);
@@ -536,8 +549,8 @@ fn clippedLeft(tree: *const Tree, index: Index, contents: f64) f64 {
     const let_right, _ = clippedContents(tree, index, .{ 0, 0 });
     if (let_right == nothing) return no_left;
     const box = tree.get(index);
-    const clips = takesOverflow(box) and box.style.overflow_x == .clip and !propagatesToViewport(tree, index);
-    return if (clips and contents != no_left) @max(contents, box.border()[left]) else contents;
+    const clips_x, _ = clipsAt(tree, index);
+    return if (takesOverflow(box) and clips_x and contents != no_left) @max(contents, clipEdge(box).left) else contents;
 }
 
 /// `inFlowReach` to the left.
@@ -634,8 +647,7 @@ fn escaped(tree: *Tree, index: Index) Reach {
 /// 9.2.1.1).
 inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
     const box = tree.get(index);
-    const shows = box.style.overflow_x == .visible and box.style.overflow_y == .visible;
-    const in_right, const in_bottom = if (shows) contents else clippedContents(tree, index, contents);
+    const in_right, const in_bottom = if (letsAllOut(box.style)) contents else clippedContents(tree, index, contents);
     const holds = in_right != nothing and in_bottom != nothing;
     if (box.flags.promoted) return if (holds) .{ in_right, in_bottom } else nowhere;
     if (!holds and !hasArea(box)) return nowhere;
@@ -649,28 +661,62 @@ inline fn takesOverflow(box: *const Box) bool {
     return box.isFrame() and !box.flags.promoted;
 }
 
-/// What `index`'s box, whose overflow is not visible on both axes, lets out of
-/// its `contents`: nothing when it is a scroll container, and from a box with
-/// `overflow: clip` on an axis nothing past its padding box there (the boxes of
-/// 3.3 are "clipped to their overflow clip edge if overflow is not visible"). A
-/// padding box
-/// with no width clips all of what is in it away on that axis, and what is left
-/// has no area. (APPROXIMATION: overflow-clip-margin, which LayoutStyle does
-/// not have, is 0.)
+/// Whether a box of `style` lets out all that overflows it.
+inline fn letsAllOut(style: *const platform.LayoutStyle) bool {
+    return style.overflow_x == .visible and style.overflow_y == .visible and !style.paint_containment;
+}
+
+/// The axes on which `index`'s box clips what is in it at its overflow clip
+/// edge (`clipEdge`), across and down: `overflow: clip`, where the viewport
+/// has not taken it, and paint containment, which clips on both (CSS Contain
+/// 2 3.4). A scroll container clips at its padding box.
+pub fn clipsAt(tree: *const Tree, index: Index) [2]bool {
+    const style = tree.get(index).style;
+    if (style.paint_containment) return .{ true, true };
+    if (style.overflow_x != .clip and style.overflow_y != .clip) return .{ false, false };
+    if (propagatesToViewport(tree, index)) return .{ false, false };
+    return .{ style.overflow_x == .clip, style.overflow_y == .clip };
+}
+
+/// Lines from a border box's origin.
+pub const Edges = struct { left: f64, top: f64, right: f64, bottom: f64 };
+
+/// The overflow clip edge of `box` (CSS Overflow 3 3.2): the edge that
+/// `overflow-clip-margin` names, the padding edge without it, moved out by its
+/// length.
+pub fn clipEdge(box: *const Box) Edges {
+    const style = box.style;
+    const out = style.overflow_clip_margin;
+    var in: [4]f64 = @splat(0);
+    if (style.overflow_clip_box != .border_box) in = box.border();
+    if (style.overflow_clip_box == .content_box) for (&in, box.padding) |*side, padding| {
+        side.* += padding;
+    };
+    return .{ .left = in[left] - out, .top = in[top] - out, .right = box.width - in[right] + out, .bottom = box.height - in[bottom] + out };
+}
+
+/// What `index`'s box, which does not let all out (`letsAllOut`), lets out of
+/// its `contents`: nothing when it is a scroll container, and from a box that
+/// clips on an axis nothing past its overflow clip edge there (the boxes of 3.3
+/// are "clipped to their overflow clip edge if overflow is not visible"). A
+/// clip edge with no width inside it clips all of what is in the box away, and
+/// what is left has no area.
 noinline fn clippedContents(tree: *const Tree, index: Index, contents: Reach) Reach {
     const box = tree.get(index);
-    // The viewport has the overflow of the root and of its body then.
-    if (!takesOverflow(box) or propagatesToViewport(tree, index)) return contents;
-    if (style_mod.isScrollContainer(box.style)) return nowhere;
+    if (!takesOverflow(box)) return contents;
+    // The viewport has the overflow of the root and of its body.
+    if (style_mod.isScrollContainer(box.style) and !propagatesToViewport(tree, index)) return nowhere;
+    const clips_x, const clips_y = clipsAt(tree, index);
+    if (!clips_x and !clips_y) return contents;
     var in_right, var in_bottom = contents;
-    const border = box.border();
-    if (box.style.overflow_x == .clip) {
-        if (box.width <= border[left] + border[right]) return nowhere;
-        in_right = @min(in_right, box.width - border[right]);
+    const edge = clipEdge(box);
+    if (clips_x) {
+        if (edge.right <= edge.left) return nowhere;
+        in_right = @min(in_right, edge.right);
     }
-    if (box.style.overflow_y == .clip) {
-        if (box.height <= border[top] + border[bottom]) return nowhere;
-        in_bottom = @min(in_bottom, box.height - border[bottom]);
+    if (clips_y) {
+        if (edge.bottom <= edge.top) return nowhere;
+        in_bottom = @min(in_bottom, edge.bottom);
     }
     return .{ in_right, in_bottom };
 }

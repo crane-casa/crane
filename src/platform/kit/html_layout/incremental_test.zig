@@ -1823,8 +1823,9 @@ const Fuzz = struct {
     /// their contents, and now and then a box is asked for that has none for
     /// being skipped; 10: the boxes of 8, of which a third clip or scroll, by
     /// the axis, and a third are lower than what is in them; 11: and a third
-    /// are right-to-left; 12: all of 9 and 11; 14: the positioned boxes have
-    /// insets on any side, automatic margins and sizes).
+    /// are right-to-left; 12: all of 9 and 11; 13: and where a box clips is
+    /// another edge, moved out, and some boxes have paint containment; 14: the
+    /// positioned boxes have insets on any side, automatic margins and sizes).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1960,6 +1961,16 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 16) == 0) s.margin_trim_block_end = true;
         if (self.version < 11) return s;
         if (r.uintLessThan(u8, 3) == 0) s.direction = .rtl;
+        if (self.version < 13) return s;
+        if (r.boolean()) {
+            s.overflow_clip_box = r.enumValue(LayoutStyle.ClipBox);
+            s.overflow_clip_margin = @floatFromInt(r.uintLessThan(u32, 30));
+        }
+        // No effect on an inline box: the source does not give it one.
+        if (r.uintLessThan(u8, 5) == 0 and (s.display.outer == .block or s.display.inner != .flow)) {
+            s.paint_containment = true;
+            s.contained = true;
+        }
         if (self.version < 14) return s;
         if (s.position == .absolute or s.position == .fixed) {
             for (&s.inset) |*inset| if (r.boolean()) {
@@ -2301,6 +2312,11 @@ test "a fuzz round that once differed (version 12): in a document with right-to-
 test "fuzz (version 12): boxes that scroll, clip and are right-to-left, with details, summaries and contents that are skipped in and around them (GitHub #713, #839, #895)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x839713);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 12);
+}
+
+test "fuzz (version 13): boxes that clip at each edge of theirs, moved out, and boxes with paint containment, on both sides: every box's overflow is the whole layout's (GitHub #898, #958)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x898);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 13);
 }
 
 test "fuzz (version 14): absolutely positioned boxes that fill their insets, take their size from what they hold, or are centred by automatic margins, in boxes whose size changes (GitHub #980)" {
