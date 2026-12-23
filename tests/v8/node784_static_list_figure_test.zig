@@ -96,15 +96,16 @@ test "GH784: dropping large results makes the engine collect" {
     try fixture.ok(page.realm, make_nodes);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
-    // 12,000 results of 1,000 nodes, each dropped at once, 200 to a script:
-    // 100 MB of addresses and more, and a few hundred bytes of V8's own heap
-    // each. V8 has a limit of its own for memory an embedder tells it (64 MB
-    // before a first full collection): told the arrays, it collects before
-    // the page is done.
+    // 15,000 results of 1,000 nodes, each dropped at once, 200 to a script:
+    // 120 MB of addresses, and a few hundred bytes of V8's own heap each. V8
+    // has a limit of its own for memory an embedder tells it (64 MB before a
+    // first full collection), and the newest 32 MB may wait to be told
+    // (runtime.gc.ExternalMemory.untold_most): told the arrays, it collects
+    // before the page is done.
     const before = fullCollections(isolate);
-    for (0..60) |_| try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
+    for (0..75) |_| try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
     const ran = fullCollections(isolate) - before;
     const live = ffi.v8_Debug_WrappedInstanceBytes(isolate, false);
-    std.debug.print("GH784: 12,000 dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B are still behind live wrappers\n", .{ ran, live });
+    std.debug.print("GH784: 15,000 dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B are still behind live wrappers\n", .{ ran, live });
     try testing.expect(ran >= 1);
 }

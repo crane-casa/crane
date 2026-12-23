@@ -36,10 +36,11 @@ const Test = struct {
         return .undefined;
     }
 
-    /// `collect()`: a full one, the same way.
+    /// `collect()`: a full one, the same way, which looks at no word of the machine's stack: one that a call left there names an
+    /// object that nobody holds.
     fn collectSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
         const self: *Test = @ptrCast(@alignCast(data.?));
-        ffi.v8_Debug_CollectHoldingFinalizers(self.isolate());
+        ffi.v8_test_Isolate_CollectWithoutDrain(self.isolate());
         return .undefined;
     }
 
@@ -174,9 +175,7 @@ fn endsInOrder(most: u32, watch: *Watch) !void {
     try fixture.ok(self.page.realm,
         \\globalThis.kinds = [() => new Event('x'), () => document.createRange(), () => { const e = new Event('y'); target.dispatchEvent(e); return e; }, () => document.createTreeWalker(root)];
         \\globalThis.held = [];
-        \\// The last ones are made for the machine's stack, where a collection may find one that was just made.
-        \\globalThis.others = [];
-        \\globalThis.make = (age) => { for (let i = 0; i < 32; i++) { const one = kinds[i % 4](); watch(one, age); held.push(one); } for (const kind of kinds) others.push(kind(), kind()); };
+        \\globalThis.make = (age) => { for (let i = 0; i < 32; i++) { const one = kinds[i % 4](); watch(one, age); held.push(one); } };
         \\globalThis.steps = () => { for (let i = 0; i < 100; i++) { document.createTextNode(''); note(); } };
         \\(() => {
         \\  let places = [];
