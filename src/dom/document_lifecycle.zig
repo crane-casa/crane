@@ -81,6 +81,10 @@ pub const Implementation = struct {
     declarative_refresh: *const fn (document: *runtime.Instance, input: []const u8, meta: ?*runtime.Instance) void,
     set_iframe_load_in_progress: *const fn (document: *runtime.Instance, in_progress: bool) void,
     is_iframe_load_muted: *const fn (document: *runtime.Instance) bool,
+    /// The load of an initial about:blank `document` that stays, before its
+    /// container's load event steps; whether its window still shows it
+    /// (Document's lifecycleLoadInitialAboutBlank, [ruling parse2-68]).
+    load_initial_about_blank: *const fn (document: *runtime.Instance) bool,
     /// An iframe's or frame's initial about:blank `document` whose container
     /// load event steps ran as it was inserted: its window's pageshow
     /// (Document's lifecycleShowInitialAboutBlank, [ruling small8-1]).
@@ -472,6 +476,17 @@ pub fn setIframeLoadInProgress(document: *runtime.Instance, in_progress: bool) v
 pub fn isIframeLoadMuted(document: *runtime.Instance) bool {
     const impl = implementation.get() orelse return false;
     return impl.is_iframe_load_muted(document);
+}
+
+/// `document`, an initial about:blank, is the one that its frame or its
+/// popup stays at: it completes its load, as all three browsers have it (a
+/// stated deviation: Document's lifecycleLoadInitialAboutBlank) - DOMContentLoaded
+/// and load at its window, with their times in performance.timing. Its
+/// container's load event steps come next, and `showInitialAboutBlank`. False
+/// when what listened, a host's script at that point, took the frame away.
+pub fn loadInitialAboutBlank(document: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return true;
+    return impl.load_initial_about_blank(document);
 }
 
 /// "Process the iframe attributes" step 2.3 and "process the frame

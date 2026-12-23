@@ -7804,10 +7804,12 @@ fn documentIsNavigating(document: *runtime.Instance) bool {
 
 /// The initial about:blank document of a frame's navigable, as "process the
 /// iframe attributes" step 2.3 and "process the frame attributes" step 3
-/// find it before the container's load event steps run script. `show` gives
-/// it its pageshow after those steps (dom.document_lifecycle
-/// .showInitialAboutBlank, [ruling small8-1]) if their listeners left the
-/// document alive: they may remove the frame, which destroys it.
+/// find it before the container's load event steps run script. `load`
+/// completes its own load before those steps (dom.document_lifecycle
+/// .loadInitialAboutBlank, [ruling parse2-68]), and `show` gives it its
+/// pageshow after them (.showInitialAboutBlank, [ruling small8-1]) if their
+/// listeners left the document alive: they may remove the frame, which
+/// destroys it.
 const InitialAboutBlank = struct {
     document: ?*runtime.Instance = null,
     generation: u64 = 0,
@@ -7822,6 +7824,11 @@ const InitialAboutBlank = struct {
             .realm = document.ctx,
             .had_engine = document.ctx.hasEngine(),
         };
+    }
+
+    /// Whether the frame is there still, for its load event steps.
+    fn load(self: InitialAboutBlank) bool {
+        return document_lifecycle.loadInitialAboutBlank(self.document orelse return true);
     }
 
     fn show(self: InitialAboutBlank) void {
@@ -8330,12 +8337,14 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     defer element.ctx.allocator.free(url);
     // Step 2.3: a URL that matches about:blank, on initial insertion, is not
     // navigated to: the frame keeps its initial about:blank document, and
-    // the iframe load event steps run. Then its window's pageshow, as all
-    // three browsers fire it (Document's lifecycleShowInitialAboutBlank,
-    // the stated deviation).
+    // the iframe load event steps run. Before them its window's load, and
+    // after them its pageshow, as all three browsers fire them (Document's
+    // lifecycleLoadInitialAboutBlank and lifecycleShowInitialAboutBlank,
+    // the stated deviations).
     if (navigate_steps.matchesAboutBlank(url) and initial_insertion and internal.integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(internal.integration, url);
         const initial = InitialAboutBlank.of(internal.integration);
+        if (!initial.load()) return;
         runIframeLoadEventSteps(element);
         initial.show();
         return;
@@ -8659,11 +8668,12 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     // Step 3: "If url matches about:blank and initialInsertion is true: fire
     // an event named load at element" - the frame keeps its initial
     // about:blank document, and with the event its navigable no longer
-    // delays its node document's load. Then its window's pageshow, as for
-    // an iframe (processIframeAttributes step 2.3).
+    // delays its node document's load. Its window's load and pageshow
+    // around it, as for an iframe (processIframeAttributes step 2.3).
     if (navigate_steps.matchesAboutBlank(url) and initial_insertion and integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(integration, url);
         const initial = InitialAboutBlank.of(integration);
+        if (!initial.load()) return;
         dom_module.navigables.containerLoadEventSteps(element, integration);
         initial.show();
         return;

@@ -178,6 +178,24 @@ test "the times of the load are what performance.timing and the navigation entry
     try onFreshThread(thePagesView);
 }
 
+fn objectsLoad() !void {
+    var host: Host = .{};
+    const page = try Page.open(&host, false);
+    defer page.browser.deinit();
+    try page.run(
+        \\globalThis.o = document.createElement('object');
+        \\o.data = 'about:blank';
+        \\o.onload = () => o.contentWindow.heard.push("the element's load " + o.contentWindow.marks());
+        \\document.body.append(o);
+    );
+    try settle(page.browser);
+    try page.expect("o.contentWindow.heard.join('|')", "DOMContentLoaded 110000|load 111110|the element's load 111111|pageshow false 111111");
+}
+
+test "an object whose data is about:blank has the load of a frame" {
+    try onFreshThread(objectsLoad);
+}
+
 fn popupsLoad() !void {
     var host: Host = .{};
     const page = try Page.open(&host, false);
