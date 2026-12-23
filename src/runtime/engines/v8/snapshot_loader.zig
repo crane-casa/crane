@@ -191,11 +191,34 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// What it costs is code: a read that meets five to ten shapes has a compare for
 /// each. Pinned by its effect, tests/v8/bind621_polymorphic_reads_test.zig.
 ///
+/// `--no-parallel-reclaim-unmodified-wrappers`: the wrappers a young collection
+/// finds dead go on the agent's thread, and nowhere before it (lane node650,
+/// GitHub #650; [ruling node650-59]). V8 hands them, a block of handles at a
+/// time, to up to two worker threads beside the agent's (15.7.112.43
+/// src/handles/traced-handles.cc ParallelWeakHandlesProcessor), and each worker
+/// asks the embedder's handler whether a wrapper may go right there
+/// (EmbedderRootsHandler::TryResetRoot). Crane's must always answer no: a
+/// node's memory belongs to its agent's thread (v8_wrapper.cpp
+/// NodeWrapperRootsHandler, THE RULE). A block with a no in it is gone through
+/// again by the agent's thread, whose every line of it then comes from another
+/// core. With the flag V8 goes through each once, there. An element made and
+/// dropped, two release cranes of one tree, linux, seven launches each in turn:
+/// 1,422 instructions and 560 cycles with it, 1,477 and 662 without.
+/// - Chrome leaves V8's default: Blink's handler can say yes on a worker
+///   (platform/heap/thread_state.cc BlinkRootsHandler::TryResetRoot), because
+///   the wrapper is a slot in the ScriptWrappable itself, on V8's own C++ heap,
+///   which a worker may write while the agent's thread is stopped, and nothing
+///   else has to be done for it. In Crane the wrapper's reference on its node
+///   goes with it, by counts that no other thread may touch.
+/// Pinned by tests/v8/v8_flags_test.zig, and by its effect in
+/// tests/v8/wr10_young_drop_thread_test.zig.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
     " --max-valid-polymorphic-map-count=10" ++
+    " --no-parallel-reclaim-unmodified-wrappers" ++
     (if (adapter_options.jitless) " --jitless" else "") ++
     memory_pool.flag ++ // -Dv8-memory-pool-timeout-s (memory_pool.zig): empty unless the build gives it
     (if (measurement_v8_flags.len != 0) " " ++ measurement_v8_flags else "");

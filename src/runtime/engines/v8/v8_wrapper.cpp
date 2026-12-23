@@ -7467,7 +7467,8 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 //   src/handles/traced-handles.cc ProcessWeakYoungObjects runs
 //   ClearWeaknessProcessor as a platform Job - up to 3 tasks, one per 8 young
 //   blocks left (:432-447, --parallel_reclaim_unmodified_wrappers, on by
-//   default, flag-definitions.h:2892). The joining thread - the isolate's -
+//   default, flag-definitions.h:2892; Crane starts V8 without it, so with no
+//   worker: snapshot_loader.zig RUNTIME_V8_FLAGS says why). The joining thread - the isolate's -
 //   calls ResetRoot; every worker calls TryResetRoot (:578-586), "called in
 //   parallel for different handles and as such must be thread-safe"
 //   (v8-embedder-heap.h), and a handle it answers false for marks its block
@@ -7484,8 +7485,9 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 //   Crane's node memory does not.
 // Pinned by tests/v8/wr10_young_drop_thread_test.zig: a scavenge that drops
 // more than 8 young blocks' worth of node wrappers empties every slot
-// through ResetRoot on the agent's thread, however many of them V8's workers
-// offered to TryResetRoot first (v8_test_NodeWrappers_TryResetRootCalls). A
+// through ResetRoot on the agent's thread and asks TryResetRoot for none
+// (v8_test_NodeWrappers_TryResetRootCalls), and TryResetRoot, asked from
+// another thread, answers no. A
 // V8 upgrade re-reads TracedHandles::ProcessWeakYoungObjects and every
 // caller of TryResetRoot before this compiles again.
 static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
