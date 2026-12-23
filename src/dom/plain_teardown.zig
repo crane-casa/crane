@@ -507,6 +507,8 @@ pub const Slice = struct {
     /// now. Null, and nothing changed, when the node has to go through its chain.
     pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) ?*NodeBase {
         if (!self.allowed) return null;
+        // The child before it goes next: its link says where that is (the last child's own, for the first one).
+        if (self.whole_trees) if (node.previous_or_last) |before| askForState(before);
         const plain = plainOf(node, instance, flags_mask) orelse {
             if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
             return null;
@@ -756,7 +758,12 @@ pub const Slice = struct {
     /// they were last read when the node was used.
     pub inline fn comesSoon(wrapper: runtime.lifetime.DeadWrapper) void {
         @prefetch(wrapper.instance, .{ .rw = .write });
-        const state = @as([*]const u8, @ptrCast(wrapper.target)) - node_base.offset_in_state;
+        askForState(wrapper.target);
+    }
+
+    /// Ask for as much of the State of the node at `node` as most kinds have.
+    inline fn askForState(node: *const anyopaque) void {
+        const state = @as([*]const u8, @ptrCast(node)) - node_base.offset_in_state;
         inline for (0..4) |line| @prefetch(state + 64 * line, .{ .rw = .write });
     }
 
