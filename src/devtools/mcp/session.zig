@@ -222,9 +222,12 @@ pub const Page = struct {
     /// Its renderer crashed, its script out of memory: the browser holds what
     /// it is asked until it is reloaded or navigated (GitHub #831).
     crashed: bool = false,
+    /// How often it crashed: whether it did in a call (tools.zig `call`).
+    crashes: u32 = 0,
     dialog: ?Dialog = null,
-    /// Page.loadEventFired seen since the last `expectLoad`.
-    load_fired: bool = false,
+    /// The loaderId of the main frame's newest document (Page.frameNavigated's),
+    /// the one `new_document` is about; null before the first. OWNED.
+    loader_id: ?[]u8 = null,
     /// A main-frame Page.navigatedWithinDocument seen since it was last
     /// cleared: what ends Puppeteer's waitForNavigation for a same-document
     /// navigation (LifecycleWatcher's sameDocumentNavigation).
@@ -339,6 +342,7 @@ pub const Page = struct {
         allocator.free(self.browser_context_id);
         if (self.isolated_context) |n| allocator.free(n);
         if (self.main_frame_id) |id| allocator.free(id);
+        if (self.loader_id) |id| allocator.free(id);
         self.clearDialog(allocator);
         self.console.deinit(allocator);
         self.network.deinit(allocator);
@@ -823,6 +827,7 @@ pub const Session = struct {
         // comes before its answer.
         if (std.mem.eql(u8, method, "Inspector.targetCrashed")) {
             page.crashed = true;
+            page.crashes += 1;
             return;
         }
         if (std.mem.eql(u8, method, "Inspector.targetReloadedAfterCrash")) {
@@ -883,7 +888,6 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Page.loadEventFired")) {
-            page.load_fired = true;
             if (page.new_document == .committed) page.new_document = .loaded;
             if (self.watch) |w| if (w.page == page and w.loaded_new_document) {
                 w.navigation_finished = true;
@@ -938,6 +942,9 @@ pub const Session = struct {
             page.clearCssSheets(self.allocator);
             // A new document: its "load" is still to come (`new_document`).
             page.new_document = .committed;
+            const loader_id = try self.allocator.dupe(u8, str(frame.get("loaderId")));
+            if (page.loader_id) |old| self.allocator.free(old);
+            page.loader_id = loader_id;
             if (self.watch) |w| if (w.page == page) {
                 w.loaded_new_document = true;
                 w.navigation_started = true;

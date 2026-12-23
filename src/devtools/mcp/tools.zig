@@ -556,6 +556,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             return try response.finish(session);
         };
     }
+    const crashes = if (page) |resolved| resolved.crashes else 0;
     tool.run(&ctx, arguments.object, page, &response) catch |err| switch (err) {
         error.ToolFailed, error.PageCrashed => {
             // Whatever the tool made of it, the crash is why.
@@ -566,6 +567,11 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         },
         error.OutOfMemory => return error.OutOfMemory,
         else => response.error_message = try std.fmt.allocPrint(arena, "{t}", .{err}),
+    };
+    // A tool that did what it was asked may have ended by the crash all the same,
+    // in a wait for what its action led to (wait.zig).
+    if (page) |resolved| if (resolved.crashed and resolved.crashes != crashes and response.error_message == null) {
+        response.error_message = page_crashed;
     };
     if (page) |resolved| if (!resolved.closed and !resolved.crashed) {
         logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
