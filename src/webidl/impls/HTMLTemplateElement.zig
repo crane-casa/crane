@@ -46,17 +46,18 @@ fn madeContents(instance: *runtime.Instance) ?*runtime.Instance {
     return (Registry.get(instance) orelse return null).content;
 }
 
-/// Make the contents of `instance`, which has none. HTML gives a template its contents when it is made ("the template contents
-/// ... when a template element is created"). Here they are made when they are first asked for: by script, by the parser that
-/// has a node for them, or by the clone of a template that has something in its own. Until then nobody can tell: they are
-/// empty, and are found through the template alone. Blink and WebKit do the same (HTMLTemplateElement::content in both);
+/// Make the contents of `instance`, which has none. HTML 4.12.3 makes them "when a template element is created". Here they are
+/// made when they are first asked for: by script, by the parser that has a node for them, or by the clone of a template that
+/// has something in its own. Until then nobody can tell: they are empty, and are found through the template alone. Blink and WebKit do the same (HTMLTemplateElement::content in both);
 /// Gecko makes them with the element. Most templates that script makes are filled by innerHTML or never looked into, and
 /// contents are a second node, in a second document.
 fn establishContents(instance: *runtime.Instance) !*runtime.Instance {
     // HTML 4.12.3, establishing template contents, steps 1–3.
     const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
     const owner = try dom.template_contents.ownerDocument(document);
-    const content = try interfaces.Document.call_createDocumentFragment(owner);
+    // Born with its document, but where somebody is told of each new node.
+    const born = dom.node_copy.newUnplaced(interfaces.DocumentFragment, dom.node_base.ofState(owner.state), owner.ctx, .{});
+    const content = if (born) |node| node.instance() else try interfaces.Document.call_createDocumentFragment(owner);
     errdefer dom.node_creation.destroyUninserted(content);
     const internal = Registry.get(instance) orelse made: {
         const own = try Registry.create(instance);
