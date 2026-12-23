@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const fetch = @import("fetch");
 const kit = @import("kit_curl_share");
@@ -90,8 +91,8 @@ fn hellos() !struct { srv: *server.Server, store: kit.trust.Store } {
     var store = kit.trust.Store.init(testing.allocator);
     errdefer store.deinit();
     for (0..connections) |_| try connect(srv.port, &store);
-    var waited: usize = 0;
-    while (srv.count.load(.acquire) < connections and waited < 2000) : (waited += 1) platform.sleepThread(5 * std.time.ns_per_ms);
+    const waiting: give_up.Deadline = .default();
+    while (srv.count.load(.acquire) < connections and waiting.on("srv.count")) platform.sleepThread(5 * std.time.ns_per_ms);
     try testing.expectEqual(@as(u32, connections), srv.count.load(.acquire));
     for (srv.hellos[0..connections]) |*hello| try testing.expect(hello.parsed);
     return .{ .srv = srv, .store = store };
@@ -230,8 +231,8 @@ test "an HTTP/1.1-only connection offers ALPN http/1.1 alone and no ALPS, as Chr
     var store = kit.trust.Store.init(testing.allocator);
     defer store.deinit();
     try connectWith(srv.port, &store, .http11);
-    var waited: usize = 0;
-    while (srv.count.load(.acquire) < 1 and waited < 2000) : (waited += 1) platform.sleepThread(5 * std.time.ns_per_ms);
+    const waiting: give_up.Deadline = .default();
+    while (srv.count.load(.acquire) < 1 and waiting.on("srv.count")) platform.sleepThread(5 * std.time.ns_per_ms);
     try testing.expectEqual(@as(u32, 1), srv.count.load(.acquire));
     const hello = &srv.hellos[0];
     try testing.expect(hello.parsed);

@@ -33,7 +33,7 @@ const ContextMode = enum { none, @"2d" };
 /// width and height attributes' size, which nothing stores.
 ///
 /// Kept by value in this interface's own State (runtime.OwnState), made with
-/// the element: the State block takes it back whichever exit the canvas
+/// the context: the State block takes it back whichever exit the canvas
 /// leaves by. A canvas removed from its tree while nothing wrapped it - an
 /// orphan nothing deinits - is reached by its Browser's final sweep, which
 /// sends its context whole (`deinit`). A block of the arena of its own was
@@ -43,6 +43,8 @@ const ContextMode = enum { none, @"2d" };
 pub const InternalState = struct {
     /// The canvas's own steps, dispatched by kind (dom.node_steps).
     pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    /// A canvas that never had a context is its attributes (dom.plain_teardown, dom.prepared_elements).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     mode: ContextMode = .none,
     /// The 2D context, made once and handed out by every getContext("2d"),
@@ -71,6 +73,7 @@ pub const InternalState = struct {
 
 const Own = runtime.OwnState(State, InternalState);
 
+/// The canvas's state, or null while it has none: it is in the none mode.
 fn internalOf(instance: *runtime.Instance) ?*InternalState {
     return Own.get(instance);
 }
@@ -92,16 +95,6 @@ fn bitmapSize(instance: *runtime.Instance) struct { u32, u32 } {
     const width = reflection.get(u32, instance, .{ .name = "width", .default = 300 }) catch 300;
     const height = reflection.get(u32, instance, .{ .name = "height", .default = 150 }) catch 150;
     return .{ width, height };
-}
-
-/// HTMLCanvasElement's own construction steps: the generated chain runs
-/// HTMLElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    _ = args;
-    _ = allocator;
-    const internal = try Own.create(instance);
-    internal.* = .{};
 }
 
 /// HTMLCanvasElement's own teardown: the generated chain runs HTMLElement's
@@ -144,8 +137,7 @@ fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, 
 fn canvasUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     const width, const height = bitmapSize(instance);
     if (width == 0 or height == 0) return .invalid_state;
-    const internal = internalOf(instance) orelse return .invalid_state;
-    if (internal.mode == .@"2d") if (internal.context()) |context| if (dom.image_sources.outputBitmap(context)) |bitmap| {
+    if (internalOf(instance)) |internal| if (internal.mode == .@"2d") if (internal.context()) |context| if (dom.image_sources.outputBitmap(context)) |bitmap| {
         return .{ .good = .{
             .width = bitmap.width,
             .height = bitmap.height,
@@ -205,16 +197,15 @@ pub fn call_captureStream(instance: *runtime.Instance, frameRequestRate: webidl.
 /// capable sRGB unorm8 one), and the other context types, which answer null
 /// as an unsupported value does.
 pub fn call_getContext(instance: *runtime.Instance, contextId: runtime.DOMString, options: webidl.Opt(runtime.JSValue)) anyerror!?typedefs.RenderingContext {
-    const internal = internalOf(instance) orelse return error.InvalidStateError;
     if (!std.mem.eql(u8, contextId.asSlice(), "2d")) return null;
-    const kept = switch (internal.mode) {
+    const kept = if (internalOf(instance)) |internal| switch (internal.mode) {
         // "2d" in the none mode: the 2D context creation algorithm, then the
         // mode is 2d.
         .none => null,
         // "Return the same object as was returned the last time the method
         // was invoked with this same first argument."
         .@"2d" => internal.context(),
-    };
+    } else null;
     const context = kept orelse made: {
         // 1. Let settings be the result of converting options to the
         //    dictionary type CanvasRenderingContext2DSettings. (This can
@@ -228,11 +219,16 @@ pub fn call_getContext(instance: *runtime.Instance, contextId: runtime.DOMString
         errdefer interfaces.CanvasRenderingContext2D.deinit(context);
         const width, const height = bitmapSize(instance);
         try dom.image_sources.attachContext(context, instance, width, height, settings);
+        const internal = internalOf(instance) orelse first: {
+            const own = try Own.create(instance);
+            own.* = .{};
+            break :first own;
+        };
         internal.context_kept.made(context);
         internal.mode = .@"2d";
         break :made context;
     };
-    try internal.context_kept.handOut(instance, context, context_slot);
+    try internalOf(instance).?.context_kept.handOut(instance, context, context_slot);
     return typedefs.RenderingContext{ .canvas_rendering_context2d = context };
 }
 

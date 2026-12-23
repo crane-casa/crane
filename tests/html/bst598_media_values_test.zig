@@ -11,6 +11,7 @@
 //! event's task runs too, with the Debug build's comparison silent.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const html = @import("html");
 const dom = @import("dom");
@@ -49,8 +50,8 @@ const Page = struct {
 
     fn until(self: Page, condition: []const u8) !void {
         const context = self.browser.current_context orelse return error.NoPage;
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const got = try context.evaluateScriptToString(condition, testing.allocator);
             defer testing.allocator.free(got);
             if (std.mem.eql(u8, got, "true")) return;

@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 
@@ -60,14 +61,14 @@ const Link = struct {
         return error.NoPage;
     }
 
-    /// Target.getTargets' page title, asked until it is `want` (5 s): the
+    /// Target.getTargets' page title, asked until it is `want`: the
     /// title reaches the devtools thread on its own task.
     fn expectTitle(self: *Link, want: []const u8) !void {
-        var tries: u32 = 0;
-        while (tries < 500) : (tries += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             const title = try self.pageTitle();
             if (std.mem.eql(u8, title, want)) return;
-            if (tries == 499) try testing.expectEqualStrings(want, title);
+            if (!waiting.on(want)) return testing.expectEqualStrings(want, title);
             std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
         }
     }

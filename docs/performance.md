@@ -164,6 +164,42 @@ continuous, c2 is the way to add it. (Warming up to the floor and then idling fo
 before the begin mark would keep one pass, but it leaves the clock where it started: the floor
 has to end right before the samples.)
 
+**What stands between the marks** (GitHub #762). The runner reads the counters (CPU time,
+instructions, cycles) when the page says `begin` and when it says `end`. What a run drops is freed
+after its task, in slices, so what falls between the two marks depends on where the page gives its
+event loop a turn. The harness therefore makes each run - of the warm-up and of the samples - a
+task of its own, and before both marks it takes turns, eight at a time, until eight came within
+half a millisecond (`emptied`): what the warm-up dropped is freed before the first mark, and what
+the last sample dropped before the second. A sample's wall time still ends with the sample. Both
+waits are needed.
+The yardstick is a whole launch, which no mark can cut: the instructions of a launch with 100
+samples less those of one with 20, over 80. Measured on six rows (`dom.build-tree`,
+`dom.clone-node`, `dom.insert-adjacent-html`, `parser.document-write`, `parser.dom-parser`,
+`parser.inner-html-large`), two builds of Crane, five launches each, the instructions between the
+marks were this share of it:
+
+| Harness | 10 samples | 20 samples | 100 samples |
+|---|---|---|---|
+| all samples in one task, no wait (until 2026-12-23) | 0.988 to 1.248 | 0.929 to 1.060 | 0.986 to 1.002 |
+| the loop emptied before each mark | 0.978 to 1.198 | 0.924 to 1.015 | 0.986 to 1.001 |
+| each run a task of its own | 0.930 to 1.385 | 0.999 to 1.041 | 0.992 to 1.008 |
+| both (the harness as it is) | 0.991 to 1.016 | 0.988 to 1.022 | 0.995 to 1.003 |
+
+Two rows cost more this way over whole launches too, `parser.dom-parser` and
+`parser.inner-html-large`, 1.20x to 1.29x the instructions a sample; the other four stay within
+1.06x. A page whose work comes in tasks pays that as well: V8's collector gets a turn after each
+(which of its work makes the difference was not measured apart). Over the whole suite, one build
+under both harnesses, three launches each, the median row of 308 reads 1.001x the instructions it
+read before, 62 rows differ by more than 3% and 25 by more than 10%: from 0.72x
+(`query.qsa-attr-presence-large`) to 1.89x (`style.adopted-array-construct`). Three launches of a
+row agree better with it: 51 rows spread by more than 3% where 64 did, 21 by more than 10% where
+31 did. Some rows' launches still differ (`dom.template-mount` 671 M, 676 M, 919 M), and not by
+the wait, which is eight turns in almost every row; the process's other threads work inside those
+marks in one launch and not in the next, and what they did was not traced. A journal's row says
+`own_tasks` where it was taken this way, and the report names the round where that begins
+(`ownTasksFrom`); a row from before is not compared with one from after. A cost pair is not
+touched: both its sides run the harness of one tree.
+
 | Workload | What it does | gc_bench row |
 |---|---|---|
 | `overhead.empty` | nothing: the harness's own cost per sample, the floor under every row | |
@@ -222,9 +258,14 @@ has to end right before the samples.)
 | `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
 | `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
 | `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
-| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the two below: `workloads/list-arrays.html`, GitHub #864) | |
+| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the four below: `workloads/list-arrays.html`, GitHub #864, #934) | |
 | `dom.list-for-of` | `for (const item of list)` over the same list | |
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
+| `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
+| `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
+| `query.few-none`, `query.few-two`, `query.few-mixed` | `querySelectorAll()` on an element with ten below it that finds none, two and three (this and the two below: `workloads/query-few.html`) | |
+| `query.few-by-id` | `document.querySelectorAll('#last')` in the same page | |
+| `query.few-read` | the same search with three finds, and `list[i].nodeType` of each | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
@@ -356,6 +397,8 @@ has to end right before the samples.)
 | `style.custom-shared-3000` | a custom property on the root changed, then `clientHeight`, over 3,000 elements that each run the cascade (a style attribute of their own) under a `*` rule of 50 custom properties, 20 through `var()`: the custom-property store cache's hit row (lane cprop1, 2026-12-13, GitHub #426) | |
 | `style.custom-unique-3000` | the same change over 1,500 parents that each declare a custom property of their own, each with a child whose custom properties read it: every child's lookup misses and enters, past the cache's 512-entry cap - its all-miss row | |
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |
+| `style.css-escape` | `CSS.escape()` of eight class names and IDs in turn, five of which need it (GitHub #971) | |
+| `style.css-supports` | `CSS.supports(property, value)` of eight declarations in turn (GitHub #971) | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |
@@ -398,6 +441,8 @@ has to end right before the samples.)
 | `dom.tree-walker-set-current` | `walker.currentNode = node` | |
 | `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
 | `dom.tree-walker-texts` | a TreeWalker made over one paragraph, and each of its five texts read (this row to `dom.range-select-node`: workloads/ranges.html, GitHub #785) | |
+| `dom.tree-walker-new` | a TreeWalker made over one paragraph and dropped (GitHub #973) | |
+| `dom.node-iterator-new` | a NodeIterator made the same way | |
 | `dom.range-around-word` | a range made, its start and its end set in a text | |
 | `dom.range-move` | the start and the end of one range set in another text | |
 | `dom.range-select-node` | `range.selectNode(node)` of one range | |
@@ -436,6 +481,8 @@ has to end right before the samples.)
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
+| `encoding.encode-into` | `encoder.encodeInto(text, memory)` of the same eight, into a WebAssembly memory (GitHub #906) | |
+| `encoding.encode-long` | `encoder.encode(text)` of 2,000 characters, one in a hundred of which takes two bytes (GitHub #906) | |
 | `encoding.base64-decode` | `atob(text)` of 60,000 bytes, as a page carries a font or a WebAssembly program | |
 | `encoding.base64-encode` | `btoa(text)` of the same 60,000 characters | |
 | `storage.local-set-get` | `localStorage.setItem` then `getItem` of one key, each value new (from crane/partition1-storage-blob-cost.html) | |
@@ -988,7 +1035,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 | `ops`, `wall_ms` | operations per sample and each sample's time (a chain: each step's load) |
 | `warmup` | a timed row's warm-up: the floor the run asked for (`min_runs`, `min_ms`) and what the page ran (`runs`, `ms`); absent from rows written before 2026-12-02 ("What each workload measures") |
 | `cpu_ms`, `instructions`, `cycles` | the process set's between the workload's marks; instructions and cycles where the host counts them (macOS per process, kernel work included; Linux per launch, user space only, since 2026-12-10 and where `kernel.perf_event_paranoid` is 2 or less - "perf_bench on Linux"; absent elsewhere, and `cycles` from rows written before 2026-12-02) |
-| `memory` | footprint at start and end, peak, steady (`footprint_settled`), resident at end, processes |
+| `memory` | footprint at start and end, peak, steady (`footprint_settled`), resident at end, processes; on macOS `held`, the same with the pages the footprint leaves out ("A lane's cost pair", "What the footprint leaves out") |
 | `series` | a chain's footprint per step; instances' total with 1..k running |
 | `counters` | figures beyond the common ones: gc_bench rows' (Crane only), retained rows' collection, idle time and JS heap; on Linux a timed row's `main_thread_instructions` (the launched process's main thread alone; the rest of `instructions` is its other threads' and processes') |
 | `launch_ms` | launch to the page's load mark |
@@ -1136,6 +1183,11 @@ toolchain. Where the bytes were timed made no difference. A copy is the same byt
   the V8 archive root's tree digest, and on macOS the SDK and ld64 versions. `pairProblem` takes two
   consoles from two hosts when both name the same `toolchain=`, and refuses two toolchains on one host
   or two; a console without `toolchain=` pairs only with its own host's, as before;
+- **one V8 and one target, whichever host made the console** (GitHub #805): an arm64 host makes the
+  same x86-64 Linux program byte for byte (stripped, without its build ID), so who made a console is no
+  condition; BUILD_INFO's `made_on=<host>:<machine>` says it and the window prints it. `v8_lib=` (the
+  sum of the V8 library) and `built_for=` (the target) must be the same on both sides; a console that
+  names no `v8_lib=` is taken as before, and the window says that it was not compared;
 - **a copy is timed where it was copied**: `consoleHostProblem` takes a console built on X on host Y
   when its BUILD_INFO names `copied_to=Y` and a `toolchain=`, and `checkConsole` hashes every file
   against SHA256SUMS on Y before anything runs; a copy without `toolchain=` (a freeze from before) is
@@ -1621,6 +1673,24 @@ bytes on each.
   read. No published round is run with `--collected`: without `collect=1` in its URL the harness
   does what it always did. Rule (b) reads this figure from the pressure pass (below), after the
   critical memory-pressure notice as well.
+- **What the footprint leaves out** (macOS, `memory.held`, [#901](https://github.com/crane-casa/crane/issues/901)).
+  A page given back with `MADV_FREE_REUSABLE` leaves the footprint at once, and it does not come
+  back into it when it is written again: only `MADV_FREE_REUSE` does that. Crane's own heap makes
+  the call. macOS's malloc does not, and with the memory pass's settings it gives freed blocks
+  back that way, so memory it hands out a second time is mostly not counted, and a build can read
+  megabytes lower than another that holds the same. (Measured on macOS 27.3, 78 MB in blocks of
+  20 KB: 102.7 MB written, 17.7 freed, 17.75 with all of them allocated and written again.)
+  - The kernel counts those pages under the name `reusable`, beside the footprint. `held` is the
+    two together. The footprint is the least a process holds and `held` is the most, because it
+    also counts pages that are free and that the system has not taken yet. What the process holds
+    lies between them, and nothing tells where.
+  - `perf_bench cost` prints `held` under each memory figure above the bar and says whether both
+    readings are over it or the footprint alone. A section of its own names the rows that only
+    `held` puts over the bar: memory added on pages that are not counted.
+  - It clears nothing and fails nothing. The bar reads the footprint, and so does every published
+    figure: the history is of one kind.
+  - Its peak is the sampler's, where the footprint's is the kernel's own mark: the kernel keeps
+    none for the sum. Page chains and the instances row have no `held`.
 
 **What the figures are worth, measured** (macos-1.local, 2026-11-17, main 4aa01442561: ONE console
 as both sides of the pair, so every row's true ratio is 1.000; the attributes and streams pages,
@@ -2213,8 +2283,9 @@ drained Mac: it runs as a `job` beside the builds.
   with 79% of the gap on the worker threads (lesson
   testing-a-bimodal-instruction-row-is-a-gc-landing-in-the-timed-loop.md). Since lane train2 ([ruling
   train2-3], 2026-12-21) the label also reads a collection ON the main thread, which the off-main share
-  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` below
-  `footprint_start` in every launch of that level and none of the other's), or the page faults jumped
+  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` under
+  `footprint_start` by a tenth of it and 4 MB, in every launch of that level and none of the other's: a
+  launch's footprint moves by a megabyte with no collection, [#783](https://github.com/crane-casa/crane/issues/783)), or the page faults jumped
   (every launch of that level at least twice, and 100 more than, every launch of the other's). That reads
   `OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD`, naming which shows it. In
   lane sel667's round 1, `style.geometry-read-atomic-insert`'s high launches took 1,405-1,495 page faults
@@ -2222,7 +2293,10 @@ drained Mac: it runs as a `job` beside the builds.
   no low one (lesson
   testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md). It applies too
   to a row that is over because its tip median is on a level no base launch reached. Like the off-main
-  label, it is evidence and never a clearing;
+  label, it is evidence and never a clearing. Under each label stands `the page's whole launch`: what the
+  launches retired from their start to the page's end, on both sides (the counter `launch_instructions` of
+  the page's own row). A collection that some launches have inside the row's marks and others between two
+  rows leaves that count where it was, and a change that costs more moves it;
 - every cost report now ends with a `SPREAD` line: the mean and median |tip / base - 1| of each figure over
   the headline's rows, an A/A's reading.
 

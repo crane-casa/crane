@@ -1,4 +1,4 @@
-//! Mutation Observer Algorithms (WHATWG DOM Standard §7)
+//! Mutation Observer Algorithms (WHATWG DOM Standard §4.3)
 //!
 //! Spec: https://dom.spec.whatwg.org/#mutation-observers
 //!
@@ -702,17 +702,19 @@ pub fn queueTreeMutationRecord(
 /// docs/lessons/debugging-a-per-call-allocation-in-a-lonely-size-class-maps-
 /// a-page.md; tests/v8/wr6_record_queue_alloc_test.zig).
 const InterestedObservers = struct {
-    count: usize = 0,
-    few: [in_place]Entry = undefined,
+    count: usize,
+    few: [in_place]Entry,
     /// All of them, once there are more than `in_place`.
-    all: std.ArrayListUnmanaged(Entry) = .empty,
+    all: std.ArrayListUnmanaged(Entry),
 
     const Entry = struct {
         observer: *runtime.Instance,
         with_old_value: bool,
         /// The observer's record, once it is made and until it is in the
-        /// observer's queue (`Records`). OWNED.
+        /// observer's queue (`Records`), and that queue, which stands until
+        /// script runs. OWNED, and BORROWED.
         record: ?*runtime.Instance = null,
+        waiting: *observer_registrations.RecordQueue = undefined,
     };
     const in_place = 4;
 
@@ -771,7 +773,7 @@ const InterestedObservers = struct {
     }
 };
 
-/// DOM §7.3 - Queue a mutation record: the one record queue, which every
+/// DOM §4.3.2 - Queue a mutation record: the one record queue, which every
 /// mutation of a tree, an attribute or a text ends in. `name` is the record
 /// of `mutation`'s attribute name.
 ///
@@ -782,7 +784,8 @@ const InterestedObservers = struct {
 fn queueRecord(target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
     if (!observersPossible(target)) return;
     const first = firstObserved(target, mutation.type, if (name) |n| n.local_name else null, if (name) |n| n.namespace_uri else null) orelse return;
-    var records: Records = .{};
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     try records.prepare(target, first, mutation, name);
     records.queue();
@@ -798,13 +801,22 @@ fn queueRecord(target: *NodeBase, mutation: *const Mutation, name: ?*const attri
 /// BORROWED: what the mutation names is the caller's until `prepare` returns;
 /// each record counts references of its own.
 pub const Records = struct {
-    interested: InterestedObservers = .{},
+    interested: InterestedObservers,
     /// Of `interested`'s storage; set once there is anything.
-    allocator: ?Allocator = null,
+    allocator: ?Allocator,
     /// The surrounding agent, when the notify is this mutation's to run: a
     /// realm with no engine behind it (the DOM's own unit tests) has no
     /// microtask queue.
-    notifies: ?*MutationObserverAgent = null,
+    notifies: ?*MutationObserverAgent,
+
+    /// None yet. Written field by field, but for the places of the entries: a value of the whole struct was copied from the
+    /// program's constants, 90 instructions of each change that is heard of.
+    pub inline fn begin(self: *Records) void {
+        self.interested.count = 0;
+        self.interested.all = .empty;
+        self.allocator = null;
+        self.notifies = null;
+    }
 
     /// Steps 1 to 5 but the two that anybody could see, for `mutation` of
     /// `target`, which is about to be made and which an observer registered
@@ -836,6 +848,7 @@ pub const Records = struct {
         // interestedObservers:"
         for (self.interested.entries()) |*entry| {
             const waiting = observer_registrations.recordQueueOf(entry.observer) orelse continue;
+            entry.waiting = waiting;
             // Room first: a record made is a record queued.
             try waiting.records.ensureUnusedCapacity(waiting.allocator, 1);
             // Step 4.1: "Let record be a new MutationRecord object with its
@@ -873,7 +886,7 @@ pub const Records = struct {
         for (self.interested.entries()) |*entry| {
             const record = entry.record orelse continue;
             entry.record = null;
-            observer_registrations.recordQueueOf(entry.observer).?.records.appendAssumeCapacity(record);
+            entry.waiting.records.appendAssumeCapacity(record);
         }
         if (self.notifies) |agent| notifyMutationObservers(agent) catch |err| log.warn("mutation observers not notified: {}", .{err});
     }
@@ -907,7 +920,7 @@ pub fn transientObserverAdded(observer: *runtime.Instance, realm: runtime.Contex
     try queueMutationObserverMicrotask(agent, realm);
 }
 
-/// DOM §7.1 - Queue a mutation observer microtask
+/// DOM §4.3 - Queue a mutation observer microtask
 ///
 /// Queue a microtask to notify mutation observers.
 ///
@@ -977,14 +990,11 @@ const Notified = struct {
     /// loop can run script, and script can let a later observer go - its
     /// teardown takes it off the pending list, but not off this one.
     generation: u64,
-    creation_index: u64,
+    /// Read where there is more than one to sort.
+    creation_index: u64 = 0,
 
     fn of(observer: *runtime.Instance) Notified {
-        return .{
-            .observer = observer,
-            .generation = runtime.SlabAllocator.generationOf(observer),
-            .creation_index = observer_registrations.creationIndexOf(observer),
-        };
+        return .{ .observer = observer, .generation = runtime.SlabAllocator.generationOf(observer) };
     }
 
     /// Step 2's order. Creation indexes in one agent are unique.
@@ -997,7 +1007,7 @@ const Notified = struct {
     }
 };
 
-/// DOM §7.1 - Notify mutation observers
+/// DOM §4.3 - Notify mutation observers
 ///
 /// Invoke callbacks for all pending mutation observers.
 ///
@@ -1028,11 +1038,24 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
     defer if (made) |list| allocator.free(list);
     const notify_list = made orelse few[0..pending.len];
     for (pending, notify_list) |observer, *entry| entry.* = .of(observer);
-    if (notify_list.len > 1) sorting.stable(Notified, notify_list, {}, Notified.createdBefore);
+    if (notify_list.len > 1) {
+        for (notify_list) |*entry| entry.creation_index = observer_registrations.creationIndexOf(entry.observer);
+        sorting.stable(Notified, notify_list, {}, Notified.createdBefore);
+    }
 
     // Step 3: Empty the surrounding agent's pending mutation observers
     agent.pending_observers.clear();
 
+    // Steps 4 and 5 are done before the callbacks, and step 7 after them;
+    // most changes signal no slot.
+    if (agent.signal_slots.capacity != 0) return notifyThemAndSlots(agent, notify_list);
+    invariant.assert(agent.signaled.queue == null, @src());
+    notifyThem(notify_list);
+}
+
+/// "Notify mutation observers" from step 4 on, for an agent with signal
+/// slots.
+noinline fn notifyThemAndSlots(agent: *MutationObserverAgent, notify_list: []Notified) void {
     // Step 4: "Let signalSet be a clone of the surrounding agent's signal
     // slots."
     // Step 5: "Empty the surrounding agent's signal slots." The list's memory
@@ -1050,51 +1073,7 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
     if (signal_set.items.len != 0) firing.follow(signal_set.items, signal_set.items[0].slot);
     for (signal_set.items) |*entry| entry.unmark();
 
-    // Step 6: "For each mo of notifyList:"
-    for (notify_list) |*entry| {
-        const mo_instance = entry.observer;
-        // An observer a callback's script let go and its teardown freed took
-        // its keep with it (`forgetObserver`); every other one's keep - its
-        // pending membership's, which step 3 ended - goes once it has been
-        // notified, its callback returned.
-        if (!entry.isAlive()) continue;
-        defer if (entry.isAlive()) engine.releasePlatformObject(mo_instance);
-
-        // Step 6.1: "Let records be a clone of mo's record queue." Step 6.2:
-        // "Empty mo's record queue." Together a move: the queue's list is
-        // taken whole, which allocates nothing. (A clone appended `catch
-        // continue`: out of memory, a record left the queue without
-        // reaching the clone, and was neither delivered nor freed.)
-        var taken: observer_registrations.RecordQueue = if (observer_registrations.recordQueueOf(mo_instance)) |queue| queue.take() else .{ .allocator = allocator };
-        // Empty once its records are delivered: only the list's memory.
-        defer taken.records.deinit(taken.allocator);
-        const records = taken.records.items();
-
-        // Step 6.3: "For each node of mo's node list, remove all transient
-        // registered observers whose observer is mo from node's registered
-        // observer list."
-        observer_registrations.removeTransients(mo_instance);
-
-        // Step 6.4: If records is not empty, then invoke mo's callback with « records, mo »
-        if (records.len > 0) {
-            // The records are TAKEN on every path, failure included
-            // (observer_registrations.Implementation.invoke_callback):
-            // wrapped, they are the wrapper cache's; not, the observer frees
-            // them. So a failure frees nothing here - this catch used to
-            // free them all again, a double free whenever wrapping or the
-            // call failed (lane leaks6).
-            observer_registrations.invokeCallback(mo_instance, records) catch |err| {
-                // The host's abort ended the callback (a navigation away,
-                // Runtime.terminateExecution, the Browser's stop): no
-                // failure (engine.Error.ScriptAborted; GitHub #612).
-                if (err == error.ScriptAborted) {
-                    log.debug("an observer's callback was aborted", .{});
-                } else {
-                    log.warn("invoking an observer's callback failed: {s}", .{@errorName(err)});
-                }
-            };
-        }
-    }
+    notifyThem(notify_list);
 
     // Step 7: "For each slot of signalSet: fire an event named slotchange,
     // with its bubbles attribute set to true, at slot."
@@ -1107,6 +1086,32 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
         // reference of its own.
         firing.slots = signal_set.items[fired..];
         entry.ref.release(entry.slot);
+    }
+}
+
+/// Step 6: "For each mo of notifyList:"
+fn notifyThem(notify_list: []Notified) void {
+    for (notify_list) |*entry| {
+        // An observer a callback's script let go and its teardown freed took
+        // its keep with it (`forgetObserver`); every other one's keep - its
+        // pending membership's, which step 3 ended - goes once it has been
+        // notified, its callback returned.
+        if (!entry.isAlive()) continue;
+        defer if (entry.isAlive()) engine.releasePlatformObject(entry.observer);
+
+        // Steps 6.1 to 6.4 are the observer's: its record queue is emptied,
+        // its transient registered observers are removed, and its callback
+        // is invoked for the records there were.
+        observer_registrations.notify(entry.observer) catch |err| {
+            // The host's abort ended the callback (a navigation away,
+            // Runtime.terminateExecution, the Browser's stop): no
+            // failure (engine.Error.ScriptAborted; GitHub #612).
+            if (err == error.ScriptAborted) {
+                log.debug("an observer's callback was aborted", .{});
+            } else {
+                log.warn("invoking an observer's callback failed: {s}", .{@errorName(err)});
+            }
+        };
     }
 }
 

@@ -20,6 +20,7 @@
 //! end after the restores is leak-checked by testing.allocator.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -82,8 +83,8 @@ const Fixture = struct {
     fn openPopup(self: *Fixture, comptime path: []const u8) !*html.BrowsingContext {
         const opened = try self.browser.evaluateScript("window.open('http://nav2b7.test" ++ path ++ "', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.popup()) |bc| {
                 if (try shows(bc, "/nav2b7.test" ++ path)) return bc;
             }
@@ -111,8 +112,8 @@ const Fixture = struct {
         const realm = activeRealm(bc) orelse return error.NoRealm;
         const ran = try evaluateIn(realm, source);
         testing.allocator.free(ran);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(where)) {
             try self.turn(10);
             if (try shows(bc, where)) {
                 try self.turn(20);
@@ -196,8 +197,8 @@ test "an entry that went while the page was cached fires dispose after the resto
         " forward.ondispose = () => log.push('dispose');" ++
         " window.ready = true; })");
     testing.allocator.free(ran);
-    var turns: usize = 0;
-    while (turns < 300 and !(try isTrue(realm_a, "window.ready === true"))) : (turns += 1) try fixture.turn(10);
+    const waiting: give_up.Deadline = .default();
+    while (!(try isTrue(realm_a, "window.ready === true")) and waiting.on("window.ready === true")) try fixture.turn(10);
     try expectIn(realm_a, "location.hash + ' ' + navigation.entries().length", " 2");
 
     // A push from the entry before the fragment's clears it from the history.

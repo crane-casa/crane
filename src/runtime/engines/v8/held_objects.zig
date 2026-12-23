@@ -21,27 +21,31 @@
 //! Nothing new. The object's prototype is its interface's prototype object
 //! itself (its template's prototype provider), so every member, `instanceof`
 //! and the constructor are the ones of any other object of the interface;
-//! only the layout differs, and the indexed interceptors are its own.
+//! only the layout differs, and the interceptors are its own.
 //!
 //! ## How a member finds what it reads
 //!
 //! The interface's accessors and operations serve every kind of object. Those
 //! of the interfaces with a `held` or a `kept` view ask first whether `this`
 //! is such an object (`receiver`): its map's type and size, no CppHeap
-//! pointer, and a node's own wrapper in its first field - eight loads
-//! (v8_layout_reads.heldOf). If it is, the view's function runs with the
-//! node's instance in the receiver's place, through the same argument
+//! pointer, a node's own wrapper in its first field, and of a kept one the
+//! number of its kind in the second - nine loads (v8_layout_reads.heldOf). If
+//! it is, and of a kind of the member's own interface, the view's function runs
+//! with the node's instance in the receiver's place, through the same argument
 //! conversion, exceptions and result as any member; if not, the member runs as
-//! it always did. An object of no kind the binding knows, and a held object
-//! passed to a member of another interface or as an argument, is no platform
-//! object there: the TypeError WebIDL asks for (v8_wrapper.cpp
-//! instanceOfObject).
+//! it always did. A member with a direct one asks that first, here as there
+//! (direct_members.zig `answerOfKept`, `writeOfKept`). An object of no kind the
+//! binding knows, and a held object passed to a member of another interface or
+//! as an argument, is no platform object there: the TypeError WebIDL asks for
+//! (v8_wrapper.cpp instanceOfObject).
 //!
 //! ## Kept objects
 //!
 //! The value of a [SameObject] attribute can be such an object too, when it
 //! keeps nothing but the node it is read from: `element.style`, whose
-//! declarations are its element's inline block (GitHub #764). It was an
+//! declarations are its element's inline block (GitHub #764), and
+//! `element.classList`, `relList`, `part`, `attributes` and `dataset`, which say
+//! what the element's attributes are at each use (GitHub #945). Each was an
 //! instance, a State, a wrapper with its record and anchor, two edges in
 //! private properties to tie it to the element's wrapper, and a memo of them:
 //! 14,200 instructions of the 20,700 of `createElement('i').style`. A kept
@@ -57,17 +61,30 @@
 //! - The hold is droppable, as a node's wrapper slot is: an object with
 //!   nothing of script's on it that nothing reaches goes in a young
 //!   collection, and the next read makes another, which no script can tell. V8
-//!   gives the dying object and no cell, so the second field is its cell's
+//!   gives the dying object and no cell, so the second field has its cell's
 //!   number (v8_wrapper.cpp resetKeptObject).
+//! - What it is an object of. An interface can have such objects of several
+//!   attributes - a DOMTokenList is of `class`, of `rel` or of `part` - and a
+//!   member finds the element alone, so the second field has the number of the
+//!   object's kind too, an interface with an attribute of its element's (codegen's
+//!   held_results.numberOf). Each kind has a template, whose interceptors read
+//!   that attribute; an accessor or an operation, which the interface has once,
+//!   asks the number (interface.zig `kept_views`).
 //! - Which readers have it: the page's. An isolated world's `element.style`,
 //!   and that of an element whose realm has ended before it was read, is the
 //!   object with an instance that the attribute's own getter makes.
+//! - A legacy platform object (WebIDL 3.9) has the interceptors of its
+//!   interface, of the element: `dataset` its names, `attributes` its indices
+//!   and names. An expando on a dataset is an attribute, and no own property.
 //!
-//! Blink keeps an InlineCSSStyleDeclaration in the element's rare data, and its
-//! wrapper on the object (core/css/element_rare_data_field; ScriptWrappable);
-//! Gecko a nsDOMCSSAttributeDeclaration in the element's slots; WebKit a
-//! wrapper whose owner is the StyledElement's own properties. All three make a
-//! native object; none can tell script anything this form cannot.
+//! Blink keeps an InlineCSSStyleDeclaration, a DOMTokenList, a DatasetDOMStringMap
+//! and a NamedNodeMap in the element's rare data, and the wrapper of each on the
+//! object (core/dom/node_rare_data.h; ScriptWrappable); Gecko keeps them in the
+//! element's slots (nsDOMCSSAttributeDeclaration, nsDOMTokenList,
+//! nsDOMStringMap, nsDOMAttributeMap; dom/base/FragmentOrElement.h); WebKit in
+//! ElementRareData, with wrappers whose opaque root is the element's (dom/
+//! ElementRareData.h). All three make a native object; none can tell script
+//! anything this form cannot.
 //!
 //! ## What is not held
 //!
@@ -112,10 +129,11 @@ const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const NodeBase = dom.NodeBase;
 const rare_data = dom.node_rare_data;
 
-/// One kind of held object: the ones some operation answers (codegen's
-/// `held_results`), or the ones a node keeps for an attribute (`kept_objects`),
-/// of the interface named `interface`.
-const Kind = struct { interface: []const u8, kept: bool };
+/// One kind of held object, of the interface named `interface`: the ones that an
+/// operation answers (codegen's `held_results`), whose number is 0, or the ones
+/// that nodes keep for an attribute (`kept_objects`), of the number that codegen
+/// gives them.
+const Kind = struct { interface: []const u8, number: u8 };
 
 /// Every kind, from what codegen wrote.
 const kinds: []const Kind = kinds: {
@@ -128,23 +146,27 @@ const kinds: []const Kind = kinds: {
         // interfaces alone (codegen/writer.zig writeHeldResults,
         // writeKeptObjects).
         if (@hasDecl(Interface, "held_results")) for (Interface.held_results) |row| {
-            if (placeIn(all, row[2], false) == null) all = all ++ .{Kind{ .interface = row[2], .kept = false }};
+            if (placeIn(all, 0) == null) all = all ++ .{Kind{ .interface = row[2], .number = 0 }};
+            // One that an operation answers has one field, and nothing says of which interface it is.
+            if (!std.mem.eql(u8, all[placeIn(all, 0).?].interface, row[2])) @compileError("operations answer held objects of two interfaces: give them numbers, as the kept ones have");
         };
         // hasdecl: as above.
         if (@hasDecl(Interface, "kept_objects")) for (Interface.kept_objects) |row| {
-            if (placeIn(all, row[1], true) == null) all = all ++ .{Kind{ .interface = row[1], .kept = true }};
+            if (placeIn(all, row[4]) == null) all = all ++ .{Kind{ .interface = row[1], .number = row[4] }};
         };
     }
+    for (all) |kind| std.debug.assert(kind.number < 1 << ffi.kept_kind_bits);
     break :kinds all;
 };
 
-fn placeIn(comptime list: []const Kind, comptime interface: []const u8, comptime kept: bool) ?usize {
-    for (list, 0..) |kind, i| if (kind.kept == kept and std.mem.eql(u8, kind.interface, interface)) return i;
+fn placeIn(comptime list: []const Kind, comptime number: u8) ?usize {
+    for (list, 0..) |kind, i| if (kind.number == number) return i;
     return null;
 }
 
-fn placeOf(comptime Interface: type, comptime kept: bool) comptime_int {
-    return comptime placeIn(kinds, Interface.Meta.name, kept).?;
+/// Where the kind numbered `number` is among a realm's prepared objects.
+fn placeOf(comptime number: u8) comptime_int {
+    return comptime placeIn(kinds, number).?;
 }
 
 /// A realm's prepared held objects, one place a kind: a field of the realm's
@@ -164,14 +186,15 @@ pub const Prepared = struct {
     }
 };
 
-/// The platform object a held object is of, and whether that object keeps it.
-pub const Receiver = struct { of: *runtime.Instance, kept: bool };
+/// The platform object a held object is of, and the number of the object's kind.
+pub const Receiver = struct { of: *runtime.Instance, kind: u8 };
 
-/// What `this` is, when it is a held object; null for every other receiver,
-/// and for one whose node's wrapper was severed (its agent has ended).
+/// What `this` is, when it is a held object, of whichever interface; null for
+/// every other receiver, and for one whose node's wrapper was severed (its agent
+/// has ended).
 pub inline fn receiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
     const held = layout.receiverHeld(layout.isolateOf(info), info) orelse return null;
-    return .{ .of = (nodeOf(held.slot) orelse return null).instance(), .kept = held.kept };
+    return .{ .of = (nodeOf(held.slot) orelse return null).instance(), .kind = held.kind };
 }
 
 /// The node whose wrapper slot `slot` is. As every node a wrapper names is
@@ -211,7 +234,8 @@ pub inline fn returnedAtOnce(comptime Interface: type, comptime Of: type, info: 
     const realm = node.instance().ctx;
     const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return false));
     if (cache.held.isolate != isolate) return false;
-    const prepared = cache.held.objects[placeOf(Interface, false)] orelse return false;
+    comptime std.debug.assert(std.mem.eql(u8, kinds[placeOf(0)].interface, Interface.Meta.name));
+    const prepared = cache.held.objects[placeOf(0)] orelse return false;
     if (!ffi.v8_FunctionCallbackInfo_ReturnHeldInRealm(info, @ptrCast(@alignCast(realm.engine_ctx orelse return false)), prepared, argument)) return false;
     protocol_agents.countReadPath(isolate, "held_at_once");
     return true;
@@ -228,7 +252,7 @@ pub fn isHeld(isolate: *ffi.Isolate, value: *ffi.Value) bool {
 /// realm's table. Null when the call is to answer an instance (the head
 /// comment says when) - or without memory.
 pub inline fn preparedFor(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime argument: c_int, realm: runtime.Context) ?*ffi.Object {
-    return preparedOf(Interface, false, isolate, callingRealm(isolate, info, argument, realm) orelse return null);
+    return preparedOf(Interface, 0, isolate, callingRealm(isolate, info, argument, realm) orelse return null);
 }
 
 /// The realm of `realm`'s world that runs the call `info`: `realm` itself in a
@@ -247,38 +271,39 @@ inline fn isOwnWrapper(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackI
     };
 }
 
-inline fn preparedOf(comptime Interface: type, comptime kept: bool, isolate: *ffi.Isolate, realm: runtime.Context) ?*ffi.Object {
+/// The prepared object in `realm` of the kind numbered `number`, `Interface`'s.
+inline fn preparedOf(comptime Interface: type, comptime number: u8, isolate: *ffi.Isolate, realm: runtime.Context) ?*ffi.Object {
     const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return null));
-    if (cache.held.isolate == isolate) if (cache.held.objects[placeOf(Interface, kept)]) |prepared| return prepared;
-    return prepare(Interface, kept, isolate, realm, cache);
+    if (cache.held.isolate == isolate) if (cache.held.objects[placeOf(number)]) |prepared| return prepared;
+    return prepare(Interface, number, isolate, realm, cache);
 }
 
 /// The first object of this kind in `realm`: its template made, the interface
 /// object built - the prototype carries everything WebIDL puts on it - and
 /// V8's first instance kept for the next ones to be copies of.
-noinline fn prepare(comptime Interface: type, comptime kept: bool, isolate: *ffi.Isolate, realm: runtime.Context, cache: *WrapperCache) ?*ffi.Object {
+noinline fn prepare(comptime Interface: type, comptime number: u8, isolate: *ffi.Isolate, realm: runtime.Context, cache: *WrapperCache) ?*ffi.Object {
     @branchHint(.cold);
     if (!cache.in_realm_map or cache.detached_holder != null) return null;
     const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
     const entry = context_manager.getEntry(context) orelse return null;
     const own = template_registry.registeredOrMade(Interface.Meta.name, isolate) orelse return null;
     template_registry.ensureInterfaceObjectBuilt(entry, own.index, Interface.Meta.name, isolate, context);
-    const name = comptime templateName(Interface.Meta.name, kept);
+    const name = comptime templateName(kinds[placeOf(number)]);
     const held = template_registry.getRegisteredForIsolate(name, isolate) orelse made: {
-        template_registry.register(name, @import("interface.zig").V8Interface(Interface).createHeldTemplate(isolate, own.template, kept), isolate);
+        template_registry.register(name, @import("interface.zig").V8Interface(Interface).createHeldTemplate(isolate, own.template, number), isolate);
         break :made template_registry.getRegisteredForIsolate(name, isolate) orelse return null;
     };
     // The prepared object is the context's; the copy goes.
     ffi.v8_Object_Dispose(ffi.v8_FunctionTemplate_NewWrapper(held.template, context, held.index) orelse return null);
     const prepared = ffi.v8_Context_PreparedObject(context, held.index) orelse return null;
     cache.held.isolate = isolate;
-    cache.held.objects[placeOf(Interface, kept)] = prepared;
+    cache.held.objects[placeOf(number)] = prepared;
     return prepared;
 }
 
 /// The name a kind's template is registered under: no interface's.
-fn templateName(comptime interface: []const u8, comptime kept: bool) []const u8 {
-    return interface ++ if (kept) " (kept)" else " (held)";
+fn templateName(comptime kind: Kind) []const u8 {
+    return kind.interface ++ if (kind.number == 0) " (held)" else std.fmt.comptimePrint(" (kept {d})", .{kind.number});
 }
 
 /// The call's return value is a new held object of `prepared`'s kind, of its
@@ -312,8 +337,17 @@ pub const KeptAttribute = struct {
     Interface: type,
     /// The word of the node's rare data that has the object's hold.
     field: rare_data.Field,
-    /// Where the getter keeps the object it makes itself, with an instance.
-    own: rare_data.Kept,
+    /// Where the getter keeps the object it makes itself, with an instance: in
+    /// this word, or - null - in the State of the interface, which says where.
+    own: ?rare_data.Kept,
+    /// The number of the object's kind.
+    number: u8,
+
+    /// The object that the getter has made itself, if it has.
+    inline fn ownObject(comptime self: KeptAttribute, node: *const NodeBase, instance: *const runtime.Instance) ?*runtime.Instance {
+        if (comptime self.own) |own| return rare_data.keptGet(node.rare, own);
+        return @field(self.Owner, "kept_" ++ self.getter["get_".len..])(instance.stateAs(self.Owner.State).?);
+    }
 };
 
 /// Answer the call `info` of a kept attribute's getter (the head comment,
@@ -338,12 +372,12 @@ pub inline fn returnedKept(comptime attribute: KeptAttribute, info: *const ffi.F
 /// keeps no held objects, and for a node whose object with an instance the page
 /// has already: it stays the same object.
 noinline fn keep(comptime attribute: KeptAttribute, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, node: *NodeBase, instance: *runtime.Instance) bool {
-    const prepared = preparedOf(attribute.Interface, true, isolate, instance.ctx) orelse return false;
-    if (rare_data.keptGet(node.rare, attribute.own)) |own| if (@import("wrapper_cache.zig").mainRecordOf(own) != null) return false;
+    const prepared = preparedOf(attribute.Interface, attribute.number, isolate, instance.ctx) orelse return false;
+    if (attribute.ownObject(node, instance)) |own| if (@import("wrapper_cache.zig").mainRecordOf(own) != null) return false;
     const before = rare_data.get(node.rare, attribute.field);
     // The word first, so nothing can fail once the hold is made.
     if (before == null) rare_data.reserveIn(instance, &node.rare, attribute.field) catch return false;
-    const hold = ffi.v8_FunctionCallbackInfo_ReturnKept(info, prepared, before) orelse return false;
+    const hold = ffi.v8_FunctionCallbackInfo_ReturnKept(info, prepared, before, attribute.number) orelse return false;
     if (before == null) {
         rare_data.putReserved(&node.rare, attribute.field, hold);
         dom.wrapper_tracing.keepsObject(node);
@@ -360,28 +394,35 @@ noinline fn keep(comptime attribute: KeptAttribute, isolate: *ffi.Isolate, info:
 pub fn inWorld(isolate: *ffi.Isolate, value: *ffi.Object, context: *ffi.Context, world: engine.WorldId) error{OutOfMemory}!?*ffi.Object {
     const of: *runtime.Instance = @ptrCast(@alignCast(ffi.v8_Object_HeldInstance(isolate, value) orelse return null));
     inline for (kinds) |kind| if (isOf(isolate, kind, value)) {
-        if (comptime kind.kept) return ownObjectIn(kind.interface, isolate, of, world);
+        if (comptime kind.number != 0) return ownObjectIn(kind.number, isolate, of, world);
         const realm = context_manager.get(context) orelse return null;
-        return make(isolate, preparedOf(@field(interfaces, kind.interface), false, isolate, realm) orelse return null, of);
+        return make(isolate, preparedOf(@field(interfaces, kind.interface), 0, isolate, realm) orelse return null, of);
     };
     return null;
 }
 
+/// The name of the interface of `value`, a held object; null for every other.
+pub fn interfaceOf(isolate: *ffi.Isolate, value: *ffi.Object) ?[]const u8 {
+    if (ffi.v8_Object_HeldInstance(isolate, value) == null) return null;
+    inline for (kinds) |kind| if (isOf(isolate, kind, value)) return kind.interface;
+    return null;
+}
+
 fn isOf(isolate: *ffi.Isolate, comptime kind: Kind, value: *ffi.Object) bool {
-    const registered = template_registry.getRegisteredForIsolate(comptime templateName(kind.interface, kind.kept), isolate) orelse return false;
+    const registered = template_registry.getRegisteredForIsolate(comptime templateName(kind), isolate) orelse return false;
     return ffi.v8_FunctionTemplate_HasInstance(registered.template, value);
 }
 
-/// `world`'s object of the attribute whose kept object, of `interface`, the
-/// page has of the node `of`: what the attribute's own getter answers, in that
-/// world's wrapper. OWNED.
-fn ownObjectIn(comptime interface: []const u8, isolate: *ffi.Isolate, of: *runtime.Instance, world: engine.WorldId) error{OutOfMemory}!?*ffi.Object {
+/// `world`'s object of the attribute whose kept object, of the kind numbered
+/// `number`, the page has of the node `of`: what the attribute's own getter
+/// answers, in that world's wrapper. OWNED.
+fn ownObjectIn(comptime number: u8, isolate: *ffi.Isolate, of: *runtime.Instance, world: engine.WorldId) error{OutOfMemory}!?*ffi.Object {
     @setEvalBranchQuota(400_000);
     inline for (comptime @typeInfo(interfaces).@"struct".decl_names) |decl| {
         const Owner = @field(interfaces, decl);
         // hasdecl: a generated interface's table is pub (`kinds`).
         if (comptime @TypeOf(Owner) != type or @typeInfo(Owner) != .@"struct" or !@hasDecl(Owner, "kept_objects")) continue;
-        inline for (Owner.kept_objects) |row| if (comptime std.mem.eql(u8, row[1], interface)) if (of.implements(Owner.State)) {
+        inline for (Owner.kept_objects) |row| if (comptime row[4] == number) if (of.implements(Owner.State)) {
             const object = @field(Owner, row[0])(of) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
             const wrapper = try @import("conversions.zig").instanceToV8InWorld(isolate, object, world);
             // An undefined is the conversion's own (no wrapper there): owned.

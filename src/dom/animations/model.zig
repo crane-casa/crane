@@ -239,8 +239,10 @@ pub const Animation = struct {
     /// A CSS animation's or transition's own state (css_events.zig).
     css: ?*@import("css_events.zig").State = null,
 
-    pub const timeline_slot: engine.TracedSlot = .{ .name = "Animation:timeline" };
-    pub const effect_slot: engine.TracedSlot = .{ .name = "Animation:effect" };
+    /// Nearly every animation has both, and a place for each in its wrapper (engine.TracedSlot.field).
+    pub const traced_fields: u8 = 2;
+    pub const timeline_slot: engine.TracedSlot = .{ .name = "Animation:timeline", .field = 0 };
+    pub const effect_slot: engine.TracedSlot = .{ .name = "Animation:effect", .field = 1 };
 
     /// The owner frees its instance: what the model owns goes. A collected
     /// owner's edges went with its wrapper (`owner_live` false).
@@ -285,8 +287,9 @@ pub const Animation = struct {
 
     /// 4.5.1 with an unresolved hold time (4.5.12 step 1's "unconstrained").
     fn currentTimeIgnoringHold(self: *const Animation) ?f64 {
-        const timeline_time = self.timelineTime() orelse return null;
+        // The start time first: one that has not started asks its timeline for nothing.
         const start = self.start_time orelse return null;
+        const timeline_time = self.timelineTime() orelse return null;
         // "+ 0" turns a negative zero (a zero offset times a negative rate)
         // into zero: Blink's AnimationTimeDelta and Gecko's TimeDuration keep
         // times as integers, which have no negative zero, and script reads

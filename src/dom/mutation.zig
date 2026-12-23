@@ -1,4 +1,4 @@
-//! DOM Mutation Algorithms (WHATWG DOM Standard §4.2.5)
+//! DOM Mutation Algorithms (WHATWG DOM Standard §4.2.3; its sections and steps as of 2026-12-21)
 //!
 //! Spec: https://dom.spec.whatwg.org/#mutation-algorithms
 //!
@@ -61,6 +61,7 @@ const element_data = @import("element_data.zig");
 const form_watch = @import("form_watch.zig");
 const node_rare_data = @import("node_rare_data.zig");
 const node_steps = @import("node_steps.zig");
+const node_holds = @import("node_holds.zig");
 const work_counts = @import("work_counts.zig");
 const node_copy = @import("node_copy.zig");
 const call_lists = @import("call_lists.zig");
@@ -318,10 +319,31 @@ const Around = struct {
     fn stands(self: *const Around) void {
         if (!node_steps.auditingNow()) return;
         const document = self.document orelse return;
-        if (@as(u64, @bitCast(document.documentBits().*)) != @as(u64, @bitCast(self.seen)))
+        // What the static lists count on is no step's to say, and has changed where `listsHoldEach` was called.
+        var seen = self.seen;
+        seen.tree_lists = document.documentBits().tree_lists;
+        seen.detached_tree_lists = document.documentBits().detached_tree_lists;
+        if (@as(u64, @bitCast(document.documentBits().*)) != @as(u64, @bitCast(seen)))
             invariant.fail(@src(), "a step gave the document a fact it had not (NodeBase.DocumentBits) and returned that it did not act: the steps after it were not asked for it");
     }
 };
+
+/// `node` is about to leave its tree, of whose document `around` is: the static lists that count on such a tree to keep their nodes
+/// hold each of them from here on (node_holds.TreeLists). First of all, before anything asks what holds `node` or something below it.
+/// Such a list has elements alone.
+inline fn listsHoldEach(node: *const NodeBase, around: *const Around) void {
+    if (node.node_type != ELEMENT_NODE or !around.seen.listsCountOn(node)) return;
+    if (around.document) |document| node_holds.TreeLists.holdEach(document);
+}
+
+/// `listsHoldEach` for one that takes out child after child of one tree: the lists are told of the first element.
+inline fn listsHoldEachOnce(node: *const NodeBase, around: *Around) void {
+    if (!around.seen.tree_lists) return;
+    listsHoldEach(node, around);
+    const bits = (around.document orelse return).documentBits();
+    around.seen.tree_lists = bits.tree_lists;
+    around.seen.detached_tree_lists = bits.detached_tree_lists;
+}
 
 /// "Insert" step 7 for `node`, just linked under `parent`, from the link to step 7.7: `node` and
 /// its shadow-including descendants are connected when `connected` (whether `parent` is, or is a
@@ -842,16 +864,25 @@ fn hasElementChild(parent: *NodeBase, exclude: ?*NodeBase) bool {
     return false;
 }
 
-/// DOM §4.2.5 - Ensure pre-insertion validity
+/// DOM §4.2.3 - Ensure pre-insert validity, given node, parent, child, and childrenToExclude, here « »
 /// Spec: https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity
 ///
 /// Steps:
-/// 1. If parent is not a Document, DocumentFragment, or Element node, throw HierarchyRequestError
-/// 2. If node is a host-including inclusive ancestor of parent, throw HierarchyRequestError
-/// 3. If child is non-null and its parent is not parent, throw NotFoundError
-/// 4. If node is not a DocumentFragment, DocumentType, Element, or CharacterData node, throw HierarchyRequestError
-/// 5. If either node is a Text node and parent is a document, or node is a doctype and parent is not a document, throw HierarchyRequestError
-/// 6. If parent is a document, perform additional validation based on node type
+/// 1. If parent is not a Document, DocumentFragment, or Element node, then throw a HierarchyRequestError
+/// 2. If node is a host-including inclusive ancestor of parent, then throw a HierarchyRequestError
+/// 3. If child is non-null and its parent is not parent, then throw a NotFoundError
+/// 4. If node is not a DocumentFragment, DocumentType, Element, or CharacterData node, then throw a HierarchyRequestError
+/// 5. If parent is not a document: a doctype throws a HierarchyRequestError, and any other node returns
+/// 6. If node is a Text node, then throw a HierarchyRequestError
+/// 7. If node is a CharacterData node, then return
+/// 8. If node is a DocumentFragment node: more than one element child or a Text node child throws a HierarchyRequestError, and no
+///    element child returns
+/// 9. If node is a DocumentFragment or Element node: throw a HierarchyRequestError if parent has an element child that
+///    childrenToExclude does not contain, a doctype is following child, or child is a doctype that childrenToExclude does not
+///    contain; return
+/// 10. Assert: node is a doctype
+/// 11. Throw a HierarchyRequestError if parent has a doctype child that childrenToExclude does not contain, an element is
+///     preceding child, or child is null and parent has an element child that childrenToExclude does not contain
 pub fn ensurePreInsertValidity(
     node: anytype,
     parent: anytype,
@@ -942,11 +973,11 @@ fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anyty
     }
 }
 
-/// DOM §4.2.5 - Pre-insert
+/// DOM §4.2.3 - Pre-insert
 /// Spec: https://dom.spec.whatwg.org/#concept-node-pre-insert
 ///
 /// Steps:
-/// 1. Ensure pre-insertion validity of node into parent before child
+/// 1. Ensure pre-insert validity given node, parent, child, and « »
 /// 2. Let referenceChild be child
 /// 3. If referenceChild is node, then set referenceChild to node's next sibling
 /// 4. Insert node into parent before referenceChild
@@ -956,7 +987,7 @@ pub fn preInsert(
     parent: anytype,
     child: anytype,
 ) DOMException!@TypeOf(node) {
-    // Step 1: Ensure pre-insertion validity
+    // Step 1: Ensure pre-insert validity given node, parent, child, and « »
     try ensurePreInsertValidity(node, parent, child);
 
     // Step 2: Let referenceChild be child
@@ -970,7 +1001,7 @@ pub fn preInsert(
     return node;
 }
 
-/// DOM §4.2.5 - Insert
+/// DOM §4.2.3 - Insert
 /// Spec: https://dom.spec.whatwg.org/#concept-node-insert
 ///
 /// This is the core insertion algorithm. It handles:
@@ -1513,7 +1544,7 @@ fn stylesOf(parent: *NodeBase, around: *const Around) ?style_engine.ChildList {
     return .of(parent, around.document orelse return null);
 }
 
-/// DOM §4.2.5 - Append
+/// DOM §4.2.3 - Append
 /// Spec: https://dom.spec.whatwg.org/#concept-node-append
 ///
 /// This is a convenience wrapper that pre-inserts before null
@@ -1521,7 +1552,7 @@ pub fn append(node: anytype, parent: anytype) DOMException!@TypeOf(node) {
     return preInsert(node, parent, null);
 }
 
-/// DOM §4.2.5 - Replace
+/// DOM §4.2.3 - Replace
 /// Spec: https://dom.spec.whatwg.org/#concept-node-replace
 ///
 /// Steps are similar to pre-insert but with additional validation
@@ -1673,7 +1704,7 @@ fn replaceChildWith(
     return child;
 }
 
-/// DOM §4.2.5 - Replace all
+/// DOM §4.2.3 - Replace all
 /// Spec: https://dom.spec.whatwg.org/#concept-node-replace-all
 ///
 /// This algorithm removes all children and inserts node (if non-null)
@@ -1828,9 +1859,13 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
     var asked = false;
     var acted = false;
     while (parent.firstChild()) |child| {
+        if (child.subtree_holds == 0) {
+            // What was seen of the document stands until a step has acted.
+            if (acted and !asked) around = .of(parent);
+            listsHoldEachOnce(child, &around);
+        }
         const held = child.subtree_holds != 0;
         if (!held and !asked) {
-            if (acted) around = .of(parent);
             asks = .of(parent, connected, around.seen);
             styles = stylesOf(parent, &around);
             asked = true;
@@ -2098,7 +2133,7 @@ fn copyChildren(allocator: std.mem.Allocator, parent: anytype, buffer: []*NodeBa
     return copy;
 }
 
-/// DOM §4.2.5 - Pre-remove
+/// DOM §4.2.3 - Pre-remove
 /// Spec: https://dom.spec.whatwg.org/#concept-node-pre-remove
 ///
 /// Steps:
@@ -2124,7 +2159,7 @@ pub fn preRemove(
     return child;
 }
 
-/// DOM §4.2.5 - Remove
+/// DOM §4.2.3 - Remove
 /// Spec: https://dom.spec.whatwg.org/#concept-node-remove
 ///
 /// This handles all the complex removal logic including:
@@ -2271,6 +2306,7 @@ fn removeHeldMoving(
     const removed: *NodeBase = @ptrCast(node);
     const parent_node: *NodeBase = @ptrCast(parent);
     var around: Around = .of(parent_node);
+    listsHoldEach(removed, &around);
 
     // Step 3: Run the live range pre-remove steps
     if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
@@ -2508,6 +2544,7 @@ const Going = struct {
 
     /// As `Coming.ask`.
     inline fn ask(self: *Going, node: *NodeBase, parent: *NodeBase, children: node_steps.Telling, around: *const Around) error{AskGeneric}!void {
+        listsHoldEach(node, around);
         self.node = node;
         self.parent = parent;
         self.children = children;
@@ -3079,6 +3116,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
 
     // Step 4.1. The remover's hold keeps each until its link ends it.
     for (nodes) |node| {
+        listsHoldEach(node, &within);
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         unlinkRemoved(node, fragment, &within, null, .remover);
         if (left == .quiet) runQuietSteps(fragment, .removed, &within);
@@ -3105,10 +3143,10 @@ noinline fn adoptsFrom(node: *NodeBase, around: *const Around) ?*NodeBase {
 }
 
 /// Whether a node that goes from the document `from` is of to the one `to` is of takes no fact along that the new one has not
-/// (`carryDocumentBits`), and no live range (`moveLiveRangesAfterAdoption`): what `to` says still stands then.
+/// (`carryDocumentBits`), no live range (`moveLiveRangesAfterAdoption`) and no static list: what `to` says still stands then.
 inline fn leavesNoFact(from: *const Around, to: *const Around) bool {
     if (from.document == null or from.counts == null or to.document == null or to.counts == null) return false;
-    return !from.seen.live_ranges_seen and NodeBase.DocumentBits.carriedBy(from.seen, to.seen);
+    return !from.seen.live_ranges_seen and !from.seen.detached_tree_lists and NodeBase.DocumentBits.carriedBy(from.seen, to.seen);
 }
 
 /// Whether `adoptsPlainly` is true of `root` and of each node under it, `most_direct_nodes` of them at most.
@@ -4484,6 +4522,8 @@ fn runNodeIteratorPreRemoveSteps(node: anytype) void {
 /// removeHeld's step 7. Its parent link stays until linkForMove
 /// (refcount.moveChild writes it there with the counts): see `move`.
 fn unlinkForMove(node: *NodeBase, old_parent: *NodeBase) void {
+    // It stays in its tree, or comes to another: the lists are told either way.
+    listsHoldEach(node, &.of(old_parent));
     old_parent.unlinkChild(node);
 }
 
@@ -4609,6 +4649,8 @@ fn carryDocumentBits(old: ?*NodeBase, new: *NodeBase) void {
     if (new.node_type != DOCUMENT_NODE) return;
     const seen: NodeBase.DocumentBits = if (old) |document| (if (document.node_type == DOCUMENT_NODE) document.documentBits().* else return) else NodeBase.DocumentBits.carried_by_adoption;
     new.documentBits().adopt(seen);
+    // Who takes an element out of the tree from here on asks the new document, which knows none of these lists.
+    if (old) |document| if (seen.detached_tree_lists) node_holds.TreeLists.holdEach(document);
 }
 
 fn instanceOfNode(node: ?*NodeBase) ?*runtime.Instance {
@@ -4717,7 +4759,7 @@ fn runMovingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
     node_steps.runMoving(node, old_parent);
 }
 
-/// DOM §4.2.5 - Adopt
+/// DOM §4.5 - Adopt
 /// Spec: https://dom.spec.whatwg.org/#concept-node-adopt
 ///
 /// To adopt a node into a document:
@@ -4858,7 +4900,8 @@ fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance, within_co
 /// contents too: so all of them are adopted here, the outer ones first, and templates in one another nest no calls (GitHub
 /// #836). A fragment that is a template's has no parent to be removed from.
 fn adoptContents(template: *NodeBase) DOMException!void {
-    const contents = tree_helpers.templateContentsOf(template) orelse return error.NotSupportedError;
+    // Contents that nobody asked for are made in the document that is the right one by then.
+    const contents = tree_helpers.templateContentsOf(template) orelse return;
     const of_template = template.documentInstance() orelse return error.NotSupportedError;
     const owner = template_contents.ownerDocument(of_template) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
     const document = instance_bridge.getNodeBase(owner) orelse return error.NotSupportedError;

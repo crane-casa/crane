@@ -11,6 +11,7 @@
 //! kept page needs an HTTP URL and a 200 response.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -77,8 +78,8 @@ const Fixture = struct {
     /// Turn the loop until the tab shows `path`, loaded - read from the
     /// document, not by script: a page may have none.
     fn waitFor(self: *Fixture, comptime path: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (try self.shows(path)) {
                 _ = try self.browser.runEventLoopBlocking(20);
                 return;

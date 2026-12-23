@@ -39,6 +39,9 @@ pub const InternalState = struct {
         .post_connection = &postConnectionSteps,
         .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
+
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start,

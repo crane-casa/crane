@@ -250,8 +250,14 @@ test "a form-associated custom element's definition marks its document, and no o
     }
 }
 
-/// Every fact set.
-const all: Bits = @bitCast(@as(u64, std.math.maxInt(u64)));
+/// Every fact set. The two that say a static list may count on a tree of the document are none: they end with the first element that
+/// leaves one (sel667_tree_lists_test.zig).
+const all: Bits = facts: {
+    var bits_set: Bits = @bitCast(@as(u64, std.math.maxInt(u64)));
+    bits_set.tree_lists = false;
+    bits_set.detached_tree_lists = false;
+    break :facts bits_set;
+};
 
 test "adoption carries every fact about nodes to the new document, both ways, and none about a style engine" {
     var world: World = undefined;

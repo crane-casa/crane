@@ -34,6 +34,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 
@@ -109,8 +110,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 
 /// Turn the Browser's event loop until `source` answers true.
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -154,9 +155,11 @@ test "a Response whose cancelled clone left it the last reader is finalized afte
     // Response's teardown cancels the transfer and reports the load.
     const agent = browser.getAgent() orelse return error.NoAgent;
     var rounds: usize = 0;
+    // counted wait: a round is a collection.
     const reported = while (rounds < 40) : (rounds += 1) {
         engine.notifyMemoryPressure(agent, .moderate);
         var turns: usize = 0;
+        // counted wait: the turns that one collection gets.
         while (turns < 100) : (turns += 1) {
             _ = try browser.runEventLoopBlocking(10);
             if (try truthy(browser, body_entries ++ " !== 0")) break;

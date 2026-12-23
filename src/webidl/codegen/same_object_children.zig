@@ -377,6 +377,29 @@ pub const HeldNode = struct {
     held_by: []const u8,
 };
 
+/// The [SameObject] attributes of interfaces that are no nodes whose object and whose owner keep each other by an internal field of each one's
+/// wrapper (dom.same_object_cache.madeInFields), where any other pair is tied by private properties: the ones a page reads on an object it
+/// just made. The two interfaces' impls say that their wrappers have the fields (`traced_fields` on their InternalState).
+pub const InFields = struct {
+    definer: []const u8,
+    attribute: []const u8,
+    /// The place in the owner's wrapper, and in the object's.
+    owner: u8 = 0,
+    object: u8 = 0,
+};
+
+pub const in_fields = [_]InFields{
+    .{ .definer = "Request", .attribute = "headers" },
+    .{ .definer = "Response", .attribute = "headers" },
+    .{ .definer = "URL", .attribute = "searchParams" },
+};
+
+/// The fields of `definer`'s `attribute`, or null.
+pub fn inFieldsOf(definer: []const u8, attribute: []const u8) ?InFields {
+    for (in_fields) |entry| if (std.mem.eql(u8, entry.definer, definer) and std.mem.eql(u8, entry.attribute, attribute)) return entry;
+    return null;
+}
+
 pub const held_nodes = [_]HeldNode{
     .{ .interface = "MutationRecord", .attribute = "target", .held_by = "impls/MutationRecord.zig InternalState: the hold of its target" },
     .{ .interface = "NodeIterator", .attribute = "root", .held_by = "impls/NodeIterator.zig InternalState.root_hold" },

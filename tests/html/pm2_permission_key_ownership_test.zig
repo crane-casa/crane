@@ -1,4 +1,5 @@
 const std = @import("std");
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const permissions = @import("permissions");
@@ -113,7 +114,8 @@ fn realQueryAllocator() !void {
         const result = try browser.evaluateScript("globalThis.pm2Status = null; navigator.permissions.query({name:'geolocation'}).then(status => globalThis.pm2Status = status)");
         result.release();
         var settled = false;
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("pm2Status !== null")) {
             const answer = try browser.evaluateScript("pm2Status !== null");
             settled = engine.toBoolean(realm, answer.borrow());
             answer.release();

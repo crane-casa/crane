@@ -310,9 +310,10 @@ test "a tree rescued after some of its slices keeps what is left of it in the fi
 fn theSumIsAFloorForATreeWithRareBlocks() !void {
     const page = try h.Page.open();
     defer page.close();
-    // Each p's classList makes its element a rare block, which the
+    // Each p's attributeStyleMap makes its element a rare block, which the
     // element's type counts and frees - a walk of NodeBases does not see it.
-    const tree = try HeldTree.make(page, "for (const p of host.querySelectorAll('p')) void p.classList;");
+    // (Its classList makes none any more: GitHub #945.)
+    const tree = try HeldTree.make(page, "for (const p of host.querySelectorAll('p')) void p.attributeStyleMap;");
     const memory = memoryOf(page);
     const queue = queueOf(page);
     const alive = memory.live;
@@ -526,7 +527,7 @@ const make_hosts =
     \\globalThis.fill = (n, rows) => { for (let i = 0; i < n; i++) {
     \\  const host = document.createElement('div'), shadow = host.attachShadow({ mode: 'open' });
     \\  shadow.innerHTML = '<header><slot></slot></header>';
-    \\  shadow.addEventListener('click', () => {});
+    \\  shadow.styleSheets.length;
     \\  host.innerHTML = '<p>x</p>'.repeat(rows);
     \\  root.append(host);
     \\} };

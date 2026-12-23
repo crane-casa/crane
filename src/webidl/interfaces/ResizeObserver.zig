@@ -62,6 +62,10 @@ pub const ResizeObserver = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// The object the constructor steps make for one callback (codegen
+    /// direct_members.zig `constructors`).
+    pub const direct_constructor = ResizeObserverImpl.direct_constructor;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -202,6 +206,12 @@ pub const ResizeObserver = struct {
         if (comptime !implemented.call_disconnect) @compileError("ResizeObserverImpl declares no call_disconnect: ResizeObserver.disconnect is not implemented");
         return try ResizeObserverImpl.call_disconnect(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_observe = ResizeObserverImpl.direct_observe;
+    pub const direct_unobserve = ResizeObserverImpl.direct_unobserve;
+    pub const direct_disconnect = ResizeObserverImpl.direct_disconnect;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

@@ -14,8 +14,23 @@
 //!   pub fn next(Node) ?Node            the one after it (`positionInTree`)
 
 const std = @import("std");
+const NodeBase = @import("node_base.zig").NodeBase;
 
 pub const Position = enum { before, equal, after };
+
+/// The tree of nodes, by their own links.
+pub const Links = struct {
+    pub const Node = *const NodeBase;
+    pub inline fn parent(node: Node) ?Node {
+        return node.parent_node;
+    }
+    pub inline fn previous(node: Node) ?Node {
+        return node.previousSibling();
+    }
+    pub inline fn next(node: Node) ?Node {
+        return node.next_sibling;
+    }
+};
 
 /// The position of the boundary point (node_a, offset_a) relative to
 /// (node_b, offset_b). The two nodes have the same root.
@@ -108,6 +123,35 @@ pub fn positionInTree(comptime Tree: type, node_a: Tree.Node, offset_a: u32, nod
         a = above_a;
         b = above_b;
     }
+}
+
+/// Where one node of a tree is, seen from another.
+pub const Side = enum { above, below, before, after };
+
+/// Where `other` is, seen from `node`, which is another one: `.above` when it is an ancestor, `.below` when it is a descendant, and else by
+/// tree order. Null when the two are in different trees.
+///
+/// `positionInTree`'s climb. Two children of one parent, which is what a sort compares most, need none.
+pub fn sideInTree(comptime Tree: type, node: Tree.Node, other: Tree.Node) ?Side {
+    var at = node;
+    var other_at = other;
+    if (Tree.parent(node) == null or Tree.parent(node) != Tree.parent(other)) {
+        var depth: usize = 0;
+        var other_depth: usize = 0;
+        var root = node;
+        while (Tree.parent(root)) |above| : (depth += 1) root = above;
+        var other_root = other;
+        while (Tree.parent(other_root)) |above| : (other_depth += 1) other_root = above;
+        if (root != other_root) return null;
+        for (@min(depth, other_depth)..depth) |_| at = Tree.parent(at).?;
+        for (@min(depth, other_depth)..other_depth) |_| other_at = Tree.parent(other_at).?;
+        if (at == other_at) return if (depth > other_depth) .above else .below;
+        while (Tree.parent(at).? != Tree.parent(other_at).?) {
+            at = Tree.parent(at).?;
+            other_at = Tree.parent(other_at).?;
+        }
+    }
+    return if (comesFirst(Tree, other_at, at)) .before else .after;
 }
 
 /// Whether `child`'s index is less than `offset`.
@@ -314,6 +358,9 @@ test "one climb from each node gives the position that the standard's steps give
         for (&nodes, 0..) |*a, i| for (&nodes, 0..) |*b, j| for (0..3) |offset_a| for (0..3) |offset_b| {
             const wanted: ?Position = if ((i < other) != (j < other)) null else position(Linked, a, @intCast(offset_a), b, @intCast(offset_b));
             try std.testing.expectEqual(wanted, positionInTree(Linked, a, @intCast(offset_a), b, @intCast(offset_b)));
+            if (a == b) continue;
+            const side: ?Side = if (wanted == null) null else if (isAncestor(Linked, b, a)) .above else if (isAncestor(Linked, a, b)) .below else if (isFollowing(Linked, a, b)) .before else .after;
+            try std.testing.expectEqual(side, sideInTree(Linked, a, b));
         };
     }
 }

@@ -18,6 +18,8 @@ pub fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
     const Run = struct {
         fn run(failure: *?anyerror) void {
             exercise() catch |err| {
+                // This thread's: the caller's own trace begins at its return below and names no line of `exercise`.
+                if (@errorReturnTrace()) |trace| std.debug.dumpErrorReturnTrace(trace);
                 failure.* = err;
             };
         }

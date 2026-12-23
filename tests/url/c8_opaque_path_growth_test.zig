@@ -83,7 +83,7 @@ fn expectLinear(input: []const u8, expected_path: []const u8) !void {
     };
     defer record.deinit();
     try testing.expect(record.hasOpaquePath());
-    try testing.expectEqualStrings(expected_path, record.path.opaque_path);
+    try testing.expectEqualStrings(expected_path, record.path());
 }
 
 test "a data: URL whose opaque path is a whole URI-encoded script parses in memory linear in its length" {

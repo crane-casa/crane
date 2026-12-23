@@ -5,6 +5,7 @@
 //! socket awaiting a GC (lane net3: 260 closed sockets held 16.6 MB of
 //! written memory, chat.local memdiag5, 2026-11-20).
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const engine = @import("engine");
 const Server = @import("pv1_socket_server.zig").Server;
@@ -64,7 +65,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const held = try browser.evaluateScript(source);
         const yes = engine.toBoolean(browser.getRealm().?, held.borrow());
         held.release();

@@ -84,7 +84,7 @@ test "node650: a dead object waits for the safe point with no memory of its own,
     try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
 }
 
-test "node650: an event or an observer that holds nothing is freed without its destruction chain, and one that holds something runs it" {
+test "node650: an event or an observer that holds nothing but its target is freed without its destruction chain, and one that holds something runs it" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
@@ -98,15 +98,16 @@ test "node650: an event or an observer that holds nothing is freed without its d
         .{ .what = "a new one", .make = "new Event('x')", .plain = true },
         .{ .what = "one with options", .make = "new Event('x', { bubbles: true, cancelable: true })", .plain = true },
         .{ .what = "one named after", .make = "(() => { const e = document.createEvent('Event'); e.initEvent('named', true, true); return e; })()", .plain = true },
-        .{ .what = "one dispatched at an object", .make = "(() => { const e = new Event('x'); target.dispatchEvent(e); return e; })()", .plain = false },
-        .{ .what = "one dispatched at a node", .make = "(() => { const e = new Event('x'); node.dispatchEvent(e); return e; })()", .plain = false },
+        .{ .what = "one dispatched at an object", .make = "(() => { const e = new Event('x'); target.dispatchEvent(e); return e; })()", .plain = true },
+        .{ .what = "one dispatched at a node", .make = "(() => { const e = new Event('x'); node.dispatchEvent(e); return e; })()", .plain = true },
         .{ .what = "one with a type of its own block", .make = "new Event('a type that is longer than the event has room for')", .plain = false },
         .{ .what = "a custom one", .make = "new CustomEvent('x')", .plain = true },
         .{ .what = "a custom one with a number", .make = "new CustomEvent('x', { detail: i })", .plain = true },
         .{ .what = "a custom one with an object", .make = "new CustomEvent('x', { detail: { n: i } })", .plain = true },
         .{ .what = "a custom one whose detail closes over it", .make = "(() => { const detail = {}; detail.of = new CustomEvent('x', { detail }); })()", .plain = true },
-        .{ .what = "a custom one dispatched at an object", .make = "target.dispatchEvent(new CustomEvent('x', { detail: { n: i } }))", .plain = false },
-        .{ .what = "a mouse's", .make = "new MouseEvent('x', { relatedTarget: node })", .plain = false },
+        .{ .what = "a custom one dispatched at an object", .make = "target.dispatchEvent(new CustomEvent('x', { detail: { n: i } }))", .plain = true },
+        .{ .what = "a mouse's at a node", .make = "node.dispatchEvent(new MouseEvent('x', { clientX: 5 }))", .plain = true },
+        .{ .what = "a mouse's with another target", .make = "new MouseEvent('x', { relatedTarget: node })", .plain = false },
         .{ .what = "a mutation observer", .make = "new MutationObserver(() => i)", .plain = true },
         .{ .what = "a mutation observer that closes over itself", .make = "(() => { const o = new MutationObserver(() => o); })()", .plain = true },
         .{ .what = "a mutation observer that observed", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); o.disconnect(); })()", .plain = true },
@@ -148,8 +149,8 @@ test "node650: dead objects with nothing to end are ended a run at a time, and o
     const Case = struct { what: []const u8, script: []const u8, plain: i64, most_runs: i64 };
     for ([_]Case{
         .{ .what = "alike", .script = "for (let i = 0; i < 2000; i++) new Event('x');", .plain = 1990, .most_runs = 2000 / 64 + 40 },
-        // One in ten was dispatched, and holds its target.
-        .{ .what = "with others between them", .script = "for (let i = 0; i < 2000; i++) { const e = new Event('x'); if (i % 10 === 0) target.dispatchEvent(e); }", .plain = 1790, .most_runs = 2 * 200 + 40 },
+        // One in ten has a type in a block of its own.
+        .{ .what = "with others between them", .script = "for (let i = 0; i < 2000; i++) new Event(i % 10 ? 'x' : 'a type that is longer than the event has room for');", .plain = 1790, .most_runs = 2 * 200 + 40 },
     }) |case| {
         try young(&page);
         safePoint(&page);

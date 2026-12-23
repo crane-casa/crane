@@ -16,6 +16,7 @@
 //! isolate entered that it entered.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const clock = @import("clock");
 const runtime = @import("runtime");
@@ -120,8 +121,8 @@ fn run(agent: *protocol.Agent, realm: runtime.Context, source: []const u8) !void
 /// thread and posts the task that settles) and the microtasks after them -
 /// until `check` evaluates to "true" in `realm`.
 fn settle(agent: *protocol.Agent, realm: runtime.Context, check: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(check)) {
         const got = try evalString(realm, check);
         defer std.testing.allocator.free(got);
         if (std.mem.eql(u8, got, "true")) return;

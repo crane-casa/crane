@@ -419,6 +419,7 @@ test "the process start's own test start, on its thread, does not wait on itself
     };
     const thread = try std.Thread.spawn(.{}, Own.run, .{});
     var spins: u32 = 0;
+    // counted wait: the thread that blocks on its own lock is what fails here, and no other thread can say so.
     while (!Own.done.load(.acquire) and spins < 2_000_000) : (spins += 1) std.Thread.yield() catch {};
     if (!Own.done.load(.acquire)) {
         // Left blocked on its own lock: the process's exit ends it.
@@ -512,6 +513,7 @@ test "a test start and the process start never install at once: a list both inst
             test_start_checked.store(true, .release);
             while (!process_start_beginning.load(.acquire)) std.Thread.yield() catch {};
             var spins: u32 = 0;
+            // counted wait: an absence: the start may not be installed while it runs.
             while (!process_start_installed.load(.acquire) and spins < 200_000) : (spins += 1) {
                 std.Thread.yield() catch {};
             }

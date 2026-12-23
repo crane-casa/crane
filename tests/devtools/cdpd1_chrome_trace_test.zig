@@ -32,6 +32,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
@@ -451,8 +452,8 @@ fn expectedTrace(allocator: Allocator, recorded: []const u8) ![]u8 {
 
 /// The page target's WebSocket path on a server at `port`, from /json/list.
 fn pagePath(allocator: Allocator, port: u16) ![]u8 {
-    var tries: usize = 0;
-    while (true) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         var list = try cdp.httpGet(allocator, port, "/json/list", &.{"Host: 127.0.0.1"});
         defer list.deinit();
         const parsed = std.json.parseFromSlice(std.json.Value, allocator, list.body, .{}) catch null;
@@ -463,7 +464,7 @@ fn pagePath(allocator: Allocator, port: u16) ![]u8 {
                 return std.fmt.allocPrint(allocator, "/devtools/page/{s}", .{entry.object.get("id").?.string});
             }
         }
-        if (tries == 100) return error.NoPage;
+        if (!waiting.on("a page in /json/list")) return error.NoPage;
         @import("platform").sleepThread(20 * std.time.ns_per_ms);
     }
 }

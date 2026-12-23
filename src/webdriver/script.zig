@@ -504,7 +504,9 @@ pub const Clone = struct {
     /// controls collections derive from it) or NodeList.
     fn isCollection(self: *Clone, v: JSValue) bool {
         if (engine.isArrayExoticObject(self.realm, v)) return true;
-        const instance = engine.convertToPlatformObject(self.realm, v) orelse return false;
+        // An element's class list has no instance.
+        const instance = engine.convertToPlatformObject(self.realm, v) orelse
+            return std.mem.eql(u8, engine.keptInterface(self.realm, v) orelse return false, interfaces.DOMTokenList.Meta.name);
         return instance.implements(interfaces.NodeList.State) or
             instance.implements(interfaces.HTMLCollection.State) or
             instance.implements(interfaces.HTMLAllCollection.State) or

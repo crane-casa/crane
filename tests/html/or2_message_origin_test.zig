@@ -1,5 +1,6 @@
 //! Window posts hold the sender's origin through delivery or task disposal.
 const std = @import("std");
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
@@ -24,7 +25,8 @@ fn expectScript(page: h.Page, source: []const u8) !void {
 }
 
 fn awaitScript(page: h.Page, source: []const u8) !void {
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const held = try page.browser.evaluateScript(source);
         defer held.release();
         if (engine.toBoolean(page.browser.getRealm().?, held.borrow())) return;

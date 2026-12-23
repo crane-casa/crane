@@ -752,7 +752,7 @@ pub fn adopt(isolate: *ffi.Isolate, instance: *runtime.Instance, box: *ffi.Objec
     // 3-6. The slot's reference is droppable - V8 may reclaim an unmodified
     // wrapper nothing reaches in a young collection - unless the node keeps
     // values for script (a listener, a registered observer: refcount step 8),
-    // which the walk traces only while the node is held
+    // which the walk comes to by its wrapper alone
     // (engine.keepWrapperInYoungCollections).
     ffi.v8_NodeWrapper_Attach(isolate, box, @ptrCast(slot), !runtime.lifetime.keepsValues(node));
     if (counts_live) registry.live += 1;

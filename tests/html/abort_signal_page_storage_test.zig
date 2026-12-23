@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -65,9 +66,9 @@ fn openPage(browser: *browser_mod.Browser, script: []const u8) !void {
     // it when that work is done. Wait for that, up to 10 s, rather than for a
     // fixed time: a loaded machine overran a 30 ms timer and failed the page
     // (fetches settled 20 of 40, 2 runs of 3 at load 40).
-    var waits: usize = 0;
-    while (try pagePending(page)) : (waits += 1) {
-        if (waits == 200) {
+    const waiting: give_up.Deadline = .default();
+    while (try pagePending(page)) {
+        if (!waiting.on("the page's work to settle")) {
             std.debug.print("page check failed: its work never settled\n", .{});
             return error.PageCheckFailed;
         }
@@ -94,15 +95,16 @@ fn pagePending(page: anytype) !bool {
 
 /// Open `pages` pages running `script` each, and require each page's
 /// AbortSignal and AbortController slots to be the first page's. The first
-/// page must hold at least `own_signals` signals of its own, so a script
-/// that made none cannot pass.
-fn churn(script: []const u8, pages: usize, own_signals: usize) !void {
+/// page must hold at least `own` signals and controllers of its own, so a
+/// script that made none cannot pass.
+fn churn(script: []const u8, pages: usize, own: Counts) !void {
     var browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
     defer browser.deinit();
 
     try openPage(browser, script);
     const first = countsOf(browser);
-    try testing.expect(first.signals >= own_signals);
+    try testing.expect(first.signals >= own.signals);
+    try testing.expect(first.controllers >= own.controllers);
     for (1..pages) |page| {
         try openPage(browser, script);
         const now = countsOf(browser);
@@ -115,12 +117,14 @@ fn churn(script: []const u8, pages: usize, own_signals: usize) !void {
 
 fn testharnessShape() !void {
     // testharness.js's shape: a controller per test, kept by script until
-    // the page ends, aborted at cleanup, its signal never read.
+    // the page ends, aborted at cleanup, its signal never read. A controller
+    // makes its signal when it is asked for, and abort() asks for it: the 50
+    // that are not aborted have none.
     try churn(
         \\globalThis.kept = [];
         \\for (let i = 0; i < 200; ++i) { const c = new AbortController(); kept.push(c); c.abort('Test cleanup'); }
         \\for (let i = 0; i < 50; ++i) kept.push(new AbortController());
-    , 4, 250);
+    , 4, .{ .signals = 200, .controllers = 250 });
 }
 
 test "a page's never-read controller signals give back their slots when its realm ends" {
@@ -129,15 +133,16 @@ test "a page's never-read controller signals give back their slots when its real
 
 fn collectedInPage() !void {
     // Controllers script drops while the page lives: the collector frees
-    // each, and with it the signal it owns. Nothing is left for the
-    // realm's end, so a leaked signal shows on the first page too - the
-    // page keeps 10 to be measured against.
+    // each, and with it the signal that abort() made it. Nothing is left for
+    // the realm's end, so a leaked signal shows on the first page too - the
+    // page keeps 10 controllers, which have no signal, to be measured
+    // against.
     try churn(
         \\for (let i = 0; i < 300; ++i) { const c = new AbortController(); if (i % 2) c.abort(); }
         \\TestUtils.gc(); TestUtils.gc();
         \\globalThis.kept = [];
         \\for (let i = 0; i < 10; ++i) kept.push(new AbortController());
-    , 4, 10);
+    , 4, .{ .controllers = 10 });
 }
 
 test "controllers collected while their page lives free their never-read signals" {
@@ -161,7 +166,7 @@ fn handedOut() !void {
         \\  if (i % 2) c.abort(new Error('reason ' + i));
         \\}
         \\if (heard !== 50) globalThis.failed = 'heard ' + heard;
-    , 4, 34);
+    , 4, .{ .signals = 34 });
 }
 
 test "a page's read, listened-to and listener-option signals give back their slots" {
@@ -183,7 +188,7 @@ fn dependents() !void {
         \\  if (i % 2 && !anyOfAny.aborted) globalThis.failed = 'dependent not aborted';
         \\  AbortSignal.any([AbortSignal.abort('x'), a.signal]);
         \\}
-    , 4, 10);
+    , 4, .{ .signals = 10 });
 }
 
 test "a page's AbortSignal.any dependents and their sources give back their slots" {
@@ -192,17 +197,18 @@ test "a page's AbortSignal.any dependents and their sources give back their slot
 
 fn timeouts() !void {
     // AbortSignal.timeout: fired (its timer's steps held it until they
-    // ran), and pending at the page's end, held by its pending activity -
-    // the realm's end must cancel the timer and free it.
+    // ran), and pending at the page's end, held by its pending activity
+    // while somebody listens to it, or by script - the realm's end must
+    // cancel the timer and free it.
     try churn(
         \\globalThis.kept = [];
         \\globalThis.timedOut = 0;
         \\globalThis.pending = true;
         \\for (let i = 0; i < 20; ++i) AbortSignal.timeout(0).onabort = () => { if (++timedOut === 20) globalThis.pending = false; };
-        \\for (let i = 0; i < 20; ++i) AbortSignal.timeout(1000000);
+        \\for (let i = 0; i < 20; ++i) AbortSignal.timeout(1000000).onabort = () => {};
         \\for (let i = 0; i < 5; ++i) kept.push(AbortSignal.timeout(1000000));
         \\for (let i = 0; i < 20; ++i) AbortSignal.abort('x');
-    , 4, 25);
+    , 4, .{ .signals = 25 });
 }
 
 test "a page's timeout signals, fired and pending at its end, give back their slots" {
@@ -229,7 +235,7 @@ fn fetches() !void {
         \\const late = new AbortController();
         \\kept.push(late);
         \\fetch('data:text/plain,w', { signal: late.signal });
-    , 4, 11);
+    , 4, .{ .signals = 11 });
 }
 
 test "a page's Request and fetch signals give back their slots" {
@@ -250,7 +256,7 @@ fn pipes() !void {
         \\  const done = new ReadableStream({ start(k) { k.enqueue(1); k.close(); } });
         \\  done.pipeTo(new WritableStream(), { signal: new AbortController().signal });
         \\}
-    , 4, 5);
+    , 4, .{ .signals = 5 });
 }
 
 test "a page's pipeTo signals, running and aborted at its end, give back their slots" {
@@ -276,7 +282,7 @@ fn crossRealm() !void {
         \\frames[0].remove();
         \\kept[0].abort('after removal');
         \\if (!kept[1].aborted) globalThis.failed = 'cross-realm dependent not aborted';
-    , 4, 4);
+    , 4, .{ .signals = 4 });
 }
 
 test "a page's cross-realm AbortSignal.any dependents give back their slots" {

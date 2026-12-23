@@ -154,3 +154,16 @@ test "a copy of a node of another realm has its wrapper in that realm" {
         \\  && b.ownerDocument === inside && b.customElementRegistry === frame.contentWindow.customElements && c.customElementRegistry === customElements ? 'ok' : 'a realm'
     );
 }
+
+test "a copy of a node that was moved into a frame's document is of the realm that the nodes below it are of" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // The node itself keeps the wrapper that it had. Its copy is a node of the frame's document from the start.
+    try fixture.expectOk(
+        \\globalThis.frame = doc.body.appendChild(doc.createElement('iframe')); const W = frame.contentWindow;
+        \\const p = doc.createElement('p'); p.append(doc.createElement('b')); W.document.body.append(p);
+        \\const deep = p.cloneNode(true), alone = p.cloneNode();
+        \\const wrong = [deep, deep.firstChild, alone].filter((n) => !(n instanceof W.HTMLElement) || n instanceof HTMLElement || n.ownerDocument !== W.document);
+        \\p instanceof HTMLParagraphElement && deep.isEqualNode(p) && !wrong.length ? 'ok' : wrong.length + ' of 3 are of another realm'
+    );
+}

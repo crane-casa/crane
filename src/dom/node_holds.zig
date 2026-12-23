@@ -6,7 +6,9 @@
 //! refcount step 5): WebKit's holders keep a `Ref<Node>` (ChildListRecord,
 //! StaticNodeList, RangeBoundaryPoint), and since refcount step 7 the counts
 //! decide every free - a held node is never freed under its hold during its
-//! realm's life.
+//! realm's life. A held node keeps its whole tree, so one reference does for
+//! many nodes of a tree while they are in it: `ListNodes`, the one holder that
+//! counts on that, and `TreeLists`, which says who tells it when that ends.
 //!
 //! What a holder holds FOR SCRIPT - a node script can read back from it - it
 //! also names to the engine's collector, so the holder's wrapper keeps the
@@ -58,6 +60,7 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 const template_contents = @import("template_contents.zig");
 const refcount = @import("refcount.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 const wrapper_tracing = @import("wrapper_tracing.zig");
 
 /// Whether `node` is still the node taken at `generation`: its slot not
@@ -77,7 +80,7 @@ pub inline fn nodeStillLive(node: *runtime.Instance, generation: u64) bool {
 /// of its nodes: the node's tree node is found from the node (`treeNodeOf`),
 /// once it is known to stand. No link: it may move while it holds - only
 /// its holder names it.
-pub const Hold = struct {
+pub const Hold = extern struct {
     /// The held node; null when this hold holds nothing (released, or a null
     /// member such as a record's absent sibling).
     node: ?*runtime.Instance = null,
@@ -119,6 +122,14 @@ pub const Hold = struct {
         // A node freed under it took its reference with it: forgotten.
         if (!stillHeld(node, self.generation)) return;
         refcount.holderDeref(treeNodeOf(node));
+    }
+
+    /// `unlink` by the holder's plain end (`RefHold.leave`).
+    inline fn leave(self: *Hold, queue: ?*runtime.gc.DeferredTeardown) void {
+        const node = self.node orelse return;
+        self.node = null;
+        if (!stillHeld(node, self.generation)) return;
+        refcount.holderLeaves(treeNodeOf(node), node, self.generation, queue);
     }
 
     /// The collector's pause (a holder's `traceHeldNodes`): the held node's
@@ -262,7 +273,7 @@ pub const NodeMemberHold = struct {
         if (!refcount.isHeldBesides(before)) return false;
         const next = node.registeredInstance() orelse return false;
         self.hold.link(next, node);
-        refcount.holderDeref(before);
+        refcount.holderDerefBesides(before, 1);
         return true;
     }
 
@@ -271,9 +282,11 @@ pub const NodeMemberHold = struct {
         return Hold.treeNodeOf(self.hold.get() orelse return null);
     }
 
-    /// Whether all of `holds`, one owner's, end with nothing freed and nobody
-    /// told (`letGo`): each node is held by more than these. What the owner's
-    /// `endsPlainly` asks (runtime.VTable.ends_plainly).
+    /// Whether an owner that holds nodes and nothing else has nothing to end but its holds (`letGo`; runtime.VTable.ends_plainly): on an
+    /// engine that keeps node edges each hold has one to forget.
+    pub const may_end_plainly = !keeps_node_edges;
+
+    /// Whether all of `holds`, one owner's, go with nothing freed or queued: each node is held by more than these.
     pub fn endPlainly(holds: []const *const NodeMemberHold) bool {
         if (keeps_node_edges) return false;
         for (holds, 0..) |held, i| {
@@ -287,9 +300,59 @@ pub const NodeMemberHold = struct {
         return true;
     }
 
-    /// One of the holds that `endPlainly` answered for ends.
-    pub inline fn letGo(self: *NodeMemberHold) void {
-        self.hold.unlink();
+    /// The hold ends with its owner, which has nothing else to end (`may_end_plainly`). Where nothing else holds the node, `queue` ends
+    /// the reference with the others of the run; without one, what it leaves with no hold waits in the agent's queue, as after `release`.
+    pub inline fn letGo(self: *NodeMemberHold, queue: ?*runtime.gc.DeferredTeardown) void {
+        self.hold.leave(queue);
+    }
+
+    // TWO HOLDS OF ONE OWNER ON ONE NODE, taken, moved and let go of at once: a new walker stands at its root and a new iterator's
+    // reference is its root, a new range starts and ends in its document, and one that selects a node, or what is in a node, starts
+    // and ends in one node before and after.
+
+    /// `takeNode` of both, for an object that has just been made.
+    pub inline fn takeBoth(self: *NodeMemberHold, other: *NodeMemberHold, owner: *runtime.Instance, node: *NodeBase, slot: engine.TracedSlot, other_slot: engine.TracedSlot) void {
+        if (keeps_node_edges) {
+            self.takeNode(owner, node, slot);
+            return other.takeNode(owner, node, other_slot);
+        }
+        invariant.assert(self.hold.node == null and other.hold.node == null, @src());
+        const member = node.instance();
+        const hold: Hold = .{ .node = member, .generation = runtime.SlabAllocator.generationOf(member) };
+        refcount.holderRefs(node, 2);
+        self.hold = hold;
+        other.hold = hold;
+    }
+
+    /// Whether both hold the same node, or neither one.
+    inline fn holdsSame(self: *const NodeMemberHold, other: *const NodeMemberHold) bool {
+        return self.hold.node == other.hold.node and self.hold.generation == other.hold.generation;
+    }
+
+    /// `moveTo` of both, which hold the same node (`holdsSame`).
+    pub inline fn moveBothTo(self: *NodeMemberHold, other: *NodeMemberHold, node: *NodeBase) bool {
+        if (keeps_node_edges or !self.holdsSame(other)) return false;
+        const before = self.treeNode() orelse return false;
+        if (before == node) return true;
+        if (!refcount.isHeldBesidesBy(before, 2)) return false;
+        const next = node.registeredInstance() orelse return false;
+        const hold: Hold = .{ .node = next, .generation = runtime.SlabAllocator.generationOf(next) };
+        refcount.holderRefs(node, 2);
+        self.hold = hold;
+        other.hold = hold;
+        refcount.holderDerefBesides(before, 2);
+        return true;
+    }
+
+    /// `letGo` of both.
+    pub inline fn letBothGo(self: *NodeMemberHold, other: *NodeMemberHold, queue: ?*runtime.gc.DeferredTeardown) void {
+        if (self.holdsSame(other)) if (self.treeNode()) |node| if (refcount.isHeldBesidesBy(node, 2)) {
+            self.hold.node = null;
+            other.hold.node = null;
+            return refcount.holderDerefBesides(node, 2);
+        };
+        self.letGo(queue);
+        other.letGo(queue);
     }
 
     /// `take` for an owner native code may have made, which script has not
@@ -411,6 +474,13 @@ pub const RefHold = struct {
     /// Let the node go. Safe on a hold never taken, and to repeat.
     pub fn release(self: *RefHold) void {
         self.hold.unlink();
+    }
+
+    /// `release` by the plain end of the object this is a part of
+    /// (runtime.VTable.ends_plainly, a level's `letGo`): the last reference to
+    /// a node is `queue`'s to end with the others of the run.
+    pub fn leave(self: *RefHold, queue: ?*runtime.gc.DeferredTeardown) void {
+        self.hold.leave(queue);
     }
 };
 
@@ -904,9 +974,9 @@ pub fn ElementTask(comptime Payload: type) type {
     };
 }
 
-/// A holder of many nodes, embedded in its owner's state: a static
-/// NodeList's nodes, an XPathResult's snapshot, the nodes a MutationRecord
-/// adds and removes past the first. One counted hold per node, in the
+/// A holder of many nodes, embedded in its owner's state: an XPathResult's
+/// snapshot, the nodes a MutationRecord adds and removes past the first (a
+/// static NodeList's: `ListNodes`). One counted hold per node, in the
 /// holder's own order; its owner's `traceHeldNodes` calls `trace`.
 pub const Holder = struct {
     /// What the holds are allocated with.
@@ -987,25 +1057,6 @@ pub const Holder = struct {
         return Hold.treeNodeOf(self.holds[index].get() orelse return null);
     }
 
-    /// The tree nodes of the holds from `from` on, in order: as many as `nodes` has room for, and how many there were before one that
-    /// `get` has no node of.
-    pub fn run(self: *const Holder, from: usize, nodes: []*const NodeBase) u32 {
-        const holds = self.holds[@min(from, self.holds.len)..];
-        const count = @min(holds.len, nodes.len);
-        for (holds[0..count], nodes[0..count], 0..) |*held, *node, at| node.* = Hold.treeNodeOf(held.get() orelse return @intCast(at));
-        return @intCast(count);
-    }
-
-    /// The first place from `from` on whose hold is of `node`.
-    pub fn placeOf(self: *const Holder, node: *const NodeBase, from: usize) ?u32 {
-        const wanted = node.registeredInstance() orelse return null;
-        const start = @min(from, self.holds.len);
-        for (self.holds[start..], start..) |*held, at| {
-            if (held.node == wanted and held.get() != null) return @intCast(at);
-        }
-        return null;
-    }
-
     /// Let every node go: the holder is cleared or going. No engine call, so
     /// safe in any teardown.
     pub fn release(self: *Holder) void {
@@ -1018,6 +1069,319 @@ pub const Holder = struct {
     pub fn trace(self: *const Holder, tracer: *engine.Tracer) void {
         var named: TreesNamed = .{};
         for (self.holds) |*held| named.trace(held, tracer);
+    }
+};
+
+/// The nodes of a static NodeList, in its order, held for script.
+///
+/// What querySelectorAll() finds is all in one tree, that of the node it was asked of, and a tree lives as long as anything of it is
+/// held (decision D1, docs/refcount-design.md 1.4). So the tree keeps the list's nodes, by one counted reference on that node, and the list
+/// names each by its address, until an element is about to leave a tree of the document: then every list that counts on one holds each
+/// of its nodes by itself (`TreeLists.holdEach`), as every list did from the start. A search that found the 53,729 elements of a page
+/// read three more lines of the cache for each of them, a reference taken and one given back, and nearly every list has ended before
+/// the page takes out an element.
+///
+/// A list of a node or two holds them, in its own State: that costs no more than to count on the tree, and nobody has to be told.
+///
+/// Blink's list is an array of traced members (core/dom/static_node_list.h), which a collection visits one by one; WebKit's a
+/// `Vector<Ref<Node>>`, Gecko's nsSimpleContentList an array of counted ones: each pays for each node when it is made or while it lives.
+pub const ListNodes = struct {
+    kept: Kept = .{ .few = @splat(.{}) },
+    len: u32 = 0,
+    how: packed struct(u32) {
+        way: Way = .few,
+        /// How many nodes the array has room for.
+        room: u30 = 0,
+    } = .{},
+
+    const most_few = 2;
+
+    const Way = enum(u2) {
+        /// A hold for each, here.
+        few,
+        /// The tree of the node that was searched, which is held; an array of the nodes.
+        tree,
+        /// An array of a hold for each.
+        each,
+    };
+
+    const Kept = extern union {
+        few: [most_few]Hold,
+        tree: extern struct { searched: Hold, nodes: [*]*NodeBase },
+        each: [*]Hold,
+    };
+
+    /// Hold each of `nodes`, which can be of many trees. The list has none yet; `allocator` is its Browser's, here and below.
+    pub fn hold(self: *ListNodes, allocator: Allocator, nodes: []const *runtime.Instance) Allocator.Error!void {
+        invariant.assert(self.len == 0, @src());
+        for (try self.room(allocator, nodes.len), nodes) |*slot, node| {
+            const held = Holder.resolve(*runtime.Instance, node) orelse continue;
+            slot.link(held.node, held.base);
+        }
+    }
+
+    /// `hold` for the tree nodes, each of which stands.
+    fn holdNodes(self: *ListNodes, allocator: Allocator, nodes: []const *NodeBase) Allocator.Error!void {
+        for (try self.room(allocator, nodes.len), nodes) |*slot, node| slot.link(node.instance(), node);
+    }
+
+    /// Room for `count` holds, all empty, in place of what the list has.
+    fn room(self: *ListNodes, allocator: Allocator, count: usize) Allocator.Error![]Hold {
+        if (count <= most_few) {
+            self.* = .{ .len = @intCast(count) };
+            return self.kept.few[0..count];
+        }
+        const each = try allocator.alloc(Hold, count);
+        @memset(each, .{});
+        self.* = .{ .kept = .{ .each = each.ptr }, .len = @intCast(count), .how = .{ .way = .each, .room = @intCast(count) } };
+        return each;
+    }
+
+    /// Be `found`, the elements that a search of `searched` found below it, for `list`, which has none yet. The list takes its array,
+    /// but one that is `borrowed`.
+    pub fn take(self: *ListNodes, allocator: Allocator, list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) Allocator.Error!void {
+        invariant.assert(self.len == 0, @src());
+        const count = found.items.len;
+        if (count <= most_few) return self.holdNodes(allocator, found.items);
+        // Of no document that is alive, or with no memory to be remembered in, nobody would say when a node leaves the tree.
+        const document = searched.getNodeDocument() orelse return self.holdNodes(allocator, found.items);
+        const lists = TreeLists.of(document) orelse return self.holdNodes(allocator, found.items);
+        lists.add(list, self) catch return self.holdNodes(allocator, found.items);
+        const nodes = if (borrowed) try allocator.dupe(*NodeBase, found.items) else found.allocatedSlice();
+        if (!borrowed) found.* = .empty;
+        self.* = .{
+            .kept = .{ .tree = .{ .searched = .{}, .nodes = nodes.ptr } },
+            .len = @intCast(count),
+            .how = .{ .way = .tree, .room = @intCast(nodes.len) },
+        };
+        self.kept.tree.searched.link(searched.instance(), searched);
+        const bits = document.documentBits();
+        bits.tree_lists = true;
+        if (!searched.is_connected and searched != document) bits.detached_tree_lists = true;
+    }
+
+    /// The tree keeps the nodes: hold each from here on, and not the tree.
+    fn holdEach(self: *ListNodes, allocator: Allocator) Allocator.Error!void {
+        const nodes = self.array();
+        var searched = self.kept.tree.searched;
+        try self.holdNodes(allocator, nodes[0..self.len]);
+        allocator.free(nodes);
+        searched.unlink();
+    }
+
+    /// The array of the nodes that a tree keeps.
+    fn array(self: *const ListNodes) []*NodeBase {
+        return self.kept.tree.nodes[0..self.how.room];
+    }
+
+    /// The hold of each node, where it has one.
+    inline fn holds(self: *const ListNodes) []const Hold {
+        return switch (self.how.way) {
+            .few => self.kept.few[0..self.len],
+            .each => self.kept.each[0..self.len],
+            .tree => invariant.fail(@src(), "the nodes that a tree keeps have no holds"),
+        };
+    }
+
+    /// The nodes that a tree keeps; none of a tree that the Browser's final sweep has freed (see `Hold.get`).
+    inline fn treeNodes(self: *const ListNodes) []const *NodeBase {
+        return if (self.kept.tree.searched.get() != null) self.kept.tree.nodes[0..self.len] else &.{};
+    }
+
+    /// The node at `index`, or null past the last (and see `Hold.get`).
+    pub inline fn baseAt(self: *const ListNodes, index: usize) ?*NodeBase {
+        if (self.how.way == .tree) {
+            const nodes = self.treeNodes();
+            return if (index < nodes.len) nodes[index] else null;
+        }
+        const each = self.holds();
+        return if (index < each.len) Hold.treeNodeOf(each[index].get() orelse return null) else null;
+    }
+
+    pub fn get(self: *const ListNodes, index: usize) ?*runtime.Instance {
+        return (self.baseAt(index) orelse return null).registeredInstance();
+    }
+
+    /// The nodes from `from` on, in order: as many as `nodes` has room for, and how many there were before one that `get` has none of.
+    pub fn run(self: *const ListNodes, from: usize, nodes: []*const NodeBase) u32 {
+        if (self.how.way == .tree) {
+            const all = self.treeNodes();
+            const rest = all[@min(from, all.len)..];
+            const count = @min(rest.len, nodes.len);
+            @memcpy(nodes[0..count], rest[0..count]);
+            return @intCast(count);
+        }
+        const all = self.holds();
+        const rest = all[@min(from, all.len)..];
+        const count = @min(rest.len, nodes.len);
+        for (rest[0..count], nodes[0..count], 0..) |*held, *node, at| node.* = Hold.treeNodeOf(held.get() orelse return @intCast(at));
+        return @intCast(count);
+    }
+
+    /// The first index from `from` on whose node is `node`.
+    pub fn placeOf(self: *const ListNodes, node: *const NodeBase, from: usize) ?u32 {
+        if (self.how.way == .tree) {
+            const all = self.treeNodes();
+            const start = @min(from, all.len);
+            for (all[start..], start..) |one, at| if (one == node) return @intCast(at);
+            return null;
+        }
+        const wanted = node.registeredInstance() orelse return null;
+        const all = self.holds();
+        const start = @min(from, all.len);
+        for (all[start..], start..) |*held, at| {
+            if (held.node == wanted and held.get() != null) return @intCast(at);
+        }
+        return null;
+    }
+
+    /// The bytes of the array (`Holder.outsideBytes`).
+    pub fn outsideBytes(self: *const ListNodes) usize {
+        return self.how.room * @as(usize, if (self.how.way == .tree) @sizeOf(*NodeBase) else @sizeOf(Hold));
+    }
+
+    /// Whether the list has nothing to end but the holds of its nodes: it has no array (runtime.VTable.ends_plainly).
+    pub inline fn endsPlainly(self: *const ListNodes) bool {
+        return self.how.way == .few and !keeps_node_edges;
+    }
+
+    /// The nodes of a list that `endsPlainly` go: what that leaves with no hold is `queue`'s to end with the others of the run, or
+    /// waits in the agent's.
+    pub fn letGo(self: *ListNodes, queue: ?*runtime.gc.DeferredTeardown) void {
+        for (self.kept.few[0..self.len]) |*held| held.leave(queue);
+        self.* = .{};
+    }
+
+    /// Let every node go: the list is going. No engine call, so safe in any teardown.
+    pub fn release(self: *ListNodes, allocator: Allocator) void {
+        switch (self.how.way) {
+            .few => return self.letGo(null),
+            .each => {
+                const each = self.kept.each[0..self.len];
+                for (each) |*held| held.unlink();
+                allocator.free(each);
+            },
+            .tree => {
+                allocator.free(self.array());
+                self.kept.tree.searched.unlink();
+            },
+        }
+        self.* = .{};
+    }
+
+    /// The collector's pause: every node's wrappers (`TreesNamed`), or those of the tree that keeps them.
+    pub fn trace(self: *const ListNodes, tracer: *engine.Tracer) void {
+        if (self.how.way == .tree) return self.kept.tree.searched.trace(tracer);
+        var named: TreesNamed = .{};
+        for (self.holds()) |*held| named.trace(held, tracer);
+    }
+};
+
+/// The static lists that count on a tree of one document to keep their nodes (`ListNodes`). The document has them, beside its other
+/// query caches (tree_ordered_map.QueryCaches), and says in its bits whether there may be one (NodeBase.DocumentBits.listsCountOn).
+/// Whoever takes an element out of a tree asks that first, before it looks at what holds the element or anything below it, and calls
+/// `holdEach`. A Debug build looks at each unlink of an element (`checkLeaving`).
+///
+/// EVERY WAY AN ELEMENT LEAVES A TREE, and the line that tells the lists; in dom.mutation where no other file is named, by its
+/// `listsHoldEach`:
+/// - "Remove", which all of the standard's algorithms run that take a node out and none of the below does for: a removal, an insertion of
+///   a node that has a parent, a replacement, a Range's deletion and extraction, the parser's adoption agency and foster parenting:
+///   `removeHeldMoving`.
+/// - A direct writer's removal of a node or a few: `Going.ask`.
+/// - "Replace all" of children that nobody holds, for textContent, innerHTML, replaceChildren() and document.open(): `dropChildren`, at
+///   each child, since a child before it may have run script.
+/// - The children of a fragment that is inserted, by a direct writer: `insertChildrenWith`. The fast parser's fragment is emptied by
+///   `forgetUnnotifiedChildren`, which tells none: no script has reached it.
+/// - moveBefore(): `unlinkForMove`.
+/// - An adoption, which changes no link: `carryDocumentBits`; `leavesNoFact` sends a direct writer there.
+/// - The copies that a clone takes back when it fails: `takeBack`, which tells none: no script has reached them.
+/// - The teardown of a dead tree, by dom.tree_teardown and dom.plain_teardown: tells none, since a tree that a list counts on is held. So is
+///   a document whose frame, window or realm ends: it lives until the list does. The Browser's final sweep frees every node
+///   whatever holds it, and a list then finds the node that was searched gone, by its generation, and answers no node.
+pub const TreeLists = struct {
+    allocator: Allocator,
+    entries: std.ArrayListUnmanaged(Entry) = .empty,
+    /// The nodes that stay until the Browser ends, because there was no memory to hold them (`holdEach`).
+    kept_for_good: u64 = 0,
+
+    /// A list by its Instance and that one's generation: a list that ends says nothing here, so it writes nothing of a document that
+    /// went before it in the Browser's final sweep.
+    const Entry = struct {
+        list: *runtime.Instance,
+        generation: u64,
+        nodes: *ListNodes,
+
+        /// The list's nodes while a tree keeps them.
+        fn standing(self: Entry) ?*ListNodes {
+            return if (nodeStillLive(self.list, self.generation) and self.nodes.how.way == .tree) self.nodes else null;
+        }
+    };
+
+    fn of(document: *NodeBase) ?*TreeLists {
+        return tree_ordered_map.treeLists(document.registeredInstance() orelse return null);
+    }
+
+    pub fn deinit(self: *TreeLists) void {
+        self.entries.deinit(self.allocator);
+    }
+
+    /// Remember `list`, whose nodes are `nodes`. A full array first drops the lists that have ended, and grows while more than half of
+    /// it stands, so an entry costs a look or two.
+    fn add(self: *TreeLists, list: *runtime.Instance, nodes: *ListNodes) Allocator.Error!void {
+        const capacity = self.entries.capacity;
+        if (self.entries.items.len == capacity) {
+            var stand: usize = 0;
+            for (self.entries.items) |entry| {
+                if (entry.standing() == null) continue;
+                self.entries.items[stand] = entry;
+                stand += 1;
+            }
+            self.entries.shrinkRetainingCapacity(stand);
+            if (2 * stand >= capacity) try self.entries.ensureTotalCapacityPrecise(self.allocator, @max(16, 2 * capacity));
+        }
+        self.entries.appendAssumeCapacity(.{ .list = list, .generation = runtime.SlabAllocator.generationOf(list), .nodes = nodes });
+    }
+
+    /// An element is about to leave a tree of `document`, or a tree the document itself: each list that counts on one holds each of its
+    /// nodes from here on.
+    pub noinline fn holdEach(document: *NodeBase) void {
+        const bits = document.documentBits();
+        bits.tree_lists = false;
+        bits.detached_tree_lists = false;
+        const self = of(document) orelse return;
+        for (self.entries.items) |entry| {
+            const nodes = entry.standing() orelse continue;
+            if (nodes.holdEach(runtime.allocatorOf(entry.list))) engine.instanceStorageChanged(entry.list) else |_| {
+                // A removal cannot fail for a list that it knows nothing of. The references need no memory, and what gives one back does:
+                // each node has one that nobody ends.
+                for (nodes.array()[0..nodes.len]) |node| refcount.holderRef(node);
+                self.kept_for_good += nodes.len;
+                log.warn("no memory to hold the {d} nodes of a static list one by one: they stay until the Browser ends", .{nodes.len});
+            }
+        }
+        self.entries.clearRetainingCapacity();
+    }
+
+    /// Debug: `child`, about to be unlinked from `parent`, is in no tree that a list counts on.
+    pub fn checkLeaving(parent: *NodeBase, child: *const NodeBase) void {
+        if (child.node_type != NodeBase.ELEMENT_NODE) return;
+        // (A tree that is taken apart after its document was: its node is a document's no more.)
+        const document = parent.nodeDocumentUncounted() orelse return;
+        if (document.node_type != NodeBase.DOCUMENT_NODE or !document.documentBits().tree_lists) return;
+        const self = of(document) orelse return;
+        // A dead tree is taken apart too, whose links are all that can be read of it.
+        const leaves = rootOf(parent);
+        for (self.entries.items) |entry| {
+            const nodes = entry.standing() orelse continue;
+            if (rootOf(Hold.treeNodeOf(nodes.kept.tree.searched.get() orelse continue)) != leaves) continue;
+            invariant.fail(@src(), "an element leaves a tree that a static list counts on to keep its nodes: who unlinks it calls TreeLists.holdEach first, before it looks at what holds the element");
+        }
+    }
+
+    fn rootOf(node: *NodeBase) *NodeBase {
+        var current = node;
+        while (current.parent_node) |parent| current = parent;
+        return current;
     }
 };
 

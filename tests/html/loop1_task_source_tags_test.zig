@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -56,8 +57,8 @@ const Seen = struct {
 
     fn until(self: *Seen, browser: *browser_mod.Browser, condition: []const u8) !void {
         const loop = browser.event_loop orelse return error.NoEventLoop;
-        var turns: usize = 0;
-        while (true) : (turns += 1) {
+        const limit: give_up.Deadline = .default();
+        while (true) {
             var buffer: [1024]u8 = undefined;
             const sources = try queuedSources(&buffer, browser, loop.waiting);
             if (self.len + sources.len + 1 <= self.buffer.len) {
@@ -67,7 +68,7 @@ const Seen = struct {
                 self.len += 1;
             }
             if (try truthy(browser, condition)) return;
-            if (turns == 5000) return error.TimedOut;
+            if (!limit.on(condition)) return error.TimedOut;
             // One turn at a time: a call that turns the loop for 10 ms would
             // queue and run a task between two reads.
             _ = loop.runOnceBlocking(1);

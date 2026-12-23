@@ -74,8 +74,8 @@ pub const Moving = *const fn (node: *NodeBase, old_parent: ?*NodeBase) bool;
 /// DOM cloning steps, given the node, its copy and subtree ("clone a node" step 3).
 pub const Cloning = *const fn (node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool;
 /// What a node of the declaring kind has beside its children, given the node and its copy, where "clone a node" with its
-/// subtree copies it (`Contents`).
-pub const CloningContents = *const fn (node: *NodeBase, copy: *NodeBase) anyerror!Contents;
+/// subtree copies it (`Contents`); null for one with nothing there.
+pub const CloningContents = *const fn (node: *NodeBase, copy: *NodeBase) anyerror!?Contents;
 /// The root of a tree a node has beside its children, and its copy's, empty: a template's contents. HTML's cloning steps for a
 /// template clone each child of the one, with its subtree, into the other. The clone's walk goes into it as into a shadow tree
 /// (impls/Node.zig Clone), so templates in one another nest no calls (GitHub #836).

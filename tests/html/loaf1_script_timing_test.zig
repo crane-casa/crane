@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -65,7 +66,8 @@ fn run(browser: *browser_mod.Browser, source: []const u8) !void {
 
 /// Settles until `source` holds: a page that comes to rest without it fails.
 fn settleUntil(browser: *browser_mod.Browser, source: []const u8) !void {
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         try loop_settle.settle(browser);
     }
@@ -595,8 +597,8 @@ test "a dynamically imported module that throws is still an entry, and its frame
     try testing.expect(try truthy(browser, "caught"));
     const script = try onlyScript(document, before, .module_script);
     try testing.expect(spanMs(script) >= 59);
-    var turns: usize = 0;
-    while (dom.frame_timing.hasActiveFrameTimingInfo(document) and turns < 50) : (turns += 1) try loop_settle.settle(browser);
+    const waiting: give_up.Deadline = .default();
+    while (dom.frame_timing.hasActiveFrameTimingInfo(document) and waiting.on("the frame's timing to end")) try loop_settle.settle(browser);
     try testing.expect(!dom.frame_timing.hasActiveFrameTimingInfo(document));
 }
 

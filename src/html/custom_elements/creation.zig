@@ -3,11 +3,11 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const dom = @import("dom");
 const core = @import("html_core");
 const driver = @import("driver.zig");
+const Construction = @import("construction.zig").Construction;
 const ce = dom.custom_elements;
 pub const Creation = ce.Creation;
 pub const html_namespace = "http://www.w3.org/1999/xhtml";
@@ -66,7 +66,7 @@ pub fn create(requested: Creation) !*runtime.Instance {
     if (definition) |found| {
         const held = found.retain();
         defer held.deinit();
-        if (!std.mem.eql(u8, found.name, found.local_name)) {
+        if (!found.isAutonomous()) {
             // Step 4: customized built-ins start as their built-in interface.
             const element = try createInternal(options, .undefined, .appropriate);
             if (options.synchronous) {
@@ -82,7 +82,7 @@ pub fn create(requested: Creation) !*runtime.Instance {
                 }
                 if (!realm.hasEngine()) return error.InvalidStateError;
                 transferred = true;
-                try driver.takeReturnedValue(realm, root);
+                try driver.keepReturned(realm, root);
             } else {
                 driver.enqueueUpgrade(element, found) catch |err| {
                     dom.node_creation.destroyUninserted(element);
@@ -91,54 +91,7 @@ pub fn create(requested: Creation) !*runtime.Instance {
             }
             return element;
         }
-        if (options.synchronous) {
-            // Step 5.1: constructor overrides on the agent implement the
-            // save/set/restore of its active custom element constructor map.
-            const state = try driver.pushConstructor(realm, found);
-            defer state.popConstructor();
-            const ctor = found.constructorCallback();
-            const completion = try callbacks.call.CustomElementConstructor.construct(realm, &ctor, .{}, realm.allocator);
-            if (state.active_constructors.get(state.active_constructors.len - 1).?.registry == null) {
-                switch (completion) {
-                    .normal => |constructed| constructed.release(realm.allocator),
-                    .throw => |exception| exception.release(),
-                }
-                return error.InvalidStateError;
-            }
-            switch (completion) {
-                .throw => |exception| {
-                    defer exception.release();
-                    reportConstructionError(realm, found, exception.value);
-                },
-                .normal => |constructed| {
-                    var transferred = false;
-                    defer if (!transferred) constructed.release(realm.allocator);
-                    const element = constructed.value;
-                    if (try validateConstructed(options, element)) |exception| {
-                        defer exception.release();
-                        reportConstructionError(realm, found, exception.value);
-                    } else {
-                        const data = ce.get(element) orelse return error.InvalidStateError;
-                        // Steps 5.1.4.9–5.1.4.11.
-                        try ce.initialize(element, options.prefix, null, data.state);
-                        try ce.setElementRegistry(element, registry);
-                        // Owned keeps the custom wrapper alive across the
-                        // generated CEReactions.end and return conversion;
-                        // constructed.value (*runtime.Instance) holds no
-                        // allocation of its own so transferring constructed.js
-                        // moves all owned resources out of `constructed`.
-                        transferred = true;
-                        try driver.takeReturnedValue(realm, constructed.js);
-                        return element;
-                    }
-                },
-            }
-            // Step 5.1.4, exception substep 2: a fresh failed unknown element.
-            if (!realm.hasEngine()) return error.InvalidStateError;
-            var fallback = options;
-            fallback.is_value = null;
-            return createInternal(fallback, .failed, .unknown);
-        }
+        if (options.synchronous) return constructElement(options, registry, found, .frame);
         // Step 5.2: autonomous elements have HTMLElement, then enqueue upgrade.
         var autonomous = options;
         autonomous.is_value = null;
@@ -152,6 +105,84 @@ pub fn create(requested: Creation) !*runtime.Instance {
     const is_html = if (options.namespace) |namespace| std.mem.eql(u8, namespace, html_namespace) else false;
     const state: ce.State = if (is_html and (dom.names.isValidCustomElementName(options.local_name) or options.is_value != null)) .undefined else .uncustomized;
     return createInternal(options, state, .appropriate);
+}
+
+/// `document.createElement(name)` for a name the document has made a custom element of, of `definition`, with no options (GitHub
+/// #951): createElement's steps 1 and 2 leave the name of a definition as it is, which is a valid custom element name and so has no
+/// uppercase; step 3 gives the document's registry, where the definition was found; step 4 the HTML namespace; and step 5 is create an
+/// element's step 5.1. For a binding call that does nothing else (dom.custom_elements.construct).
+pub fn construct(document: *dom.NodeBase, definition: *ce.Definition) !*runtime.Instance {
+    const held = definition.retain();
+    defer held.deinit();
+    const registry = definition.liveRegistry() orelse return error.InvalidStateError;
+    return constructElement(.{
+        .document = document.instance(),
+        .local_name = definition.local_name,
+        .namespace = html_namespace,
+        .registry = .{ .explicit = registry },
+        .synchronous = true,
+    }, registry, definition, .binding_call);
+}
+
+/// Create an element step 5.1, the synchronous custom elements flag set, for the autonomous custom element `found` defines in `registry`.
+/// The caller holds `found`; `keeper` keeps what is answered (engine.ElementKeeper).
+fn constructElement(options: Creation, registry: ?*runtime.Instance, found: *ce.Definition, keeper: engine.ElementKeeper) !*runtime.Instance {
+    const realm = options.document.ctx;
+    const completion = constructed: {
+        // Steps 5.1.1-5.1.3.
+        var construction: Construction = undefined;
+        try construction.begin(realm, found);
+        defer construction.end();
+        construction.document = currentDocumentNode(options.document);
+        const completion = try construction.run(keeper);
+        // One that the construction made itself has the HTML namespace, the registry and the state it has to have, and no prefix and
+        // no is value (steps 5.1.4.1-3 and 9-11). What the class can have changed is asked at once (steps 5.1.4.4-8), and by the steps
+        // when it did. (An element that is upgraded, which a class gives that makes its own before super(), can have an is value.)
+        if (construction.gave_it and options.prefix == null and dom.prepared_elements.isAsConstructed(completion.normal.value, options.document)) return completion.normal.value;
+        break :constructed completion;
+    };
+    switch (completion) {
+        .throw => |exception| {
+            defer exception.release();
+            reportConstructionError(realm, found, exception.value);
+        },
+        .normal => |held| {
+            var transferred = false;
+            defer if (!transferred) held.release(realm.allocator);
+            const element = held.value;
+            if (try validateConstructed(options, element)) |exception| {
+                defer exception.release();
+                reportConstructionError(realm, found, exception.value);
+            } else {
+                const data = ce.get(element) orelse return error.InvalidStateError;
+                // Steps 5.1.4.9–5.1.4.11.
+                try ce.initialize(element, options.prefix, null, data.state);
+                try ce.setElementRegistry(element, registry);
+                // Owned keeps the custom wrapper alive across the
+                // generated CEReactions.end and return conversion;
+                // held.value (*runtime.Instance) holds no allocation of its
+                // own so transferring held.js moves all owned resources out
+                // of `held`.
+                transferred = true;
+                try driver.keepReturned(realm, held.js);
+                return element;
+            }
+        },
+    }
+    // Step 5.1.4, exception substep 2: a fresh failed unknown element.
+    if (!realm.hasEngine()) return error.InvalidStateError;
+    var fallback = options;
+    fallback.is_value = null;
+    return createInternal(fallback, .failed, .unknown);
+}
+
+/// `document`'s node, when it is its realm's global object's associated Document: where the HTML element constructors make elements
+/// of that realm (HTML 3.2.3 step 9.2).
+fn currentDocumentNode(document: *runtime.Instance) ?*dom.NodeBase {
+    const record = document.ctx.getRealm() orelse return null;
+    const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return null));
+    if ((interfaces.Window.get_document(window) catch return null) != document) return null;
+    return dom.instance_bridge.getNodeBase(document);
 }
 
 /// node650 (GitHub #650): the interface of the known HTML element

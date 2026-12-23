@@ -89,6 +89,7 @@ pub const LoopbackListener = struct {
         // - so that is retried for as long; a thread left blocked in accept()
         // would hang its join, so anything else says so at once.
         var attempt: u32 = 0;
+        // counted wait: each attempt asks the kernel for a port again, 60 seconds of them.
         while (true) : (attempt += 1) {
             self.wake = address.connect(std.testing.io, .{ .mode = .stream }) catch |err| switch (err) {
                 // Delivered: the accept thread took the connection and reset
@@ -137,6 +138,13 @@ pub const LoopbackListener = struct {
 /// socket that is bound and never listens is not enough: Linux resets a
 /// connect() to its port, and macOS drops it, so that the client waits for its
 /// own timeout.
+///
+/// And that end is bound before it connects. Linux gives a port that only
+/// connections use to a further connection, as long as the four addresses
+/// differ, so a client asking this port could be given this port as its own,
+/// and TCP then connects it to itself: about one connect in 14,000 was
+/// answered on a port where nothing listens (GitHub #969). A port that a
+/// socket is bound to, Linux gives to no connect().
 pub const RefusingPort = struct {
     end: std.Io.net.Stream,
     peer: std.Io.net.Stream,
@@ -146,7 +154,7 @@ pub const RefusingPort = struct {
         const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) };
         var server = try address.listen(io, .{});
         defer server.deinit(io);
-        const end = try server.socket.address.connect(io, .{ .mode = .stream });
+        const end = try connectFrom(try address.bind(io, .{ .mode = .stream }), server.socket.address);
         errdefer resetClose(end);
         return .{ .end = end, .peer = try server.accept(io) };
     }
@@ -162,6 +170,23 @@ pub const RefusingPort = struct {
         self.peer.close(std.testing.io);
     }
 };
+
+/// The connection of `socket`, which is bound to a port of 127.0.0.1, to `to`,
+/// another. `socket` is the connection's from here on, and is closed where it
+/// fails. std's own connect() always leaves the choice of the port to the
+/// kernel.
+pub fn connectFrom(socket: std.Io.net.Socket, to: std.Io.net.IpAddress) !std.Io.net.Stream {
+    errdefer socket.close(std.testing.io);
+    const address: std.c.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, to.ip4.port), .addr = @bitCast(to.ip4.bytes) };
+    if (std.c.connect(socket.handle, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) return switch (std.posix.errno(@as(c_int, -1))) {
+        .ADDRNOTAVAIL => error.AddressUnavailable,
+        .CONNREFUSED => error.ConnectionRefused,
+        // macOS lets no socket connect to itself.
+        .INVAL => error.OwnAddress,
+        else => |e| std.debug.panic("connect() from {d} to {d}: {t}", .{ socket.address.getPort(), to.getPort(), e }),
+    };
+    return .{ .socket = socket };
+}
 
 /// Close `stream` with a reset (SO_LINGER 0) instead of a FIN: neither end
 /// waits out a TIME_WAIT. For connections whose bytes no longer matter - a

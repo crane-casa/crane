@@ -19,6 +19,7 @@
 //! The counts are the server's own account of what reached it, never a
 //! clock.
 const std = @import("std");
+const give_up = @import("give_up");
 const clock = @import("clock");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -50,8 +51,8 @@ pub const Server = struct {
         self.listener.stop();
         if (self.accept_thread) |t| t.join();
         self.listener.close();
-        var waited: usize = 0;
-        while (self.live.load(.acquire) != 0 and waited < 10_000) : (waited += 1) clock.sleep(std.time.ns_per_ms);
+        const waiting: give_up.Deadline = .default();
+        while (self.live.load(.acquire) != 0 and waiting.on("self.live to be 0")) clock.sleep(std.time.ns_per_ms);
         self.allocator.destroy(self);
     }
 

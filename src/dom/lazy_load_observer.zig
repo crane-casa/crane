@@ -80,7 +80,6 @@ const interfaces = @import("interfaces");
 const same_object = @import("same_object.zig");
 const document_internals = @import("document_internals.zig");
 const node_holds = @import("node_holds.zig");
-const refcount = @import("refcount.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 const style_engine = @import("style/engine.zig");
 const global_settings = @import("global_settings.zig");
@@ -211,8 +210,8 @@ pub fn hasTargets(document: *runtime.Instance) bool {
 /// observer's part of "run the update intersection observations steps".
 /// Each target that intersects now gets the observer's callback, in a task;
 /// a collected target, or one that moved to another document, is dropped.
-/// While targets remain, the document's next mutation asks for another
-/// rendering opportunity - un-hiding a frame is a mutation.
+/// While targets remain, a change that may move a box brings another rendering
+/// opportunity (dom.update_the_rendering, `look`) - un-hiding a frame is one.
 pub fn updateObservations(document: *runtime.Instance) void {
     const targets = targetsOf(document, false) orelse return;
     var index: usize = 0;
@@ -261,8 +260,8 @@ pub fn updateObservations(document: *runtime.Instance) void {
         }
         index += 1;
     }
-    // Not intersecting yet: the next mutation asks for the next check.
-    if (targets.items.len != 0) refcount.watchRendering(document, true);
+    // Not intersecting yet: another layout is the reason for the next check.
+    if (targets.items.len != 0) @import("html").layout_reads.asked(document);
 }
 
 /// Whether `element`, a target of `document`'s observer held to `kind`'s

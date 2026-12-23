@@ -200,6 +200,9 @@ pub const RelativeClock = struct {
     /// The time since `origin` in nanoseconds, not coarsened: for who keeps
     /// a moment and tells it later (dom.performance_timeline.momentNow).
     since_origin: *const fn (origin: *const anyopaque) i64,
+    /// Where the time origin is on the process's monotonic clock (clock.monotonicNanos), for a global whose clock that is, as nearly every
+    /// one's: a moment is then the clock less this, with nobody called (dom.performance_timeline.momentNow). Null for another's.
+    on_process_clock: ?*const i128,
     /// Whether the global is cross-origin isolated: which grid a moment is
     /// coarsened to.
     isolated: bool,
@@ -495,7 +498,12 @@ pub const ContextData = struct {
     /// list's order is not kept. The list's storage goes with its last
     /// object, so a realm that ended holds none.
     pub fn forgetObject(self: *Self, kind: ObjectKind, object: *anyopaque) void {
-        self.object_lists[@backingInt(kind)].forget(self.allocator, object);
+        _ = self.takeObject(kind, object);
+    }
+
+    /// `forgetObject`, and whether it was there: what an address that may be of an object long gone asks before it is one again.
+    pub fn takeObject(self: *Self, kind: ObjectKind, object: *anyopaque) bool {
+        return self.object_lists[@backingInt(kind)].take(self.allocator, object);
     }
 
     /// Every object leaves the realm's list of `kind`.
@@ -516,15 +524,18 @@ pub const ContextData = struct {
             infra.AddressPlaces.added(&self.places, allocator, *anyopaque, self.items.items, 0, addressOf);
         }
 
-        fn forget(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) void {
+        fn take(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) bool {
             const place = if (self.places) |places|
-                places.take(addressOf(object)) orelse return
+                places.take(addressOf(object)) orelse return false
             else
-                std.mem.indexOfScalar(*anyopaque, self.items.items, object) orelse return;
+                std.mem.indexOfScalar(*anyopaque, self.items.items, object) orelse return false;
             _ = self.items.swapRemove(place);
-            if (self.items.items.len == 0) return self.deinit(allocator);
-            if (place == self.items.items.len) return;
-            if (self.places) |places| places.moved(addressOf(self.items.items[place]), place);
+            if (self.items.items.len == 0) {
+                self.deinit(allocator);
+            } else if (place < self.items.items.len) {
+                if (self.places) |places| places.moved(addressOf(self.items.items[place]), place);
+            }
+            return true;
         }
 
         fn deinit(self: *ObjectList, allocator: std.mem.Allocator) void {
