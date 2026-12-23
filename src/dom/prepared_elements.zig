@@ -27,8 +27,9 @@
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
-//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`). Nothing else a prepared State says can change while the document stands. A document has
-//! one for each name of HTML's it made an element of, at most.
+//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or when nobody used it for several
+//! collections, runtime.DeadStorage.Busy.collectionOver). Nothing else a prepared State says can change while the
+//! document stands. A document has one for each name of HTML's it made an element of, at most.
 //!
 //! The browsers run the constructors: Blink's Document::CreateElementForBinding finds the tag's factory by the address of
 //! its AtomicString and calls MakeGarbageCollected<HTMLDivElement>, whose constructor chain is inlined (core/dom/
@@ -394,21 +395,26 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
-/// A safe point is about to free `dead` nodes of `scope`'s Browser that script held, and what hangs from them, up to `most` in
-/// all: every document that made nodes since the last one or keeps some storage (DeadStorage.Busy) gives the heap what it did
-/// not use, unless they are few beside it, and may be left some of theirs until `closeStorage`.
-pub fn openStorage(scope: *runtime.BrowserScope, dead: usize, most: usize) void {
+/// A safe point is about to free nodes of `scope`'s Browser that script held, those of `step`, and what hangs from them, up to
+/// `most` in all: every document that made nodes since the last one or keeps some storage (DeadStorage.Busy) gives the heap what
+/// it did not use, unless they are few beside it, and may be left some of theirs until `closeStorage`. When some of these went
+/// in a step before, what these leave joins what those left.
+pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.ReleaseStep, most: usize) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    // Whose storage it is that the end of each collection is told of from here.
+    if (step.queue) |queue| queue.dead_nodes = &bridge.busy_storages;
+    if (step.goes_on) return bridge.busy_storages.openMore();
     if (comptime builtin.mode == .debug) {
         var at = bridge.busy_storages.first;
         while (at) |one| : (at = one.next_busy) bridge.storages_opened += 1;
     }
-    bridge.busy_storages.openFor(dead, most);
+    bridge.busy_storages.openFor(step.of, most);
 }
 
-pub fn closeStorage(scope: *runtime.BrowserScope) void {
+/// `goes_on`: some of the dead that `openStorage` was told of go in a later step.
+pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.close();
+    if (goes_on) bridge.busy_storages.closeForNow() else bridge.busy_storages.close();
 }
 
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert

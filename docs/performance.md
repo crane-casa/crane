@@ -384,6 +384,9 @@ has to end right before the samples.)
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `dom.attach-shadow` | a div and its empty shadow root, made and dropped (this and the one below: `workloads/components.html`, GitHub #921) | |
 | `dom.component-drop` | the same with a clone of a template's content in the shadow root: a component that script makes and never puts in the page | |
+| `dom.element-drop` | `document.createElement('div')`, looked at and dropped, 200,000 in one go, outside any callback, as every other row's loop runs (this and the four below: `workloads/callbacks.html`, GitHub #680; one op is one node) | |
+| `dom.element-drop-in-timer`, `dom.element-drop-in-listener` | the same loop in a timer's callback, and in the listener of a message. So many are made that the collections come in the middle of the callback; an engine that treats what the callback itself dropped like any other garbage reads as in the row above | |
+| `dom.text-drop`, `dom.text-drop-in-listener` | `document.createTextNode('some text')`, outside a callback and in a listener | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
 | `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |
