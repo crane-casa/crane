@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Records taken</title>
+<!-- An observed attribute is written and the page takes the record itself, before a microtask delivers it (GitHub #947). A page of
+     its own, as every observer's row has (observers-mutation-deliver.html). -->
+<script src="../harness.js"></script>
+<body>
+<script>
+perf.add('observers.mutation-take', {
+  ops: 50000,
+  setup() {
+    this.el = document.body.appendChild(document.createElement('div'));
+    this.observer = new MutationObserver(() => {});
+    this.observer.observe(this.el, { attributes: true });
+  },
+  run(n) {
+    const { el, observer } = this;
+    let taken = 0;
+    for (let i = 0; i < n; i++) { el.setAttribute('data-n', i & 1 ? 'a' : 'b'); taken += observer.takeRecords().length; }
+    return taken;
+  },
+  teardown() { this.observer.disconnect(); this.el.remove(); },
+});
+</script>
