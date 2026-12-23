@@ -26,7 +26,8 @@ fn askedOf(page: h.Page, source: []const u8) !usize {
     return scope.slab.stats().total_allocated - before;
 }
 
-const Made = struct { what: []const u8, make: []const u8 };
+/// `of`: how many a round makes. The newest 128 KB of a type are never made again, which is 2,000 of the smallest.
+const Made = struct { what: []const u8, make: []const u8, of: usize = round_size };
 
 const made = [_]Made{
     .{ .what = "an event at an element that does not hear it", .make = "quiet.dispatchEvent(new Event('x'));" },
@@ -36,7 +37,7 @@ const made = [_]Made{
     .{ .what = "a custom event with a detail", .make = "loud.dispatchEvent(new CustomEvent('x', { detail: { i } }));" },
     .{ .what = "a mouse event of the page's", .make = "loud.dispatchEvent(new MouseEvent('x'));" },
     .{ .what = "a click that is heard", .make = "button.click();" },
-    .{ .what = "an EventTarget", .make = "new EventTarget();" },
+    .{ .what = "an EventTarget", .make = "new EventTarget();", .of = 4 * round_size },
     .{ .what = "a signal that is aborted", .make = "AbortSignal.abort(i);" },
 };
 
@@ -54,7 +55,7 @@ fn asksForFew() !void {
     try page.run(page_start);
     var failed = false;
     for (made) |case| {
-        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ round_size, case.make });
+        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ case.of, case.make });
         defer testing.allocator.free(source);
         // The first rounds make what the counts begin with.
         for (0..2) |_| {
@@ -66,9 +67,8 @@ fn asksForFew() !void {
             asked = @max(asked, try askedOf(page, source));
             try page.run("TestUtils.gc();");
         }
-        // The newest of the dead are not issued again.
-        if (asked > round_size * 3 / 10) {
-            std.debug.print("{s}: {d} of {d} asked of the heap\n", .{ case.what, asked, round_size });
+        if (asked > case.of * 3 / 10) {
+            std.debug.print("{s}: {d} of {d} asked of the heap\n", .{ case.what, asked, case.of });
             failed = true;
         }
     }
