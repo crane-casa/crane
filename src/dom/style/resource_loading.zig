@@ -497,6 +497,7 @@ fn tokensMayHaveResources(text: []const u8) bool {
             .function => if (css.tokenizer.nameEql(token.value, "url") or
                 css.tokenizer.nameEql(token.value, "src") or
                 css.tokenizer.nameEql(token.value, "image-set") or
+                css.tokenizer.nameEql(token.value, "-webkit-image-set") or
                 // CSS Variables 1 §2.1: a url() that var()/env()/random-item()
                 // substitutes resolves against THIS declaration's base, so
                 // the base is captured for a value that may bring one in.
