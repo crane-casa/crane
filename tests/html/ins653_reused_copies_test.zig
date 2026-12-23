@@ -10,7 +10,8 @@
 //!   what a script makes by itself that is no element: the Texts of `textContent`, `append` and `createTextNode`, a Comment,
 //!   a fragment;
 //! - a copy made in it is the copy that is made without, whatever the dead node was;
-//! - it is free memory, goes to a node of its own interface in its own document alone, and goes back when nobody takes it;
+//! - it is free memory, goes to a node of its own interface in its own document alone, and goes back when nobody takes it,
+//!   though not because a collection found a few more; a page that goes on asks the heap for none;
 //! - a document that copies nothing keeps none.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
@@ -222,6 +223,56 @@ test "a Text, a Comment and a fragment that script makes are those that are made
     try h.onFreshThread(isTheSameNode);
 }
 
+/// A collection that finds a few dead nodes while a page makes the next of what it dropped, or right after the one that found
+/// them all, leaves what waits where it is.
+fn staysForAFew() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const source = "(function () { for (let i = 0; i < 3000; i++) row.cloneNode(true).nodeType; })();";
+    try page.run(source);
+    try page.run("TestUtils.gc();");
+    try rests(scope, 4 * copies * 9 / 10);
+    const resting = prepared_elements.resting(scope);
+    for (0..3) |_| {
+        try page.run("for (let i = 0; i < 5; i++) document.createElement('u'); TestUtils.gc();");
+        try rests(scope, resting);
+    }
+    // Half of the next, a few dead, and the other half.
+    const asked = scope.slab.stats().total_allocated;
+    try page.run("globalThis.kept = Array.from({ length: 700 }, () => row.cloneNode(true));");
+    try page.run("for (let i = 0; i < 5; i++) document.createElement('u'); TestUtils.gc();");
+    try page.run("kept.push(...Array.from({ length: 700 }, () => row.cloneNode(true)));");
+    try askedAtMost(100, scope.slab.stats().total_allocated - asked);
+    try page.run("kept = null;");
+}
+
+test "a collection that finds a few dead nodes leaves the storage of the many before them" {
+    try h.onFreshThread(staysForAFew);
+}
+
+/// The newest dead nodes of a kind are never issued, however often one is asked for. When a page took all the others they wait
+/// for the next round, in which they are old: a page that goes on making and dropping asks the heap for none.
+fn asksForNone() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const source = "(function () { for (let i = 0; i < 3000; i++) row.cloneNode(true).nodeType; })();";
+    for (0..5) |round| {
+        const asked = try askedOf(scope, page, source);
+        if (round >= 2) try askedAtMost(100, asked);
+        try page.run("TestUtils.gc();");
+        // What waits is what the last round made, and the newest of the one before.
+        const resting = prepared_elements.resting(scope);
+        errdefer std.debug.print("{d} rest\n", .{resting});
+        try testing.expect(resting <= 4 * copies + 3 * newest);
+    }
+}
+
+test "a page that goes on making and dropping copies asks the heap for none" {
+    try h.onFreshThread(asksForNone);
+}
+
 fn staysInItsDocument() !void {
     const page = try openPage();
     defer page.close();
@@ -262,8 +313,8 @@ fn isFreeMemory() !void {
     try testing.expect(scope.dom_memory.held() <= held + 8 * 600);
     try testing.expect(dom.instance_bridge.entryCount(scope) <= nodes + 8);
     try testing.expect(scope.slab.stats().currently_allocated <= live + 64);
-    // Nobody takes it: it goes at the next safe point that frees nodes.
-    try page.run("for (let i = 0; i < 10; i++) document.createElement('u'); TestUtils.gc(); TestUtils.gc();");
+    // Nobody takes it: it goes at the next safe point that frees as many of others, which keep no storage.
+    try page.run("place.innerHTML = '<u></u>'.repeat(6000); for (const e of place.children) e.nodeType; place.textContent = ''; TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
 }
 
