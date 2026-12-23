@@ -768,7 +768,7 @@ pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// registry under its lock anywhere else (lane tpc; the integrator's
 /// design (B), 5:17 PM ET: the realm's own answer for html and the DOM is
 /// runtime.ContextData.host_state, a field read).
-pub fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+pub inline fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     return fastRecordOf(isolate) orelse recordOf(isolate);
 }
 
@@ -2409,7 +2409,10 @@ pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactio
 /// not a script's or not `realm`'s (V8's to say, in the one call), a realm of
 /// a Browser with isolated worlds (invokeDirect's reason), one with no
 /// finalizer list or whose end began, another thread's agent.
-pub fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+///
+/// In line in queueMicrotask(), its one caller (protocol_callbacks.zig, "The
+/// short ways into V8").
+pub inline fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
     const function = support.handleOf(callback.function) orelse return false;
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(realm.agent orelse return false));
     const record = fastRecordOf(isolate) orelse return false;

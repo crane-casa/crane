@@ -1476,11 +1476,25 @@ fn settledPromiseInContext(context: *ffi.Context, value: *ffi.Value, fulfilled: 
     return support.owned(@ptrCast(promise));
 }
 
+// ---- The short ways into V8 are in line in the source ----
+//
+// Between a dispatch, an event handler or a queued function and the one call
+// into V8 that runs it, every function is `inline`, and the long way of each -
+// what the one call does not cover - is a function of its own. The compiler is
+// not left the choice, because it chooses by how often it guesses a call site
+// is reached: one behind ten early returns is cold to it, and a cold call is
+// put in line only when it is tiny, not even when it is the function's only
+// one (LLVM, llvm/lib/Analysis/InlineCost.cpp: isColdCallSite, under 2 in 100
+// of the caller's entries, and updateThreshold, which then takes the bonus of
+// the last call to a local function away). So these fell out of their callers
+// when functions elsewhere changed, for 143 instructions a listener call and
+// 155 a queued microtask (lane node650, GitHub #650).
+
 /// WebIDL "invoke a callback function" (3.12) with typed WebIDL arguments
 /// (step 10) and typed return conversion to `R` (step 13, inside the prepared
 /// realm and callback context). Under "report", step 14.6.2 is the caller's,
 /// after the invocation is over (`deferred`, which protocol.zig runs).
-pub fn invokeCallbackFunctionAs(
+pub inline fn invokeCallbackFunctionAs(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -1506,6 +1520,22 @@ pub fn invokeCallbackFunctionAs(
             };
         }
     }
+    return invokeCallbackFunctionTheLongWay(R, return_options, realm, callback, this_arg, args, behavior, allocator, deferred);
+}
+
+/// `invokeCallbackFunctionAs` for a call the one call into V8 does not cover:
+/// the caller's realm entered, then the callback's.
+fn invokeCallbackFunctionTheLongWay(
+    comptime R: type,
+    comptime return_options: engine.ReturnOptions,
+    realm: Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    allocator: std.mem.Allocator,
+    deferred: *DeferredReport,
+) Error!engine.Returned(R) {
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -1862,7 +1892,7 @@ pub fn constructCallbackFunctionAs(
 /// WebIDL "call a user object's operation" (3.11) with typed arguments
 /// (step 11) and typed return conversion to `R` (step 14, inside the prepared
 /// scopes).
-pub fn callUserObjectOperationAs(
+pub inline fn callUserObjectOperationAs(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -1892,6 +1922,23 @@ pub fn callUserObjectOperationAs(
         };
         if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
+    return callUserObjectOperationTheLongWay(R, return_options, realm, callback, operation, this_arg, args, behavior, allocator, deferred);
+}
+
+/// `callUserObjectOperationAs` for a call the one call into V8 does not cover:
+/// the caller's realm entered, then the callback's.
+fn callUserObjectOperationTheLongWay(
+    comptime R: type,
+    comptime return_options: engine.ReturnOptions,
+    realm: Context,
+    callback: *const engine.CallbackInterface,
+    operation: []const u8,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    allocator: std.mem.Allocator,
+    deferred: *DeferredReport,
+) Error!engine.Returned(R) {
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -2259,7 +2306,7 @@ const DirectHint = struct {
 /// wrapper), an agent with a stale cached `document` (realm_entry.enter points it
 /// again before script runs), a callback that is not callable for 3.12
 /// (step 4's undefined is the generic path's).
-fn invokeDirect(
+inline fn invokeDirect(
     comptime R: type,
     comptime identifier: []const u8,
     realm: Context,
@@ -2570,7 +2617,7 @@ fn onePlatformObject(comptime Args: type) bool {
 ///
 /// Null - nothing ran, and `invokeDirect` decides - when any of it does not
 /// hold.
-fn callKnownFunction(
+inline fn callKnownFunction(
     realm: Context,
     callable: *ffi.Value,
     callback: *const engine.CallbackInterface,
@@ -2629,7 +2676,7 @@ fn callKnownFunction(
 
 /// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`), the
 /// agent's record in hand (memoryLimitExceeded's).
-fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
+inline fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
     if (record.memory_limit.isExceeded()) return error.ScriptAborted;
     if (!CallbackRealm.realmRunnable(realm)) return error.OperationFailed;
     return null;

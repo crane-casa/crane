@@ -736,7 +736,8 @@ pub fn callUserObjectOperation(realm: Context, identifier: []const u8, callback:
     return protocol_callbacks.callUserObjectOperation(realm, identifier, callback, operation, this_arg, args, behavior, &deferred);
 }
 
-pub fn invokeCallbackFunctionAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackFunction, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
+/// In line, as all between its caller and the one call into V8 (protocol_callbacks.zig, "The short ways into V8").
+pub inline fn invokeCallbackFunctionAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackFunction, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     // 14.6.2, after the invocation (above invokeCallbackFunction).
     var deferred: protocol_callbacks.DeferredReport = .{};
@@ -767,8 +768,7 @@ pub fn constructCallbackFunctionAs(comptime R: type, comptime return_options: en
     return protocol_callbacks.constructCallbackFunctionAs(R, return_options, realm, callback, args, allocator);
 }
 
-/// In line: each instance of it has the one caller its types are for, and the compiler took it out of queueMicrotask()'s path
-/// when an unrelated function grew, for 126 instructions a microtask.
+/// In line, as invokeCallbackFunctionAs.
 pub inline fn callUserObjectOperationAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackInterface, operation: []const u8, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     // 15.4.2, after the invocation (above invokeCallbackFunction).
@@ -1420,7 +1420,7 @@ pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionS
 
 /// engine.queueFunctionMicrotask: the function in the record of V8's native
 /// microtask (GitHub #657, #665).
-pub fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+pub inline fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
     return protocol_agents.enqueueFunctionMicrotask(realm, host, callback);
 }
 
