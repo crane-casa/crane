@@ -147,7 +147,7 @@ pub inline fn answer(comptime Interface: type, comptime checked: Receiver, compt
     const left = tryAnswer(Interface, checked, read, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
         // An isolated world's write is the generic callback's.
-        error.Elsewhere => return if (comptime checked == .signed and !writesNode(read)) world_members.Member(Interface, read, rest).call(info) else rest(info),
+        error.Elsewhere => return if (comptime writesNode(read)) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
     };
     if (left == .nothing) return;
     return returnNewNode(info, @ptrFromInt(@backingInt(left)), &rest);
@@ -445,7 +445,7 @@ inline fn objectReceiver(comptime Interface: type, comptime checked: Receiver, i
     return object.state;
 }
 
-inline fn platformLinkOfReceiver(comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) layout.PlatformLink {
+pub inline fn platformLinkOfReceiver(comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) layout.PlatformLink {
     if (comptime checked == .signed) return layout.signedReceiverPlatformLink(isolate, info);
     protocol_agents.countReadPath(isolate, "receiver_type_checks");
     return layout.receiverPlatformLink(isolate, info);

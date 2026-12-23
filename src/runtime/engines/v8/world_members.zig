@@ -41,7 +41,7 @@ const AskGeneric = direct_members.AskGeneric;
 const checks = builtin.mode == .debug;
 
 /// `direct_members.answer` for a receiver that is an isolated world's wrapper: the whole of the call.
-pub fn Member(comptime Interface: type, comptime read: anytype, comptime rest: direct_members.Rest) type {
+pub fn Member(comptime Interface: type, comptime checked: direct_members.Receiver, comptime read: anytype, comptime rest: direct_members.Rest) type {
     return struct {
         pub noinline fn call(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
             answer(info) catch return rest(info);
@@ -50,11 +50,13 @@ pub fn Member(comptime Interface: type, comptime read: anytype, comptime rest: d
         fn answer(info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
             const isolate = layout.isolateOf(info);
             const function = @typeInfo(@TypeOf(read)).@"fn";
-            const link = layout.signedReceiverPlatformLink(isolate, info);
-            const receiver = if (comptime function.param_types[0].? == *const NodeBase)
-                nodeOf(link) orelse return error.AskGeneric
-            else
-                (try direct_members.stateOfLink(Interface, link)).state;
+            const link = direct_members.platformLinkOfReceiver(checked, isolate, info);
+            const receiver = if (comptime function.param_types[0].? == *const NodeBase) node: {
+                const node = nodeOf(link) orelse return error.AskGeneric;
+                // V8 has told that of a signed one.
+                if (comptime checked != .signed) if (!node.instance().implements(Interface.State)) return error.AskGeneric;
+                break :node node;
+            } else (try direct_members.stateOfLink(Interface, link)).state;
             const result: direct_members.Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
                 read(receiver, try nodeArgument(isolate, info))
             else
