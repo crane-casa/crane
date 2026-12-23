@@ -1819,10 +1819,11 @@ pub inline fn returnText(isolate: *v8.Isolate, info: *const v8.FunctionCallbackI
     if (!string_caches.returnKept(isolate, info, bytes)) returnOtherText(info, bytes);
 }
 
-/// The empty text, or one the agent keeps no String of: a String is made, and kept for the next call that answers with
-/// the text when it is short.
+/// The empty text, a longer one, or one the agent keeps no String of: a String is made, and kept for the next call that answers
+/// with the text (`string_caches.keepResult`).
 noinline fn returnOtherText(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
     if (bytes.len == 0) return v8.v8_layout.returnEmptyString(info.getIsolate(), info);
+    if (string_caches.returnLong(v8.v8_layout.isolateOf(info), info, bytes)) return;
     if (bytes.len > std.math.maxInt(c_int)) return conv.setReturnUndefined(info);
     makeReturnString(info, bytes);
     string_caches.keepResult(info, bytes);
@@ -1854,6 +1855,7 @@ pub inline fn returnPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyC
 /// As `returnOtherText`.
 noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyCallbackInfo, bytes: []const u8) void {
     if (bytes.len == 0) return v8.v8_layout.returnEmptyPropertyString(isolate, info);
+    if (string_caches.returnLongProperty(isolate, info, bytes)) return;
     if (bytes.len > std.math.maxInt(c_int)) return info.setUndefined();
     const ascii = allAscii(bytes);
     if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) {
