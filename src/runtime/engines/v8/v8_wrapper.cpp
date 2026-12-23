@@ -5986,8 +5986,17 @@ struct IsolateData {
     /// are gone.
     size_t (*platform_wrappers_died)(void* data, const uintptr_t* words, size_t n) = nullptr;
     /// Those of the young collection under way (waitsForTheOthers), until its
-    /// end: BORROWED, and none between two collections.
-    std::vector<CraneWrapperCell*> dropped_cells;
+    /// end: BORROWED, and none between two collections. They lie in one block
+    /// from its start to before `dropped_next`, with room up to `dropped_end`;
+    /// both are null while no collection has dropped one, or nobody hears its
+    /// end. A vector's push_back was 66 of the 2,000 instructions of a walker.
+    std::unique_ptr<CraneWrapperCell*[]> dropped_cells;
+    CraneWrapperCell** dropped_next = nullptr;
+    CraneWrapperCell** dropped_end = nullptr;
+    /// How many the block has room for, and how many the last collection
+    /// dropped that let go of its block.
+    size_t dropped_room = 0;
+    size_t dropped_last = 0;
     /// A collection is at its end, a full one or not: the caches look for the
     /// records of the weak-handle kind it emptied, a young one among those it
     /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
@@ -6524,7 +6533,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
             record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
             record->dropped_slots_judge(record->node_wrappers);
         }
-        if (!record->dropped_cells.empty()) droppedCellsDied(record);
+        if (record->dropped_next) droppedCellsDied(record);
     }
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
@@ -8208,14 +8217,33 @@ V8_INLINE static void setKeptField(Local<Object> made, uint32_t cell, uint32_t k
 #endif
 }
 
+/// There is room for another record in `dropped_cells`: for the first one of a
+/// collection as much as the last one needed. False when nobody hears the end
+/// of the collection under way.
+V8_NOINLINE static bool makeRoomForDropped(IsolateData* record) {
+    if (!record->open_slots || !record->platform_wrappers_died) return false;
+    const size_t have = record->dropped_next ? record->dropped_room : 0;
+    if (have == record->dropped_room) {
+        const size_t room = have != 0 ? have * 2 : std::max<size_t>(256, record->dropped_last);
+        std::unique_ptr<CraneWrapperCell*[]> cells(new CraneWrapperCell*[room]);
+        std::copy_n(record->dropped_cells.get(), have, cells.get());
+        record->dropped_cells = std::move(cells);
+        record->dropped_room = room;
+    }
+    record->dropped_next = record->dropped_cells.get() + have;
+    record->dropped_end = record->dropped_cells.get() + record->dropped_room;
+    return true;
+}
+
 /// `cell`, whose wrapper the young collection under way dropped, waits for the
 /// others, and the caches are told of all of them at the collection's end
 /// (droppedCellsDied), where they go on the agent's queue: each was a call
 /// through a pointer, and its lines came from memory while V8 waited. False
 /// when nobody hears that end: the caller tells its cache of this one alone.
 V8_INLINE static bool waitsForTheOthers(IsolateData* record, CraneWrapperCell* cell) {
-    if (!record->open_slots || !record->platform_wrappers_died) [[unlikely]] return false;
-    record->dropped_cells.push_back(cell);
+    if (record->dropped_next == record->dropped_end && !makeRoomForDropped(record)) [[unlikely]] return false;
+    *record->dropped_next = cell;
+    record->dropped_next += 1;
     return true;
 }
 
@@ -8368,7 +8396,8 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// handle beside the reference, so V8 never offers it here.
     void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
         CraneWrapperCell* cell = anchor->cell();
-        if (!cell || !(cell->wrapper == traced)) {
+        // (V8's handle is the record's: its node, which `==` would read to ask whose object it is.)
+        if (!cell || !sameHandle(cell->wrapper, traced)) {
             fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
             abort();
         }
@@ -8749,14 +8778,19 @@ static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* ce
 /// its object, and what the objects held the figure, once for all of them. In
 /// the collection's epilogue callback, as `platformWrapperDied`.
 static void droppedCellsDied(IsolateData* record) {
-    std::vector<CraneWrapperCell*>& cells = record->dropped_cells;
-    record->node_wrappers_dropped += cells.size();
+    CraneWrapperCell* const* const cells = record->dropped_cells.get();
+    const size_t count = static_cast<size_t>(record->dropped_next - cells);
+    record->node_wrappers_dropped += count;
     static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
-    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells.data()), cells.size());
-    record->unjudged_finalizers.push_cells(cells.data(), cells.size(), record->collection_serial);
-    // A page's burst leaves no room behind; its next one makes it again.
-    if (cells.capacity() > 4096) std::vector<CraneWrapperCell*>().swap(cells);
-    else cells.clear();
+    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells), count);
+    record->unjudged_finalizers.push_cells(cells, count, record->collection_serial);
+    record->dropped_next = record->dropped_end = nullptr;
+    // A page's burst leaves no block behind; its next one makes it again, as long as this one needed it.
+    if (record->dropped_room > 4096) {
+        record->dropped_cells.reset();
+        record->dropped_room = 0;
+        record->dropped_last = count;
+    }
     if (held != 0) noteWrapperDead(record, held);
     noteQueued(record);
 }
