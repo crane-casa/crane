@@ -10,6 +10,8 @@
 //!   pub const Node: type             - compared with ==
 //!   pub fn parent(Node) ?Node
 //!   pub fn index(Node) u32           - the node's index among its siblings
+//!   pub fn previous(Node) ?Node      - the sibling before the node, and
+//!   pub fn next(Node) ?Node            the one after it (`positionInTree`)
 
 const std = @import("std");
 
@@ -57,6 +59,76 @@ pub fn position(comptime Tree: type, node_a: Tree.Node, offset_a: u32, node_b: T
 
     // Step 5: "Return before."
     return .before;
+}
+
+/// `position` of two boundary points whose nodes may have different roots:
+/// null then, which is the question every caller asks first.
+///
+/// The steps of `position` climb from both nodes for each thing they ask:
+/// whether one follows the other, whether one is above the other, and which
+/// child of it the other is below. Here one climb from each finds its root
+/// and its depth, and a second one the nearest ancestor of both. An index is
+/// compared by going back no more siblings than the offset it is compared
+/// with, and two siblings by looking from both for the other.
+pub fn positionInTree(comptime Tree: type, node_a: Tree.Node, offset_a: u32, node_b: Tree.Node, offset_b: u32) ?Position {
+    // Step 2.
+    if (node_a == node_b) return if (offset_a == offset_b) .equal else if (offset_a < offset_b) .before else .after;
+    var depth_a: usize = 0;
+    var depth_b: usize = 0;
+    var root_a = node_a;
+    while (Tree.parent(root_a)) |above| : (depth_a += 1) root_a = above;
+    var root_b = node_b;
+    while (Tree.parent(root_b)) |above| : (depth_b += 1) root_b = above;
+    if (root_a != root_b) return null;
+
+    var a = node_a;
+    var b = node_b;
+    var under_a: ?Tree.Node = null;
+    var under_b: ?Tree.Node = null;
+    while (depth_a > depth_b) : (depth_a -= 1) {
+        under_a = a;
+        a = Tree.parent(a).?;
+    }
+    while (depth_b > depth_a) : (depth_b -= 1) {
+        under_b = b;
+        b = Tree.parent(b).?;
+    }
+    if (a == b) {
+        // Step 4: node A is an ancestor of node B, and `under_b` its child on the way down: "If child's index is less than offsetA, then
+        // return after." Step 5: "Return before."
+        if (under_b) |child| return if (isBefore(Tree, child, offset_a)) .after else .before;
+        // Step 3: node B is an ancestor of node A, which follows it: the same of the two the other way round.
+        return if (isBefore(Tree, under_a.?, offset_b)) .before else .after;
+    }
+    // Neither is above the other: the one whose ancestor comes first among its siblings is before the other (steps 3 and 5).
+    while (true) {
+        const above_a = Tree.parent(a).?;
+        const above_b = Tree.parent(b).?;
+        if (above_a == above_b) return if (comesFirst(Tree, a, b)) .before else .after;
+        a = above_a;
+        b = above_b;
+    }
+}
+
+/// Whether `child`'s index is less than `offset`.
+fn isBefore(comptime Tree: type, child: Tree.Node, offset: u32) bool {
+    var at = child;
+    for (0..offset) |_| at = Tree.previous(at) orelse return true;
+    return false;
+}
+
+/// Whether `a` stands before `b`, another child of the same parent.
+fn comesFirst(comptime Tree: type, a: Tree.Node, b: Tree.Node) bool {
+    var after_a = Tree.next(a);
+    var after_b = Tree.next(b);
+    while (true) {
+        const past_a = after_a orelse return false;
+        if (past_a == b) return true;
+        const past_b = after_b orelse return true;
+        if (past_b == a) return false;
+        after_a = Tree.next(past_a);
+        after_b = Tree.next(past_b);
+    }
 }
 
 /// "An object A is an ancestor of an object B if and only if B is a
@@ -199,4 +271,49 @@ test "following: tree order, and nothing across trees" {
     try std.testing.expect(!isFollowing(Fake, &t.a, &t.a));
     try std.testing.expect(!isFollowing(Fake, &other, &t.a));
     try std.testing.expect(!isFollowing(Fake, &t.a, &other));
+}
+
+/// A tree with every link that `positionInTree` reads.
+const Linked = struct {
+    const N = struct { parent: ?*N = null, previous: ?*N = null, next: ?*N = null, last: ?*N = null };
+    pub const Node = *N;
+    pub fn parent(n: Node) ?Node {
+        return n.parent;
+    }
+    pub fn previous(n: Node) ?Node {
+        return n.previous;
+    }
+    pub fn next(n: Node) ?Node {
+        return n.next;
+    }
+    pub fn index(n: Node) u32 {
+        var count: u32 = 0;
+        var at = n.previous;
+        while (at) |before| : (at = before.previous) count += 1;
+        return count;
+    }
+    fn append(under: Node, n: Node) void {
+        n.* = .{ .parent = under, .previous = under.last };
+        if (under.last) |last| last.next = n;
+        under.last = n;
+    }
+};
+
+test "one climb from each node gives the position that the standard's steps give, and none across trees" {
+    var random: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    for (0..200) |_| {
+        // Two trees of random shapes: deep ones, flat ones and between.
+        var nodes: [24]Linked.N = undefined;
+        const other: usize = nodes.len - 4;
+        const near = random.random().uintLessThan(usize, 24) + 1;
+        for (&nodes, 0..) |*node, i| {
+            const first: usize = if (i < other) 0 else other;
+            node.* = .{};
+            if (i != first) Linked.append(&nodes[@max(first, i -| (random.random().uintLessThan(usize, near) + 1))], node);
+        }
+        for (&nodes, 0..) |*a, i| for (&nodes, 0..) |*b, j| for (0..3) |offset_a| for (0..3) |offset_b| {
+            const wanted: ?Position = if ((i < other) != (j < other)) null else position(Linked, a, @intCast(offset_a), b, @intCast(offset_b));
+            try std.testing.expectEqual(wanted, positionInTree(Linked, a, @intCast(offset_a), b, @intCast(offset_b)));
+        };
+    }
 }

@@ -535,7 +535,10 @@ pub const Layout = struct {
             while (true) {
                 at = src.parent(src.context, at);
                 if (at.id == 0) break :skipped false;
-                const around = doc.tree.get(doc.tree.of(at) orelse continue).style;
+                const around = doc.tree.get(doc.tree.of(at) orelse {
+                    if (doc.tree.contents.get(at.id)) |entry| if (entry.skips) break :skipped true;
+                    continue;
+                }).style;
                 break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
             }
         };

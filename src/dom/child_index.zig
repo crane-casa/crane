@@ -135,6 +135,22 @@ pub fn item(parent: *NodeBase, index: u32) ?*NodeBase {
     return node;
 }
 
+/// The children from `index` on, one after another: as many as `children` has room for, and how many there were. For who takes a
+/// whole list of them (NodeList.direct_item_run): one walk along the links, where `item` finds its place again for each. The cursor is
+/// at the last one then, and the run after this one starts beside it.
+pub fn run(parent: *NodeBase, index: u32, children: []*const NodeBase) u32 {
+    if (children.len == 0) return 0;
+    var child = item(parent, index) orelse return 0;
+    var count: u32 = 1;
+    children[0] = child;
+    while (count < children.len) : (count += 1) {
+        child = child.next_sibling orelse break;
+        children[count] = child;
+    }
+    if (count > 1) if (read(parent)) |known| moveCursor(parent, known, child, index + count - 1);
+    return count;
+}
+
 /// DOM 4.2.1: the index of `child` among `parent`'s children - its number of
 /// preceding siblings - for the steps that move a live range's boundary
 /// (dom.mutation). Looked for on both sides of `child` at once, a sibling a

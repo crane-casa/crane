@@ -4034,6 +4034,20 @@ pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.
     return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
 }
 
+// `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
+
+pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+    return call_createTreeWalker(@constCast(document.instance()), root.instance(), shownBy(what_to_show), .notPassed()) catch error.AskGeneric;
+}
+
+pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+    return call_createNodeIterator(@constCast(document.instance()), root.instance(), shownBy(what_to_show), .notPassed()) catch error.AskGeneric;
+}
+
+inline fn shownBy(what_to_show: ?u32) webidl.Opt(u32) {
+    return if (what_to_show) |given| .passed(given) else .notPassed();
+}
+
 pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
     return call_createEvent(@constCast(document.instance()), .initInterned(interface.bytes())) catch error.AskGeneric;
 }
@@ -6704,10 +6718,8 @@ pub fn call_createNodeIterator(instance: *runtime.Instance, root: *runtime.Insta
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Removal runs pre-removing steps for iterators whose root's node
     // document is the removed node's document, even across factory documents.
-    const root_document = if (try interfaces.Node.get_nodeType(root) == interfaces.Node.get_DOCUMENT_NODE())
-        root
-    else
-        (try interfaces.Node.get_ownerDocument(root)) orelse return error.InvalidStateError;
+    const root_node = @import("dom").instance_bridge.getNodeBase(root) orelse return error.InvalidStateError;
+    const root_document = (root_node.getNodeDocument() orelse return error.InvalidStateError).instance();
     // The filter argument, BORROWED for the call: the iterator keeps its own.
     const filter_value: ?runtime.BorrowedCallbackInterface = if (filter.was_passed) filter.value else null;
 

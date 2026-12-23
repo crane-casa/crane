@@ -5671,24 +5671,28 @@ pub fn writeDirectMembers(
     try direct_members.check(definer, own_attributes, overload_ops, list, GetterReturnTypes{ .registry = type_registry });
     var any = false;
     for (own_attributes) |attr| {
-        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, &any);
-        if (direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "set_", attr.name, &any);
+        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, "", &any);
+        if (direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "set_", attr.name, "", &any);
     }
     var buffer: [32]u8 = undefined;
     for (own_operations, 0..) |op, at| {
         const name = direct_members.memberName(own_operations, at, &buffer) orelse continue;
-        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, "", name, &any);
+        const entry = direct_members.find(list, op.mixin orelse definer, name) orelse continue;
+        try writeDirectMember(writer, impl_name, op.mixin, "", name, "", &any);
+        if (!entry.whole) continue;
+        try writeDirectMember(writer, impl_name, op.mixin, "", name, "_run", &any);
+        try writeDirectMember(writer, impl_name, op.mixin, "", name, "_place", &any);
     }
     if (any) try writer.writeAll("\n");
 }
 
-fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, comptime prefix: []const u8, member: []const u8, any: *bool) !void {
+fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, comptime prefix: []const u8, member: []const u8, comptime suffix: []const u8, any: *bool) !void {
     if (!any.*) {
         any.* = true;
         try writer.writeAll("    /// Direct members (codegen direct_members.zig): each is a function of its\n");
         try writer.writeAll("    /// object alone, which the binding answers a call with.\n");
     }
-    const declared = "direct_" ++ prefix ++ "{s}";
+    const declared = "direct_" ++ prefix ++ "{s}" ++ suffix;
     if (mixin) |name| {
         try writer.print("    pub const " ++ declared ++ " = mixins.{s}." ++ declared ++ ";\n", .{ member, name, member });
     } else {
@@ -7488,7 +7492,7 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
         .{ .definer = "Box", .member = "nodeType" },
         .{ .definer = "Box", .member = "contains" },
         .{ .definer = "Box", .member = "getter" },
-        .{ .definer = "Box", .member = "getter__1" },
+        .{ .definer = "Box", .member = "getter__1", .whole = true },
         .{ .definer = "ParentNode", .member = "childElementCount" },
         .{ .definer = "Box", .member = "title", .setter = true },
     };
@@ -7506,6 +7510,10 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_getter = BoxImpl.direct_getter;") != null);
     // The second of the keyword, declared twice.
     try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1 = BoxImpl.direct_getter__1;"));
+    // The one whose impl answers for its whole list says so, and no other.
+    try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1_run = BoxImpl.direct_getter__1_run;"));
+    try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1_place = BoxImpl.direct_getter__1_place;"));
+    try testing.expectEqual(1, std.mem.count(u8, output, "_run = "));
     try testing.expect(std.mem.indexOf(u8, output, "direct_deleter") == null and std.mem.indexOf(u8, output, "getter__2") == null);
     try testing.expect(std.mem.indexOf(u8, output, "nodeName") == null);
     try testing.expect(std.mem.indexOf(u8, output, "normalize") == null);
