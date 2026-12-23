@@ -122,7 +122,8 @@ pub const Level = union(enum) {
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
     /// base first. Null for a chain that is no node's, for a node that is none of an element, character
     /// data and a fragment, for one with a level that makes a block of its own with the node, and for
-    /// one with two words `keepsObject` would have to read (no type here has).
+    /// one with more words than `keepsObject` reads: one, and a shadow root's two (its children, its
+    /// style sheets).
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
@@ -150,14 +151,21 @@ pub const Level = union(enum) {
             }
             if (node_level == null) return null;
             const what = content orelse return null;
-            if (asked.len > 1) return null;
+            if (asked.len > @as(usize, if (what == .shadow_root) 2 else 1)) return null;
             // The audit keeps a copy of the State on its stack.
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
                 .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
-                .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .element) uncustomized else 0 }),
+                .second = if (asked.len < 2) 0 else asked[1] - node_base.offset_in_state,
+                .flags = @bitCast(Flags{
+                    .live = live,
+                    .child_facts = if (what == .text) a_leaf else 0,
+                    .element = if (what == .element) uncustomized else 0,
+                    // Without its host it is another thing, and takes its chain: only its host's end asks what it holds (`hostedPlainOf`).
+                    .rc_flags = if (what == .shadow_root) hosted else 0,
+                }),
             };
         }
     }
@@ -216,6 +224,8 @@ pub const Plain = struct {
     /// level's state made on first use in a block of its own, or the word a level says by that it
     /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
+    /// As `object`, of a type that has two: a shadow root's alone (`Level.compose`). 0 for any other.
+    second: usize,
     /// What the node's flag bytes read, under `flags_mask`.
     flags: u64,
 
@@ -230,7 +240,11 @@ pub const Plain = struct {
     /// first use, or owns something: a pointer to either, or that word, is no longer 0.
     inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
         if (self.object == 0) return false;
-        return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;
+        return isSet(node, self.object) or (self.second != 0 and isSet(node, self.second));
+    }
+
+    inline fn isSet(node: *const NodeBase, at: usize) bool {
+        return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + at)).* != null;
     }
 };
 
@@ -289,7 +303,7 @@ const foreign_root: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{
 const root_mask: u64 = flags_mask & ~foreign_root;
 
 /// The mark of a shadow root that has its host: the host's to end.
-const hosted_root: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .hosted = true, .creator = false }) });
+const hosted: u8 = @bitCast(NodeBase.RcFlags{ .hosted = true, .creator = false });
 
 /// The mark of a shadow host, which goes when its shadow root goes before it.
 const a_host: u64 = @bitCast(Flags{ .is_shadow_host = 1 });
@@ -370,12 +384,23 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
     return plain;
 }
 
-/// Whether `host`, a shadow host and the root of a tree nobody holds, is freed the plain way once its shadow root has gone
-/// (`Slice.freeShadowRoot`): nothing else hangs from it. Asked before the first of its tree goes.
-fn isPlainHost(host: *const NodeBase, instance: *const runtime.Instance) bool {
+/// How `shadow`, a shadow root whose host goes with it, is freed when nothing hangs from it but its tree, which goes before it,
+/// and its slots' index. Null for any other.
+fn hostedPlainOf(shadow: *const NodeBase) ?*const Plain {
+    const plain = plainOf(shadow, shadow.registeredInstance() orelse return null, flags_mask) orelse return null;
+    return switch (plain.content) {
+        .shadow_root => |*fields| if (fields.holdNothing(shadow)) plain else null,
+        else => null,
+    };
+}
+
+/// Whether `host`, a shadow host and the root of a tree nobody holds, is freed the plain way with its shadow root
+/// (`Slice.freeShadowRoot`): nothing else hangs from either. Asked before the first of its tree goes.
+fn isPlainHost(host: *NodeBase, instance: *const runtime.Instance) bool {
     const plain = Plain.of(instance) orelse return false;
-    return flagsOf(host) & root_mask == plain.flags | a_host and !plain.keepsObject(host) and rare_data.holdsShadowRootAlone(host.rare) and
-        countsOf(host) & counts_mask == 0 and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+    if (flagsOf(host) & root_mask != plain.flags | a_host or plain.keepsObject(host) or !rare_data.holdsShadowRootAlone(host.rare)) return false;
+    if (countsOf(host) & counts_mask != 0 or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
+    return hostedPlainOf(tree_helpers.shadowRootForHost(host) orelse return false) != null;
 }
 
 /// Whether `node` is an element as its type's construction and "create an element" leave it: the root of a detached tree
@@ -526,14 +551,10 @@ pub const Slice = struct {
     pub noinline fn freeShadowRoot(self: *Slice, host: *NodeBase, goes: enum { ask, all_of_the_tree }) bool {
         if (!self.allowed) return false;
         const shadow = tree_helpers.shadowRootForHost(host) orelse return false;
-        const instance = shadow.registeredInstance() orelse return false;
         if (goes == .ask and !refcount.goesWithItsHost(shadow)) return false;
-        const plain = plainOf(shadow, instance, comptime flags_mask & ~hosted_root) orelse return false;
-        switch (plain.content) {
-            .shadow_root => |*fields| if (!fields.holdNothing(shadow)) return false,
-            else => return false,
-        }
-        if (builtin.mode == .debug) invariant.assert(shadow.firstChild() == null and shadow.parent_node == null and shadow.rc_flags.hosted and shadow.subtree_holds == 0 and shadow.wrapper.isEmpty(), @src());
+        const plain = hostedPlainOf(shadow) orelse return false;
+        const instance = shadow.instance();
+        if (builtin.mode == .debug) invariant.assert(shadow.firstChild() == null and shadow.parent_node == null and shadow.subtree_holds == 0 and shadow.wrapper.isEmpty() and refusedBy(shadow).count() == 0, @src());
         // Its host's no more, and nobody's: `refcount.hostTornDown`'s answer for one that goes with its host.
         refcount.hostedGoes(shadow);
         rare_data.shadowRootGone(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &host.rare);
@@ -796,10 +817,13 @@ pub const Slice = struct {
 };
 
 /// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
-/// its tree cost, by one of its nodes. A shadow host, a node with listeners or an assigned slot, or one that a wrapper still
-/// keeps, takes its whole destruction chain.
-pub fn rootIsPlain(root: *const NodeBase, instance: *const runtime.Instance) bool {
-    return allowed() and Plain.of(instance) != null and rare_data.isSpent(root.rare) and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+/// its tree cost, by one of its nodes. A node with listeners, or one that a wrapper still keeps, takes its whole destruction
+/// chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of the other.
+pub fn rootIsPlain(root: *NodeBase, instance: *const runtime.Instance) bool {
+    if (!allowed() or Plain.of(instance) == null or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
+    if (!root.is_shadow_host) return rare_data.isSpent(root.rare);
+    const shadow = tree_helpers.shadowRootForHost(root) orelse return false;
+    return rare_data.holdsShadowRootAlone(root.rare) and hostedPlainOf(shadow) != null;
 }
 
 /// Free `root`, a garbage tree's root with no children left, the plain way; false, and nothing

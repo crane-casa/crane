@@ -24,6 +24,10 @@ fn scopeOf(page: h.Page) !*runtime.BrowserScope {
     return runtime.BrowserScope.ofInstance((try page.node("document")).instance());
 }
 
+/// The most of one interface's dead nodes that are never issued: the newest 128 KiB of them (runtime.DeadStorage.leastAge),
+/// which are 1,024 Texts, 128 bytes each, and what is short of a run.
+const newest = 1024 + 16;
+
 /// How many nodes a script asked the heap for.
 fn askedOf(scope: *runtime.BrowserScope, page: h.Page, source: []const u8) !usize {
     const before = scope.slab.stats().total_allocated;
@@ -46,20 +50,34 @@ fn openPage() !h.Page {
     return page;
 }
 
+fn rests(scope: *runtime.BrowserScope, at_least: usize) !void {
+    const resting = prepared_elements.resting(scope);
+    if (resting >= at_least) return;
+    std.debug.print("{d} rest, not {d}\n", .{ resting, at_least });
+    return error.TooFewRest;
+}
+
+fn askedAtMost(most: usize, asked: usize) !void {
+    if (asked <= most) return;
+    std.debug.print("asked for {d}, not at most {d}\n", .{ asked, most });
+    return error.AskedForTooMany;
+}
+
 const Round = struct {
     what: []const u8,
     /// A copy made and dropped.
     make: []const u8,
-    /// How many nodes that is.
+    /// How many nodes that is, and of how many interfaces.
     nodes: usize,
+    interfaces: usize,
 };
 
 const rounds = [_]Round{
-    .{ .what = "a Text", .make = "row.lastChild.cloneNode(false).nodeType;", .nodes = 1 },
-    .{ .what = "an element without its children", .make = "row.cloneNode(false).nodeType;", .nodes = 1 },
-    .{ .what = "a row, put nowhere", .make = "row.cloneNode(true).nodeType;", .nodes = 4 },
-    .{ .what = "a row, put in the page and taken out", .make = "const n = row.cloneNode(true); place.append(n); n.remove();", .nodes = 4 },
-    .{ .what = "a template's contents, put in the page and taken out", .make = "place.append(document.importNode(pattern.content, true)); place.lastChild.remove();", .nodes = 5 },
+    .{ .what = "a Text", .make = "row.lastChild.cloneNode(false).nodeType;", .nodes = 1, .interfaces = 1 },
+    .{ .what = "an element without its children", .make = "row.cloneNode(false).nodeType;", .nodes = 1, .interfaces = 1 },
+    .{ .what = "a row, put nowhere", .make = "row.cloneNode(true).nodeType;", .nodes = 4, .interfaces = 3 },
+    .{ .what = "a row, put in the page and taken out", .make = "const n = row.cloneNode(true); place.append(n); n.remove();", .nodes = 4, .interfaces = 3 },
+    .{ .what = "a template's contents, put in the page and taken out", .make = "place.append(document.importNode(pattern.content, true)); place.lastChild.remove();", .nodes = 5, .interfaces = 4 },
 };
 
 fn script(allocator: std.mem.Allocator, make: []const u8) ![]u8 {
@@ -75,14 +93,12 @@ fn engages() !void {
         defer testing.allocator.free(source);
         errdefer std.debug.print("{s}\n", .{round.what});
         try testing.expect(try askedOf(scope, page, source) >= copies * round.nodes);
-        try page.run("TestUtils.gc(); TestUtils.gc();");
+        try page.run("TestUtils.gc();");
         for (0..2) |_| {
-            try testing.expect(prepared_elements.resting(scope) >= copies * round.nodes * 9 / 10);
-            // All but the newest five hundred or so of each interface were written into dead ones.
-            const asked = try askedOf(scope, page, source);
-            errdefer std.debug.print("asked for {d}\n", .{asked});
-            try testing.expect(asked <= round.nodes * 700);
-            try page.run("TestUtils.gc(); TestUtils.gc();");
+            try rests(scope, copies * round.nodes * 9 / 10);
+            // All but the newest of each interface were written into dead ones.
+            try askedAtMost(round.interfaces * newest, try askedOf(scope, page, source));
+            try page.run("TestUtils.gc();");
         }
     }
 }
@@ -98,11 +114,9 @@ fn aWholeTree() !void {
     // A wrapper for each node, or for none but the root: the tree goes with the last of them.
     const source = "(function () { for (let i = 0; i < 3000; i++) { const p = document.createElement('p'); for (let k = 0; k < 4; k++) p.appendChild(document.createElement('b')); } })();";
     _ = try askedOf(scope, page, source);
-    try page.run("TestUtils.gc(); TestUtils.gc();");
-    try testing.expect(prepared_elements.resting(scope) >= 5 * copies * 9 / 10);
-    const asked = try askedOf(scope, page, source);
-    errdefer std.debug.print("asked for {d}\n", .{asked});
-    try testing.expect(asked <= 2 * 700);
+    try page.run("TestUtils.gc();");
+    try rests(scope, 5 * copies * 9 / 10);
+    try askedAtMost(2 * newest, try askedOf(scope, page, source));
 }
 
 test "the nodes of a list that is made and dropped are written into the ones of the lists before it" {
@@ -125,11 +139,11 @@ fn isTheSameCopy() !void {
         \\    if (i % 11 === 0) n.append('more', document.createElement('b'));
         \\  }
         \\})();
-        \\TestUtils.gc(); TestUtils.gc();
+        \\TestUtils.gc();
     ;
     try page.run(use);
     try page.run(use);
-    try testing.expect(prepared_elements.resting(scope) >= 4000);
+    try rests(scope, 4 * 4000 * 3 / 4);
     const asked = scope.slab.stats().total_allocated;
     const said = try h.engine.evaluateClassicScriptToString(page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 =
         \\(function () {
@@ -155,7 +169,7 @@ fn isTheSameCopy() !void {
     defer testing.allocator.free(said);
     try testing.expectEqualStrings("ok", said);
     // It was dead ones they were written into, for the greater part.
-    try testing.expect(scope.slab.stats().total_allocated - asked < 4 * 2000 / 2);
+    try askedAtMost(4 * 2000 / 2, scope.slab.stats().total_allocated - asked);
 }
 
 fn ignore(_: ?*anyopaque, _: *const h.engine.ErrorInfo) void {}
@@ -171,13 +185,13 @@ fn staysInItsDocument() !void {
     const here = "(function () { for (let i = 0; i < 3000; i++) row.cloneNode(true).nodeType; })();";
     const there = "(function () { for (let i = 0; i < 3000; i++) inert.importNode(row, true).nodeType; })();";
     try page.run(here);
-    try page.run("TestUtils.gc(); TestUtils.gc();");
+    try page.run("TestUtils.gc();");
+    try rests(scope, 4 * copies * 9 / 10);
     const resting = prepared_elements.resting(scope);
-    try testing.expect(resting >= 4 * copies * 9 / 10);
     // The other document's copies are the heap's, and leave this one's where it is.
     try testing.expect(try askedOf(scope, page, there) >= 4 * copies);
-    try testing.expect(prepared_elements.resting(scope) >= resting - 100);
-    try testing.expect(try askedOf(scope, page, here) <= 4 * 700);
+    try rests(scope, resting - 100);
+    try askedAtMost(3 * newest, try askedOf(scope, page, here));
 }
 
 test "a dead node's storage goes to a copy in its own document alone" {
@@ -199,7 +213,7 @@ fn isFreeMemory() !void {
         try testing.expect(dom.instance_bridge.entryCount(scope) >= nodes + 4 * copies - 100);
         try page.run("TestUtils.gc(); TestUtils.gc();");
     }
-    try testing.expect(prepared_elements.resting(scope) >= 4 * copies * 9 / 10);
+    try rests(scope, 4 * copies * 9 / 10);
     // The last one a loop made may be named by a register still.
     try testing.expect(scope.dom_memory.held() <= held + 8 * 600);
     try testing.expect(dom.instance_bridge.entryCount(scope) <= nodes + 8);

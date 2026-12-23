@@ -21,7 +21,7 @@ const page_start =
     \\document.head.innerHTML = '<style>#place { color: rgb(1, 2, 3); } p { margin-left: 1px; }</style>';
     \\globalThis.place = document.body.appendChild(document.createElement('section')); place.id = 'place';
     \\globalThis.pattern = document.createElement('template');
-    \\pattern.innerHTML = '<style>.a { color: rgb(10, 0, 0); } .b { color: rgb(0, 20, 0); } .b ::slotted(p) { margin-left: 7px; } ::slotted(h2) { padding-top: 5px; }</style>'
+    \\pattern.innerHTML = '<style>.a { color: rgb(10, 0, 0); } .b { color: rgb(0, 20, 0); } .b ::slotted(p) { padding-left: 7px; } ::slotted(h2) { padding-top: 5px; }</style>'
     \\  + '<div class="a"><slot name="title"></slot></div><div class="b"><slot></slot></div>';
     \\globalThis.make = () => {
     \\  const host = document.createElement('div');
@@ -36,7 +36,7 @@ const page_start =
     \\  q.slot = ''; p.slot = 'title'; b.remove(); host.prepend(b); named.remove(); a.append(named); rest.name = 'other'; b.slot = 'other'; rest.name = '';
     \\  h2.slot = 'nowhere'; h2.slot = 'title';
     \\};
-    \\globalThis.read = (host) => [...host.children].map((e) => { const s = getComputedStyle(e); return [e.localName, s.color, s.marginLeft, s.paddingTop, e.assignedSlot?.name].join(); }).join(' ');
+    \\globalThis.read = (host) => [...host.children].map((e) => { const s = getComputedStyle(e); return [e.localName, s.color, s.marginLeft, s.paddingLeft, s.paddingTop, e.assignedSlot?.name].join(); }).join(' ');
     \\getComputedStyle(place).color;
 ;
 

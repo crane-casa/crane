@@ -51,25 +51,28 @@ const page_start =
     \\customElements.define('x-made', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<b>x</b>'; } });
 ;
 
-/// The nodes of `make()`: the host, its shadow root, four elements in it, and an h2 with a Text and a p.
-const of_a_component = 9;
+/// The nodes of `make()`: the host, its shadow root, four elements in it, and an h2 with a Text and a p; and the fragment that
+/// the four came in, a tree of its own.
+const of_a_component = 10;
 
 const Dropped = struct {
     what: []const u8,
     make: []const u8,
-    /// The nodes of one, its shadow roots among them.
+    /// The nodes of one, its shadow roots among them and the fragments.
     nodes: u64,
+    /// How many `make()` it has: as many fragments go by themselves.
+    fragments: u64 = 1,
     /// Whether it goes at once, and else by the queue.
     at_once: bool = true,
 };
 
 const dropped = [_]Dropped{
     .{ .what = "a component, put nowhere", .make = "make();", .nodes = of_a_component },
-    .{ .what = "one with nothing in it and nothing in its shadow tree", .make = "document.createElement('div').attachShadow({ mode: 'open' });", .nodes = 2 },
-    .{ .what = "one whose shadow root is closed, which script has last", .make = "const s = document.createElement('span').attachShadow({ mode: 'closed' }); s.append('text');", .nodes = 3 },
+    .{ .what = "one with nothing in it and nothing in its shadow tree", .make = "document.createElement('div').attachShadow({ mode: 'open' });", .nodes = 2, .fragments = 0 },
+    .{ .what = "one whose shadow root is closed, which script has last", .make = "const s = document.createElement('span').attachShadow({ mode: 'closed' }); s.append('text');", .nodes = 3, .fragments = 0 },
     .{ .what = "one put in the page and taken out", .make = "const n = make(); n.id = 'c' + i; place.append(n); n.remove();", .nodes = of_a_component },
     .{ .what = "one deep in a tree", .make = "const p = document.createElement('p'); p.append('before', make(), 'after'); p.normalize();", .nodes = of_a_component + 3 },
-    .{ .what = "one in another's shadow tree, and one among its children", .make = "const n = make(); n.shadowRoot.append(make()); n.append(make('article'));", .nodes = 3 * of_a_component },
+    .{ .what = "one in another's shadow tree, and one among its children", .make = "const n = make(); n.shadowRoot.append(make()); n.append(make('article'));", .nodes = 3 * of_a_component, .fragments = 3 },
     .{ .what = "one whose nodes were looked at from the inside", .make = "let at = make().shadowRoot.querySelector('slot'); while (at) at = at.parentNode ?? at.host;", .nodes = of_a_component },
     .{ .what = "one whose assignment is manual, and assigned", .make = "const n = make('div', { slotAssignment: 'manual' }); n.shadowRoot.querySelector('slot').assign(n.firstChild);", .nodes = of_a_component, .at_once = false },
     // Something for the shadow root's own chain to end.
@@ -78,7 +81,7 @@ const dropped = [_]Dropped{
     .{ .what = "one whose shadow root is listened to", .make = "make().shadowRoot.addEventListener('click', () => {});", .nodes = of_a_component, .at_once = false },
     // Something for the host's.
     .{ .what = "one whose host is listened to", .make = "make().addEventListener('click', () => {});", .nodes = of_a_component, .at_once = false },
-    .{ .what = "a custom element", .make = "document.createElement('x-made');", .nodes = 4, .at_once = false },
+    .{ .what = "a custom element", .make = "document.createElement('x-made');", .nodes = 4, .fragments = 0, .at_once = false },
     // A node in the shadow tree that takes its chain.
     .{ .what = "one with a listener in its shadow tree", .make = "make().shadowRoot.firstChild.addEventListener('click', () => {});", .nodes = of_a_component, .at_once = false },
 };
@@ -101,7 +104,7 @@ fn whatGoesAtOnce() !void {
         try page.run(script);
         try settle(page);
         const after = queueOf(page).books;
-        const alone = after.freed_lone - before.freed_lone;
+        const alone = (after.freed_lone - before.freed_lone) -| 100 * case.fragments;
         const queued = after.queued - before.queued;
         const right = dom.instance_bridge.entryCount(scope) == live and scope.dom_memory.held() == held and
             (if (case.at_once) alone == 100 and queued == 0 and after.freed_nodes - before.freed_nodes == 100 * case.nodes else alone == 0 and queued == 100);
@@ -120,25 +123,62 @@ fn asksForFew() !void {
     defer page.close();
     try page.run(page_start);
     const scope = try scopeOf(page);
-    const components = 2000;
-    const source = "(function () { for (let i = 0; i < 2000; i++) { const n = make(); place.append(n); n.remove(); } })();";
+    const components = 3000;
+    const source = "(function () { for (let i = 0; i < 3000; i++) { const n = make(); place.append(n); n.remove(); } })();";
     try page.run(source);
-    try page.run("TestUtils.gc(); TestUtils.gc();");
+    try page.run("TestUtils.gc();");
     for (0..2) |_| {
-        errdefer std.debug.print("{d} rest\n", .{prepared_elements.resting(scope)});
-        try testing.expect(prepared_elements.resting(scope) >= components * of_a_component * 8 / 10);
+        try rests(scope, components * of_a_component * 9 / 10);
         const before = scope.slab.stats().total_allocated;
         try page.run(source);
-        const asked = scope.slab.stats().total_allocated - before;
-        errdefer std.debug.print("asked for {d}\n", .{asked});
-        // The fragment of each clone is one more. Of each interface the newest five hundred or so wait.
-        try testing.expect(asked <= 10 * 700);
-        try page.run("TestUtils.gc(); TestUtils.gc();");
+        // Of each of the nine interfaces the newest thousand or so wait, or fewer (runtime.DeadStorage.leastAge).
+        try askedAtMost(9 * 1040, scope.slab.stats().total_allocated - before);
+        try page.run("TestUtils.gc();");
     }
+}
+
+fn rests(scope: *runtime.BrowserScope, at_least: usize) !void {
+    const resting = prepared_elements.resting(scope);
+    if (resting >= at_least) return;
+    std.debug.print("{d} rest, not {d}\n", .{ resting, at_least });
+    return error.TooFewRest;
+}
+
+fn askedAtMost(most: usize, asked: usize) !void {
+    if (asked <= most) return;
+    std.debug.print("asked for {d}, not at most {d}\n", .{ asked, most });
+    return error.AskedForTooMany;
 }
 
 test "past the first collection a page that makes and drops components asks the heap for few of their nodes" {
     try h.onFreshThread(asksForFew);
+}
+
+/// Declarative ones, of which no script had a node: none has a wrapper to be freed with, so they go by the queue.
+fn noScriptHadThem() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const queue = queueOf(page);
+    const round = "place.setHTMLUnsafe(text); place.textContent = '';";
+    try page.run(
+        \\globalThis.place = document.body.appendChild(document.createElement('section'));
+        \\globalThis.text = '<div><template shadowrootmode="open"><header><slot></slot></header></template><p>x</p></div>'.repeat(700);
+    );
+    try page.run(round);
+    try settle(page);
+    const before = queue.books;
+    try page.run(round);
+    for (0..8) |_| try page.run("document.normalize();");
+    // A host, its shadow root and the two in it, a p and its Text. The last 64 KiB of small dead trees wait (small_floor).
+    const freed = queue.books.freed_nodes - before.freed_nodes;
+    const plain = queue.books.freed_plain - before.freed_plain;
+    errdefer std.debug.print("{d} nodes freed at a return to script, {d} of them the plain way, for {d}\n", .{ freed, plain, 700 * 6 });
+    try testing.expect(freed >= 700 * 6 * 8 / 10);
+    try testing.expectEqual(freed, plain);
+}
+
+test "components that no script had go the plain way too, and at a return to script as other small trees" {
+    try h.onFreshThread(noScriptHadThem);
 }
 
 fn scriptHasOne() !void {
@@ -186,9 +226,8 @@ fn isANewOne() !void {
         \\};
         \\use();
     );
-    try page.run("TestUtils.gc(); TestUtils.gc(); use();");
-    try page.run("TestUtils.gc(); TestUtils.gc();");
-    try testing.expect(prepared_elements.resting(scope) >= 9000);
+    try page.run("TestUtils.gc(); use(); TestUtils.gc();");
+    try rests(scope, 15000);
     const before = scope.slab.stats().total_allocated;
     try page.run(
         \\(function () {
@@ -209,8 +248,8 @@ fn isANewOne() !void {
         \\  if (wrong.length) throw new Error(wrong.slice(0, 5).join('; '));
         \\})();
     );
-    // It engaged: seven nodes of each, of which most were written into dead ones.
-    try testing.expect(scope.slab.stats().total_allocated - before < 2000 * 4);
+    // It engaged: of each there are eight nodes, of which most were written into dead ones.
+    try askedAtMost(2000 * 4, scope.slab.stats().total_allocated - before);
 }
 
 test "a component made where a dead one was is a new one" {
