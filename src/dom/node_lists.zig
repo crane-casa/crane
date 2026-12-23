@@ -79,22 +79,26 @@ pub fn childNodes(list: *runtime.Instance, root: *runtime.Instance) !void {
 /// the same argument, the user agent may return the same as the object
 /// returned by the earlier call." The caller hands it to
 /// script and never frees it.
-pub fn elementsByNameFor(document: *const NodeBase, name: kept_lists.Name) !*runtime.Instance {
+pub inline fn elementsByNameFor(document: *const NodeBase, name: kept_lists.Name) !*runtime.Instance {
+    const asked: kept_lists.Asked = .{ .kind = .elements_by_name, .root = document, .instance = document.instance(), .name = name };
+    return keptByName(&asked) orelse newByName(&asked);
+}
+
+/// A new one, kept.
+noinline fn newByName(asked: *const kept_lists.Asked) !*runtime.Instance {
     const impl = implementation.get() orelse return error.NotSupported;
-    const asked: kept_lists.Asked = .{ .kind = .elements_by_name, .root = document, .name = name };
-    const instance = document.instance();
-    if (keptByName(&asked)) |kept| return kept;
     const interfaces = @import("interfaces");
-    const list = try interfaces.NodeList.init(instance.ctx.getAllocator(), instance.ctx);
+    const document = asked.instance;
+    const list = try interfaces.NodeList.init(document.ctx.getAllocator(), document.ctx);
     errdefer runtime.gc.releaseOwned(list);
-    try impl.elements_by_name(list, instance, name);
-    tree_ordered_map.keepList(instance, &asked, list);
+    try impl.elements_by_name(list, document, asked.name);
+    tree_ordered_map.keepList(document, asked, list);
     return list;
 }
 
 /// The list that the document that is asked remembers for getElementsByName() of a name, while it stands.
 pub inline fn keptByName(asked: *const kept_lists.Asked) ?*runtime.Instance {
-    const lists = tree_ordered_map.keptLists(asked.root.instance()) orelse return null;
+    const lists = tree_ordered_map.keptLists(asked.instance) orelse return null;
     return lists.find(asked, (implementation.get() orelse return null).is_by_name);
 }
 
