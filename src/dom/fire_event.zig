@@ -48,6 +48,16 @@ pub fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) !boo
     return impl.dispatch_trusted(target, event);
 }
 
+/// Every trusted dispatch goes to `other` until the answer is restored: for a test that counts them.
+pub fn overrideForTest(other: Implementation) Hook(?Implementation).Override {
+    return implementation.overrideForTest(other);
+}
+
+/// EventTarget's own, for a test's override to call.
+pub fn installedForTest() Implementation {
+    return implementation.get().?;
+}
+
 /// The world a user agent's report of script of `realm` is dispatched to
 /// (`dispatchTrustedInWorld`): the realm's isolated world (engine section
 /// 4.2a) - or every listener (`DispatchPath.any_world`), with no check per
