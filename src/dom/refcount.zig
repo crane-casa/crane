@@ -1201,6 +1201,18 @@ noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }
 
+/// `holderDeref` by the plain end of a dead object that held `node`, `instance`'s, since `generation`
+/// (runtime.VTable.ends_plainly). The last reference is `queue`'s from here where it takes it: it ends it once every object
+/// of the run has ended (gc.DeferredTeardown.takeLastHold), as a dead wrapper's.
+pub inline fn holderLeaves(node: *NodeBase, instance: *runtime.Instance, generation: u64, queue: ?*runtime.gc.DeferredTeardown) void {
+    if (isHeldBesides(node)) {
+        node.rc -%= NodeBase.rc_one;
+        return;
+    }
+    if (node.node_type != NodeBase.DOCUMENT_NODE) if (queue) |last| if (last.takeLastHold(.{ .target = node, .instance = instance, .generation = generation })) return;
+    lastHolderDeref(node);
+}
+
 /// Whether the counts free `document` - a Document whose holder has just
 /// let it go (`holderDeref`) - by themselves: it is queued as garbage
 /// already, or something still holds it or a tree of it (its wrapper, a

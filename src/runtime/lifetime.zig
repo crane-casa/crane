@@ -101,7 +101,9 @@ pub const Hooks = struct {
 /// instance, and the slab generation the instance had when the collector
 /// found the wrapper dead - a forced teardown can free the object before the
 /// release, and is recognised by it. What an adapter records per dead
-/// wrapper, and what `dyingWith` hands the owner of the counts.
+/// wrapper, and what `dyingWith` hands the owner of the counts. Also the last
+/// reference that a dead object which is no node had of one
+/// (gc.DeferredTeardown.takeLastHold), for `releaseDead`.
 pub const DeadWrapper = struct {
     target: *anyopaque,
     instance: *Instance,

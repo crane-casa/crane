@@ -80,7 +80,7 @@ fn ends(comptime State: type, state: *State) !bool {
     const vtable = vtableOf(State);
     const answer = vtable.ends_plainly orelse return error.NoAnswer;
     var instance: runtime.Instance = .{ .vtable = vtable, .state = @ptrCast(state), .ctx = undefined };
-    return answer(&instance);
+    return answer(&instance, null);
 }
 
 test "node650: a type every level answers for has nothing to end when each of them says so" {

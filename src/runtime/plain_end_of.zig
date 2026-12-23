@@ -24,11 +24,19 @@
 //! anything. Of the heap's it may give back what is the object's alone and named by nothing else, a URL's one block of text
 //! (GitHub #829), and it leaves the State as one that never held anything: the Debug build's chain comes after it.
 //!
+//! A counted reference on a node may be the node's last. A level that holds one is given the agent's queue of dead trees too,
+//!
+//!     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void
+//!
+//! which takes a last reference over, to end it with the others of the same run (`takeLastHold`; GitHub #947): an event's
+//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back.
+//!
 //! A level that is given a field is asked about it by the compiler: an answer begins with the fields it was written for
 //! (`knowsFields`). And a Debug build runs the chain beside every plain end, and fails when that gives a block back.
 
 const std = @import("std");
 const Instance = @import("instance.zig").Instance;
+const DeferredTeardown = @import("gc_integration.zig").DeferredTeardown;
 
 /// `T` has the fields `names` and no other: what an `endsPlainly` was written for. One added to `T` does not compile until
 /// it is either asked about there or named as holding nothing.
@@ -45,13 +53,13 @@ pub fn knowsFields(comptime T: type, comptime names: []const []const u8) void {
 }
 
 /// The VTable's `ends_plainly` for an interface whose generated State is `State`.
-pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance) bool {
+pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTeardown) bool {
     if (comptime !everyLevelAnswers(State)) return null;
     return &struct {
-        fn ends(instance: *Instance) bool {
+        fn ends(instance: *Instance, queue: ?*DeferredTeardown) bool {
             const state: *State = @ptrCast(@alignCast(instance.state));
             if (!levelsEnd(State, state)) return false;
-            levelsLetGo(State, state);
+            levelsLetGo(State, state, queue);
             return true;
         }
     }.ends;
@@ -64,11 +72,13 @@ inline fn levelsEnd(comptime State: type, state: *const State) bool {
 }
 
 /// The derived level's first, as the destruction chain goes.
-inline fn levelsLetGo(comptime State: type, state: *State) void {
+inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown) void {
     const Internal = State.internal_state.?;
-    // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's declares letGo pub, every other one has none
-    if (comptime @hasDecl(Internal, "letGo")) Internal.letGo(state);
-    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base);
+    // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's, or a node, declares letGo pub, every other one has none
+    if (comptime @hasDecl(Internal, "letGo")) {
+        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) Internal.letGo(state, queue) else Internal.letGo(state);
+    }
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue);
 }
 
 fn everyLevelAnswers(comptime State: type) bool {

@@ -5932,10 +5932,11 @@ struct IsolateData {
     /// It for the records at the front of a list whose objects have nothing to
     /// end, together: `words` are `n` of the list's (FinalizerList), all queued
     /// by `collection`, of which `waiting` are left there, and the answer how
-    /// many of them, from the first on, it ended. It calls nothing that could
-    /// run script, collect or come back to the list.
+    /// many of them, from the first on, it ended: inside a callback, which
+    /// began at `fresh_since` (0 elsewhere), none that was made before. It
+    /// calls nothing that could run script, collect or come back to the list.
     size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n, uint32_t collection,
-                                    size_t waiting) = nullptr;
+                                    size_t waiting, uint32_t fresh_since) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
     /// reference - a private property, its prototype, a captured stack - so
     /// V8 no longer drops it in a young collection: the cache holds it by a
@@ -6855,14 +6856,15 @@ static constexpr size_t kPlainRun = 64;
 /// The objects at the front of `list` that have nothing to end, at most `most`
 /// of them, are freed: how many. Nothing runs between them, so the list is what
 /// it was but for them - and one that has something to end is the next record's
-/// own finalizer's.
-static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most) {
+/// own finalizer's. So is one that was made before `fresh_since`, for a look
+/// inside a callback that began then (v8_Isolate_RunFreshFinalizers).
+static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most, uint32_t fresh_since = 0) {
     if (!record->platform_wrappers_end || list.empty()) return 0;
     size_t n = 0;
     const size_t waiting = list.oldestCount();
     const uintptr_t* words = list.front_run(std::min({most, kPlainRun, waiting}), &n);
     const size_t ended =
-        record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting);
+        record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting, fresh_since);
     if (ended == 0) return 0;
     list.drop_front(ended);
     COUNT_FOR_TESTS(record->plain_object_runs, 1);
@@ -7364,43 +7366,62 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
     size_t to_look = unjudged.size();
     uint32_t looked = 0;
     uint32_t ran = 0;
+    // How many are looked at when the clock is read next.
+    uint32_t look_at = kSliceClockEvery;
     bool out_of_time = false;
     uint32_t forced = 0;
     uint32_t cleared_ran = 0;
+    const auto timeIsUp = [&]() {
+        if (slicing.max_records != 0 && ran >= slicing.max_records) return true;
+        if (looked < look_at) return false;
+        look_at = looked + kSliceClockEvery;
+        return finalizerClockNs() >= deadline;
+    };
+    // Those at the front of `list` that have nothing to end go together, as at
+    // depth zero (`drainFinalizers`): a callback that makes and drops events
+    // had each looked at, taken and ended by itself, and most of a page's
+    // script runs in one. How many went.
+    const auto endedPlainly = [&](FinalizerList& list, size_t most, uint32_t fresh_since) -> size_t {
+        if (!out_of_time && slicing.max_records != 0) most = std::min<size_t>(most, slicing.max_records - ran);
+        const size_t ended = endPlainRun(record, list, most, fresh_since);
+        looked += static_cast<uint32_t>(ended);
+        ran += static_cast<uint32_t>(ended);
+        if (out_of_time) forced += static_cast<uint32_t>(ended);
+        return ended;
+    };
     // The cleared records an earlier look set aside for depth zero first:
     // they are the oldest. Under the same budget, and the same bound - a
     // cleared record of an earlier collection runs whatever the budget, as
     // at the depth-zero exit this place now is for it.
     FinalizerList& set_aside = record->queued_finalizers;
     while (clearedAtFront(record, set_aside)) {
-        if (!out_of_time && looked != 0) {
-            if (slicing.max_records != 0 && ran >= slicing.max_records) out_of_time = true;
-            else if (looked % kSliceClockEvery == 0 && finalizerClockNs() >= deadline) out_of_time = true;
+        if (!out_of_time && looked != 0) out_of_time = timeIsUp();
+        if (out_of_time && set_aside.oldestEpoch() >= newest) break;
+        if (const size_t ended = endedPlainly(set_aside, kPlainRun, 0)) {
+            cleared_ran += static_cast<uint32_t>(ended);
+            continue;
         }
-        if (out_of_time) {
-            if (set_aside.oldestEpoch() >= newest) break;
-            forced += 1;
-        }
+        if (out_of_time) forced += 1;
         const FinalizerList::Entry entry = set_aside.pop_front();
         looked += 1;
         ran += 1;
         if (runQueued(record, entry)) cleared_ran += 1;
     }
     while (to_look != 0 && !unjudged.empty()) {
-        if (!out_of_time && looked != 0) {
-            if (slicing.max_records != 0 && ran >= slicing.max_records) out_of_time = true;
-            else if (looked % kSliceClockEvery == 0 && finalizerClockNs() >= deadline) out_of_time = true;
-        }
+        if (!out_of_time && looked != 0) out_of_time = timeIsUp();
         // The bound (`drainFinalizers`): a record a collection before the
         // newest one queued is looked at whatever the budget - and run if it
         // is fresh; one that is not waits for depth zero, as always. The
         // list is in queueing order, so the first of the newest batch ends
         // the look.
-        if (out_of_time) {
-            if (unjudged.oldestEpoch() >= newest) break;
-            forced += 1;
-        }
+        if (out_of_time && unjudged.oldestEpoch() >= newest) break;
         const bool cleared = clearedAtFront(record, unjudged);
+        if (const size_t ended = endedPlainly(unjudged, to_look, cleared ? 0 : innermost)) {
+            to_look -= ended;
+            if (cleared) cleared_ran += static_cast<uint32_t>(ended);
+            continue;
+        }
+        if (out_of_time) forced += 1;
         const FinalizerList::Entry entry = unjudged.pop_front();
         to_look -= 1;
         looked += 1;
@@ -9314,7 +9335,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    void (*changed)(void*, CraneWrapperCell*),
                                                    ZigWeakCallbackFn finalize,
                                                    size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
-                                                                         size_t),
+                                                                         size_t, uint32_t),
                                                    uint64_t (*drained)(void*),
                                                    size_t (*died)(void*, const uintptr_t*, size_t),
                                                    void (*reset)(void*, bool)) {

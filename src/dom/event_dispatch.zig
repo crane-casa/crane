@@ -748,14 +748,15 @@ pub const EventState = struct {
     }
 
     /// The target of an event that was dispatched, which most are: a node's
-    /// counted reference is given back, and a tree that nothing else holds is
-    /// the agent's queue's to free. The edge to any other went with the
+    /// counted reference is given back, and where it is the last there is of
+    /// the node it goes with those of the other events that end with this one
+    /// (gc.DeferredTeardown.takeLastHold). The edge to any other went with the
     /// event's wrapper. That was the one thing that sent such an event through
     /// its destruction chain, and its storage back to the heap (GitHub #947).
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         const self: *EventState = &state._embedded;
         self.traced_target = null;
-        self.target_hold.release();
+        self.target_hold.leave(queue);
     }
 
     /// Set `event`'s target (and so its srcElement) to `target`, and keep it

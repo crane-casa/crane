@@ -121,6 +121,14 @@ pub const Hold = struct {
         refcount.holderDeref(treeNodeOf(node));
     }
 
+    /// `unlink` by the holder's plain end (`RefHold.leave`).
+    fn leave(self: *Hold, queue: ?*runtime.gc.DeferredTeardown) void {
+        const node = self.node orelse return;
+        self.node = null;
+        if (!stillHeld(node, self.generation)) return;
+        refcount.holderLeaves(treeNodeOf(node), node, self.generation, queue);
+    }
+
     /// The collector's pause (a holder's `traceHeldNodes`): the held node's
     /// wrapper and every wrapper of its trees are kept (design 3.2 (d)).
     /// Reads only.
@@ -390,6 +398,13 @@ pub const RefHold = struct {
     /// Let the node go. Safe on a hold never taken, and to repeat.
     pub fn release(self: *RefHold) void {
         self.hold.unlink();
+    }
+
+    /// `release` by the plain end of the object this is a part of
+    /// (runtime.VTable.ends_plainly, a level's `letGo`): the last reference to
+    /// a node is `queue`'s to end with the others of the run.
+    pub fn leave(self: *RefHold, queue: ?*runtime.gc.DeferredTeardown) void {
+        self.hold.leave(queue);
     }
 };
 
