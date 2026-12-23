@@ -15,6 +15,8 @@
 //!
 //! lint-impls: hook for AbortSignal
 
+const std = @import("std");
+const AddressPlaces = @import("infra").AddressPlaces;
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
@@ -28,6 +30,108 @@ pub const Algorithm = struct {
     ctx: *anyopaque,
     run: *const fn (ctx: *anyopaque) void,
     drop: ?*const fn (ctx: *anyopaque) void = null,
+};
+
+/// A signal's abort algorithms, in the order they were added, each under its `ctx`, which is no other's.
+///
+/// One leaves in as many steps however many there are (GitHub #891): the signal that a page gives all its requests and listeners has
+/// thousands, and each of them went over the others. From among many one leaves its place empty, till half the places are and the
+/// others move together. Blink's are in a linked hash set (core/dom/abort_signal.h `abort_algorithms_`); WebKit's in a Vector that
+/// is searched for an identifier (dom/AbortSignal.h `m_algorithms`).
+pub const List = struct {
+    items: std.ArrayListUnmanaged(Algorithm) = .empty,
+    /// How many the abort steps have run or are running, the first ones (`next`): they are over, and nobody's to take off.
+    begun: u32 = 0,
+    /// How many places behind those are empty.
+    empty: u32 = 0,
+    /// Where each of many is, by its `ctx`. With fewer, one is searched for from the end, where most of those that leave are.
+    places: ?*AddressPlaces = null,
+
+    pub fn add(self: *List, allocator: std.mem.Allocator, algorithm: Algorithm) std.mem.Allocator.Error!void {
+        try self.items.append(allocator, algorithm);
+        AddressPlaces.added(&self.places, allocator, Algorithm, self.items.items, self.begun, addressOf);
+        // Without one no place is empty.
+        if (self.places == null) self.settle();
+    }
+
+    fn addressOf(algorithm: Algorithm) usize {
+        return @intFromPtr(algorithm.ctx);
+    }
+
+    /// Take the algorithm of `ctx` off, if it is there and has not begun: whether it was.
+    pub fn remove(self: *List, ctx: *anyopaque) bool {
+        const places = self.places orelse {
+            var place = self.items.items.len;
+            while (place > self.begun) {
+                place -= 1;
+                if (self.items.items[place].ctx != ctx) continue;
+                _ = self.items.orderedRemove(place);
+                return true;
+            }
+            return false;
+        };
+        const place = places.take(@intFromPtr(ctx)) orelse return false;
+        self.items.items[place].run = &vacated;
+        self.empty += 1;
+        // The last place is an algorithm's.
+        while (self.items.items.len > self.begun and self.items.items[self.items.items.len - 1].run == &vacated) {
+            self.items.items.len -= 1;
+            self.empty -= 1;
+        }
+        if (self.empty > self.count()) self.settle();
+        return true;
+    }
+
+    fn vacated(_: *anyopaque) void {
+        unreachable;
+    }
+
+    /// Move the algorithms that have not begun together, in their order.
+    fn settle(self: *List) void {
+        if (self.empty == 0) return;
+        var to: usize = self.begun;
+        for (self.items.items[self.begun..]) |algorithm| {
+            if (algorithm.run == &vacated) continue;
+            self.items.items[to] = algorithm;
+            if (self.places) |places| places.moved(addressOf(algorithm), to);
+            to += 1;
+        }
+        self.items.items.len = to;
+        self.empty = 0;
+    }
+
+    /// The first algorithm that has not begun, which begins now; null when all have. What the caller does with it may take others
+    /// off, and adds none.
+    pub fn next(self: *List) ?Algorithm {
+        while (self.begun < self.items.items.len) {
+            const algorithm = self.items.items[self.begun];
+            self.begun += 1;
+            if (algorithm.run == &vacated) {
+                self.empty -= 1;
+                continue;
+            }
+            if (self.places) |places| _ = places.take(addressOf(algorithm));
+            return algorithm;
+        }
+        return null;
+    }
+
+    /// Whether it has never held one, and so has no memory of its own to give back.
+    pub inline fn isUntouched(self: *const List) bool {
+        return self.items.capacity == 0;
+    }
+
+    /// How many have not begun.
+    pub fn count(self: *const List) usize {
+        return self.items.items.len - self.begun - self.empty;
+    }
+
+    /// Forget them all, with the list's memory.
+    pub fn clearAndFree(self: *List, allocator: std.mem.Allocator) void {
+        AddressPlaces.forget(&self.places, allocator);
+        self.items.deinit(allocator);
+        self.* = .{};
+    }
 };
 
 /// What AbortSignal supplies.
@@ -91,7 +195,6 @@ pub fn removeListed(signal: *runtime.Instance, ctx: *anyopaque) bool {
 }
 
 test "add without an installed implementation reports NotSupported, remove is a no-op" {
-    const std = @import("std");
     const override = implementation.overrideForTest(null);
     defer override.restore();
     // Never dereferenced: with no implementation neither call reaches it.
@@ -103,4 +206,83 @@ test "add without an installed implementation reports NotSupported, remove is a 
     try std.testing.expectError(error.NotSupported, add(&signal, .{ .ctx = &ctx, .run = noop }));
     remove(&signal, &ctx);
     try std.testing.expect(!removeListed(&signal, &ctx));
+}
+
+/// An algorithm of the list's tests: `ctx` is where its number stands, and `run` writes it down.
+const Numbered = struct {
+    number: u32,
+    ran: *std.ArrayListUnmanaged(u32),
+
+    fn run(ctx: *anyopaque) void {
+        const self: *Numbered = @ptrCast(@alignCast(ctx));
+        self.ran.appendAssumeCapacity(self.number);
+    }
+
+    fn algorithm(self: *Numbered) Algorithm {
+        return .{ .ctx = self, .run = run };
+    }
+};
+
+test "algorithms run in the order they were added, whichever of them were taken off, before and meanwhile" {
+    const allocator = std.testing.allocator;
+    var random_state = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = random_state.random();
+    // Few, whose places nothing keeps, and many.
+    for ([_]usize{ 3, AddressPlaces.from - 1, AddressPlaces.from, 500 }) |many| {
+        var ran: std.ArrayListUnmanaged(u32) = try .initCapacity(allocator, many);
+        defer ran.deinit(allocator);
+        const all = try allocator.alloc(Numbered, many);
+        defer allocator.free(all);
+        for (all, 0..) |*one, i| one.* = .{ .number = @intCast(i), .ran = &ran };
+        var list: List = .{};
+        defer list.clearAndFree(allocator);
+        // What it holds, by the standard's own steps.
+        var expected: std.ArrayListUnmanaged(u32) = .empty;
+        defer expected.deinit(allocator);
+        for (0..6 * many) |_| {
+            const one = &all[random.uintLessThan(usize, many)];
+            const at = std.mem.indexOfScalar(u32, expected.items, one.number);
+            try std.testing.expectEqual(at != null, list.remove(one));
+            if (at) |i| _ = expected.orderedRemove(i);
+            if (random.uintLessThan(u32, 3) != 0) {
+                try list.add(allocator, one.algorithm());
+                try expected.append(allocator, one.number);
+            }
+            try std.testing.expectEqual(expected.items.len, list.count());
+        }
+        // Each one that runs takes one off that has yet to, or tries to.
+        var begun: usize = 0;
+        while (list.next()) |algorithm| {
+            try std.testing.expect(!list.isUntouched());
+            algorithm.run(algorithm.ctx);
+            begun += 1;
+            const other = &all[random.uintLessThan(usize, many)];
+            const at = std.mem.indexOfScalar(u32, expected.items[begun..], other.number);
+            try std.testing.expectEqual(at != null, list.remove(other));
+            if (at) |i| _ = expected.orderedRemove(begun + i);
+            try std.testing.expectEqual(expected.items.len - begun, list.count());
+        }
+        try std.testing.expectEqualSlices(u32, expected.items, ran.items);
+    }
+}
+
+test "a list of algorithms goes on without a table there is no memory for" {
+    var all: [3 * AddressPlaces.from]Numbered = undefined;
+    var ran: std.ArrayListUnmanaged(u32) = .empty;
+    for (&all, 0..) |*one, i| one.* = .{ .number = @intCast(i), .ran = &ran };
+    // Every allocation from the one with this number on fails.
+    for (0..24) |fail_index| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = fail_index });
+        const allocator = failing.allocator();
+        var list: List = .{};
+        defer list.clearAndFree(allocator);
+        var added: usize = 0;
+        for (&all) |*one| {
+            list.add(allocator, one.algorithm()) catch break;
+            added += 1;
+        }
+        for (all[0..added], 0..) |*one, i| if (i % 3 != 0) try std.testing.expect(list.remove(one));
+        for (all[0..added], 0..) |*one, i| try std.testing.expectEqual(i % 3 == 0, list.remove(one));
+        try std.testing.expectEqual(0, list.count());
+    }
 }
